@@ -4,7 +4,7 @@
 
 ## Purpose
 
-The production service may issue an authorization permit only when the authenticated caller's tenant-scoped resource context resolves and the requested action maps to exactly one configured effect adapter. The bootstrap now uses `paca_service.scope.AdapterBoundContextProvider` to apply that check while constructing trusted authorization context. The same context provider is used by authorization and execution, so unsupported operations fail closed at both stages.
+The production service may issue an authorization permit only when the authenticated caller's tenant-scoped resource context resolves and the requested action maps to exactly one configured effect adapter. The bootstrap now uses `paca_service.scope.AdapterBoundContextProvider` to apply that check while constructing trusted authorization context. The same context provider is used by authorization and execution, so unsupported operations fail closed at both stages. An unsupported or ambiguous mapping is currently surfaced by the API as an unavailable authorization-context response; this is fail-closed but should be treated as a configuration/scope error in operations and monitoring.
 
 ## Included paths
 
