@@ -14,6 +14,7 @@ from .app import create_app
 from .auth import JWTAuthenticator
 from .config import Settings
 from .opa import OPAClient
+from .scope import AdapterBoundContextProvider
 from .service_tokens import ClientCredentialsTokenProvider
 from .store import PostgresStore
 
@@ -102,10 +103,14 @@ if settings.file_root and set(settings.api_routes).intersection({"file.read", "f
 if "tool.invoke" in settings.api_routes:
     raise RuntimeError("tool_invoke_cannot_be_configured_as_an_http_route")
 
+adapter_router = AdapterRouter(adapters)
+context_provider = AdapterBoundContextProvider(store, adapter_router)
+
 app = create_app(
     settings=settings,
     store=store,
     opa=opa,
     authenticator=authenticator,
-    adapter_router=AdapterRouter(adapters),
+    adapter_router=adapter_router,
+    context_provider=context_provider,
 )
