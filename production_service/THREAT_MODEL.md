@@ -77,6 +77,12 @@ PostgreSQL custom GUCs remain mutable by a session, so the RLS policies validate
 This repository does not claim formal proof, exactly-once remote execution, tamper-proof auditing against privileged administrators, complete ALFA/UCON+ compiler semantics, standards certification, an independent security audit, production approval or research novelty. CI evidence applies only to the exact revision and tested scenarios.
 
 
+## Authorization-to-effect race boundary
+
+The service re-fetches resource context and evaluates the current OPA policy before it claims local execution state. The PostgreSQL claim transaction locks and rechecks the resource row, then commits before the configured adapter performs the external effect. That database row lock is not held across the downstream call, and OPA is not part of the PostgreSQL transaction.
+
+Consequently, a policy or resource change after the final check/claim but before the external effect can race. The gateway does not claim a distributed atomic authorization-and-effect transaction. For high-impact downstream operations, the downstream service must enforce its own current authorization or conditional version/ETag check and durable idempotency contract; uncertain outcomes require reconciliation rather than automatic retry.
+
 ## Utility modules not wired into the gateway request path
 
 The current FastAPI application does not call `DPoPValidator` from `paca_service/dpop.py`. The module has standalone unit tests, but DPoP proof validation is not an active incoming-request control in this gateway revision.
