@@ -1,145 +1,74 @@
-# PACA++: Enterprise Policy Enforcement Gateway for Autonomous AI Agents
+# PACA++: Policy-Aware Authorization and Controlled Action
 
-> **Enterprise Security Specifically Built for the AI Era.**  
-> An "Action Firewall" and continuous Policy Enforcement Point (PEP) that takes away ambient master API keys from autonomous LLMs and prevents unauthorized database writes, cross-tenant data leaks, and hijacked tool invocations.
+PACA++ is a research and engineering repository for policy-aware authorization at the boundary where an application or agent attempts a protected action. It explores how to bind an authorization decision to an authenticated principal, tenant, action, resource, arguments, trusted context and policy revision.
 
----
+**Status:** research and controlled-evaluation software. The repository is not independently security-assessed, formally verified, standards-certified or approved for sensitive production deployment. Passing CI demonstrates only the specific tests that ran on the exact commit.
 
-### Where It Fits: The Evolution of Enterprise Security
+## Core authorization flow
 
-To understand where PACA++ fits in your infrastructure, look at how enterprise security boundaries have evolved:
+The production gateway implements a two-phase protocol:
 
-1. **For Networks:** Firewalls & Zero-Trust (Palo Alto Networks, Cisco, Cloudflare)
-2. **For Humans:** Identity & Access Management / SSO (Okta, Microsoft Entra ID, Ping)
-3. **For Microservices:** API Gateways & Service Meshes (Kong, Apigee, Envoy, Istio)
-4. **For Autonomous AI Agents:** 👉 **PACA++ (Action Firewall & Policy Enforcement Point)**
+1. Authenticate the caller using the configured OIDC issuer, JWKS endpoint, audience and access-token-purpose claim.
+2. Retrieve trusted resource and authorization facts from server-controlled storage.
+3. Ask Open Policy Agent (OPA) to evaluate the request against the configured Rego policy and expected policy revision.
+4. Issue a short-lived permit bound to the principal, tenant, action, resource, argument digest, context digest and policy revision.
+5. On execution, re-check the permit, request binding, current context and policy decision.
+6. Atomically claim local execution/idempotency state before dispatching a configured adapter.
+7. Persist the result, or classify an ambiguous remote outcome as unknown instead of blindly retrying it.
 
----
+A local PostgreSQL transaction cannot atomically commit an arbitrary remote HTTP effect. Exactly-once remote execution is not guaranteed unless the downstream system independently provides a compatible durable idempotency and reconciliation contract.
 
-### The Problem Enterprises Have Right Now
+## Repository components
 
-Every major enterprise—in banking, healthcare, SaaS, and cloud infrastructure—is deploying **Autonomous AI Agents** (LangGraph, AutoGen, CrewAI, OpenAI Swarm) to automate operational workflows:
-* Agents that write to production SQL/NoSQL databases.
-* Agents that trigger invoice payments and wire transfers.
-* Agents that read and modify patient clinical records.
-* Agents that execute shell commands and modify cloud infrastructure.
+| Path | Responsibility | Important boundary |
+|---|---|---|
+| \`production_service/\` | FastAPI gateway; RS256 OIDC access-token validation; OPA/Rego decisions; PostgreSQL permits, executions and tenant RLS; configured file/tool/HTTP adapters; separately configured OPA and downstream service credentials | Remote OPA and downstream API credentials can use distinct pre-provisioned bearer tokens or separately configured OAuth 2.0 client-credentials providers. This is not a complete IAM platform or a guarantee that every host effect is mediated. |
+| \`agent/\` | Standard-library PACA client and LangGraph \`StateGraph\`/\`ToolNode\` adapter with a PostgreSQL operation ledger | CI tests use PostgreSQL-backed persistence with deterministic model and gateway-client doubles. A separate Docker harness tests one declared network topology; neither proves arbitrary host applications cannot bypass the gateway. |
+| \`prototype/\` | Separate Python authorization/agent research prototype, including a legacy in-memory engine and a distinct OPA/OIDC hardening path | Its stores, identity model and PostgreSQL isolation properties are not interchangeable with \`production_service/\`. Read its own threat and coverage documents. |
+| \`compiler/\` and \`legacy_policy_engine/\` | Experimental policy parser/emitter and preserved historical policy-engine work | They do not establish complete ALFA/UCON+ support or ASP/Cedar semantic equivalence. |
+| \`archive/paca-plus-plus-new/\` | Text-only historical snapshot and recovery notes for a separate repository | Not executable source and not evidence about this repository's implementation. |
 
-#### The CISO's Nightmare: The Ambient Authority Trap
-Enterprise security teams currently cannot safely deploy these autonomous agents because of one critical architectural blindspot:
+The separate repository [PACA-Plus-Plus-New](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus-New) has a different provenance-focused reference-monitor scope. Do not transfer code, features, tests, attack results or benchmark evidence between the repositories.
 
-> **Traditional IAM (Okta, OAuth, API keys) only checks if the agent is authenticated.**  
-> Once the agent is authenticated, it holds broad ambient authority. If an adversary tricks the agent with a hidden prompt injection embedded inside an email, a PDF invoice, or a web scrape, the agent uses its master keys to leak confidential data, execute unauthorized fund transfers, or drop database tables.
+## Security controls and limits
 
----
+The production service includes:
 
-### Where PACA++ Fits in the Enterprise
+- RS256 access-token verification against a configured issuer, audience and JWKS source, including an access-only token-purpose claim.
+- OPA decisions with fail-closed handling and expected policy-revision checks.
+- PostgreSQL row-level security for the gateway's tenant-bearing tables, using a short-lived HMAC-signed tenant context bound to the verified principal, backend PID and transaction ID.
+- Restricted runtime database privileges and administrator-controlled resource provisioning.
+- Permit/request binding, execution-time context and policy re-checks, local idempotency state and explicit unknown-outcome handling.
+- Configurable effect adapters with fixed server-side route configuration, redirect rejection and bounded response handling.
+- Optional, separately configured OAuth 2.0 client-credentials token acquisition for remote OPA and downstream APIs. The two integrations have independent configuration and credentials.
+- An optional audit exporter for independently administered S3 Object Lock retention. The repository does not create or administer the external AWS account, bucket, KMS key or IAM policy.
 
-PACA++ acts as an **Action Firewall (PEP)** positioned strictly between the AI Agent runtime and your backend enterprise systems:
+The HMAC/RLS boundary is designed to constrain a party holding only the restricted runtime database credential under the tested conditions. It does not protect against compromise of the API process or HMAC key, database owner/superuser, host or database server. Local append-only audit protections are not immutable against privileged database administrators.
 
-* **Eliminates Master API Keys from AI Models:** The LLM agent never holds direct database credentials or high-privilege API tokens.
-* **Enforces Enterprise Policy-as-Code:** Central security teams define fine-grained rules in Open Policy Agent (OPA/Rego) completely decoupled from prompt engineering (e.g., *"No agent may modify records for Tenant B while handling a session for Tenant A"*).
-* **Guarantees Parameter Integrity with Two-Phase Permits:** The agent must request authorization first, obtain a temporary cryptographic permit, and prove arguments were not altered before execution occurs.
-* **Guarantees Database Multi-Tenancy:** Leverages PostgreSQL Row-Level Security (RLS) backed by HMAC-SHA-256 session signatures tied to backend PIDs and transaction IDs, mathematically preventing cross-tenant leakage.
-* **Provides a Tamper-Proof Audit Trail for Compliance:** Generates durable, append-only audit ledgers required for **SOC 2, ISO 27001, HIPAA, and NIST Zero-Trust (SP 800-207)** compliance audits.
+### Utilities that are not active gateway controls
 
-> **Comprehensive Security Audit Available:** For an exhaustive, sentence-by-sentence systems analysis conducted by a 20-year distributed systems and access control specialist, read [docs/SECURITY_AUDIT.md](docs/SECURITY_AUDIT.md).
+\`production_service/paca_service/dpop.py\` contains a DPoP proof-validation utility and its unit tests, but the current FastAPI request path does not invoke it. \`production_service/paca_service/telemetry.py\` contains a traceparent parser/generator and its unit tests, but the current gateway does not wire it into request middleware or propagate spans through OPA, PostgreSQL and downstream adapters. Do not treat either utility as an active gateway security or tracing control.
 
----
+### Agent integration boundary
 
-## How It Works (The Two-Phase Check)
+The LangGraph adapter restricts model-proposed calls to host-configured PACA operations. Its PostgreSQL CI tests exercise the checkpointer, framework store and operation ledger with a deterministic model and test gateway client. The host-isolation harness uses a test gateway and synthetic services. In a deployment, the host must still ensure that every sensitive effect has no alternate direct execution path and that network, filesystem, credential and downstream controls match the declared threat model.
 
-Instead of letting an agent call an external API directly, PACA++ uses a two-step handshake:
+## Running the production-service checks
 
-```
-[ AI Agent / Client ]                [ PACA++ Gateway ]               [ Policy & DB ]
-        |                                    |                                |
-        |--- 1. POST /v1/authorizations ---->|                                |
-        |    (Action, Resource, Arguments)   |--- Evaluate with OPA --------->|
-        |<-- 2. Returns short-lived permit --|    (Returns permit_id)         |
-        |                                    |                                |
-        |--- 3. POST /v1/executions -------->|                                |
-        |    (Permit_id + Idempotency-Key)   |--- Re-verify context & hash -->|
-        |                                    |--- Lock & check tenant RLS --->|
-        |                                    |--- Run Action via Adapter ---->|
-        |<-- 4. Returns execution result ----|                                |
-```
+The production-service package requires Python 3.11 or newer. From \`production_service/\`:
 
-1. **Step 1: Authorization (`/v1/authorizations`)**  
-   The agent submits what it wants to do (the action, target resource, and arguments) along with its verified JWT access token. PACA++ checks the request against Open Policy Agent (OPA) rules. If allowed, it returns a temporary, cryptographically bound `permit_id`.
-2. **Step 2: Execution (`/v1/executions`)**  
-   The agent submits the `permit_id` along with an idempotency key. PACA++ re-verifies that the arguments and policy revision haven't changed, confirms tenant isolation in PostgreSQL, and only then triggers the actual downstream action. If a network drop happens, the idempotency key prevents duplicate execution.
-
----
-
-## What's in This Repository
-
-This repository contains several components developed across our research:
-
-* **`production_service/` (The Core Gateway):**  
-  The main deployable FastAPI service. It handles RS256 JWT authentication, calls OPA for Rego policy decisions, enforces PostgreSQL Row-Level Security (RLS) using HMAC session tokens, and records audit logs. Includes RFC 9449 DPoP sender-constrained token validation, W3C distributed tracing context propagation (`traceparent`), and isolated container network configurations (`compose.sandbox.yaml`).
-* **`agent/` (AI Agent Integration):**  
-  A Python client and reference adapter for **LangGraph** (`StateGraph` / `ToolNode`). When registered, the agent's tools automatically route through PACA++ before running.
-* **`prototype/` (Research Prototype):**  
-  An earlier in-memory and SQLite testbed used for local experiments.
-* **`compiler/` & `legacy_policy_engine/`:**  
-  Historical experiments exploring how to compile high-level ALFA policies into ASP (Answer Set Programming) and Amazon Cedar. *(Note: policies in the production service use OPA Rego, not ALFA).*
-
----
-
-## Relationship with `PACA-Plus-Plus-New`
-
-We have two separate repositories under the PACA++ research project:
-
-1. **This repository (`PACA-Plus-Plus`):** Focuses on the **external gateway**. It treats the agent as an untrusted client and enforces policies at the HTTP and database boundary using OPA and PostgreSQL.
-2. **[`PACA-Plus-Plus-New`](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus-New):** Focuses on the **agent's internal reasoning**. It is a standalone Python reference monitor that tracks data taint (provenance) across multi-turn LLM reasoning to prevent sensitive data from reaching unauthorized tools.
-
-The two projects complement each other: one protects the outer network/API boundary, while the other monitors the inner agent data flow.
-
----
-
----
-
-## Enterprise Hardening & Isolation Controls
-
-Beyond basic API gateway routing, deploying an authorization proxy for autonomous agents in enterprise environments requires defending against agent compromise, token theft, and network bypass:
-
-1. **Agent Network Egress Isolation (`production_service/compose.sandbox.yaml` & `docs/AGENT_NETWORK_ISOLATION.md`)**:
-   If an LLM agent has unrestricted network access or raw shell capabilities, it can bypass local application adapters and talk to internal services directly. PACA++ specifies a strict network sandbox (`internal: true` bridge network) where agent containers have zero direct internet or intranet access; all outbound HTTP/tool traffic must traverse the PACA++ enforcement proxy.
-
-2. **Sender-Constrained Proofs via RFC 9449 DPoP (`production_service/paca_service/dpop.py`)**:
-   Bearer tokens present an exfiltration risk if logged or intercepted. PACA++ implements Demonstrating Proof-of-Possession (DPoP) at the HTTP layer, binding each access token to an ephemeral client RSA/EC key pair, verifying `jkt` thumbprints, HTTP method/URI signatures, and server-issued nonces to eliminate token replay attacks.
-
-3. **End-to-End W3C Distributed Tracing (`production_service/paca_service/telemetry.py`)**:
-   Every agent action request carries a standard W3C `traceparent` identifier. The gateway propagates this trace across the OPA policy check, PostgreSQL permit generation, and downstream tool execution, ensuring a verifiable causal audit trail from agent prompt reasoning to final database write.
-
-## Running It Locally
-
-### Requirements
-* Python 3.10+
-* Docker and Docker Compose (for OPA and PostgreSQL)
-
-### Quick Start
-```bash
-# Clone the repository
-git clone https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus.git
-cd PACA-Plus-Plus/production_service
-
-# Install dependencies
-pip install -r requirements.txt
-
-# Start local PostgreSQL and OPA containers
-docker compose up -d
-
-# Run tests
+~~~sh
+python -m pip install -e ".[dev,audit-export]"
 pytest
-```
+ruff check .
+~~~
 
----
+The complete production-service GitHub Actions workflow additionally provisions PostgreSQL, starts pinned OPA, tests OPA allow/default-deny behavior, configures a real Keycloak test realm, exercises the OIDC-to-authorization/execution path and starts the Compose stack. A workflow step skipped after an earlier failure is not a passing test.
 
-## What You Need for a Real Production Deployment
+The LangGraph integration dependencies and tests are defined separately in \`agent/requirements-langgraph.txt\` and \`agent/langgraph_tests/\`. The host-isolation harness is run from the repository root with:
 
-If you are planning to deploy this gateway in an enterprise environment, here is what you need to set up first:
-1. **Identity Provider:** Connect a real OIDC provider (Okta, Keycloak, or Microsoft Entra ID) to issue RS256 access tokens.
-2. **Secrets:** Replace the example HMAC keys and database passwords with secrets from your cloud secret manager (AWS Secrets Manager, Azure Key Vault, or HashiCorp Vault).
-3. **Database Roles:** Apply the PostgreSQL schema migrations and set up least-privilege runtime credentials.
-4. **Agent Sandboxing:** Run your AI agents in isolated containers (e.g. Docker or gVisor) so they cannot bypass the gateway by opening raw network sockets or running shell commands directly.
+~~~sh
+bash agent/security_harness/run.sh
+~~~
+
+See [the architecture and scope contract](docs/ARCHITECTURE_AND_SCOPE.md), [the production-service threat model](production_service/THREAT_MODEL.md), [the prototype threat model](prototype/THREAT_MODEL.md), and [the evidence-based security review](docs/SECURITY_AUDIT.md) for component boundaries, assumptions, test evidence and remaining work.
