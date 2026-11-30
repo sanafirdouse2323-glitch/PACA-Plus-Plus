@@ -56,7 +56,7 @@ The `archive/paca-plus-plus-new/` directory in this repository is a text-only hi
 
 ## 5. Effect semantics and distributed-systems limit
 
-A local database transaction cannot atomically commit an arbitrary remote HTTP/API effect. PACA++ can create durable local permits, atomically claim local execution state, pass a stable execution idempotency key downstream, and record an uncertain outcome. It cannot guarantee exactly-once remote execution unless the downstream system supplies a compatible durable idempotency and reconciliation contract.
+A local database transaction cannot atomically commit an arbitrary remote HTTP/API effect. PACA++ can create durable local permits, atomically claim local execution state, pass a stable execution idempotency key downstream, and record an uncertain outcome. It cannot guarantee exactly-once remote execution unless the downstream system supplies a compatible durable idempotency and reconciliation contract. The resource-row lock used by the production gateway is held during the local execution-claim transaction and is released when that transaction commits, before the external adapter call. OPA is not transactionally coupled to PostgreSQL or the downstream system, so policy/resource changes after the final check/claim can race with the effect. High-impact downstreams need their own authorization or conditional/version enforcement and durable idempotency/reconciliation.
 
 For ambiguous timeouts, connection loss or process crashes, the safe state may be `unknown`. Do not automatically retry an effect whose completion is uncertain. Reconcile with the downstream system before deciding whether a retry is safe.
 
