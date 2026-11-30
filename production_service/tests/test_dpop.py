@@ -1,11 +1,10 @@
 import base64
-import hashlib
-import json
 import time
 import unittest
-from cryptography.hazmat.primitives.asymmetric import rsa
-from cryptography.hazmat.primitives import serialization
+
 import jwt
+from cryptography.hazmat.primitives.asymmetric import rsa
+
 from paca_service.dpop import DPoPValidator, DPoPVerificationError
 
 class DPoPValidatorTests(unittest.TestCase):
