@@ -7,6 +7,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 
 from paca_service.dpop import DPoPValidator, DPoPVerificationError
 
+
 class DPoPValidatorTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
