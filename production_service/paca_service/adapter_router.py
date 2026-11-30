@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 from .adapter_base import AdapterNotFound, ExecutionAdapter
 
 
