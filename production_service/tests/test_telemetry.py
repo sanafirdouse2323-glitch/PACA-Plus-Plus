@@ -1,5 +1,6 @@
 import unittest
-from paca_service.telemetry import TraceparentParser, TraceContext
+
+from paca_service.telemetry import TraceparentParser
 
 class TraceparentParserTests(unittest.TestCase):
     def test_valid_incoming_traceparent_propagates_trace_id(self):
