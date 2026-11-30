@@ -109,19 +109,31 @@ No other file was deleted based only on a filename, line count or apparent simil
 
 ## 9. Module-size and modularisation decision
 
-The inspected modules have distinct responsibilities:
+The 470-line production adapter module was split along its existing effect boundaries:
+
+| Module | Responsibility |
+|---|---|
+| `adapter_base.py` | Shared adapter errors, request record and execution interface |
+| `http_api_adapter.py` | Fixed-route HTTP adapter, upstream credentials and bounded response handling |
+| `tool_registry_adapter.py` | Explicit in-process tool registration and result validation |
+| `sandboxed_file_adapter.py` | POSIX no-follow file read/create operations |
+| `adapter_router.py` | Unique adapter selection and lifecycle close |
+| `adapters.py` | Compatibility facade re-exporting the original public names |
+
+The class bodies were moved without intentional logic changes. Existing callers continue to import from `paca_service.adapters`; the facade re-exports the same types so application bootstrap and existing tests do not need to change. The adapter test suite is the required behavior-regression check for this extraction. The maintenance PR must pass the production-service tests and all repository workflows on one exact commit before this refactor is treated as validated.
+
+Other inspected modules remain separate because they own coherent lifecycle or transaction boundaries:
 
 | Module | Approx. lines at baseline | Responsibility |
 |---|---:|---|
-| \`production_service/paca_service/app.py\` | 521 | HTTP request validation and authorization/execution/status lifecycle |
-| \`production_service/paca_service/store.py\` | 532 | PostgreSQL transactions, permits, execution state and audit operations |
-| \`production_service/paca_service/adapters.py\` | 470 | Shared effect contract plus HTTP, tool-registry, file and adapter-routing behavior |
-| \`production_service/paca_service/config.py\` | 375 | Environment parsing and cross-setting validation |
-| \`agent/langgraph_adapter.py\` | 443 | LangGraph tool construction, graph routing and operation recovery |
-| \`agent/operation_ledger.py\` | 462 | In-memory and PostgreSQL ledger implementations sharing one contract |
-| \`prototype/src/paca_mvp/agent_runtime.py\` | 430 | Reference runtime ordering for model, retrieval, tool and output boundaries |
+| `production_service/paca_service/app.py` | 521 | HTTP request validation and authorization/execution/status lifecycle |
+| `production_service/paca_service/store.py` | 532 | PostgreSQL transactions, permits, execution state and audit operations |
+| `production_service/paca_service/config.py` | 375 | Environment parsing and cross-setting validation |
+| `agent/langgraph_adapter.py` | 443 | LangGraph tool construction, graph routing and operation recovery |
+| `agent/operation_ledger.py` | 462 | In-memory and PostgreSQL ledger implementations sharing one contract |
+| `prototype/src/paca_mvp/agent_runtime.py` | 430 | Reference runtime ordering for model, retrieval, tool and output boundaries |
 
-Line count alone is not evidence of bad modularity. The adapter, store and ledger modules each contain transaction or lifecycle invariants; extracting classes without preserving compatibility imports and adding focused contract tests could create more coupling and security risk. No source-module extraction is made in this pass. Any follow-up extraction should be performed one boundary at a time, retain the existing import facade, and pass the affected component tests before and after the move. This review does not claim that modularisation has already been completed.
+I did not split the PostgreSQL store, FastAPI lifecycle, LangGraph adapter or operation ledger in this pass. Their transaction, permit, concurrency and recovery semantics need dedicated contract tests and a separately reviewed extraction plan. Reducing line counts alone would not justify moving those security-critical boundaries.
 
 ## 10. Evidence still required
 
