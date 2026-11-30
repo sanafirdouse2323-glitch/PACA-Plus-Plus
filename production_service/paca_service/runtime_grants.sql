@@ -69,9 +69,9 @@ $paca_lock$;
 REVOKE ALL ON FUNCTION public.paca_lock_resource_for_execution(text, text) FROM PUBLIC, paca_runtime;
 GRANT EXECUTE ON FUNCTION public.paca_lock_resource_for_execution(text, text) TO paca_runtime;
 
--- The startup recovery sweep is the only cross-tenant operation exposed to the
--- application role. Keep it in a bounded SECURITY DEFINER function owned by the
--- schema owner; ordinary runtime queries remain subject to tenant RLS policies.
+-- Stale-execution recovery is a cross-tenant administrative operation.
+-- Keep it bounded and SECURITY DEFINER, but do not grant EXECUTE to paca_runtime;
+-- ordinary application-role queries remain subject to tenant RLS policies.
 CREATE OR REPLACE FUNCTION public.paca_mark_stale_executions_unknown(
     p_stale_after_seconds integer
 )

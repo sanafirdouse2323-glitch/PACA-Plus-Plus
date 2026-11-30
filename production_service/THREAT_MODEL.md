@@ -19,8 +19,8 @@ The gateway verifies RS256 tokens for one configured issuer/audience. In this im
 1. **Caller → API:** request data is untrusted. Validate request shape, authenticate the token, and never accept caller-selected callbacks or destination URLs.
 2. **API → OIDC provider:** trust only the configured issuer, audience, RS256 signing algorithm and HTTPS JWKS endpoint. Key rotation, revocation latency and provider availability remain deployment dependencies.
 3. **API → PostgreSQL:** trusted resource facts must be provisioned by an administrative process. The API signs tenant context with a separate HMAC key; database RLS verifies it against a private key table and binds it to the current backend/transaction. Use a restricted runtime role, TLS peer verification for remote databases, and separate migration/admin credentials.
-4. **API → OPA:** require a well-formed decision and the expected policy revision on both allow and deny results. OPA failure/undefined result fails closed. Keep OPA private on the control-plane network; when using a remote OPA endpoint, require HTTPS and a dedicated gateway bearer credential. Do not reuse an end-user token. Coordinate policy rollout with the gateway.
-5. **Gateway → downstream effects:** destination/action are fixed by server configuration; remote effect routes require HTTPS and a dedicated pre-provisioned bearer credential. The API cannot force a downstream service to implement idempotency.
+4. **API → OPA:** require a well-formed decision and the expected policy revision on both allow and deny results. OPA failure/undefined result fails closed. Keep OPA private on the control-plane network; when using a remote OPA endpoint, require HTTPS and a dedicated gateway service credential, supplied either as a pre-provisioned bearer token or through the separately configured OAuth 2.0 client-credentials provider. Do not reuse an end-user token. Coordinate policy rollout with the gateway.
+5. **Gateway → downstream effects:** destination/action are fixed by server configuration; remote effect routes require HTTPS and a dedicated service credential, supplied either as a pre-provisioned bearer token or through the separately configured OAuth 2.0 client-credentials provider. The API cannot force a downstream service to implement idempotency.
 6. **Audit DB → independent storage:** an append-only trigger is defense-in-depth, not tamper-proof storage against an owner or superuser.
 
 ## Threats and controls
@@ -75,3 +75,18 @@ PostgreSQL custom GUCs remain mutable by a session, so the RLS policies validate
 ## Non-claims
 
 This repository does not claim formal proof, exactly-once remote execution, tamper-proof auditing against privileged administrators, complete ALFA/UCON+ compiler semantics, standards certification, an independent security audit, production approval or research novelty. CI evidence applies only to the exact revision and tested scenarios.
+
+
+## Authorization-to-effect race boundary
+
+The service re-fetches resource context and evaluates the current OPA policy before it claims local execution state. The PostgreSQL claim transaction locks and rechecks the resource row, then commits before the configured adapter performs the external effect. That database row lock is not held across the downstream call, and OPA is not part of the PostgreSQL transaction.
+
+Consequently, a policy or resource change after the final check/claim but before the external effect can race. The gateway does not claim a distributed atomic authorization-and-effect transaction. For high-impact downstream operations, the downstream service must enforce its own current authorization or conditional version/ETag check and durable idempotency contract; uncertain outcomes require reconciliation rather than automatic retry.
+
+## Utility modules not wired into the gateway request path
+
+The current FastAPI application does not call `DPoPValidator` from `paca_service/dpop.py`. The module has standalone unit tests, but DPoP proof validation is not an active incoming-request control in this gateway revision.
+
+The current FastAPI application also does not call `TraceparentParser` from `paca_service/telemetry.py` or propagate traceparent values through its authorization, database and adapter calls. The module has standalone unit tests, but end-to-end W3C trace-context propagation is not implemented in the request path.
+
+Do not include either helper in a deployment control inventory until it is wired to the relevant middleware/client boundaries and covered by integration tests.

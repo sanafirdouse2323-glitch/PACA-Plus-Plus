@@ -1,81 +1,48 @@
-# Agent Network Isolation & Zero-Bypass Sandboxing
+# Agent egress isolation: test harness and deployment boundary
 
-## 1. The Threat: Agent Host Bypass
+## 1. Purpose
 
-A common vulnerability in AI agent architectures is **cooperative bypass**. If an agent host application routes registered tools through PACA++, but the LLM also has access to raw Python execution, generic HTTP libraries (`requests`, `httpx`), or shell access (`subprocess`), an adversarial prompt can instruct the agent to:
-1. Open raw network sockets directly to external IP addresses.
-2. Directly query internal microservices without passing through the Policy Enforcement Point (PEP).
-3. Exfiltrate environment variables or stolen tokens to attacker-controlled C2 servers.
+An agent host must not have alternate network, filesystem or database paths that allow it to perform protected effects without the configured authorization path. Application-level tool registration is insufficient when the host can also open raw sockets, invoke subprocesses or access protected resources directly.
 
-To achieve **Zero-Trust Compliance (NIST SP 800-207)**, software adapters must be backed by **kernel-level network isolation**. The agent must be physically incapable of routing traffic anywhere except the PACA++ gateway.
+This repository contains a **test harness** for one Docker network topology. It is not a production sandbox, a complete host-hardening solution or evidence that arbitrary deployments are bypass-proof.
 
----
+## 2. What the repository actually tests
 
-## 2. Docker Network Isolation Architecture
+Run the harness from the repository root:
 
-PACA++ provides an enterprise deployment profile (`compose.sandbox.yaml`) using segmented internal networks:
+~~~sh
+bash agent/security_harness/run.sh
+~~~
 
-```
-                    ┌──────────────────────────────────────────────┐
-                    │               Isolated Host                  │
-                    │                                              │
-┌────────────────┐  │   ┌──────────────────────────────────────┐   │
-│  Public Client │  │   │        Agent Sandbox Container       │   │
-│ (User Prompt)  │──┼──>│  - Runs LangGraph / Agent Runtime    │   │
-└────────────────┘  │   │  - NO DEFAULT INTERNET ROUTE         │   │
-                    │   └──────────────────┬───────────────────┘   │
-                    │                      │ internal: true        │
-                    │                      ▼ (Port 8000 ONLY)      │
-                    │   ┌──────────────────────────────────────┐   │
-                    │   │         PACA++ Gateway (PEP)         │   │
-                    │   │  - Validates DPoP & RS256 JWT        │   │
-                    │   │  - Checks OPA Rego Policies          │   │
-                    │   │  - Signs Postgres HMAC Session RLS   │   │
-                    │   └──────┬───────────────────────┬───────┘   │
-                    │          │                       │           │
-                    │          ▼ control-plane         ▼ egress    │
-                    │   ┌──────────────┐       ┌───────────────┐   │
-                    │   │  OPA & DB    │       │ Allowed Tools │   │
-                    │   │ (PostgreSQL) │       │ & Upstream API│   │
-                    │   └──────────────┘       └───────────────┘   │
-                    └──────────────────────────────────────────────┘
-```
+The harness is defined by \`agent/security_harness/compose.yaml\` and \`agent/security_harness/run.sh\`. Its topology is:
 
-### Network Topology Guarantees:
-1. **`agent-isolated` Network:** Defined with `internal: true`. Docker creates a bridge network with **no default gateway**. The agent container cannot resolve external DNS or route packets to the public internet.
-2. **Single Authorized Path:** The only container sharing the `agent-isolated` network is the `paca-gateway`.
-3. **No Raw Egress:** Even if an injected prompt forces the LLM to run `import urllib; urllib.request.urlopen("https://evil.com")`, the OS kernel drops the packet immediately with `Network unreachable`.
+- \`agent-host\` is attached only to the internal \`agent_gateway\` network.
+- \`paca-gateway\` is a **test gateway stub**, attached to both \`agent_gateway\` and \`effect_backend\`.
+- \`protected-db\` and \`downstream-api\` are synthetic services attached only to \`effect_backend\`.
+- The protected fixture file is mounted into the test gateway, not into the agent container.
+- The agent container runs as a non-root UID with a read-only root filesystem, dropped capabilities, no-new-privileges and bounded process/memory settings.
+- The host client connects to the test gateway over a short-lived test TLS certificate.
 
----
+The probe attempts direct access to the protected file, root-filesystem writes, PostgreSQL, the downstream API and arbitrary internet egress, while also checking that the declared PACA authorize/execute route remains reachable.
 
-## 3. Production Deployment with iptables / Linux Namespaces
+The harness validates only the network/container configuration and probe paths it creates. The gateway, database and downstream API are test services. The test does not run the production FastAPI gateway, a live identity provider, a customer tool adapter or a customer host application.
 
-For bare-metal or Kubernetes deployments, enforce isolation using network namespaces and `iptables`:
+## 3. Deployment requirements
 
-```bash
-# 1. Create a dedicated network namespace for the agent
-ip netns add agent-ns
+A deployment must independently implement and test its own controls:
 
-# 2. Configure veth pair linking agent-ns to the paca-gateway bridge
-ip link add veth-agent type veth peer name veth-paca
-ip link set veth-agent netns agent-ns
+1. Run the agent in a separately isolated workload with no direct route or credential to protected databases and downstream APIs.
+2. Permit egress only to the intended gateway endpoint. Apply host firewall, container-network or Kubernetes NetworkPolicy controls at the layer that actually governs the workload.
+3. Keep downstream APIs and databases on networks that are not reachable from the agent workload.
+4. Do not mount protected files, Docker sockets, cloud metadata access, privileged host paths or reusable service credentials into the agent container unless explicitly required and reviewed.
+5. Keep the gateway's outbound routes and service identities fixed by trusted configuration. Apply egress allow-lists at the gateway as well.
+6. Test from inside the deployed agent workload that direct filesystem, database, internal API, public internet, DNS and alternate host paths are denied while the intended gateway path works.
+7. Re-test after changes to container runtime, orchestration, mounts, credentials, routes, firewall rules or gateway adapters.
 
-# 3. Restrict egress: DROP all outbound traffic except TCP port 8000 to the gateway IP
-ip netns exec agent-ns iptables -A OUTPUT -o lo -j ACCEPT
-ip netns exec agent-ns iptables -A OUTPUT -p tcp -d 172.20.0.10 --dport 8000 -j ACCEPT
-ip netns exec agent-ns iptables -A OUTPUT -j DROP
-```
+Docker \`internal: true\` is a property of a particular network topology; it is not a general guarantee about host processes, other network attachments, privileged containers, host networking, runtime vulnerabilities or orchestration configuration.
 
----
+## 4. Scope and non-claims
 
-## 4. Verification
+A successful CI harness run is evidence for the declared test setup only. It is not a penetration test, production deployment assessment, formal proof, NIST SP 800-207 conformance result, or proof that every possible host effect is mediated.
 
-Run the sandbox integration stack:
-```bash
-docker compose -f compose.sandbox.yaml up -d
-docker compose -f compose.sandbox.yaml exec agent-runtime curl -I https://google.com
-# Output: curl: (7) Failed to connect (Network unreachable)
-
-docker compose -f compose.sandbox.yaml exec agent-runtime curl -I http://paca-gateway:8000/healthz
-# Output: HTTP/1.1 200 OK {"status":"ok"}
-```
+The former \`production_service/compose.sandbox.yaml\` profile was not the verified harness path. It referenced a missing \`agent/Dockerfile\` and stale gateway environment variables. It is removed from the supported repository path. Use the repository-level \`agent/security_harness/\` only for the scoped synthetic isolation test described above.
