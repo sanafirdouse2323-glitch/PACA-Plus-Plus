@@ -2,6 +2,7 @@ import unittest
 
 from paca_service.telemetry import TraceparentParser
 
+
 class TraceparentParserTests(unittest.TestCase):
     def test_valid_incoming_traceparent_propagates_trace_id(self):
         incoming = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
