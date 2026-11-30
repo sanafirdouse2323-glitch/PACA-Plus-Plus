@@ -3,8 +3,9 @@ import hashlib
 import json
 import time
 from typing import Any
+
 import jwt
-from jwt.algorithms import RSAAlgorithm, ECAlgorithm
+from jwt.algorithms import ECAlgorithm, RSAAlgorithm
 
 class DPoPVerificationError(ValueError):
     """Raised when a DPoP proof fails RFC 9449 validation."""
