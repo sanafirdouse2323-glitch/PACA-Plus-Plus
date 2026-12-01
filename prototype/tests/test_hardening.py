@@ -134,6 +134,11 @@ class DurableStoreTests(unittest.TestCase):
         return self.store.issue("file.write", "file:report-1", self.request_hash,
                                 "policy-v1", idempotency_key=key, actor=actor)
 
+    def test_hardening_facade_reexports_extracted_sqlite_store(self):
+        from paca_mvp.sqlite_store import SQLitePermitStore as ExtractedSQLitePermitStore
+
+        self.assertIs(SQLitePermitStore, ExtractedSQLitePermitStore)
+
     def test_durability_and_idempotent_replay_after_reopen(self):
         actor = {"subject": "user-17", "issuer": "https://issuer.example", "audience": "paca-api"}
         permit_id = self.issue(actor=actor)
