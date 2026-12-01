@@ -113,9 +113,19 @@ def derive_idempotency_key(
             or "\x00" in value
         ):
             raise PACAFrameworkError(f"paca_verified_{name}_identity_missing")
-    if not isinstance(thread_id, str) or not thread_id or len(thread_id) > 256:
+    if (
+        not isinstance(thread_id, str)
+        or not thread_id
+        or len(thread_id) > 256
+        or "\\x00" in thread_id
+    ):
         raise PACAFrameworkError("langgraph_thread_id_required")
-    if not isinstance(tool_call_id, str) or not tool_call_id or len(tool_call_id) > 128:
+    if (
+        not isinstance(tool_call_id, str)
+        or not tool_call_id
+        or len(tool_call_id) > 128
+        or "\\x00" in tool_call_id
+    ):
         raise PACAFrameworkError("langgraph_tool_call_id_required")
     material = (
         f"paca-langgraph-v2\0{tenant_id}\0{principal_id}\0{thread_id}\0{tool_call_id}"
