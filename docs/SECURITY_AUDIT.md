@@ -1,7 +1,7 @@
 # PACA++ Engineering Security Review and Evidence Record
 
 **Review scope:** `sanafirdouse2323-glitch/PACA-Plus-Plus` only.  
-**Baseline reviewed:** `main` at commit `68b87cc015d32a4e31f7db8eec9ce2e76807e246` (1 December 2026), including the merged LangGraph identity-isolation and pre-dispatch permit-recovery corrections.  
+**Baseline reviewed:** `main` at commit `c9717481810c5bdbf91d0f567a662805628a87a3` (1 December 2026), including the merged LangGraph identity/recovery corrections and the behavior-preserving prototype persistence modularization.  
 **Status:** repository engineering review; not an independent audit, penetration-test report, certification, formal verification or production approval.
 
 This document records implementation boundaries, selected code-level findings, CI evidence and residual risks. It must not be presented as an external assessor's opinion. The companion repository `PACA-Plus-Plus-New` and the text-only archive in this repository are outside the implementation scope.
@@ -14,14 +14,14 @@ That architecture is meaningful as a security-engineering prototype, but the ava
 
 ## Repository and CI evidence snapshot (1 December 2026)
 
-The initial implementation review was performed on `main` at `a76d384d1b049a99463b706c642dcc9ac02c9446`. The subsequent documentation and DPoP-utility corrections were verified on `e77620014912832d9eae3845a7e41a265cb969dd`. PR #46, merged as `652021dbd9726c1707e4e52490ecc949bd5bd35c`, corrected LangGraph journal identity isolation and replay authorization. Its exact final PR head `962be79f1c5bac1bb62c69a10a2233d7b3177d43` passed all five required check runs. PR #47, merged as `78c64aded156c4683d4cbac7f69edd2042683b05`, added authorization and execution security regression tests. PR #48, merged as `b705f8fc121a48e36deeb5e134d750f7226ecc94`, refreshed the portfolio and security documentation. PR #49, merged as `68b87cc015d32a4e31f7db8eec9ce2e76807e246`, added a durable dispatch marker and safe pre-dispatch permit renewal; its exact final PR head `083efa5fade0d0a9125bc6c0a5fb4c746db3076e` passed all five required check runs.
+The initial implementation review was performed on `main` at `a76d384d1b049a99463b706c642dcc9ac02c9446`. The subsequent documentation and DPoP-utility corrections were verified on `e77620014912832d9eae3845a7e41a265cb969dd`. PR #46, merged as `652021dbd9726c1707e4e52490ecc949bd5bd35c`, corrected LangGraph journal identity isolation and replay authorization. Its exact final PR head `962be79f1c5bac1bb62c69a10a2233d7b3177d43` passed all five required check runs. PR #47, merged as `78c64aded156c4683d4cbac7f69edd2042683b05`, added authorization and execution security regression tests. PR #48, merged as `b705f8fc121a48e36deeb5e134d750f7226ecc94`, refreshed the portfolio and security documentation. PR #49, merged as `68b87cc015d32a4e31f7db8eec9ce2e76807e246`, added a durable dispatch marker and safe pre-dispatch permit renewal; its exact final PR head `083efa5fade0d0a9125bc6c0a5fb4c746db3076e` passed all five required check runs. PR #50, merged as `9dc5243ba041bee880a63aedd7d4b551eb5d14eb`, aligned the repository and architecture documentation with those changes. PR #51, merged as `c9717481810c5bdbf91d0f567a662805628a87a3`, split the prototype SQLite persistence implementation from the hardening facade; its exact final head `abcc890d45b3aa6effb8fdd343b65352239cc997` passed all five required check runs.
 
-All four repository workflows passed on the current verified `main` snapshot `68b87cc015d32a4e31f7db8eec9ce2e76807e246` (1 December 2026):
+All four repository workflows passed on the verified implementation snapshot `c9717481810c5bdbf91d0f567a662805628a87a3` (1 December 2026), immediately before this documentation-only refresh:
 
-- [Production-service, PostgreSQL, OIDC/Keycloak, OPA and Compose checks](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46711441423)
-- [Prototype and hardening checks](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46711441431)
-- [LangGraph adapter checks](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46711441418)
-- [Compiler regression checks](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46711441450)
+- [Production-service, PostgreSQL, OIDC/Keycloak, OPA and Compose checks](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46713937462)
+- [Prototype and hardening checks](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46713937451)
+- [LangGraph adapter checks](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46713937485)
+- [Compiler regression checks](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46713937437)
 
 The current-main results above are tied to the same exact SHA. They validate only the jobs and tests in those workflows. They do not amount to an independent assessment, live customer deployment, live-model evaluation or production approval. The earlier audit reported that `main` had no branch-protection ruleset or required checks; that repository setting was not reverified in this follow-up and should be confirmed by the repository owner.
 
@@ -88,7 +88,7 @@ The pre-correction implementation keyed the journal only by LangGraph thread ID 
 
 **Correction merged:** PR #46 added fresh authorization for the exact action, resource and arguments before every journal lookup, including successful-result replay. The gateway response returns tenant and principal values from the JWT-verified caller plus the trusted-context digest and policy revision. The adapter uses these gateway-derived values—not model arguments or caller-supplied identity fields—to scope the hashed journal key and stable idempotency key, and binds context digest/policy revision into the request fingerprint. A different tenant/principal cannot address the same journal record, and a changed policy/context or denied authorization cannot reuse a cached result.
 
-The PostgreSQL ledger detects pre-change unscoped rows and fails closed for a matching old thread/tool-call pair. Before upgrade, stop old LangGraph workers and reconcile pending/unknown operations; do not delete legacy rows merely to enable replay. Use new host-generated thread IDs for new workflows. Tests cover tenant/principal separation, changed context, denied cached replay, gateway identity response validation, PostgreSQL identity scope and legacy-row fail-closed behavior. The exact final PR #46 head `962be79f1c5bac1bb62c69a10a2233d7b3177d43` passed all five required check runs. The merged implementation is also covered by all four workflows on current `main` SHA `68b87cc015d32a4e31f7db8eec9ce2e76807e246` (see the exact run links above).
+The PostgreSQL ledger detects pre-change unscoped rows and fails closed for a matching old thread/tool-call pair. Before upgrade, stop old LangGraph workers and reconcile pending/unknown operations; do not delete legacy rows merely to enable replay. Use new host-generated thread IDs for new workflows. Tests cover tenant/principal separation, changed context, denied cached replay, gateway identity response validation, PostgreSQL identity scope and legacy-row fail-closed behavior. The exact final PR #46 head `962be79f1c5bac1bb62c69a10a2233d7b3177d43` passed all five required check runs. The merged implementation is also covered by all four workflows on verified implementation SHA `c9717481810c5bdbf91d0f567a662805628a87a3` (see the exact run links above).
 
 The correction narrows the journal-replay identity risk; it does not prove that every LangGraph host routes every protected effect through this adapter. The host must still prevent direct unguarded side-effecting tools and alternate routes to protected systems.
 
@@ -118,6 +118,8 @@ The baseline review found the following inconsistencies:
 6. The earlier security-audit document used unsupported conclusions such as "production-ready", "mathematically sound", "tamper-proof" and an invented reviewer persona. Those conclusions are replaced with scoped implementation and evidence statements.
 7. Seven Ruff findings blocked the production-service job on the baseline commit. They concern import order and unused imports only; they do not require changing security behavior or test assertions.
 8. The production-service README still overstated DPoP enforcement and understated OAuth resource-indicator support. The provider sends the configured RFC 8707 `resource` parameter; the DPoP utility is not wired into FastAPI and does not implement replay-cache or server-nonce validation. The README, security baseline and utility docstring are corrected; no DPoP runtime behavior was added.
+
+9. The prototype hardening module combined OPA/gateway behavior, shared helpers and a 631-line SQLite permit/idempotency/audit store. PR #51 extracted the store to `prototype/src/paca_mvp/sqlite_store.py` and shared errors/helpers to `hardening_core.py`, retaining the original `hardening.py` import facade. The extracted class, helper definitions and connection wrapper were byte-for-byte preserved; prototype and PostgreSQL tests passed.
 
 ## 8. Duplicate/dead-file review
 
