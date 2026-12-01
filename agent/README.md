@@ -96,7 +96,8 @@ The adapter requires three independent persistence components:
 
 - A durable LangGraph checkpointer preserves graph state and unfinished tool calls.
 - A durable LangGraph `BaseStore` is provided to the graph for framework-level storage. It is **not** the protected-operation journal and its get/put calls are not treated as transactional.
-- A `PostgresOperationLedger` stores the request fingerprint, PACA permit ID, stable idempotency key, lease and terminal execution outcome in a dedicated PostgreSQL schema. Its primary key is a hash of the LangGraph thread/tool-call identity. A transaction and short lease serialize concurrent workers for the same protected operation.
+- A `PostgresOperationLedger` stores the request fingerprint, PACA permit ID, stable idempotency key, lease and terminal execution outcome in a dedicated PostgreSQL schema. Its journal namespace hashes the gateway-verified tenant ID, principal ID, LangGraph thread ID and tool-call ID; raw identity values are not stored in the journal key. A transaction and short lease serialize concurrent workers for the same protected operation.
+- Before every journal lookup—including replay of a previously successful call—the adapter obtains a fresh authorization decision from PACA. The authorization response includes the verified tenant/principal and the trusted-context digest and policy revision. The adapter binds those values into the journal fingerprint and idempotency key. A changed identity, authorization context or policy revision cannot reuse a cached result. A denied or unavailable authorization never falls back to a cached result.
 
 Apply `agent/migrations/0001-operation-ledger.sql` with a migration role in the dedicated LangGraph persistence database. Give the runtime role only `USAGE` on `paca_langgraph` and `SELECT, INSERT, UPDATE` on `paca_langgraph.execution_journal`. Do not use the PACA service database or grant the agent access to `paca_private`. The runtime role must not own the schema or table in production.
 
@@ -165,6 +166,8 @@ finally:
 
 Important deployment constraints:
 
+- The journal identity scope was strengthened in the v2 adapter. Before upgrading, stop all old LangGraph workers and reconcile any old journal rows in `authorized` or `unknown` state against the gateway and downstream system. The new adapter detects pre-v2 unscoped rows and fails closed for the matching thread/tool-call pair with `paca_legacy_execution_journal_requires_reconciliation`. Do not delete those rows merely to unblock replay: an old checkpoint could otherwise repeat an already completed effect. Use new host-generated thread IDs for new workflows; do not resume an old checkpoint with a pending effect until it has been reconciled.
+- Treat the tenant/principal values returned by the gateway's successful authorization response as authoritative. Do not derive them from model arguments, message content, user-editable graph state or caller-selected thread IDs. The gateway verifies the bearer token before returning those values.
 - Use a dedicated, access-controlled LangGraph persistence database and least-privilege database role. Do not reuse the PACA++ production-service database credentials or grant the LangGraph worker access to PACA's private signing-key schema.
 - Run Postgres saver/store schema setup through a reviewed migration role. Follow the installed package's security guidance for checkpoint deserialization; do not load untrusted checkpoint data with permissive deserialization.
 - Use a durable Postgres-backed checkpointer and store in deployment. `InMemorySaver` and `InMemoryStore` are used only by tests and local experiments.
