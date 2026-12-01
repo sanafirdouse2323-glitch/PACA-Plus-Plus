@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+from pathlib import Path
 from uuid import uuid4
 
 import psycopg
@@ -379,3 +380,63 @@ def test_postgres_journal_fails_closed_on_pre_scope_legacy_rows(postgres_ledgers
         match="paca_legacy_execution_journal_requires_reconciliation",
     ):
         first.get("tenant-ledger-test", "principal-ledger-test", thread_id, call_id)
+
+
+def test_postgres_permit_refresh_stops_once_dispatch_may_have_started(postgres_ledgers):
+    first, _second = postgres_ledgers
+    thread_id = f"permit-refresh-{uuid4()}"
+    call_id = f"call-{uuid4()}"
+    identity = {
+        "tenant_id": "tenant-refresh-test",
+        "principal_id": "principal-refresh-test",
+        "thread_id": thread_id,
+        "tool_call_id": call_id,
+    }
+    first.save_authorization(
+        **identity,
+        tool_name="read_document",
+        action="file.read",
+        request_fingerprint="a" * 64,
+        permit_id="00000000-0000-0000-0000-000000000123",
+        idempotency_key="lg-" + "c" * 64,
+    )
+
+    renewed = first.refresh_authorization(
+        **identity, permit_id="00000000-0000-0000-0000-000000000456"
+    )
+    assert renewed.permit_id == "00000000-0000-0000-0000-000000000456"
+    assert renewed.dispatch_started is False
+
+    claim = first.claim_execution(
+        **identity,
+        tool_name="read_document",
+        action="file.read",
+        request_fingerprint="a" * 64,
+        idempotency_key="lg-" + "c" * 64,
+    )
+    started = first.mark_dispatch_started(
+        **identity, claim_token=claim.token
+    )
+    assert started.dispatch_started is True
+
+    after_dispatch = first.refresh_authorization(
+        **identity, permit_id="00000000-0000-0000-0000-000000000789"
+    )
+    assert after_dispatch.permit_id == renewed.permit_id
+    assert after_dispatch.dispatch_started is True
+
+
+def test_dispatch_marker_migration_preserves_ambiguity_for_existing_rows():
+    migration = (
+        Path(__file__).resolve().parents[1]
+        / "migrations"
+        / "0001-operation-ledger.sql"
+    )
+    sql = migration.read_text(encoding="utf-8")
+    # Existing rows receive TRUE when the column is first added; new rows use
+    # FALSE only after that backfill has occurred.
+    assert (
+        "ADD COLUMN IF NOT EXISTS dispatch_started BOOLEAN NOT NULL DEFAULT TRUE"
+        in sql
+    )
+    assert "ALTER COLUMN dispatch_started SET DEFAULT FALSE" in sql

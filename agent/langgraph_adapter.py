@@ -215,7 +215,14 @@ def _load_or_create_permit(
             or existing.idempotency_key != idempotency_key
         ):
             raise PACAFrameworkError("paca_execution_journal_conflict")
-        return existing, tenant_id, principal_id
+        refreshed = operation_ledger.refresh_authorization(
+            tenant_id=tenant_id,
+            principal_id=principal_id,
+            thread_id=thread_id,
+            tool_call_id=tool_call_id,
+            permit_id=permit_id,
+        )
+        return refreshed, tenant_id, principal_id
 
     # Concurrent authorizers are arbitrated by the transactional journal.
     record = operation_ledger.save_authorization(
@@ -252,7 +259,8 @@ def build_paca_tools(
     ):
         raise TypeError("paca_client_must_expose_authorize_and_execute")
     required_ledger_methods = (
-        "get", "save_authorization", "claim_execution",
+        "get", "save_authorization", "refresh_authorization",
+        "claim_execution", "mark_dispatch_started",
         "complete_execution", "release_execution",
     )
     if any(not callable(getattr(operation_ledger, name, None)) for name in required_ledger_methods):
@@ -350,12 +358,19 @@ def build_paca_tools(
                     raise OperationInProgress("paca_operation_in_progress")
 
                 try:
+                    dispatch_record = operation_ledger.mark_dispatch_started(
+                        tenant_id=tenant_id,
+                        principal_id=principal_id,
+                        thread_id=thread_id,
+                        tool_call_id=tool_call_id,
+                        claim_token=claim.token,
+                    )
                     result = paca_client.execute(
                         action=configured_operation.action,
                         resource_id=resource_id,
                         arguments=payload,
-                        permit_id=record.permit_id,
-                        idempotency_key=record.idempotency_key,
+                        permit_id=dispatch_record.permit_id,
+                        idempotency_key=dispatch_record.idempotency_key,
                     )
                     if not isinstance(result, dict):
                         raise PACAFrameworkError("paca_execution_response_invalid")

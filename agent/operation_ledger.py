@@ -37,6 +37,7 @@ class OperationRecord:
     status: str
     result: dict[str, Any] | None = None
     execution_id: str | None = None
+    dispatch_started: bool = False
 
 
 @dataclass(frozen=True)
@@ -123,6 +124,8 @@ def _validate_record(
         raise OperationLedgerError("paca_execution_journal_has_noncanonical_permit")
     if record.status not in {"authorized", "succeeded", "failed", "unknown"}:
         raise OperationLedgerError("paca_execution_journal_has_invalid_status")
+    if not isinstance(record.dispatch_started, bool):
+        raise OperationLedgerError("paca_execution_journal_dispatch_state_invalid")
     if record.result is not None:
         try:
             json.dumps(record.result, allow_nan=False, separators=(",", ":"))
@@ -187,6 +190,48 @@ class InMemoryOperationLedger:
                 request_fingerprint=request_fingerprint,
                 idempotency_key=idempotency_key,
             )
+
+    def refresh_authorization(
+        self, *, tenant_id: str, principal_id: str, thread_id: str,
+        tool_call_id: str, permit_id: str
+    ) -> OperationRecord:
+        """Replace a permit only while no protected request has been dispatched."""
+        key = _identity(tenant_id, principal_id, thread_id, tool_call_id)
+        try:
+            canonical_permit = str(UUID(permit_id))
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise OperationLedgerError("paca_execution_journal_has_invalid_permit") from exc
+        if canonical_permit != permit_id:
+            raise OperationLedgerError("paca_execution_journal_has_noncanonical_permit")
+        with self._lock:
+            current = self._records.get(key)
+            if current is None:
+                raise OperationLedgerError("paca_execution_journal_missing")
+            if current.status != "authorized" or current.dispatch_started:
+                return current
+            lease = self._leases.get(key)
+            if lease is not None and lease[1] > time.monotonic():
+                return current
+            updated = replace(current, permit_id=canonical_permit)
+            self._records[key] = updated
+            return updated
+
+    def mark_dispatch_started(
+        self, *, tenant_id: str, principal_id: str, thread_id: str,
+        tool_call_id: str, claim_token: str
+    ) -> OperationRecord:
+        """Persist the no-more-permit-refresh boundary before sending the request."""
+        key = _identity(tenant_id, principal_id, thread_id, tool_call_id)
+        with self._lock:
+            lease = self._leases.get(key)
+            if lease is None or lease[0] != claim_token or lease[1] <= time.monotonic():
+                raise OperationLedgerError("paca_execution_journal_lease_lost")
+            current = self._records.get(key)
+            if current is None or current.status != "authorized":
+                raise OperationLedgerError("paca_execution_journal_state_conflict")
+            updated = replace(current, dispatch_started=True)
+            self._records[key] = updated
+            return updated
 
     def claim_execution(
         self,
@@ -342,6 +387,7 @@ class PostgresOperationLedger:
             status=row["status"],
             result=row["result_json"],
             execution_id=row["execution_id"],
+            dispatch_started=row["dispatch_started"],
         )
 
     def get(self, tenant_id: str, principal_id: str, thread_id: str, tool_call_id: str) -> OperationRecord | None:
@@ -351,7 +397,7 @@ class PostgresOperationLedger:
             row = conn.execute(
                 """
                 SELECT tool_name, action, request_fingerprint, permit_id,
-                       idempotency_key, status, result_json, execution_id
+                       idempotency_key, status, result_json, execution_id, dispatch_started
                 FROM paca_langgraph.execution_journal
                 WHERE thread_hash = %s AND tool_call_hash = %s
                 """,
@@ -393,7 +439,7 @@ class PostgresOperationLedger:
                 VALUES (%s, %s, %s, %s, %s, %s, %s, 'authorized')
                 ON CONFLICT (thread_hash, tool_call_hash) DO NOTHING
                 RETURNING tool_name, action, request_fingerprint, permit_id,
-                          idempotency_key, status, result_json, execution_id
+                          idempotency_key, status, result_json, execution_id, dispatch_started
                 """,
                 (
                     thread_hash, call_hash, tool_name, action,
@@ -403,7 +449,7 @@ class PostgresOperationLedger:
             row = inserted or conn.execute(
                 """
                 SELECT tool_name, action, request_fingerprint, permit_id,
-                       idempotency_key, status, result_json, execution_id
+                       idempotency_key, status, result_json, execution_id, dispatch_started
                 FROM paca_langgraph.execution_journal
                 WHERE thread_hash = %s AND tool_call_hash = %s
                 FOR UPDATE
@@ -419,6 +465,82 @@ class PostgresOperationLedger:
             request_fingerprint=request_fingerprint,
             idempotency_key=idempotency_key,
         )
+
+    def refresh_authorization(
+        self, *, tenant_id: str, principal_id: str, thread_id: str,
+        tool_call_id: str, permit_id: str
+    ) -> OperationRecord:
+        """Refresh a not-yet-dispatched permit without changing operation identity."""
+        thread_hash, call_hash = _identity(tenant_id, principal_id, thread_id, tool_call_id)
+        try:
+            permit_uuid = UUID(permit_id)
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise OperationLedgerError("paca_execution_journal_has_invalid_permit") from exc
+        if str(permit_uuid) != permit_id:
+            raise OperationLedgerError("paca_execution_journal_has_noncanonical_permit")
+        with self.pool.connection() as conn, conn.transaction():
+            self._reject_legacy_identity(conn, thread_id, tool_call_id)
+            row = conn.execute(
+                """
+                SELECT tool_name, action, request_fingerprint, permit_id,
+                       idempotency_key, status, result_json, execution_id,
+                       dispatch_started, lease_owner, lease_expires_at
+                FROM paca_langgraph.execution_journal
+                WHERE thread_hash = %s AND tool_call_hash = %s
+                FOR UPDATE
+                """,
+                (thread_hash, call_hash),
+            ).fetchone()
+            if row is None:
+                raise OperationLedgerError("paca_execution_journal_missing")
+            current = _validate_record(
+                self._row(row),
+                tool_name=row["tool_name"],
+                action=row["action"],
+                request_fingerprint=row["request_fingerprint"].strip(),
+                idempotency_key=row["idempotency_key"],
+            )
+            if current.status != "authorized" or current.dispatch_started:
+                return current
+            updated = conn.execute(
+                """
+                UPDATE paca_langgraph.execution_journal
+                SET permit_id = %s, updated_at = now()
+                WHERE thread_hash = %s AND tool_call_hash = %s
+                  AND status = 'authorized' AND dispatch_started = FALSE
+                  AND (lease_owner IS NULL OR lease_expires_at <= now())
+                RETURNING tool_name, action, request_fingerprint, permit_id,
+                          idempotency_key, status, result_json, execution_id,
+                          dispatch_started
+                """,
+                (permit_uuid, thread_hash, call_hash),
+            ).fetchone()
+            return self._row(updated) if updated else current
+
+    def mark_dispatch_started(
+        self, *, tenant_id: str, principal_id: str, thread_id: str,
+        tool_call_id: str, claim_token: str
+    ) -> OperationRecord:
+        """Persist the no-more-permit-refresh boundary before sending the request."""
+        thread_hash, call_hash = _identity(tenant_id, principal_id, thread_id, tool_call_id)
+        with self.pool.connection() as conn, conn.transaction():
+            self._reject_legacy_identity(conn, thread_id, tool_call_id)
+            row = conn.execute(
+                """
+                UPDATE paca_langgraph.execution_journal
+                SET dispatch_started = TRUE, updated_at = now()
+                WHERE thread_hash = %s AND tool_call_hash = %s
+                  AND lease_owner = %s AND lease_expires_at > now()
+                  AND status = 'authorized'
+                RETURNING tool_name, action, request_fingerprint, permit_id,
+                          idempotency_key, status, result_json, execution_id,
+                          dispatch_started
+                """,
+                (thread_hash, call_hash, UUID(claim_token)),
+            ).fetchone()
+        if row is None:
+            raise OperationLedgerError("paca_execution_journal_lease_lost")
+        return self._row(row)
 
     def claim_execution(
         self,
@@ -448,7 +570,7 @@ class PostgresOperationLedger:
                   AND status = 'authorized'
                   AND (lease_owner IS NULL OR lease_expires_at <= now())
                 RETURNING tool_name, action, request_fingerprint, permit_id,
-                          idempotency_key, status, result_json, execution_id
+                          idempotency_key, status, result_json, execution_id, dispatch_started
                 """,
                 (
                     UUID(token), self.claim_ttl_seconds, thread_hash, call_hash,
@@ -460,7 +582,7 @@ class PostgresOperationLedger:
             row = conn.execute(
                 """
                 SELECT tool_name, action, request_fingerprint, permit_id,
-                       idempotency_key, status, result_json, execution_id,
+                       idempotency_key, status, result_json, execution_id, dispatch_started,
                        lease_owner, lease_expires_at
                 FROM paca_langgraph.execution_journal
                 WHERE thread_hash = %s AND tool_call_hash = %s
@@ -512,7 +634,7 @@ class PostgresOperationLedger:
                 WHERE thread_hash = %s AND tool_call_hash = %s
                   AND lease_owner = %s AND status = 'authorized'
                 RETURNING tool_name, action, request_fingerprint, permit_id,
-                          idempotency_key, status, result_json, execution_id
+                          idempotency_key, status, result_json, execution_id, dispatch_started
                 """,
                 (
                     status, Jsonb(result), execution_id, thread_hash, call_hash, UUID(claim_token)
