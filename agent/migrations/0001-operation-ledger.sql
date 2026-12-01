@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS paca_langgraph.execution_journal (
     status TEXT NOT NULL CHECK (status IN ('authorized', 'succeeded', 'failed', 'unknown')),
     result_json JSONB,
     execution_id TEXT,
+    dispatch_started BOOLEAN NOT NULL DEFAULT FALSE,
     lease_owner UUID,
     lease_expires_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -34,6 +35,14 @@ CREATE TABLE IF NOT EXISTS paca_langgraph.execution_journal (
             OR (lease_owner IS NOT NULL AND lease_expires_at IS NOT NULL AND status = 'authorized')
         )
 );
+
+-- Existing journal rows predate the dispatch marker. Treat them as potentially
+-- dispatched so an upgrade never refreshes a permit after an ambiguous old attempt.
+-- New rows start undispatched; INSERTs rely on the final FALSE column default.
+ALTER TABLE paca_langgraph.execution_journal
+    ADD COLUMN IF NOT EXISTS dispatch_started BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE paca_langgraph.execution_journal
+    ALTER COLUMN dispatch_started SET DEFAULT FALSE;
 
 CREATE INDEX IF NOT EXISTS execution_journal_updated_idx
     ON paca_langgraph.execution_journal (updated_at);

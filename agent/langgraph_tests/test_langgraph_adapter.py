@@ -35,6 +35,7 @@ class FakePACAClient:
     def __init__(
         self, execute_results=None, *, tenant_id="tenant-1", principal_id="alice",
         context_digest="a" * 64, policy_revision="paca-test-policy-v1",
+        permit_ids=None,
     ):
         self.authorizations = []
         self.executions = []
@@ -42,13 +43,14 @@ class FakePACAClient:
         self.principal_id = principal_id
         self.context_digest = context_digest
         self.policy_revision = policy_revision
+        self.permit_ids = list(permit_ids or [])
         self.execute_results = list(execute_results or [{"execution_id": "00000000-0000-0000-0000-000000000456",
                                                         "status": "succeeded", "result": {"content": "safe"}}])
 
     def authorize(self, *, action, resource_id, arguments):
         self.authorizations.append((action, resource_id, dict(arguments)))
         return {
-            "permit_id": PERMIT_ID,
+            "permit_id": self.permit_ids.pop(0) if self.permit_ids else PERMIT_ID,
             "status": "issued",
             "tenant_id": self.tenant_id,
             "principal_id": self.principal_id,
@@ -173,15 +175,22 @@ def test_tool_call_id_and_thread_id_produce_stable_idempotency_key_on_resume():
         PACARequestError(None, "transport_outcome_unknown; reconcile before retry"),
         {"execution_id": "00000000-0000-0000-0000-000000000456",
          "status": "succeeded", "result": {"content": "safe"}, "idempotent_replay": True},
+    ], permit_ids=[
+        PERMIT_ID, "00000000-0000-0000-0000-000000000987"
     ])
     model = FakeModel([tool_call(), AIMessage(content="Recovered safely.")])
     checkpointer = InMemorySaver()
     store = InMemoryStore()
-    graph = build_graph(model, client, checkpointer=checkpointer, store=store)
+    ledger = InMemoryOperationLedger()
+    graph = build_graph(
+        model, client, checkpointer=checkpointer, store=store, operation_ledger=ledger
+    )
     config = {"configurable": {"thread_id": "resume-after-network-error"}}
 
     with pytest.raises(PACARequestError):
         graph.invoke({"messages": [HumanMessage(content="Read report-1.")]}, config)
+    pending = ledger.get("tenant-1", "alice", "resume-after-network-error", "call-001")
+    assert pending is not None and pending.dispatch_started is True
 
     # Re-authorize the current identity/context, but reuse the original permit and
     # idempotency key for the pending protected effect.
@@ -195,6 +204,93 @@ def test_tool_call_id_and_thread_id_produce_stable_idempotency_key_on_resume():
     assert first[4] == second[4]
     assert first[4].startswith("lg-")
     assert len(model.turns) == 0
+
+
+def test_restart_refreshes_permit_only_before_any_dispatch():
+    ledger = InMemoryOperationLedger()
+    thread_id = "crash-before-dispatch-thread"
+    config = {"configurable": {"thread_id": thread_id}}
+    first_client = FakePACAClient(permit_ids=[PERMIT_ID])
+
+    class CrashBeforeDispatchLedger:
+        def __getattr__(self, name):
+            return getattr(ledger, name)
+
+        def claim_execution(self, **_kwargs):
+            raise RuntimeError("simulated_process_crash_before_dispatch")
+
+    first_graph = build_graph(
+        FakeModel([tool_call()]),
+        first_client,
+        operation_ledger=CrashBeforeDispatchLedger(),
+    )
+    with pytest.raises(RuntimeError, match="simulated_process_crash_before_dispatch"):
+        first_graph.invoke(
+            {"messages": [HumanMessage(content="Read report-1.")]}, config
+        )
+    assert first_client.executions == []
+    pending = ledger.get("tenant-1", "alice", thread_id, "call-001")
+    assert pending is not None
+    assert pending.dispatch_started is False
+
+    renewed_permit = "00000000-0000-0000-0000-000000000987"
+    second_client = FakePACAClient(permit_ids=[renewed_permit])
+    second_graph = build_graph(
+        FakeModel([tool_call(), AIMessage(content="Recovered with renewed permit.")]),
+        second_client,
+        operation_ledger=ledger,
+    )
+    result = second_graph.invoke(
+        {"messages": [HumanMessage(content="Resume report-1.")]}, config
+    )
+
+    assert result["messages"][-1].content == "Recovered with renewed permit."
+    assert second_client.executions[0][3] == renewed_permit
+    assert len(second_client.executions) == 1
+    completed = ledger.get("tenant-1", "alice", thread_id, "call-001")
+    assert completed is not None and completed.dispatch_started is True
+
+
+def test_permit_is_not_refreshed_after_dispatch_may_have_started():
+    ledger = InMemoryOperationLedger()
+    ledger.save_authorization(
+        tenant_id="tenant-1",
+        principal_id="alice",
+        thread_id="dispatch-started-thread",
+        tool_call_id="call-1",
+        tool_name="read_document",
+        action="file.read",
+        request_fingerprint="a" * 64,
+        permit_id=PERMIT_ID,
+        idempotency_key="lg-" + "a" * 64,
+    )
+    claim = ledger.claim_execution(
+        tenant_id="tenant-1",
+        principal_id="alice",
+        thread_id="dispatch-started-thread",
+        tool_call_id="call-1",
+        tool_name="read_document",
+        action="file.read",
+        request_fingerprint="a" * 64,
+        idempotency_key="lg-" + "a" * 64,
+    )
+    started = ledger.mark_dispatch_started(
+        tenant_id="tenant-1",
+        principal_id="alice",
+        thread_id="dispatch-started-thread",
+        tool_call_id="call-1",
+        claim_token=claim.token,
+    )
+    renewed = ledger.refresh_authorization(
+        tenant_id="tenant-1",
+        principal_id="alice",
+        thread_id="dispatch-started-thread",
+        tool_call_id="call-1",
+        permit_id="00000000-0000-0000-0000-000000000987",
+    )
+    assert started.dispatch_started is True
+    assert renewed.dispatch_started is True
+    assert renewed.permit_id == PERMIT_ID
 
 
 def test_gateway_unknown_outcome_is_not_converted_to_model_retry_instruction():
