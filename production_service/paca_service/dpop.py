@@ -9,7 +9,7 @@ from jwt.algorithms import ECAlgorithm, RSAAlgorithm
 
 
 class DPoPVerificationError(ValueError):
-    """Raised when a DPoP proof fails RFC 9449 validation."""
+    """Raised when the standalone partial DPoP proof checker rejects input."""
 
 class DPoPValidator:
     """Partial, standalone DPoP proof checker; not an active gateway control.
