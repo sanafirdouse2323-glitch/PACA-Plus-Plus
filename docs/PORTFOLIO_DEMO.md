@@ -13,10 +13,10 @@ The best demonstration is a small, controlled example with synthetic identities 
 1. Read the [root README](../README.md) for project scope and components.
 2. Review the [architecture and scope contract](ARCHITECTURE_AND_SCOPE.md) and [production-service threat model](../production_service/THREAT_MODEL.md).
 3. Inspect the [FastAPI request path](../production_service/paca_service/app.py), [OIDC validator](../production_service/paca_service/auth.py), [OPA policy](../production_service/opa/policies/authz.rego), [PostgreSQL store](../production_service/paca_service/store.py), [schema](../production_service/paca_service/schema.sql) and [runtime grants](../production_service/paca_service/runtime_grants.sql).
-4. Watch the [production-service CI run](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46655064383). It runs PostgreSQL-backed tests, pinned OPA checks, remote OPA authentication tests, a real Keycloak OIDC integration and the Compose health/readiness path.
-5. Review the [LangGraph CI run](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46655064346) for the framework adapter, PostgreSQL checkpointer/store and operation-ledger tests, plus the declared Docker isolation harness.
+4. Watch the [production-service CI run](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46692486302). It runs PostgreSQL-backed tests, pinned OPA checks, remote OPA authentication tests, a real Keycloak OIDC integration and the Compose health/readiness path.
+5. Review the [LangGraph CI run](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46692486988) for the framework adapter, PostgreSQL checkpointer/store and operation-ledger tests, plus the declared Docker isolation harness.
 
-All four workflows passed on the current main verification snapshot `f402da93181cadbb85c8158ae6e12c493e22d6b0` on 1 December 2026. The [prototype/hardening run](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46655064348) and [compiler regression run](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46655064341) completed successfully on the same SHA. CI passing is evidence for the executed checks only.
+All four workflows passed on the verified main snapshot `e77620014912832d9eae3845a7e41a265cb969dd` on 1 December 2026, after the documentation and DPoP-utility scope corrections. The [prototype/hardening run](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46692487124) and [compiler regression run](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46692487014) completed successfully on the same SHA. CI passing is evidence for the executed checks only.
 
 ## What to demonstrate
 
@@ -104,7 +104,7 @@ The verifier checks a permitted file read, execution status, same-tenant non-own
 
 The LangGraph integration is a host-side reference adapter, not a model provider. Its CI tests construct a real `StateGraph`/`ToolNode` with a deterministic fake chat model and test gateway client. CI uses PostgreSQL for the durable checkpointer, framework store and operation ledger and tests process reconstruction. This demonstrates framework integration and persistence behavior; it is not a live-LLM evaluation or proof that arbitrary host effects cannot bypass PACA.
 
-See [agent/README.md](../agent/README.md) for host wiring and the [LangGraph workflow on the current main snapshot](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46655064346).
+See [agent/README.md](../agent/README.md) for host wiring and the [LangGraph workflow on the verified snapshot](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46692486988).
 
 ## Suggested presentation script
 
