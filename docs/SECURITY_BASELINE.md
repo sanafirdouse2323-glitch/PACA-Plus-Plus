@@ -4,7 +4,7 @@
 
 **Review date:** 1 December 2026.
 
-**Implementation baseline:** runtime code at `a76d384d1b049a99463b706c642dcc9ac02c9446`. **Verified CI evidence snapshot:** `e77620014912832d9eae3845a7e41a265cb969dd` (1 December 2026), after documentation and DPoP-utility docstring corrections; no gateway runtime behavior changed. All four repository workflows passed on that exact SHA. See [SECURITY_AUDIT.md](SECURITY_AUDIT.md) for exact run links. This is an engineering evidence record, not an independent security assessment.
+**Implementation baseline:** runtime code at `a76d384d1b049a99463b706c642dcc9ac02c9446`. **Latest verified CI evidence snapshot:** `1f4bff9d8ff41eb4538354cb4f11c7818b264bb0` (1 December 2026), after the documentation and DPoP-utility scope corrections. All four repository workflows passed on that exact SHA. The snapshot updates evidence documentation only; it does not represent a new runtime implementation baseline. See [SECURITY_AUDIT.md](SECURITY_AUDIT.md) for exact run links. This is an engineering evidence record, not an independent security assessment.
 
 This is a threat-informed engineering baseline, not a certification, compliance assessment, independent penetration test or proof of effectiveness. The frameworks below are used as design and verification references; PACA++ does not claim conformance to every requirement in them.
 
