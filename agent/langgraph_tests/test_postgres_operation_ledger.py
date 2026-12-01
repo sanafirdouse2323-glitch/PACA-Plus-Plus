@@ -324,24 +324,26 @@ def test_postgres_journal_scopes_same_thread_and_tool_call_to_identity(postgres_
         "tool_name": "read_document",
         "action": "file.read",
         "request_fingerprint": "f" * 64,
-        "idempotency_key": "lg-" + "e" * 64,
     }
     alice = first.save_authorization(
         tenant_id="tenant-shared",
         principal_id="alice",
         permit_id="00000000-0000-0000-0000-000000000123",
+        idempotency_key="lg-" + "e" * 64,
         **common,
     )
     bob = first.save_authorization(
         tenant_id="tenant-shared",
         principal_id="bob",
         permit_id="00000000-0000-0000-0000-000000000456",
+        idempotency_key="lg-" + "f" * 64,
         **common,
     )
     other_tenant = first.save_authorization(
         tenant_id="tenant-other",
         principal_id="alice",
         permit_id="00000000-0000-0000-0000-000000000789",
+        idempotency_key="lg-" + "g" * 64,
         **common,
     )
     assert first.get("tenant-shared", "alice", thread_id, call_id).permit_id == alice.permit_id
