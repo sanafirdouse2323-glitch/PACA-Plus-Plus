@@ -36,7 +36,7 @@ Do not give an assessor production credentials, real customer records, signing k
 
 ## 3. Proposed assessment scope
 
-The independent review should pin the exact release candidate and separately identify which controls belong to which component. Start with the deployed production-service path; treat the research prototype and LangGraph adapter as distinct work packages.
+The independent review should pin the exact release candidate and separately identify which controls belong to which component. Start with the deployed production-service path; treat the Python reference prototype and LangGraph adapter as distinct work packages.
 
 ### Work package A — production authorization gateway
 
