@@ -47,9 +47,19 @@ class ExecutionClaim:
 
 def _legacy_identity(thread_id: str, tool_call_id: str) -> tuple[str, str]:
     """Return the pre-v2 unscoped key so upgrades can fail closed on old rows."""
-    if not isinstance(thread_id, str) or not thread_id or len(thread_id) > 256:
+    if (
+        not isinstance(thread_id, str)
+        or not thread_id
+        or len(thread_id) > 256
+        or "\\x00" in thread_id
+    ):
         raise OperationLedgerError("langgraph_thread_id_required")
-    if not isinstance(tool_call_id, str) or not tool_call_id or len(tool_call_id) > 128:
+    if (
+        not isinstance(tool_call_id, str)
+        or not tool_call_id
+        or len(tool_call_id) > 128
+        or "\\x00" in tool_call_id
+    ):
         raise OperationLedgerError("langgraph_tool_call_id_required")
     return (
         hashlib.sha256(thread_id.encode("utf-8")).hexdigest(),
@@ -69,9 +79,19 @@ def _identity(
             or "\x00" in value
         ):
             raise OperationLedgerError(f"langgraph_{name}_identity_required")
-    if not isinstance(thread_id, str) or not thread_id or len(thread_id) > 256:
+    if (
+        not isinstance(thread_id, str)
+        or not thread_id
+        or len(thread_id) > 256
+        or "\\x00" in thread_id
+    ):
         raise OperationLedgerError("langgraph_thread_id_required")
-    if not isinstance(tool_call_id, str) or not tool_call_id or len(tool_call_id) > 128:
+    if (
+        not isinstance(tool_call_id, str)
+        or not tool_call_id
+        or len(tool_call_id) > 128
+        or "\\x00" in tool_call_id
+    ):
         raise OperationLedgerError("langgraph_tool_call_id_required")
     scoped_thread = f"paca-langgraph-journal-v2\0{tenant_id}\0{principal_id}\0{thread_id}"
     return (
