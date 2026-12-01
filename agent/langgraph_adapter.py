@@ -117,14 +117,14 @@ def derive_idempotency_key(
         not isinstance(thread_id, str)
         or not thread_id
         or len(thread_id) > 256
-        or "\\x00" in thread_id
+        or "\x00" in thread_id
     ):
         raise PACAFrameworkError("langgraph_thread_id_required")
     if (
         not isinstance(tool_call_id, str)
         or not tool_call_id
         or len(tool_call_id) > 128
-        or "\\x00" in tool_call_id
+        or "\x00" in tool_call_id
     ):
         raise PACAFrameworkError("langgraph_tool_call_id_required")
     material = (
