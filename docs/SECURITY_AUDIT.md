@@ -23,7 +23,7 @@ All four repository workflows passed on the verified implementation snapshot `c9
 - [LangGraph adapter checks](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46713937485)
 - [Compiler regression checks](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46713937437)
 
-The current-main results above are tied to the same exact SHA. They validate only the jobs and tests in those workflows. They do not amount to an independent assessment, live customer deployment, live-model evaluation or production approval. The earlier audit reported that `main` had no branch-protection ruleset or required checks; that repository setting was not reverified in this follow-up and should be confirmed by the repository owner.
+The four runs above all target the same exact implementation SHA. They validate only the jobs and tests in those workflows. They do not amount to an independent assessment, live customer deployment, live-model evaluation or production approval. A fresh GitHub branch read on 2 December 2026 reports `main` as unprotected (`protected=false`; `protection.enabled=false`) with required-status-check enforcement off and no required contexts configured. These green CI results are therefore not enforced merge gates. Configure a branch ruleset or protection rule that requires the relevant workflows before relying on CI as a merge control.
 
 ## 2. Evidence standard
 
