@@ -295,6 +295,18 @@ def test_authentication_is_required_before_authorization():
     assert store.permits == {}
 
 
+def test_authorization_response_returns_verified_identity_and_context_binding():
+    app, _store, _opa, _adapter = make_client()
+    with TestClient(app) as client:
+        authorization = authorize(client)
+
+    assert authorization["tenant_id"] == "tenant-1"
+    assert authorization["principal_id"] == "alice"
+    assert len(authorization["context_digest"]) == 64
+    assert all(ch in "0123456789abcdef" for ch in authorization["context_digest"])
+    assert authorization["policy_revision"] == "paca-dev-2026-10-23"
+
+
 def test_successful_operation_replays_result_without_calling_adapter_twice():
     app, _store, opa, adapter = make_client()
     with TestClient(app) as client:
