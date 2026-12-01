@@ -231,8 +231,12 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                 json={"action": "file.read", "resource_id": resource_id, "arguments": {}},
             )
             assert authorization.status_code == 201, authorization.text
-            permit_id = authorization.json()["permit_id"]
-            assert authorization.json()["policy_revision"] == POLICY_REVISION
+            authorization_payload = authorization.json()
+            permit_id = authorization_payload["permit_id"]
+            assert authorization_payload["policy_revision"] == POLICY_REVISION
+            assert authorization_payload["tenant_id"] == principal.tenant_id
+            assert authorization_payload["principal_id"] == principal.subject
+            assert len(authorization_payload["context_digest"]) == 64
 
             started = time.perf_counter()
             rebound = client.post(
