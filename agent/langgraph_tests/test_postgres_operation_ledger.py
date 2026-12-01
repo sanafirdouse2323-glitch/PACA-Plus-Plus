@@ -128,8 +128,8 @@ def test_postgres_ledger_deduplicates_authorization_and_serializes_workers(postg
     with pytest.raises(OperationInProgress, match="paca_operation_in_progress"):
         second.claim_execution(
             tenant_id="tenant-ledger-test",
-        principal_id="principal-ledger-test",
-        thread_id=thread_id,
+            principal_id="principal-ledger-test",
+            thread_id=thread_id,
             tool_call_id=call_id,
             tool_name="read_document",
             action="file.read",
@@ -182,8 +182,8 @@ def test_postgres_ledger_rejects_rebinding_of_a_tool_call(postgres_ledgers):
     with pytest.raises(OperationLedgerError, match="paca_execution_journal_conflict"):
         first.save_authorization(
             tenant_id="tenant-ledger-test",
-        principal_id="principal-ledger-test",
-        thread_id=thread_id,
+            principal_id="principal-ledger-test",
+            thread_id=thread_id,
             tool_call_id=call_id,
             tool_name="read_document",
             action="file.read",
