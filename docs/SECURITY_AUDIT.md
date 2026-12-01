@@ -1,10 +1,10 @@
 # PACA++ Engineering Security Review and Evidence Record
 
-**Review scope:** \`sanafirdouse2323-glitch/PACA-Plus-Plus\` only.  
-**Baseline reviewed:** \`main\` at commit \`a76d384d1b049a99463b706c642dcc9ac02c9446\` (30 November 2026); follow-up repository and CI verification: 1 December 2026.  
+**Review scope:** `sanafirdouse2323-glitch/PACA-Plus-Plus` only.  
+**Baseline reviewed:** `main` at commit `78c64aded156c4683d4cbac7f69edd2042683b05` (1 December 2026), including the merged LangGraph journal-isolation correction and subsequent authorization/execution regression tests.  
 **Status:** repository engineering review; not an independent audit, penetration-test report, certification, formal verification or production approval.
 
-This document records implementation boundaries, selected code-level findings, CI evidence and residual risks. It must not be presented as an external assessor's opinion. The companion repository \`PACA-Plus-Plus-New\` and the text-only archive in this repository are outside the implementation scope.
+This document records implementation boundaries, selected code-level findings, CI evidence and residual risks. It must not be presented as an external assessor's opinion. The companion repository `PACA-Plus-Plus-New` and the text-only archive in this repository are outside the implementation scope.
 
 ## 1. Executive assessment
 
@@ -14,14 +14,16 @@ That architecture is meaningful as a security-engineering prototype, but the ava
 
 ## Repository and CI evidence snapshot (1 December 2026)
 
-The initial implementation review was performed on `main` at `a76d384d1b049a99463b706c642dcc9ac02c9446`; all four workflows passed on that SHA. Documentation-only PR #39 added the portfolio guide and merged as `449b9684998c1eb23de5ae8371c5bfbb9a50fdc5`. Documentation-only PR #40 corrected evidence references and merged as `0abf8ef8c6fc65e4bcde168cc695650aebe83fd4`. Documentation-only PR #42 refreshed the portfolio and security evidence links and merged as `9e094672619db78f7d3b5da7a52ac73ffad316e7`. PR #43 corrected the RFC 8707 and DPoP documentation and utility docstrings and merged as `e77620014912832d9eae3845a7e41a265cb969dd`; it did not change runtime behavior. All four repository workflows passed on that verified snapshot (1 December 2026):
+The initial implementation review was performed on `main` at `a76d384d1b049a99463b706c642dcc9ac02c9446`. The subsequent documentation and DPoP-utility corrections were verified on `e77620014912832d9eae3845a7e41a265cb969dd`. PR #46, merged as `652021dbd9726c1707e4e52490ecc949bd5bd35c`, corrected LangGraph journal identity isolation and replay authorization. Its exact final PR head `962be79f1c5bac1bb62c69a10a2233d7b3177d43` passed the LangGraph, production-service/PostgreSQL/OPA, prototype/hardening and compiler checks, plus the OPA-policy check. PR #47, merged as `78c64aded156c4683d4cbac7f69edd2042683b05`, added regression tests for authorization and execution security boundaries; all four workflows passed on its exact PR head `4bea29a730671067276f884216436539f5db7939`.
 
-- [Production-service checks](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46692486302)
-- [Prototype and hardening checks](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46692487124)
-- [LangGraph adapter checks](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46692486988)
-- [Compiler regression checks](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46692487014)
+All four repository workflows also passed on the current verified `main` snapshot `78c64aded156c4683d4cbac7f69edd2042683b05` (1 December 2026):
 
-These runs validate only the jobs and tests in those workflows. They do not amount to an independent assessment, live customer deployment, live-model evaluation or production approval. At this review, `main` is not protected by a branch ruleset or required checks. This is a repository-governance gap: enable a protection rule requiring review and the relevant CI checks before treating the repository as a team-maintained or release-managed project.
+- [Production-service, PostgreSQL, OIDC/Keycloak, OPA and Compose checks](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46708306859)
+- [Prototype and hardening checks](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46708306918)
+- [LangGraph adapter checks](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46708306863)
+- [Compiler regression checks](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46708306827)
+
+The current-main results above are tied to the same exact SHA. They validate only the jobs and tests in those workflows. They do not amount to an independent assessment, live customer deployment, live-model evaluation or production approval. The earlier audit reported that `main` had no branch-protection ruleset or required checks; that repository setting was not reverified in this follow-up and should be confirmed by the repository owner.
 
 ## 2. Evidence standard
 
@@ -41,7 +43,7 @@ The companion [assessment and benchmark plan](INDEPENDENT_ASSESSMENT_AND_BENCHMA
 
 ### Implemented mechanisms
 
-The \`production_service/\` package contains:
+The `production_service/` package contains:
 
 - FastAPI authorization, execution and status endpoints.
 - RS256 JWT verification against a configured OIDC issuer, audience and JWKS endpoint, including a configurable access-token-purpose claim.
@@ -51,7 +53,7 @@ The \`production_service/\` package contains:
 - PostgreSQL permits, executions and tenant-bearing tables protected by row-level security. The HMAC context is bound to tenant, principal, backend PID, transaction ID, issue/expiry times and key ID.
 - Restricted runtime database permissions and administrator-controlled resource provisioning.
 - Configured file, in-process tool and HTTP API adapters. Ambiguous remote outcomes are represented as unknown rather than blindly retried.
-- Separate downstream API and remote OPA credentials. The code implements OAuth 2.0 client-credentials token acquisition, caching and refresh in \`service_tokens.py\`; \`bootstrap.py\` wires separate providers for the two integrations. Static bearer credentials and OAuth configuration are mutually exclusive per integration.
+- Separate downstream API and remote OPA credentials. The code implements OAuth 2.0 client-credentials token acquisition, caching and refresh in `service_tokens.py`; `bootstrap.py` wires separate providers for the two integrations. Static bearer credentials and OAuth configuration are mutually exclusive per integration.
 - Structured local audit events and an optional S3 Object Lock exporter. The exporter requires an independently operated bucket, KMS key, identity and retention policy.
 
 ### Important limits
@@ -62,31 +64,33 @@ The \`production_service/\` package contains:
 - The production gateway re-fetches trusted resource context and re-evaluates OPA before the local execution claim. The PostgreSQL resource-row lock and claim transaction are released/committed before the external adapter runs. A policy or resource change after that check/claim but before the downstream effect can therefore race; the design does not provide an atomic transaction across OPA, PostgreSQL and the external effect. High-impact downstreams need their own conditional/version enforcement and authorization, plus durable idempotency and reconciliation/coordination.
 - The database append-only audit trigger constrains the runtime role; it is not immutable against a privileged database administrator. Independent retention requires operating and verifying the separate export destination.
 - OAuth token audience/resource acceptance, client registration, key/secret custody and server-side token validation remain deployment responsibilities.
-- The current FastAPI request path does **not** invoke \`DPoPValidator\`. The DPoP module is a standalone utility with unit tests, not an active sender-constrained-token control in the gateway.
-- The current FastAPI request path does **not** wire \`TraceparentParser\` into middleware or propagate W3C trace context across OPA, PostgreSQL and downstream adapters. The telemetry module is a standalone utility with unit tests, not an end-to-end tracing implementation.
-- The former \`production_service/compose.sandbox.yaml\` profile was stale: it referenced a missing \`agent/Dockerfile\` and old gateway environment-variable names. It is removed from the supported path. The separate \`agent/security_harness/\` is a test harness using a mock gateway and synthetic services, not a production gateway deployment.
+- The current FastAPI request path does **not** invoke `DPoPValidator`. The DPoP module is a standalone utility with unit tests, not an active sender-constrained-token control in the gateway.
+- The current FastAPI request path does **not** wire `TraceparentParser` into middleware or propagate W3C trace context across OPA, PostgreSQL and downstream adapters. The telemetry module is a standalone utility with unit tests, not an end-to-end tracing implementation.
+- The former `production_service/compose.sandbox.yaml` profile was stale: it referenced a missing `agent/Dockerfile` and old gateway environment-variable names. It is removed from the supported path. The separate `agent/security_harness/` is a test harness using a mock gateway and synthetic services, not a production gateway deployment.
 
 ## 4. Prototype review
 
-The \`prototype/\` directory contains distinct code paths:
+The `prototype/` directory contains distinct code paths:
 
-1. **Legacy in-memory engine.** \`prototype/src/paca_mvp/engine.py\` uses process-local policy/state versions, expiring permits and a local lock. Its own \`prototype/THREAT_MODEL.md\` correctly limits claims to this class and its stated assumptions. It does not provide distributed coordination, durable state, production identity, database RLS or transactional rollback of arbitrary callback effects.
-2. **Hardened prototype gateway.** The separate OPA/OIDC path includes SQLite single-host and PostgreSQL shared-store implementations, authorization context, adapters and audit outbox/exporter code. Its security properties are not identical to those of \`production_service/\`. In particular, the prototype's PostgreSQL store does not provide the production gateway's tenant-scoped RLS boundary.
+1. **Legacy in-memory engine.** `prototype/src/paca_mvp/engine.py` uses process-local policy/state versions, expiring permits and a local lock. Its own `prototype/THREAT_MODEL.md` correctly limits claims to this class and its stated assumptions. It does not provide distributed coordination, durable state, production identity, database RLS or transactional rollback of arbitrary callback effects.
+2. **Hardened prototype gateway.** The separate OPA/OIDC path includes SQLite single-host and PostgreSQL shared-store implementations, authorization context, adapters and audit outbox/exporter code. Its security properties are not identical to those of `production_service/`. In particular, the prototype's PostgreSQL store does not provide the production gateway's tenant-scoped RLS boundary.
 3. **Agent boundaries.** Retrieval provenance, tool invocation, output checks and inter-agent message ingress are separate controls. The host must authenticate inter-agent senders and explicitly invoke the message boundary. Output patterns are partial mitigation, not comprehensive DLP or a universal prompt-injection detector. The message boundary does not provide cross-process replay persistence.
 
 The prototype's own threat model, hardening guide, runtime guide and threat-coverage matrix remain the relevant evidence. Do not transfer production-service PostgreSQL results to the prototype.
 
 ## 5. LangGraph adapter review
 
-The \`agent/langgraph_adapter.py\` adapter binds model-visible tools to a host-configured \`PACAOperation\` allowlist and uses strict Pydantic argument models. The separate \`PostgresOperationLedger\` records request identity/fingerprint, permit ID, stable idempotency key, lease and terminal outcome.
+The `agent/langgraph_adapter.py` adapter binds model-visible tools to a host-configured `PACAOperation` allowlist and uses strict Pydantic argument models. The separate `PostgresOperationLedger` records request identity/fingerprint, permit ID, stable idempotency key, lease and terminal outcome.
 
 ### Follow-up: tenant/principal journal isolation
 
-The reviewed `main` implementation used only the LangGraph thread ID and tool-call ID as its journal key and could return a stored successful result before a fresh gateway authorization. In a shared host or ledger, this did not itself enforce that the caller was the same verified principal and tenant that created the record. A host that strictly isolated thread IDs could reduce exposure, but the adapter/ledger did not enforce that invariant.
+The pre-correction implementation keyed the journal only by LangGraph thread ID and tool-call ID and could return a stored successful result before a fresh gateway authorization. In a shared host or ledger, the adapter did not itself enforce that the caller was the same verified principal and tenant that created the record. This was a confirmed isolation gap in the adapter's enforcement boundary; exploitability in a particular deployment also depends on host thread-ID isolation and access controls.
 
-The proposed correction in this branch obtains a fresh authorization for the exact action, resource and arguments before every journal lookup, including successful-result replay. The gateway response now includes the tenant and principal taken from the already verified bearer-token claims, plus the trusted-context digest and policy revision. The adapter uses those values—not model arguments or caller-supplied identity fields—to scope the hashed journal key and stable idempotency key, and includes context digest/policy revision in the request fingerprint. Thus a different tenant/principal cannot address the same cached record, and a changed policy/context or denied authorization cannot reuse a previous result.
+**Correction merged:** PR #46 added fresh authorization for the exact action, resource and arguments before every journal lookup, including successful-result replay. The gateway response returns tenant and principal values from the JWT-verified caller plus the trusted-context digest and policy revision. The adapter uses these gateway-derived values—not model arguments or caller-supplied identity fields—to scope the hashed journal key and stable idempotency key, and binds context digest/policy revision into the request fingerprint. A different tenant/principal cannot address the same journal record, and a changed policy/context or denied authorization cannot reuse a cached result.
 
-The PostgreSQL ledger also detects pre-change unscoped rows and fails closed for a matching old thread/tool-call pair. Deployment must stop old workers and reconcile pending/unknown operations before upgrade; legacy rows must not be deleted merely to enable replay. New host-generated thread IDs should be used for new workflows. Tests have been added for tenant/principal separation, context changes, denied cached replay, gateway identity response validation, PostgreSQL identity scope and legacy-row fail-closed behavior. The implementation commit `c896ead003e8797847dd01fac0c498391bb72a91` passed all four repository workflows on 1 December 2026: [LangGraph adapter](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46706582486), [production service](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46706582788), [prototype/hardening](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46706582535) and [compiler regressions](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46706582762). This evidence covers the listed workflow jobs only; the final PR head must still be checked after any subsequent commit.
+The PostgreSQL ledger detects pre-change unscoped rows and fails closed for a matching old thread/tool-call pair. Before upgrade, stop old LangGraph workers and reconcile pending/unknown operations; do not delete legacy rows merely to enable replay. Use new host-generated thread IDs for new workflows. Tests cover tenant/principal separation, changed context, denied cached replay, gateway identity response validation, PostgreSQL identity scope and legacy-row fail-closed behavior. The exact final PR #46 head `962be79f1c5bac1bb62c69a10a2233d7b3177d43` passed all five required check runs. The merged implementation is also covered by all four workflows on current `main` SHA `78c64aded156c4683d4cbac7f69edd2042683b05` (see the exact run links above).
+
+The correction narrows the journal-replay identity risk; it does not prove that every LangGraph host routes every protected effect through this adapter. The host must still prevent direct unguarded side-effecting tools and alternate routes to protected systems.
 
 At the implementation baseline commit `a76d384d1b049a99463b706c642dcc9ac02c9446`, the LangGraph workflow completed successfully ([run 46504436284](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46504436284)). It also passed on the subsequent documentation-only verification snapshots `0abf8ef8c6fc65e4bcde168cc695650aebe83fd4` ([run 46653853560](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46653853560)) and `f402da93181cadbb85c8158ae6e12c493e22d6b0` ([run 46655064346](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46655064346)). It also passed on the verified post-PR #43 snapshot `e77620014912832d9eae3845a7e41a265cb969dd` ([run 46692486988](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46692486988)). The workflow provisions a real PostgreSQL service and runs the LangGraph adapter, PostgreSQL checkpointer/store, operation-ledger and process-reconstruction tests, then runs the declared Docker host-isolation harness.
 
@@ -94,17 +98,17 @@ The tests use a deterministic fake chat model and test PACA HTTP client; the hos
 
 ## 6. Compiler and historical code
 
-The top-level \`compiler/\` and \`legacy_policy_engine/\` are experimental/historical components. Their existence does not establish complete ALFA/UCON+ semantics or semantic equivalence between ASP and Cedar. Their CI coverage is separate from the production gateway.
+The top-level `compiler/` and `legacy_policy_engine/` are experimental/historical components. Their existence does not establish complete ALFA/UCON+ semantics or semantic equivalence between ASP and Cedar. Their CI coverage is separate from the production gateway.
 
-The \`archive/paca-plus-plus-new/\` subtree is an intentionally retained text-only historical snapshot and recovery record. It is not executable application source. Do not delete it as a duplicate package or use it as current code for the separate successor repository.
+The `archive/paca-plus-plus-new/` subtree is an intentionally retained text-only historical snapshot and recovery record. It is not executable application source. Do not delete it as a duplicate package or use it as current code for the separate successor repository.
 
 ## 7. Confirmed documentation and repository hygiene corrections
 
 The baseline review found the following inconsistencies:
 
 1. The root README claimed the gateway actively enforced DPoP and propagated traceparent through the authorization lifecycle. Code search found references only in standalone utility modules and their tests; neither is wired into the FastAPI request path.
-2. The network-isolation guide described \`production_service/compose.sandbox.yaml\` as a working zero-bypass profile. That file referred to a missing agent Dockerfile and stale gateway environment variables. The verified harness is \`agent/security_harness/\`, which uses a test gateway and synthetic services.
-3. The architecture contract said OAuth client-credentials acquisition/refresh was not implemented. \`service_tokens.py\` implements the provider, and \`bootstrap.py\` wires distinct providers for remote OPA and downstream API integrations.
+2. The network-isolation guide described `production_service/compose.sandbox.yaml` as a working zero-bypass profile. That file referred to a missing agent Dockerfile and stale gateway environment variables. The verified harness is `agent/security_harness/`, which uses a test gateway and synthetic services.
+3. The architecture contract said OAuth client-credentials acquisition/refresh was not implemented. `service_tokens.py` implements the provider, and `bootstrap.py` wires distinct providers for remote OPA and downstream API integrations.
 4. The architecture contract understated the LangGraph persistence tests. CI exercises PostgreSQL-backed checkpoint, store and operation-ledger reconstruction with deterministic model/client doubles.
 5. The production-service README repeated the remote OPA authentication explanation. The duplicate paragraph is removed.
 6. The earlier security-audit document used unsupported conclusions such as "production-ready", "mathematically sound", "tamper-proof" and an invented reviewer persona. Those conclusions are replaced with scoped implementation and evidence statements.
@@ -115,12 +119,12 @@ The baseline review found the following inconsistencies:
 
 | Item | Finding | Decision |
 |---|---|---|
-| \`production_service/compose.sandbox.yaml\` | Broken/stale Compose profile: missing \`agent/Dockerfile\`, old OIDC variable names and no current CI validation | Remove; point readers to the separate, explicitly scoped test harness |
-| Duplicate remote OPA paragraph in \`production_service/README.md\` | Same operational instruction repeated twice | Keep one copy |
-| \`production_service/paca_service/dpop.py\` and \`telemetry.py\` | Not imported by the current gateway request path, but each has its own unit tests and a discrete utility API | Retain as standalone utilities; do not advertise as active controls |
-| \`archive/paca-plus-plus-new/snapshot/\` | Text-only recovery archive, not live Python source | Retain as an explicitly scoped archive |
-| \`compiler/\` and \`legacy_policy_engine/\` | Different experimental parser/emitter and historical policy-engine scopes | Retain; not duplicates of the production gateway |
-| \`prototype/THREAT_MODEL.md\` | Intentionally covers only the legacy in-memory engine | Retain; its scope is correctly explicit |
+| `production_service/compose.sandbox.yaml` | Broken/stale Compose profile: missing `agent/Dockerfile`, old OIDC variable names and no current CI validation | Remove; point readers to the separate, explicitly scoped test harness |
+| Duplicate remote OPA paragraph in `production_service/README.md` | Same operational instruction repeated twice | Keep one copy |
+| `production_service/paca_service/dpop.py` and `telemetry.py` | Not imported by the current gateway request path, but each has its own unit tests and a discrete utility API | Retain as standalone utilities; do not advertise as active controls |
+| `archive/paca-plus-plus-new/snapshot/` | Text-only recovery archive, not live Python source | Retain as an explicitly scoped archive |
+| `compiler/` and `legacy_policy_engine/` | Different experimental parser/emitter and historical policy-engine scopes | Retain; not duplicates of the production gateway |
+| `prototype/THREAT_MODEL.md` | Intentionally covers only the legacy in-memory engine | Retain; its scope is correctly explicit |
 
 The recursive Git-tree duplicate scan on the maintenance candidate found 24 non-empty exact-blob pairs. Every pair is between a text file under `archive/paca-plus-plus-new/snapshot/` and its corresponding source file under `legacy_policy_engine/`; these are retained archive/source overlaps, not duplicate imports in the runtime package. The archive README pins its origin to the separate `PACA-Plus-Plus-New` commit and states that the snapshot is archival text, while `legacy_policy_engine/` has its own package metadata and tests. Both are retained: removing the archive would discard recovery provenance; removing the package would remove the separately scoped historical policy-engine package and its test surface. The tree also contains a shared empty-blob group used by empty package marker files and empty archival placeholders; it contains no duplicate implementation. Repeated basenames (`README.md`, `compose.yaml`, `THREAT_MODEL.md`, `pyproject.toml`, and similarly named tests) occur in separate package boundaries and are not exact duplicate content. No evidence justified deleting those files.
 
