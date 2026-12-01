@@ -9,13 +9,15 @@ from jwt.algorithms import ECAlgorithm, RSAAlgorithm
 
 
 class DPoPVerificationError(ValueError):
-    """Raised when a DPoP proof fails RFC 9449 validation."""
+    """Raised when the standalone partial DPoP proof checker rejects input."""
 
 class DPoPValidator:
-    """Validates DPoP (Demonstrating Proof-of-Possession) proofs according to RFC 9449.
-    
-    Binds the caller's access token cryptographically to an ephemeral client public key,
-    preventing stolen bearer token replay.
+    """Partial, standalone DPoP proof checker; not an active gateway control.
+
+    Checks a proof signature and selected request/token claims. It does not maintain
+    a replay cache, validate server nonces, or implement the complete RFC 9449
+    authorization-server/resource-server binding. The FastAPI request path does not
+    invoke this utility. Do not rely on it to prevent proof replay or bearer-token theft.
     """
     
     def __init__(self, max_clock_skew_seconds: float = 60.0):
