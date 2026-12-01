@@ -17,21 +17,30 @@ from paca_service.store import ClaimResult, PermitRecord
 
 class FakeAuthenticator:
     def authenticate(self, token: str) -> Principal:
-        if token != "signed-by-test-idp":
+        if token == "signed-by-test-idp":
+            subject, tenant_id, token_id = "alice", "tenant-1", "jwt-test-id"
+        elif token == "signed-by-other-user":
+            subject, tenant_id, token_id = "bob", "tenant-1", "jwt-other-user"
+        elif token == "signed-by-other-tenant":
+            subject, tenant_id, token_id = "alice", "tenant-2", "jwt-other-tenant"
+        else:
             raise AuthenticationError("invalid_bearer_token")
         return Principal(
-            subject="alice",
-            tenant_id="tenant-1",
+            subject=subject,
+            tenant_id=tenant_id,
             roles=(),
             scopes=("file:read", "document:read"),
             tools=("text.word_count",),
-            token_id="jwt-test-id",
+            token_id=token_id,
         )
 
 
 class FakeOPA:
-    def __init__(self, allowed: bool = True) -> None:
+    def __init__(
+        self, allowed: bool = True, policy_revision: str = "paca-dev-2026-10-23"
+    ) -> None:
         self.allowed = allowed
+        self.policy_revision = policy_revision
         self.inputs: list[dict[str, Any]] = []
         self.fail = False
 
@@ -42,7 +51,7 @@ class FakeOPA:
         return PolicyDecision(
             allowed=self.allowed,
             reason="test_allow" if self.allowed else "test_deny",
-            policy_revision="paca-dev-2026-10-23",
+            policy_revision=self.policy_revision,
             decision_id="opa-decision-test",
         )
 
@@ -256,8 +265,8 @@ def make_client(store: FakeStore | None = None, opa: FakeOPA | None = None, adap
     return app, store, opa, adapter
 
 
-def auth_headers() -> dict[str, str]:
-    return {"Authorization": "Bearer signed-by-test-idp"}
+def auth_headers(token: str = "signed-by-test-idp") -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
 
 
 def authorize(client: TestClient, action: str = "file.read", resource_id: str = "file-1") -> dict[str, Any]:
@@ -373,3 +382,107 @@ def test_execution_status_is_scoped_to_authenticated_principal():
             headers={"Authorization": "Bearer not-valid"},
         )
         assert other.status_code == 401
+
+
+def test_expired_permit_is_rejected_before_protected_effect():
+    app, store, _opa, adapter = make_client()
+    with TestClient(app) as client:
+        permit = authorize(client)
+        stored = store.permits[permit["permit_id"]]
+        store.permits[permit["permit_id"]] = replace(
+            stored, expires_at=datetime.now(UTC) - timedelta(seconds=1)
+        )
+        response = execute(client, permit["permit_id"])
+
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "permit_expired"
+    assert adapter.requests == []
+
+
+def test_argument_tampering_is_rejected_before_protected_effect():
+    app, _store, _opa, adapter = make_client()
+    with TestClient(app) as client:
+        permit = authorize(client)
+        response = client.post(
+            "/v1/executions",
+            headers={**auth_headers(), "Idempotency-Key": "tampered-arguments"},
+            json={
+                "permit_id": permit["permit_id"],
+                "action": "file.read",
+                "resource_id": "file-1",
+                "arguments": {"path": "../../other-tenant/secret.txt"},
+            },
+        )
+
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "arguments_mismatch"
+    assert adapter.requests == []
+
+
+def test_action_and_resource_tampering_are_rejected_before_protected_effect():
+    app, _store, _opa, adapter = make_client()
+    with TestClient(app) as client:
+        permit = authorize(client)
+        action_mismatch = execute(
+            client, permit["permit_id"], action="file.write",
+            idempotency_key="tampered-action",
+        )
+        resource_mismatch = execute(
+            client, permit["permit_id"], resource_id="file-2",
+            idempotency_key="tampered-resource",
+        )
+
+    assert action_mismatch.status_code == 409
+    assert action_mismatch.json()["detail"]["code"] == "operation_mismatch"
+    assert resource_mismatch.status_code == 409
+    assert resource_mismatch.json()["detail"]["code"] == "operation_mismatch"
+    assert adapter.requests == []
+
+
+def test_policy_denial_at_execution_revokes_permit_before_effect():
+    app, store, opa, adapter = make_client()
+    with TestClient(app) as client:
+        permit = authorize(client)
+        opa.allowed = False
+        response = execute(client, permit["permit_id"])
+
+    assert response.status_code == 403
+    assert response.json()["detail"]["code"] == "authorization_denied_at_execution"
+    assert store.permits[permit["permit_id"]].status == "revoked"
+    assert any(
+        item.get("event_type") == "execution_rejected"
+        for item in store.audits
+    )
+    assert adapter.requests == []
+
+
+def test_policy_revision_change_revokes_stale_permit_before_effect():
+    app, store, opa, adapter = make_client()
+    with TestClient(app) as client:
+        permit = authorize(client)
+        opa.policy_revision = "paca-test-new-policy-revision"
+        response = execute(client, permit["permit_id"])
+
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "stale_policy_reauthorize"
+    assert store.permits[permit["permit_id"]].status == "revoked"
+    assert adapter.requests == []
+
+
+def test_execution_status_is_not_disclosed_to_other_principals_or_tenants():
+    app, _store, _opa, _adapter = make_client()
+    with TestClient(app) as client:
+        permit = authorize(client)
+        done = execute(client, permit["permit_id"])
+        execution_id = done.json()["execution_id"]
+        same_tenant_other_principal = client.get(
+            f"/v1/executions/{execution_id}",
+            headers=auth_headers("signed-by-other-user"),
+        )
+        other_tenant = client.get(
+            f"/v1/executions/{execution_id}",
+            headers=auth_headers("signed-by-other-tenant"),
+        )
+
+    assert same_tenant_other_principal.status_code == 404
+    assert other_tenant.status_code == 404
