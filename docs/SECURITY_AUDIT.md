@@ -14,12 +14,23 @@ That architecture is meaningful as a security-engineering prototype, but the ava
 
 ## Repository and CI evidence snapshot (1 December 2026)
 
-The initial implementation review was performed on `main` at `a76d384d1b049a99463b706c642dcc9ac02c9446`; all four workflows passed on that SHA. Documentation-only PR #39 added the portfolio guide and merged as `449b9684998c1eb23de5ae8371c5bfbb9a50fdc5`. Documentation-only PR #40 corrected evidence references and merged as `0abf8ef8c6fc65e4bcde168cc695650aebe83fd4`. Documentation-only PR #42 refreshed the portfolio and security evidence links and merged as `9e094672619db78f7d3b5da7a52ac73ffad316e7`. PR #43 corrected the RFC 8707 and DPoP documentation and utility docstrings and merged as `e77620014912832d9eae3845a7e41a265cb969dd`; it did not change runtime behavior. All four repository workflows passed on that verified snapshot (1 December 2026):
+The initial implementation review was performed on `main` at `a76d384d1b049a99463b706c642dcc9ac02c9446`; all four workflows passed on that SHA. The subsequent documentation/evidence PR history is:
 
-- [Production-service checks](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46692486302)
-- [Prototype and hardening checks](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46692487124)
-- [LangGraph adapter checks](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46692486988)
-- [Compiler regression checks](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46692487014)
+- PR #39 added the portfolio guide; merged as `449b9684998c1eb23de5ae8371c5bfbb9a50fdc5`.
+- PR #40 corrected CI evidence references; merged as `0abf8ef8c6fc65e4bcde168cc695650aebe83fd4`.
+- PR #41 recorded durable security and CI evidence snapshots; merged as `f402da93181cadbb85c8158ae6e12c493e22d6b0`.
+- PR #42 refreshed the portfolio and security evidence links; merged as `9e094672619db78f7d3b5da7a52ac73ffad316e7`.
+- PR #43 corrected the RFC 8707 resource-indicator and DPoP implementation claims, including the standalone utility docstring; merged as `e77620014912832d9eae3845a7e41a265cb969dd`. It did not change gateway runtime behavior.
+- PR #44 refreshed the portfolio and security evidence references after PR #43; merged as `1f4bff9d8ff41eb4538354cb4f11c7818b264bb0`. It changed documentation only.
+
+All four repository workflows completed successfully on the current verified `main` snapshot `1f4bff9d8ff41eb4538354cb4f11c7818b264bb0` (1 December 2026):
+
+- [Production-service checks](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46693761210)
+- [Prototype and hardening checks](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46693761353)
+- [LangGraph adapter checks](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46693761308)
+- [Compiler regression checks](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46693761266)
+
+Each run above reports the same `head_sha`, `1f4bff9d8ff41eb4538354cb4f11c7818b264bb0`, and a completed `success` conclusion. These are CI results for that exact snapshot, not evidence of an independent assessment or production approval.
 
 These runs validate only the jobs and tests in those workflows. They do not amount to an independent assessment, live customer deployment, live-model evaluation or production approval. At this review, `main` is not protected by a branch ruleset or required checks. This is a repository-governance gap: enable a protection rule requiring review and the relevant CI checks before treating the repository as a team-maintained or release-managed project.
 
@@ -80,7 +91,7 @@ The prototype's own threat model, hardening guide, runtime guide and threat-cove
 
 The \`agent/langgraph_adapter.py\` adapter binds model-visible tools to a host-configured \`PACAOperation\` allowlist and uses strict Pydantic argument models. The separate \`PostgresOperationLedger\` records request identity/fingerprint, permit ID, stable idempotency key, lease and terminal outcome.
 
-At the implementation baseline commit `a76d384d1b049a99463b706c642dcc9ac02c9446`, the LangGraph workflow completed successfully ([run 46504436284](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46504436284)). It also passed on the subsequent documentation-only verification snapshots `0abf8ef8c6fc65e4bcde168cc695650aebe83fd4` ([run 46653853560](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46653853560)) and `f402da93181cadbb85c8158ae6e12c493e22d6b0` ([run 46655064346](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46655064346)). It also passed on the verified post-PR #43 snapshot `e77620014912832d9eae3845a7e41a265cb969dd` ([run 46692486988](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46692486988)). The workflow provisions a real PostgreSQL service and runs the LangGraph adapter, PostgreSQL checkpointer/store, operation-ledger and process-reconstruction tests, then runs the declared Docker host-isolation harness.
+At the implementation baseline commit `a76d384d1b049a99463b706c642dcc9ac02c9446`, the LangGraph workflow completed successfully ([run 46504436284](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46504436284)). It also passed on the subsequent documentation-only verification snapshots `0abf8ef8c6fc65e4bcde168cc695650aebe83fd4` ([run 46653853560](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46653853560)), `f402da93181cadbb85c8158ae6e12c493e22d6b0` ([run 46655064346](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46655064346)) and `e77620014912832d9eae3845a7e41a265cb969dd` ([run 46692486988](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46692486988)). It also passed on the current verified `main` snapshot `1f4bff9d8ff41eb4538354cb4f11c7818b264bb0` ([run 46693761308](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46693761308)). The workflow provisions a real PostgreSQL service and runs the LangGraph adapter, PostgreSQL checkpointer/store, operation-ledger and process-reconstruction tests, then runs the declared Docker host-isolation harness.
 
 The tests use a deterministic fake chat model and test PACA HTTP client; the host-isolation topology uses a test gateway and synthetic downstream services. This is meaningful adapter/persistence and declared-topology evidence, not validation of a live model provider, customer identity deployment or all host execution paths. The host application must not expose direct unguarded side-effecting tools or alternate routes to protected systems. The adapter currently uses a caller-supplied access token; token acquisition/refresh and sender-constrained token support are not implemented by this adapter.
 
