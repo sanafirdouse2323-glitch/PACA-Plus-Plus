@@ -16,7 +16,11 @@ from agent.langgraph_adapter import (
     PACAOperation,
     build_paca_langgraph_agent,
 )
-from agent.operation_ledger import InMemoryOperationLedger, OperationInProgress
+from agent.operation_ledger import (
+    InMemoryOperationLedger,
+    OperationInProgress,
+    OperationLedgerError,
+)
 from agent.paca_client import PACARequestError
 
 PERMIT_ID = "00000000-0000-0000-0000-000000000123"
@@ -28,15 +32,29 @@ class ReadDocumentArgs(PACAArgsModel):
 
 
 class FakePACAClient:
-    def __init__(self, execute_results=None):
+    def __init__(
+        self, execute_results=None, *, tenant_id="tenant-1", principal_id="alice",
+        context_digest="a" * 64, policy_revision="paca-test-policy-v1",
+    ):
         self.authorizations = []
         self.executions = []
+        self.tenant_id = tenant_id
+        self.principal_id = principal_id
+        self.context_digest = context_digest
+        self.policy_revision = policy_revision
         self.execute_results = list(execute_results or [{"execution_id": "00000000-0000-0000-0000-000000000456",
                                                         "status": "succeeded", "result": {"content": "safe"}}])
 
     def authorize(self, *, action, resource_id, arguments):
         self.authorizations.append((action, resource_id, dict(arguments)))
-        return {"permit_id": PERMIT_ID, "status": "issued"}
+        return {
+            "permit_id": PERMIT_ID,
+            "status": "issued",
+            "tenant_id": self.tenant_id,
+            "principal_id": self.principal_id,
+            "context_digest": self.context_digest,
+            "policy_revision": self.policy_revision,
+        }
 
     def execute(self, *, action, resource_id, arguments, permit_id, idempotency_key):
         self.executions.append((action, resource_id, dict(arguments), permit_id, idempotency_key))
@@ -165,12 +183,12 @@ def test_tool_call_id_and_thread_id_produce_stable_idempotency_key_on_resume():
     with pytest.raises(PACARequestError):
         graph.invoke({"messages": [HumanMessage(content="Read report-1.")]}, config)
 
-    # LangGraph resumes the failed ToolNode from its last checkpoint. The journal
-    # must reuse the pre-effect permit and idempotency key instead of authorizing again.
+    # Re-authorize the current identity/context, but reuse the original permit and
+    # idempotency key for the pending protected effect.
     result = graph.invoke(None, config)
 
     assert result["messages"][-1].content == "Recovered safely."
-    assert len(client.authorizations) == 1
+    assert len(client.authorizations) == 2
     assert len(client.executions) == 2
     first, second = client.executions
     assert first[3] == second[3] == PERMIT_ID
@@ -211,14 +229,15 @@ def test_journal_rejects_a_replayed_tool_call_with_changed_arguments():
     assert result["messages"][-1].content == "done"
 
     # A second graph/model proposing the same call ID with changed args is not a
-    # new action: the persistent journal rejects the mismatch before gateway I/O.
+    # new action: current authorization is checked, then the journal rejects the
+    # changed request fingerprint before any protected effect is attempted.
     changed_model = FakeModel([tool_call(args={"resource_id": "report-2", "format": "text"})])
     changed_graph = build_graph(changed_model, client, store=store, operation_ledger=ledger)
     with pytest.raises(PACAFrameworkError, match="paca_execution_journal_conflict"):
         changed_graph.invoke(
             {"messages": [HumanMessage(content="Different operation.")]}, config
         )
-    assert len(client.authorizations) == 1
+    assert len(client.authorizations) == 2
     assert len(client.executions) == 1
 
 
@@ -227,6 +246,8 @@ def test_in_memory_operation_ledger_serializes_concurrent_effect_claims():
     ledger = InMemoryOperationLedger()
     idem_key = "lg-" + "b" * 64
     ledger.save_authorization(
+        tenant_id="tenant-1",
+        principal_id="alice",
         thread_id="same-thread",
         tool_call_id="same-call",
         tool_name="read_document",
@@ -236,6 +257,8 @@ def test_in_memory_operation_ledger_serializes_concurrent_effect_claims():
         idempotency_key=idem_key,
     )
     claim = ledger.claim_execution(
+        tenant_id="tenant-1",
+        principal_id="alice",
         thread_id="same-thread",
         tool_call_id="same-call",
         tool_name="read_document",
@@ -245,6 +268,8 @@ def test_in_memory_operation_ledger_serializes_concurrent_effect_claims():
     )
     with pytest.raises(OperationInProgress, match="paca_operation_in_progress"):
         ledger.claim_execution(
+            tenant_id="tenant-1",
+            principal_id="alice",
             thread_id="same-thread",
             tool_call_id="same-call",
             tool_name="read_document",
@@ -253,6 +278,8 @@ def test_in_memory_operation_ledger_serializes_concurrent_effect_claims():
             idempotency_key=idem_key,
         )
     ledger.complete_execution(
+        tenant_id="tenant-1",
+        principal_id="alice",
         thread_id="same-thread",
         tool_call_id="same-call",
         claim_token=claim.token,
@@ -261,6 +288,8 @@ def test_in_memory_operation_ledger_serializes_concurrent_effect_claims():
         execution_id="execution-1",
     )
     replay = ledger.claim_execution(
+        tenant_id="tenant-1",
+        principal_id="alice",
         thread_id="same-thread",
         tool_call_id="same-call",
         tool_name="read_document",
@@ -270,3 +299,108 @@ def test_in_memory_operation_ledger_serializes_concurrent_effect_claims():
     )
     assert replay.token is None
     assert replay.record.status == "succeeded"
+
+
+def test_journal_results_are_isolated_by_gateway_verified_tenant_and_principal():
+    ledger = InMemoryOperationLedger()
+    config = {"configurable": {"thread_id": "shared-host-thread"}}
+
+    first_client = FakePACAClient(
+        [{"execution_id": "execution-alice", "status": "succeeded",
+          "result": {"content": "alice-only"}}],
+        tenant_id="tenant-1",
+        principal_id="alice",
+    )
+    first_graph = build_graph(
+        FakeModel([tool_call(), AIMessage(content="first completed")]),
+        first_client,
+        operation_ledger=ledger,
+    )
+    first_graph.invoke(
+        {"messages": [HumanMessage(content="Read report-1.")]}, config
+    )
+
+    for tenant_id, principal_id, expected in (
+        ("tenant-1", "bob", "bob-only"),
+        ("tenant-2", "alice", "other-tenant-only"),
+    ):
+        second_client = FakePACAClient(
+            [{"execution_id": "execution-" + principal_id,
+              "status": "succeeded", "result": {"content": expected}}],
+            tenant_id=tenant_id,
+            principal_id=principal_id,
+        )
+        second_graph = build_graph(
+            FakeModel([tool_call(), AIMessage(content="second completed")]),
+            second_client,
+            operation_ledger=ledger,
+        )
+        result = second_graph.invoke(
+            {"messages": [HumanMessage(content="Read report-1.")]}, config
+        )
+        assert expected in result["messages"][-2].content
+        assert len(second_client.authorizations) == 1
+        assert len(second_client.executions) == 1
+
+
+def test_cached_result_is_not_reused_after_authorization_context_changes():
+    ledger = InMemoryOperationLedger()
+    config = {"configurable": {"thread_id": "context-change-thread"}}
+    first_client = FakePACAClient()
+    first_graph = build_graph(
+        FakeModel([tool_call(), AIMessage(content="first completed")]),
+        first_client,
+        operation_ledger=ledger,
+    )
+    first_graph.invoke(
+        {"messages": [HumanMessage(content="Read report-1.")]}, config
+    )
+
+    changed_client = FakePACAClient(context_digest="b" * 64)
+    changed_graph = build_graph(
+        FakeModel([tool_call()]), changed_client, operation_ledger=ledger
+    )
+    with pytest.raises(PACAFrameworkError, match="paca_execution_journal_conflict"):
+        changed_graph.invoke(
+            {"messages": [HumanMessage(content="Read report-1 again.")]}, config
+        )
+    assert changed_client.authorizations == [
+        ("file.read", "report-1", {"format": "text"})
+    ]
+    assert changed_client.executions == []
+
+
+def test_cached_success_requires_current_gateway_authorization():
+    ledger = InMemoryOperationLedger()
+    config = {"configurable": {"thread_id": "revoked-permission-thread"}}
+    first_client = FakePACAClient()
+    first_graph = build_graph(
+        FakeModel([tool_call(), AIMessage(content="initially authorized")]),
+        first_client,
+        operation_ledger=ledger,
+    )
+    first_graph.invoke(
+        {"messages": [HumanMessage(content="Read report-1.")]}, config
+    )
+
+    denied_client = FakePACAClient()
+    def deny_current_authorization(*, action, resource_id, arguments):
+        raise PACARequestError(403, {"detail": {"code": "authorization_denied"}})
+    denied_client.authorize = deny_current_authorization
+    replay_graph = build_graph(
+        FakeModel([tool_call()]), denied_client, operation_ledger=ledger
+    )
+    with pytest.raises(PACARequestError) as error:
+        replay_graph.invoke(
+            {"messages": [HumanMessage(content="Read report-1 again.")]}, config
+        )
+    assert error.value.status == 403
+    assert denied_client.executions == []
+
+
+def test_journal_identity_rejects_null_byte_delimiters():
+    ledger = InMemoryOperationLedger()
+    with pytest.raises(OperationLedgerError, match="langgraph_thread_id_required"):
+        ledger.get("tenant-1", "alice", "thread\x00forged", "call-001")
+    with pytest.raises(OperationLedgerError, match="langgraph_tool_call_id_required"):
+        ledger.get("tenant-1", "alice", "thread-1", "call\x00forged")

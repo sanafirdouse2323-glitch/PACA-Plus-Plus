@@ -78,7 +78,17 @@ def test_langgraph_calls_real_paca_client_authorize_and_execute_http_endpoints()
                 }
             )
             if self.path == "/v1/authorizations":
-                self._send(201, {"permit_id": PERMIT_ID, "status": "issued"})
+                self._send(
+                    201,
+                    {
+                        "permit_id": PERMIT_ID,
+                        "status": "issued",
+                        "tenant_id": "tenant-http-test",
+                        "principal_id": "principal-http-test",
+                        "context_digest": "a" * 64,
+                        "policy_revision": "paca-test-policy-v1",
+                    },
+                )
                 return
             if self.path == "/v1/executions":
                 self._send(

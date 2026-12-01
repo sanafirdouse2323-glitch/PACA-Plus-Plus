@@ -27,6 +27,7 @@ from .paca_client import PACARequestError
 
 _TOOL_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 _ACTION_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.:-]{0,127}$")
+_DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 class PACAFrameworkError(RuntimeError):
@@ -100,13 +101,35 @@ def _digest_text(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
-def derive_idempotency_key(thread_id: str, tool_call_id: str) -> str:
-    """Create a stable per-thread/per-tool-call key for a checkpoint replay."""
-    if not isinstance(thread_id, str) or not thread_id or len(thread_id) > 256:
+def derive_idempotency_key(
+    tenant_id: str, principal_id: str, thread_id: str, tool_call_id: str
+) -> str:
+    """Create a stable key scoped to verified tenant/principal and graph call."""
+    for name, value in (("tenant", tenant_id), ("principal", principal_id)):
+        if (
+            not isinstance(value, str)
+            or not value.strip()
+            or len(value) > 256
+            or "\x00" in value
+        ):
+            raise PACAFrameworkError(f"paca_verified_{name}_identity_missing")
+    if (
+        not isinstance(thread_id, str)
+        or not thread_id
+        or len(thread_id) > 256
+        or "\x00" in thread_id
+    ):
         raise PACAFrameworkError("langgraph_thread_id_required")
-    if not isinstance(tool_call_id, str) or not tool_call_id or len(tool_call_id) > 128:
+    if (
+        not isinstance(tool_call_id, str)
+        or not tool_call_id
+        or len(tool_call_id) > 128
+        or "\x00" in tool_call_id
+    ):
         raise PACAFrameworkError("langgraph_tool_call_id_required")
-    material = f"paca-langgraph-v1\0{thread_id}\0{tool_call_id}"
+    material = (
+        f"paca-langgraph-v2\0{tenant_id}\0{principal_id}\0{thread_id}\0{tool_call_id}"
+    )
     return "lg-" + _digest_text(material)
 
 
@@ -120,8 +143,51 @@ def _load_or_create_permit(
     resource_id: str,
     arguments: dict[str, Any],
 ):
-    """Return one durable authorization record for this thread/tool-call identity."""
-    idempotency_key = derive_idempotency_key(thread_id, tool_call_id)
+    """Re-authorize, then access a journal scoped to gateway-verified identity."""
+    # Always ask the gateway first, including on replay. This both obtains identity
+    # from a JWT-verified response and prevents cached results surviving policy or
+    # trusted-resource-context changes.
+    permit = paca_client.authorize(
+        action=operation.action,
+        resource_id=resource_id,
+        arguments=arguments,
+    )
+    if not isinstance(permit, dict):
+        raise PACAFrameworkError("paca_authorization_response_invalid")
+    tenant_id = permit.get("tenant_id")
+    principal_id = permit.get("principal_id")
+    context_digest = permit.get("context_digest")
+    policy_revision = permit.get("policy_revision")
+    if (
+        not isinstance(tenant_id, str) or not tenant_id.strip()
+        or len(tenant_id) > 256 or "\x00" in tenant_id
+    ):
+        raise PACAFrameworkError("paca_authorization_response_missing_tenant")
+    if (
+        not isinstance(principal_id, str) or not principal_id.strip()
+        or len(principal_id) > 256 or "\x00" in principal_id
+    ):
+        raise PACAFrameworkError("paca_authorization_response_missing_principal")
+    if not isinstance(context_digest, str) or not _DIGEST_RE.fullmatch(context_digest):
+        raise PACAFrameworkError("paca_authorization_response_invalid_context_digest")
+    if (
+        not isinstance(policy_revision, str)
+        or not policy_revision.strip()
+        or len(policy_revision) > 256
+    ):
+        raise PACAFrameworkError("paca_authorization_response_invalid_policy_revision")
+
+    permit_id = permit.get("permit_id")
+    if not isinstance(permit_id, str):
+        raise PACAFrameworkError("paca_authorization_response_missing_permit")
+    try:
+        permit_id = str(UUID(permit_id))
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise PACAFrameworkError("paca_authorization_response_invalid_permit") from exc
+
+    idempotency_key = derive_idempotency_key(
+        tenant_id, principal_id, thread_id, tool_call_id
+    )
     request_fingerprint = _digest_text(
         json.dumps(
             {
@@ -129,6 +195,8 @@ def _load_or_create_permit(
                 "action": operation.action,
                 "resource_id": resource_id,
                 "arguments": arguments,
+                "context_digest": context_digest,
+                "policy_revision": policy_revision,
             },
             sort_keys=True,
             separators=(",", ":"),
@@ -136,7 +204,9 @@ def _load_or_create_permit(
         )
     )
 
-    existing = operation_ledger.get(thread_id, tool_call_id)
+    existing = operation_ledger.get(
+        tenant_id, principal_id, thread_id, tool_call_id
+    )
     if existing is not None:
         if (
             existing.tool_name != operation.name
@@ -145,26 +215,12 @@ def _load_or_create_permit(
             or existing.idempotency_key != idempotency_key
         ):
             raise PACAFrameworkError("paca_execution_journal_conflict")
-        return existing
+        return existing, tenant_id, principal_id
 
-    # Authorization issuance is non-effecting. If its response is lost before
-    # persistence, a replacement permit is safe because execution has not begun.
-    permit = paca_client.authorize(
-        action=operation.action,
-        resource_id=resource_id,
-        arguments=arguments,
-    )
-    permit_id = permit.get("permit_id") if isinstance(permit, dict) else None
-    if not isinstance(permit_id, str):
-        raise PACAFrameworkError("paca_authorization_response_missing_permit")
-    try:
-        permit_id = str(UUID(permit_id))
-    except (ValueError, TypeError, AttributeError) as exc:
-        raise PACAFrameworkError("paca_authorization_response_invalid_permit") from exc
-
-    # INSERT .. ON CONFLICT in the PostgreSQL ledger arbitrates concurrent
-    # authorizers. All workers then receive the same committed permit and key.
-    return operation_ledger.save_authorization(
+    # Concurrent authorizers are arbitrated by the transactional journal.
+    record = operation_ledger.save_authorization(
+        tenant_id=tenant_id,
+        principal_id=principal_id,
         thread_id=thread_id,
         tool_call_id=tool_call_id,
         tool_name=operation.name,
@@ -173,6 +229,7 @@ def _load_or_create_permit(
         permit_id=permit_id,
         idempotency_key=idempotency_key,
     )
+    return record, tenant_id, principal_id
 
 
 def _runtime_args_schema(operation: PACAOperation) -> type[BaseModel]:
@@ -251,7 +308,7 @@ def build_paca_tools(
                 except (TypeError, ValueError) as exc:
                     raise PACAFrameworkError("paca_arguments_not_finite_json") from exc
 
-                record = _load_or_create_permit(
+                record, tenant_id, principal_id = _load_or_create_permit(
                     paca_client=paca_client,
                     operation_ledger=operation_ledger,
                     operation=configured_operation,
@@ -272,6 +329,8 @@ def build_paca_tools(
                     raise PACAExecutionFailed("paca_execution_failed")
 
                 claim = operation_ledger.claim_execution(
+                    tenant_id=tenant_id,
+                    principal_id=principal_id,
                     thread_id=thread_id,
                     tool_call_id=tool_call_id,
                     tool_name=configured_operation.name,
@@ -305,6 +364,8 @@ def build_paca_tools(
                         raise PACAFrameworkError("paca_execution_status_not_terminal")
                     execution_id = result.get("execution_id")
                     completed = operation_ledger.complete_execution(
+                        tenant_id=tenant_id,
+                        principal_id=principal_id,
                         thread_id=thread_id,
                         tool_call_id=tool_call_id,
                         claim_token=claim.token,
@@ -319,6 +380,8 @@ def build_paca_tools(
                     exc.permit_id = record.permit_id
                     try:
                         operation_ledger.release_execution(
+                            tenant_id=tenant_id,
+                            principal_id=principal_id,
                             thread_id=thread_id,
                             tool_call_id=tool_call_id,
                             claim_token=claim.token,
@@ -329,6 +392,8 @@ def build_paca_tools(
                 except Exception:
                     try:
                         operation_ledger.release_execution(
+                            tenant_id=tenant_id,
+                            principal_id=principal_id,
                             thread_id=thread_id,
                             tool_call_id=tool_call_id,
                             claim_token=claim.token,

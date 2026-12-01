@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import os
 from uuid import uuid4
 
@@ -89,6 +90,8 @@ def test_postgres_ledger_deduplicates_authorization_and_serializes_workers(postg
     idem = "lg-" + "b" * 64
 
     first_record = first.save_authorization(
+        tenant_id="tenant-ledger-test",
+        principal_id="principal-ledger-test",
         thread_id=thread_id,
         tool_call_id=call_id,
         tool_name="read_document",
@@ -100,6 +103,8 @@ def test_postgres_ledger_deduplicates_authorization_and_serializes_workers(postg
     # Simulate a second worker whose authorize request raced and returned a
     # different permit. The unique transaction key makes it reuse the winner.
     second_record = second.save_authorization(
+        tenant_id="tenant-ledger-test",
+        principal_id="principal-ledger-test",
         thread_id=thread_id,
         tool_call_id=call_id,
         tool_name="read_document",
@@ -111,6 +116,8 @@ def test_postgres_ledger_deduplicates_authorization_and_serializes_workers(postg
     assert second_record.permit_id == first_record.permit_id
 
     claim = first.claim_execution(
+        tenant_id="tenant-ledger-test",
+        principal_id="principal-ledger-test",
         thread_id=thread_id,
         tool_call_id=call_id,
         tool_name="read_document",
@@ -120,6 +127,8 @@ def test_postgres_ledger_deduplicates_authorization_and_serializes_workers(postg
     )
     with pytest.raises(OperationInProgress, match="paca_operation_in_progress"):
         second.claim_execution(
+            tenant_id="tenant-ledger-test",
+            principal_id="principal-ledger-test",
             thread_id=thread_id,
             tool_call_id=call_id,
             tool_name="read_document",
@@ -129,6 +138,8 @@ def test_postgres_ledger_deduplicates_authorization_and_serializes_workers(postg
         )
 
     first.complete_execution(
+        tenant_id="tenant-ledger-test",
+        principal_id="principal-ledger-test",
         thread_id=thread_id,
         tool_call_id=call_id,
         claim_token=claim.token,
@@ -137,6 +148,8 @@ def test_postgres_ledger_deduplicates_authorization_and_serializes_workers(postg
         execution_id="persistent-execution",
     )
     replay = second.claim_execution(
+        tenant_id="tenant-ledger-test",
+        principal_id="principal-ledger-test",
         thread_id=thread_id,
         tool_call_id=call_id,
         tool_name="read_document",
@@ -154,6 +167,8 @@ def test_postgres_ledger_rejects_rebinding_of_a_tool_call(postgres_ledgers):
     thread_id = f"rebind-{uuid4()}"
     call_id = f"call-{uuid4()}"
     first.save_authorization(
+        tenant_id="tenant-ledger-test",
+        principal_id="principal-ledger-test",
         thread_id=thread_id,
         tool_call_id=call_id,
         tool_name="read_document",
@@ -166,6 +181,8 @@ def test_postgres_ledger_rejects_rebinding_of_a_tool_call(postgres_ledgers):
 
     with pytest.raises(OperationLedgerError, match="paca_execution_journal_conflict"):
         first.save_authorization(
+            tenant_id="tenant-ledger-test",
+            principal_id="principal-ledger-test",
             thread_id=thread_id,
             tool_call_id=call_id,
             tool_name="read_document",
@@ -193,7 +210,13 @@ def test_postgres_checkpointer_and_operation_ledger_survive_process_reconstructi
     class FirstProcessClient:
         def authorize(self, *, action, resource_id, arguments):
             authorizations.append("first")
-            return {"permit_id": "00000000-0000-0000-0000-000000000123"}
+            return {
+                "permit_id": "00000000-0000-0000-0000-000000000123",
+                "tenant_id": "tenant-ledger-test",
+                "principal_id": "principal-ledger-test",
+                "context_digest": "a" * 64,
+                "policy_revision": "paca-test-policy-v1",
+            }
 
         def execute(self, *, action, resource_id, arguments, permit_id, idempotency_key):
             executions.append((permit_id, idempotency_key, "first"))
@@ -202,7 +225,13 @@ def test_postgres_checkpointer_and_operation_ledger_survive_process_reconstructi
     class RestartedProcessClient:
         def authorize(self, *, action, resource_id, arguments):
             authorizations.append("unexpected-second-authorization")
-            return {"permit_id": "00000000-0000-0000-0000-000000000999"}
+            return {
+                "permit_id": "00000000-0000-0000-0000-000000000999",
+                "tenant_id": "tenant-ledger-test",
+                "principal_id": "principal-ledger-test",
+                "context_digest": "a" * 64,
+                "policy_revision": "paca-test-policy-v1",
+            }
 
         def execute(self, *, action, resource_id, arguments, permit_id, idempotency_key):
             executions.append((permit_id, idempotency_key, "restarted"))
@@ -236,8 +265,8 @@ def test_postgres_checkpointer_and_operation_ledger_survive_process_reconstructi
         first_ledger.close()
 
     # A fresh process constructs new checkpoint/store/ledger/client objects. The
-    # persisted checkpoint resumes the unfinished ToolNode and the transactional
-    # ledger supplies the original permit and idempotency key without re-authorizing.
+    # persisted checkpoint resumes the unfinished ToolNode. The adapter re-authorizes
+    # the current identity/context but retains the original permit and idempotency key.
     restarted_ledger = PostgresOperationLedger(LEDGER_DATABASE_URL, claim_ttl_seconds=60)
     restarted_ledger.open()
     try:
@@ -258,7 +287,7 @@ def test_postgres_checkpointer_and_operation_ledger_survive_process_reconstructi
         restarted_ledger.close()
 
     assert result["messages"][-1].content == "Recovered after restart."
-    assert authorizations == ["first"]
+    assert authorizations == ["first", "unexpected-second-authorization"]
     assert len(executions) == 2
     assert executions[0][0] == executions[1][0] == "00000000-0000-0000-0000-000000000123"
     assert executions[0][1] == executions[1][1]
@@ -283,3 +312,70 @@ def test_operation_ledger_runtime_database_role_has_only_required_privileges():
             """
         ).fetchone()
     assert row == (True, False, True, True, True, False)
+
+
+def test_postgres_journal_scopes_same_thread_and_tool_call_to_identity(postgres_ledgers):
+    first, _second = postgres_ledgers
+    thread_id = f"shared-{uuid4()}"
+    call_id = f"call-{uuid4()}"
+    common = {
+        "thread_id": thread_id,
+        "tool_call_id": call_id,
+        "tool_name": "read_document",
+        "action": "file.read",
+        "request_fingerprint": "f" * 64,
+    }
+    alice = first.save_authorization(
+        tenant_id="tenant-shared",
+        principal_id="alice",
+        permit_id="00000000-0000-0000-0000-000000000123",
+        idempotency_key="lg-" + "e" * 64,
+        **common,
+    )
+    bob = first.save_authorization(
+        tenant_id="tenant-shared",
+        principal_id="bob",
+        permit_id="00000000-0000-0000-0000-000000000456",
+        idempotency_key="lg-" + "f" * 64,
+        **common,
+    )
+    other_tenant = first.save_authorization(
+        tenant_id="tenant-other",
+        principal_id="alice",
+        permit_id="00000000-0000-0000-0000-000000000789",
+        idempotency_key="lg-" + "g" * 64,
+        **common,
+    )
+    assert first.get("tenant-shared", "alice", thread_id, call_id).permit_id == alice.permit_id
+    assert first.get("tenant-shared", "bob", thread_id, call_id).permit_id == bob.permit_id
+    assert first.get("tenant-other", "alice", thread_id, call_id).permit_id == other_tenant.permit_id
+
+
+def test_postgres_journal_fails_closed_on_pre_scope_legacy_rows(postgres_ledgers):
+    first, _second = postgres_ledgers
+    thread_id = f"legacy-{uuid4()}"
+    call_id = f"call-{uuid4()}"
+    legacy_thread_hash = hashlib.sha256(thread_id.encode("utf-8")).hexdigest()
+    legacy_call_hash = hashlib.sha256(call_id.encode("utf-8")).hexdigest()
+    with psycopg.connect(LEDGER_DATABASE_URL) as conn:
+        conn.execute(
+            """
+            INSERT INTO paca_langgraph.execution_journal
+                (thread_hash, tool_call_hash, tool_name, action,
+                 request_fingerprint, permit_id, idempotency_key, status,
+                 result_json, execution_id)
+            VALUES (%s, %s, 'read_document', 'file.read', %s, %s, %s,
+                    'succeeded', %s::jsonb, 'legacy-execution')
+            """,
+            (
+                legacy_thread_hash, legacy_call_hash, "a" * 64,
+                "00000000-0000-0000-0000-000000000123",
+                "lg-" + "b" * 64, '{"status":"succeeded"}',
+            ),
+        )
+    from agent.operation_ledger import OperationLedgerError
+    with pytest.raises(
+        OperationLedgerError,
+        match="paca_legacy_execution_journal_requires_reconciliation",
+    ):
+        first.get("tenant-ledger-test", "principal-ledger-test", thread_id, call_id)

@@ -102,7 +102,7 @@ The verifier checks a permitted file read, execution status, same-tenant non-own
 
 ### 4. Show the LangGraph adapter separately
 
-The LangGraph integration is a host-side reference adapter, not a model provider. Its CI tests construct a real `StateGraph`/`ToolNode` with a deterministic fake chat model and test gateway client. CI uses PostgreSQL for the durable checkpointer, framework store and operation ledger and tests process reconstruction. This demonstrates framework integration and persistence behavior; it is not a live-LLM evaluation or proof that arbitrary host effects cannot bypass PACA.
+The LangGraph integration is a host-side reference adapter, not a model provider. Its CI tests construct a real `StateGraph`/`ToolNode` with a deterministic fake chat model and test gateway client. The adapter re-authorizes before accessing a journal entry and scopes the journal to tenant/principal identity returned by the gateway after JWT verification; it also binds the current trusted-context digest and policy revision so a changed authorization context cannot reuse a cached result. CI uses PostgreSQL for the durable checkpointer, framework store and operation ledger and tests process reconstruction, tenant/principal isolation, denied replay and context-change rejection. This demonstrates framework integration and persistence behavior; it is not a live-LLM evaluation or proof that arbitrary host effects cannot bypass PACA.
 
 See [agent/README.md](../agent/README.md) for host wiring and the [LangGraph workflow on the verified snapshot](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46692486988).
 

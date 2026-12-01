@@ -17,6 +17,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 _IDEMPOTENCY_RE = re.compile(r"^[A-Za-z0-9._~-]{1,128}$")
 _ACTION_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.:-]{0,127}$")
+_DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 class _NoRedirectHandler(HTTPRedirectHandler):
@@ -164,6 +165,29 @@ class PACAClient:
             uuid.UUID(permit_id)
         except ValueError as exc:
             raise PACARequestError(None, "authorization_response_invalid_permit_id") from exc
+
+        tenant_id = permit.get("tenant_id")
+        principal_id = permit.get("principal_id")
+        context_digest = permit.get("context_digest")
+        policy_revision = permit.get("policy_revision")
+        if (
+            not isinstance(tenant_id, str) or not tenant_id.strip()
+            or len(tenant_id) > 256 or "\\x00" in tenant_id
+        ):
+            raise PACARequestError(None, "authorization_response_missing_tenant")
+        if (
+            not isinstance(principal_id, str) or not principal_id.strip()
+            or len(principal_id) > 256 or "\\x00" in principal_id
+        ):
+            raise PACARequestError(None, "authorization_response_missing_principal")
+        if not isinstance(context_digest, str) or not _DIGEST_RE.fullmatch(context_digest):
+            raise PACARequestError(None, "authorization_response_invalid_context_digest")
+        if (
+            not isinstance(policy_revision, str)
+            or not policy_revision.strip()
+            or len(policy_revision) > 256
+        ):
+            raise PACARequestError(None, "authorization_response_invalid_policy_revision")
         return permit
 
     def execute(
