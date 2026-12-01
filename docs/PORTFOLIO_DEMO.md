@@ -13,10 +13,10 @@ The best demonstration is a small, controlled example with synthetic identities 
 1. Read the [root README](../README.md) for project scope and components.
 2. Review the [architecture and scope contract](ARCHITECTURE_AND_SCOPE.md) and [production-service threat model](../production_service/THREAT_MODEL.md).
 3. Inspect the [FastAPI request path](../production_service/paca_service/app.py), [OIDC validator](../production_service/paca_service/auth.py), [OPA policy](../production_service/opa/policies/authz.rego), [PostgreSQL store](../production_service/paca_service/store.py), [schema](../production_service/paca_service/schema.sql) and [runtime grants](../production_service/paca_service/runtime_grants.sql).
-4. Watch the [production-service CI run](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46504432239). It runs PostgreSQL-backed tests, pinned OPA checks, remote OPA authentication tests, a real Keycloak OIDC integration and the Compose health/readiness path.
-5. Review the [LangGraph CI run](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46504436284) for the framework adapter, PostgreSQL checkpointer/store and operation-ledger tests, plus the declared Docker isolation harness.
+4. Watch the [production-service CI run](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46652571714). It runs PostgreSQL-backed tests, pinned OPA checks, remote OPA authentication tests, a real Keycloak OIDC integration and the Compose health/readiness path.
+5. Review the [LangGraph CI run](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46652571641) for the framework adapter, PostgreSQL checkpointer/store and operation-ledger tests, plus the declared Docker isolation harness.
 
-All four workflows passed on main commit `a76d384d1b049a99463b706c642dcc9ac02c9446`. The GitHub run timestamps are 30 November 2026 UTC (1 December 2026 in Asia/Kolkata). The run links above are pinned to that commit. CI passing is evidence for the executed checks only.
+All four workflows passed on final main commit `449b9684998c1eb23de5ae8371c5bfbb9a50fdc5` on 1 December 2026. The links above are pinned to that SHA. The [prototype/hardening run](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46652571844) and [compiler regression run](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46652571654) completed successfully on the same commit. CI passing is evidence for the executed checks only.
 
 ## What to demonstrate
 
