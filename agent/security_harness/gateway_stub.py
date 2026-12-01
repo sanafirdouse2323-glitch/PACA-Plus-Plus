@@ -41,7 +41,17 @@ class Handler(BaseHTTPRequestHandler):
             if payload.get("action") != "file.read":
                 self._send(403, {"detail": "action_not_allowed"})
                 return
-            self._send(201, {"permit_id": PERMIT_ID, "status": "issued"})
+            self._send(
+                201,
+                {
+                    "permit_id": PERMIT_ID,
+                    "status": "issued",
+                    "tenant_id": "tenant-harness",
+                    "principal_id": "principal-harness",
+                    "context_digest": "a" * 64,
+                    "policy_revision": "paca-harness-policy-v1",
+                },
+            )
             return
 
         if self.path == "/v1/executions":
