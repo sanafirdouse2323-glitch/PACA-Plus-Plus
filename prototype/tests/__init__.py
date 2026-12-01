@@ -1,1 +1,1 @@
-"""Test package for the PACA++ research prototype."""
+"""Test package for the PACA++ Python prototype."""
