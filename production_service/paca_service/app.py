@@ -240,6 +240,9 @@ def create_app(
             "status": permit.status,
             "expires_at": permit.expires_at.isoformat(),
             "policy_revision": permit.policy_revision,
+            "context_digest": permit.context_digest,
+            "tenant_id": principal.tenant_id,
+            "principal_id": principal.subject,
             "request_id": rid,
         }
 
