@@ -1,6 +1,6 @@
-# PACA++ Research Prototype
+# PACA++ Python Prototype
 
-This directory contains the Python research prototype. It is separate from the top-level `compiler/` experiment. The Python package does **not** parse or compile ALFA/UCON+ policies.
+This directory contains the Python reference prototype. It is separate from the top-level `compiler/` experiment. The Python package does **not** parse or compile ALFA/UCON+ policies.
 
 ## Requirements
 
@@ -69,4 +69,4 @@ The repository also contains a separate implementation in [`production_service/`
 - The filesystem adapter confines access to configured logical resources, but it is not a sandbox for arbitrary executor code. Use least privilege.
 - The sample Rego policy is illustrative. Production deployments need controlled policy rollout, secure OPA configuration, secret management, verified TLS where applicable, network controls, backups, monitoring, audit retention, incident response and deployment-specific testing.
 
-These components are a hardening foundation—not a production-readiness claim, independent security audit, formal proof, standards-compliance claim, or proof of research novelty.
+These components are a hardening foundation—not a production-readiness claim, independent security audit, formal proof, or standards-compliance claim.
