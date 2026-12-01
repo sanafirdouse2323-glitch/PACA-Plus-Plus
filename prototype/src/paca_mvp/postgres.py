@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, urlparse
 import json
 import uuid
 
-from .hardening import (
+from .hardening_core import (
     AuthenticationFailed, ContextUnavailable, EffectOutcomeUnknown,
     HardeningError, IdempotencyConflict, IdentityProviderUnavailable,
     PermitRejected, PolicyUnavailable, _canonical_json, _digest,
