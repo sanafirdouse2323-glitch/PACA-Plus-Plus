@@ -4,7 +4,7 @@
 
 **Review date:** 1 December 2026.
 
-**Implementation/evidence baseline:** `main` at `449b9684998c1eb23de5ae8371c5bfbb9a50fdc5` (1 December 2026). This final commit contains the documentation-only portfolio update; the runtime implementation is unchanged from `a76d384d1b049a99463b706c642dcc9ac02c9446`. All four repository workflows passed on the final SHA; see [SECURITY_AUDIT.md](SECURITY_AUDIT.md) for exact run links. This is an engineering evidence record, not an independent security assessment.
+**Implementation baseline:** runtime code at `a76d384d1b049a99463b706c642dcc9ac02c9446`. **CI evidence snapshot:** commit `0abf8ef8c6fc65e4bcde168cc695650aebe83fd4` (1 December 2026), after two documentation-only updates; runtime behavior remained unchanged. All four repository workflows passed on that snapshot. See [SECURITY_AUDIT.md](SECURITY_AUDIT.md) for exact run links. This is an engineering evidence record, not an independent security assessment.
 
 This is a threat-informed engineering baseline, not a certification, compliance assessment, independent penetration test or proof of effectiveness. The frameworks below are used as design and verification references; PACA++ does not claim conformance to every requirement in them.
 
