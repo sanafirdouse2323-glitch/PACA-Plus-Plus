@@ -233,10 +233,11 @@ def test_client_rejects_authorization_response_without_verified_identity():
     thread.start()
     try:
         client = PACAClient(f"http://127.0.0.1:{server.server_port}", "test-token")
-        with pytest.raises(PACARequestError, match="authorization_response_missing_principal"):
+        with pytest.raises(PACARequestError) as error:
             client.authorize(
                 action="file.read", resource_id="report-1", arguments={}
             )
+        assert error.value.body == "authorization_response_missing_principal"
     finally:
         server.shutdown()
         thread.join()
