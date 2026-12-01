@@ -51,14 +51,14 @@ def _legacy_identity(thread_id: str, tool_call_id: str) -> tuple[str, str]:
         not isinstance(thread_id, str)
         or not thread_id
         or len(thread_id) > 256
-        or "\\x00" in thread_id
+        or "\x00" in thread_id
     ):
         raise OperationLedgerError("langgraph_thread_id_required")
     if (
         not isinstance(tool_call_id, str)
         or not tool_call_id
         or len(tool_call_id) > 128
-        or "\\x00" in tool_call_id
+        or "\x00" in tool_call_id
     ):
         raise OperationLedgerError("langgraph_tool_call_id_required")
     return (
@@ -83,14 +83,14 @@ def _identity(
         not isinstance(thread_id, str)
         or not thread_id
         or len(thread_id) > 256
-        or "\\x00" in thread_id
+        or "\x00" in thread_id
     ):
         raise OperationLedgerError("langgraph_thread_id_required")
     if (
         not isinstance(tool_call_id, str)
         or not tool_call_id
         or len(tool_call_id) > 128
-        or "\\x00" in tool_call_id
+        or "\x00" in tool_call_id
     ):
         raise OperationLedgerError("langgraph_tool_call_id_required")
     scoped_thread = f"paca-langgraph-journal-v2\0{tenant_id}\0{principal_id}\0{thread_id}"
