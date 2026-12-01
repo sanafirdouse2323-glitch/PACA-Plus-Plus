@@ -45,13 +45,37 @@ class ExecutionClaim:
     token: str | None
 
 
-def _identity(thread_id: str, tool_call_id: str) -> tuple[str, str]:
+def _legacy_identity(thread_id: str, tool_call_id: str) -> tuple[str, str]:
+    """Return the pre-v2 unscoped key so upgrades can fail closed on old rows."""
     if not isinstance(thread_id, str) or not thread_id or len(thread_id) > 256:
         raise OperationLedgerError("langgraph_thread_id_required")
     if not isinstance(tool_call_id, str) or not tool_call_id or len(tool_call_id) > 128:
         raise OperationLedgerError("langgraph_tool_call_id_required")
     return (
         hashlib.sha256(thread_id.encode("utf-8")).hexdigest(),
+        hashlib.sha256(tool_call_id.encode("utf-8")).hexdigest(),
+    )
+
+
+def _identity(
+    tenant_id: str, principal_id: str, thread_id: str, tool_call_id: str
+) -> tuple[str, str]:
+    """Hash verified gateway identity into the journal namespace."""
+    for name, value in (("tenant", tenant_id), ("principal", principal_id)):
+        if (
+            not isinstance(value, str)
+            or not value.strip()
+            or len(value) > 256
+            or "\x00" in value
+        ):
+            raise OperationLedgerError(f"langgraph_{name}_identity_required")
+    if not isinstance(thread_id, str) or not thread_id or len(thread_id) > 256:
+        raise OperationLedgerError("langgraph_thread_id_required")
+    if not isinstance(tool_call_id, str) or not tool_call_id or len(tool_call_id) > 128:
+        raise OperationLedgerError("langgraph_tool_call_id_required")
+    scoped_thread = f"paca-langgraph-journal-v2\0{tenant_id}\0{principal_id}\0{thread_id}"
+    return (
+        hashlib.sha256(scoped_thread.encode("utf-8")).hexdigest(),
         hashlib.sha256(tool_call_id.encode("utf-8")).hexdigest(),
     )
 
@@ -102,14 +126,16 @@ class InMemoryOperationLedger:
         self._leases: dict[tuple[str, str], tuple[str, float]] = {}
         self._lock = threading.RLock()
 
-    def get(self, thread_id: str, tool_call_id: str) -> OperationRecord | None:
-        key = _identity(thread_id, tool_call_id)
+    def get(self, tenant_id: str, principal_id: str, thread_id: str, tool_call_id: str) -> OperationRecord | None:
+        key = _identity(tenant_id, principal_id, thread_id, tool_call_id)
         with self._lock:
             return self._records.get(key)
 
     def save_authorization(
         self,
         *,
+        tenant_id: str,
+        principal_id: str,
         thread_id: str,
         tool_call_id: str,
         tool_name: str,
@@ -118,7 +144,7 @@ class InMemoryOperationLedger:
         permit_id: str,
         idempotency_key: str,
     ) -> OperationRecord:
-        key = _identity(thread_id, tool_call_id)
+        key = _identity(tenant_id, principal_id, thread_id, tool_call_id)
         candidate = OperationRecord(
             tool_name, action, request_fingerprint, permit_id, idempotency_key, "authorized"
         )
@@ -145,6 +171,8 @@ class InMemoryOperationLedger:
     def claim_execution(
         self,
         *,
+        tenant_id: str,
+        principal_id: str,
         thread_id: str,
         tool_call_id: str,
         tool_name: str,
@@ -152,7 +180,7 @@ class InMemoryOperationLedger:
         request_fingerprint: str,
         idempotency_key: str,
     ) -> ExecutionClaim:
-        key = _identity(thread_id, tool_call_id)
+        key = _identity(tenant_id, principal_id, thread_id, tool_call_id)
         with self._lock:
             record = self._records.get(key)
             if record is None:
@@ -177,6 +205,8 @@ class InMemoryOperationLedger:
     def complete_execution(
         self,
         *,
+        tenant_id: str,
+        principal_id: str,
         thread_id: str,
         tool_call_id: str,
         claim_token: str,
@@ -190,7 +220,7 @@ class InMemoryOperationLedger:
             json.dumps(result, allow_nan=False, separators=(",", ":"))
         except (TypeError, ValueError) as exc:
             raise OperationLedgerError("paca_execution_journal_result_invalid") from exc
-        key = _identity(thread_id, tool_call_id)
+        key = _identity(tenant_id, principal_id, thread_id, tool_call_id)
         with self._lock:
             lease = self._leases.get(key)
             if lease is None or lease[0] != claim_token or lease[1] <= time.monotonic():
@@ -206,9 +236,9 @@ class InMemoryOperationLedger:
             return updated
 
     def release_execution(
-        self, *, thread_id: str, tool_call_id: str, claim_token: str
+        self, *, tenant_id: str, principal_id: str, thread_id: str, tool_call_id: str, claim_token: str
     ) -> None:
-        key = _identity(thread_id, tool_call_id)
+        key = _identity(tenant_id, principal_id, thread_id, tool_call_id)
         with self._lock:
             lease = self._leases.get(key)
             if lease is not None and lease[0] == claim_token:
@@ -265,6 +295,23 @@ class PostgresOperationLedger:
             del row
 
     @staticmethod
+    def _reject_legacy_identity(conn: Any, thread_id: str, tool_call_id: str) -> None:
+        """Block unsafe replay of journal rows created before identity scoping."""
+        legacy_thread_hash, legacy_call_hash = _legacy_identity(thread_id, tool_call_id)
+        legacy = conn.execute(
+            """
+            SELECT 1 FROM paca_langgraph.execution_journal
+            WHERE thread_hash = %s AND tool_call_hash = %s
+            LIMIT 1
+            """,
+            (legacy_thread_hash, legacy_call_hash),
+        ).fetchone()
+        if legacy is not None:
+            raise OperationLedgerError(
+                "paca_legacy_execution_journal_requires_reconciliation"
+            )
+
+    @staticmethod
     def _row(row: dict[str, Any]) -> OperationRecord:
         return OperationRecord(
             tool_name=row["tool_name"],
@@ -277,9 +324,10 @@ class PostgresOperationLedger:
             execution_id=row["execution_id"],
         )
 
-    def get(self, thread_id: str, tool_call_id: str) -> OperationRecord | None:
-        thread_hash, call_hash = _identity(thread_id, tool_call_id)
+    def get(self, tenant_id: str, principal_id: str, thread_id: str, tool_call_id: str) -> OperationRecord | None:
+        thread_hash, call_hash = _identity(tenant_id, principal_id, thread_id, tool_call_id)
         with self.pool.connection() as conn:
+            self._reject_legacy_identity(conn, thread_id, tool_call_id)
             row = conn.execute(
                 """
                 SELECT tool_name, action, request_fingerprint, permit_id,
@@ -294,6 +342,8 @@ class PostgresOperationLedger:
     def save_authorization(
         self,
         *,
+        tenant_id: str,
+        principal_id: str,
         thread_id: str,
         tool_call_id: str,
         tool_name: str,
@@ -302,7 +352,7 @@ class PostgresOperationLedger:
         permit_id: str,
         idempotency_key: str,
     ) -> OperationRecord:
-        thread_hash, call_hash = _identity(thread_id, tool_call_id)
+        thread_hash, call_hash = _identity(tenant_id, principal_id, thread_id, tool_call_id)
         candidate = OperationRecord(
             tool_name, action, request_fingerprint, permit_id, idempotency_key, "authorized"
         )
@@ -314,6 +364,7 @@ class PostgresOperationLedger:
             idempotency_key=idempotency_key,
         )
         with self.pool.connection() as conn, conn.transaction():
+            self._reject_legacy_identity(conn, thread_id, tool_call_id)
             inserted = conn.execute(
                 """
                 INSERT INTO paca_langgraph.execution_journal
@@ -352,6 +403,8 @@ class PostgresOperationLedger:
     def claim_execution(
         self,
         *,
+        tenant_id: str,
+        principal_id: str,
         thread_id: str,
         tool_call_id: str,
         tool_name: str,
@@ -359,9 +412,10 @@ class PostgresOperationLedger:
         request_fingerprint: str,
         idempotency_key: str,
     ) -> ExecutionClaim:
-        thread_hash, call_hash = _identity(thread_id, tool_call_id)
+        thread_hash, call_hash = _identity(tenant_id, principal_id, thread_id, tool_call_id)
         token = str(uuid4())
         with self.pool.connection() as conn, conn.transaction():
+            self._reject_legacy_identity(conn, thread_id, tool_call_id)
             claimed = conn.execute(
                 """
                 UPDATE paca_langgraph.execution_journal
@@ -412,6 +466,8 @@ class PostgresOperationLedger:
     def complete_execution(
         self,
         *,
+        tenant_id: str,
+        principal_id: str,
         thread_id: str,
         tool_call_id: str,
         claim_token: str,
@@ -425,8 +481,9 @@ class PostgresOperationLedger:
             json.dumps(result, allow_nan=False, separators=(",", ":"))
         except (TypeError, ValueError) as exc:
             raise OperationLedgerError("paca_execution_journal_result_invalid") from exc
-        thread_hash, call_hash = _identity(thread_id, tool_call_id)
+        thread_hash, call_hash = _identity(tenant_id, principal_id, thread_id, tool_call_id)
         with self.pool.connection() as conn, conn.transaction():
+            self._reject_legacy_identity(conn, thread_id, tool_call_id)
             row = conn.execute(
                 """
                 UPDATE paca_langgraph.execution_journal
@@ -446,10 +503,11 @@ class PostgresOperationLedger:
         return self._row(row)
 
     def release_execution(
-        self, *, thread_id: str, tool_call_id: str, claim_token: str
+        self, *, tenant_id: str, principal_id: str, thread_id: str, tool_call_id: str, claim_token: str
     ) -> None:
-        thread_hash, call_hash = _identity(thread_id, tool_call_id)
+        thread_hash, call_hash = _identity(tenant_id, principal_id, thread_id, tool_call_id)
         with self.pool.connection() as conn, conn.transaction():
+            self._reject_legacy_identity(conn, thread_id, tool_call_id)
             conn.execute(
                 """
                 UPDATE paca_langgraph.execution_journal
