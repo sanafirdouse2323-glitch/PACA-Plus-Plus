@@ -295,6 +295,24 @@ def test_authentication_is_required_before_authorization():
     assert store.permits == {}
 
 
+def test_authorization_rejects_caller_supplied_identity_fields():
+    app, store, _opa, _adapter = make_client()
+    with TestClient(app) as client:
+        response = client.post(
+            "/v1/authorizations",
+            headers=auth_headers(),
+            json={
+                "action": "file.read",
+                "resource_id": "file-1",
+                "arguments": {},
+                "tenant_id": "attacker-tenant",
+                "principal_id": "attacker",
+            },
+        )
+    assert response.status_code == 422
+    assert store.permits == {}
+
+
 def test_authorization_response_returns_verified_identity_and_context_binding():
     app, _store, _opa, _adapter = make_client()
     with TestClient(app) as client:
