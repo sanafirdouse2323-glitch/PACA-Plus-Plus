@@ -1,7 +1,7 @@
 # PACA++ Engineering Security Review and Evidence Record
 
 **Review scope:** `sanafirdouse2323-glitch/PACA-Plus-Plus` only.  
-**Baseline reviewed:** `main` at commit `78c64aded156c4683d4cbac7f69edd2042683b05` (1 December 2026), including the merged LangGraph journal-isolation correction and subsequent authorization/execution regression tests.  
+**Baseline reviewed:** `main` at commit `68b87cc015d32a4e31f7db8eec9ce2e76807e246` (1 December 2026), including the merged LangGraph identity-isolation and pre-dispatch permit-recovery corrections.  
 **Status:** repository engineering review; not an independent audit, penetration-test report, certification, formal verification or production approval.
 
 This document records implementation boundaries, selected code-level findings, CI evidence and residual risks. It must not be presented as an external assessor's opinion. The companion repository `PACA-Plus-Plus-New` and the text-only archive in this repository are outside the implementation scope.
@@ -14,14 +14,14 @@ That architecture is meaningful as a security-engineering prototype, but the ava
 
 ## Repository and CI evidence snapshot (1 December 2026)
 
-The initial implementation review was performed on `main` at `a76d384d1b049a99463b706c642dcc9ac02c9446`. The subsequent documentation and DPoP-utility corrections were verified on `e77620014912832d9eae3845a7e41a265cb969dd`. PR #46, merged as `652021dbd9726c1707e4e52490ecc949bd5bd35c`, corrected LangGraph journal identity isolation and replay authorization. Its exact final PR head `962be79f1c5bac1bb62c69a10a2233d7b3177d43` passed the LangGraph, production-service/PostgreSQL/OPA, prototype/hardening and compiler checks, plus the OPA-policy check. PR #47, merged as `78c64aded156c4683d4cbac7f69edd2042683b05`, added regression tests for authorization and execution security boundaries; all four workflows passed on its exact PR head `4bea29a730671067276f884216436539f5db7939`.
+The initial implementation review was performed on `main` at `a76d384d1b049a99463b706c642dcc9ac02c9446`. The subsequent documentation and DPoP-utility corrections were verified on `e77620014912832d9eae3845a7e41a265cb969dd`. PR #46, merged as `652021dbd9726c1707e4e52490ecc949bd5bd35c`, corrected LangGraph journal identity isolation and replay authorization. Its exact final PR head `962be79f1c5bac1bb62c69a10a2233d7b3177d43` passed all five required check runs. PR #47, merged as `78c64aded156c4683d4cbac7f69edd2042683b05`, added authorization and execution security regression tests. PR #48, merged as `b705f8fc121a48e36deeb5e134d750f7226ecc94`, refreshed the portfolio and security documentation. PR #49, merged as `68b87cc015d32a4e31f7db8eec9ce2e76807e246`, added a durable dispatch marker and safe pre-dispatch permit renewal; its exact final PR head `083efa5fade0d0a9125bc6c0a5fb4c746db3076e` passed all five required check runs.
 
-All four repository workflows also passed on the current verified `main` snapshot `78c64aded156c4683d4cbac7f69edd2042683b05` (1 December 2026):
+All four repository workflows passed on the current verified `main` snapshot `68b87cc015d32a4e31f7db8eec9ce2e76807e246` (1 December 2026):
 
-- [Production-service, PostgreSQL, OIDC/Keycloak, OPA and Compose checks](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46708306859)
-- [Prototype and hardening checks](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46708306918)
-- [LangGraph adapter checks](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46708306863)
-- [Compiler regression checks](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46708306827)
+- [Production-service, PostgreSQL, OIDC/Keycloak, OPA and Compose checks](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46711441423)
+- [Prototype and hardening checks](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46711441431)
+- [LangGraph adapter checks](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46711441418)
+- [Compiler regression checks](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46711441450)
 
 The current-main results above are tied to the same exact SHA. They validate only the jobs and tests in those workflows. They do not amount to an independent assessment, live customer deployment, live-model evaluation or production approval. The earlier audit reported that `main` had no branch-protection ruleset or required checks; that repository setting was not reverified in this follow-up and should be confirmed by the repository owner.
 
@@ -91,6 +91,10 @@ The pre-correction implementation keyed the journal only by LangGraph thread ID 
 The PostgreSQL ledger detects pre-change unscoped rows and fails closed for a matching old thread/tool-call pair. Before upgrade, stop old LangGraph workers and reconcile pending/unknown operations; do not delete legacy rows merely to enable replay. Use new host-generated thread IDs for new workflows. Tests cover tenant/principal separation, changed context, denied cached replay, gateway identity response validation, PostgreSQL identity scope and legacy-row fail-closed behavior. The exact final PR #46 head `962be79f1c5bac1bb62c69a10a2233d7b3177d43` passed all five required check runs. The merged implementation is also covered by all four workflows on current `main` SHA `78c64aded156c4683d4cbac7f69edd2042683b05` (see the exact run links above).
 
 The correction narrows the journal-replay identity risk; it does not prove that every LangGraph host routes every protected effect through this adapter. The host must still prevent direct unguarded side-effecting tools and alternate routes to protected systems.
+
+**Pre-dispatch permit recovery correction merged:** PR #49 added the durable `dispatch_started` journal marker. A newly authorized permit may replace the stored permit only while the operation is still authorized and no execution request may have been sent; the operation fingerprint and idempotency key remain unchanged. Immediately before HTTP execution, the adapter persists the marker under the worker lease. After that point it retains the original permit and idempotency key, because the remote outcome may be ambiguous. The migration marks every preexisting row as potentially dispatched and sets the default for new rows to undispatched. Old workers must be stopped before migration, and pre-upgrade pending/unknown operations must be reconciled. Tests cover pre-dispatch process interruption, refusal to refresh after dispatch, PostgreSQL behavior and migration defaults.
+
+This deliberately leaves a conservative residual case: if the dispatch marker was persisted but the request never reached the gateway and the old permit expires, the adapter requires manual reconciliation. It does not silently mint a new logical operation. This avoids trading a recoverability improvement for a possible duplicate side effect.
 
 At the implementation baseline commit `a76d384d1b049a99463b706c642dcc9ac02c9446`, the LangGraph workflow completed successfully ([run 46504436284](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46504436284)). It also passed on the subsequent documentation-only verification snapshots `0abf8ef8c6fc65e4bcde168cc695650aebe83fd4` ([run 46653853560](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46653853560)) and `f402da93181cadbb85c8158ae6e12c493e22d6b0` ([run 46655064346](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46655064346)). It also passed on the verified post-PR #43 snapshot `e77620014912832d9eae3845a7e41a265cb969dd` ([run 46692486988](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46692486988)). The workflow provisions a real PostgreSQL service and runs the LangGraph adapter, PostgreSQL checkpointer/store, operation-ledger and process-reconstruction tests, then runs the declared Docker host-isolation harness.
 
