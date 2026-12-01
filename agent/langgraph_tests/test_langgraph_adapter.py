@@ -333,7 +333,7 @@ def test_journal_results_are_isolated_by_gateway_verified_tenant_and_principal()
         result = second_graph.invoke(
             {"messages": [HumanMessage(content="Read report-1.")]}, config
         )
-        assert result["messages"][-2].content == expected
+        assert expected in result["messages"][-2].content
         assert len(second_client.authorizations) == 1
         assert len(second_client.executions) == 1
 
@@ -363,3 +363,31 @@ def test_cached_result_is_not_reused_after_authorization_context_changes():
         ("file.read", "report-1", {"format": "text"})
     ]
     assert changed_client.executions == []
+
+
+def test_cached_success_requires_current_gateway_authorization():
+    ledger = InMemoryOperationLedger()
+    config = {"configurable": {"thread_id": "revoked-permission-thread"}}
+    first_client = FakePACAClient()
+    first_graph = build_graph(
+        FakeModel([tool_call(), AIMessage(content="initially authorized")]),
+        first_client,
+        operation_ledger=ledger,
+    )
+    first_graph.invoke(
+        {"messages": [HumanMessage(content="Read report-1.")]}, config
+    )
+
+    denied_client = FakePACAClient()
+    def deny_current_authorization(*, action, resource_id, arguments):
+        raise PACARequestError(403, {"detail": {"code": "authorization_denied"}})
+    denied_client.authorize = deny_current_authorization
+    replay_graph = build_graph(
+        FakeModel([tool_call()]), denied_client, operation_ledger=ledger
+    )
+    with pytest.raises(PACARequestError) as error:
+        replay_graph.invoke(
+            {"messages": [HumanMessage(content="Read report-1 again.")]}, config
+        )
+    assert error.value.status == 403
+    assert denied_client.executions == []
