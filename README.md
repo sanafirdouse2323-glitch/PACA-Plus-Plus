@@ -24,11 +24,11 @@ A local PostgreSQL transaction cannot atomically commit an arbitrary remote HTTP
 
 | Path | Responsibility | Important boundary |
 |---|---|---|
-| \`production_service/\` | FastAPI gateway; RS256 OIDC access-token validation; OPA/Rego decisions; PostgreSQL permits, executions and tenant RLS; configured file/tool/HTTP adapters; separately configured OPA and downstream service credentials | Remote OPA and downstream API credentials can use distinct pre-provisioned bearer tokens or separately configured OAuth 2.0 client-credentials providers. This is not a complete IAM platform or a guarantee that every host effect is mediated. |
-| \`agent/\` | Standard-library PACA client and LangGraph \`StateGraph\`/\`ToolNode\` adapter with a PostgreSQL operation ledger | CI tests use PostgreSQL-backed persistence with deterministic model and gateway-client doubles. A separate Docker harness tests one declared network topology; neither proves arbitrary host applications cannot bypass the gateway. |
-| \`prototype/\` | Separate Python authorization/agent research prototype, including a legacy in-memory engine and a distinct OPA/OIDC hardening path | Its stores, identity model and PostgreSQL isolation properties are not interchangeable with \`production_service/\`. Read its own threat and coverage documents. |
-| \`compiler/\` and \`legacy_policy_engine/\` | Experimental policy parser/emitter and preserved historical policy-engine work | They do not establish complete ALFA/UCON+ support or ASP/Cedar semantic equivalence. |
-| \`archive/paca-plus-plus-new/\` | Text-only historical snapshot and recovery notes for a separate repository | Not executable source and not evidence about this repository's implementation. |
+| `production_service/` | FastAPI gateway; RS256 OIDC access-token validation; OPA/Rego decisions; PostgreSQL permits, executions and tenant RLS; configured file/tool/HTTP adapters; separately configured OPA and downstream service credentials | Remote OPA and downstream API credentials can use distinct pre-provisioned bearer tokens or separately configured OAuth 2.0 client-credentials providers. This is not a complete IAM platform or a guarantee that every host effect is mediated. |
+| `agent/` | Standard-library PACA client and LangGraph `StateGraph`/`ToolNode` adapter with a PostgreSQL operation ledger | The journal is scoped to gateway-verified tenant/principal identity; a durable dispatch marker controls safe pre-dispatch permit renewal. CI tests use PostgreSQL-backed persistence with deterministic model and gateway-client doubles. A separate Docker harness tests one declared network topology; neither proves arbitrary host applications cannot bypass the gateway. |
+| `prototype/` | Separate Python authorization/agent research prototype, including a legacy in-memory engine and a distinct OPA/OIDC hardening path | Its stores, identity model and PostgreSQL isolation properties are not interchangeable with `production_service/`. Read its own threat and coverage documents. |
+| `compiler/` and `legacy_policy_engine/` | Experimental policy parser/emitter and preserved historical policy-engine work | They do not establish complete ALFA/UCON+ support or ASP/Cedar semantic equivalence. |
+| `archive/paca-plus-plus-new/` | Text-only historical snapshot and recovery notes for a separate repository | Not executable source and not evidence about this repository's implementation. |
 
 The separate repository [PACA-Plus-Plus-New](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus-New) has a different provenance-focused reference-monitor scope. Do not transfer code, features, tests, attack results or benchmark evidence between the repositories.
 
@@ -49,15 +49,15 @@ The HMAC/RLS boundary is designed to constrain a party holding only the restrict
 
 ### Utilities that are not active gateway controls
 
-\`production_service/paca_service/dpop.py\` contains a DPoP proof-validation utility and its unit tests, but the current FastAPI request path does not invoke it. \`production_service/paca_service/telemetry.py\` contains a traceparent parser/generator and its unit tests, but the current gateway does not wire it into request middleware or propagate spans through OPA, PostgreSQL and downstream adapters. Do not treat either utility as an active gateway security or tracing control.
+`production_service/paca_service/dpop.py` contains a DPoP proof-validation utility and its unit tests, but the current FastAPI request path does not invoke it. `production_service/paca_service/telemetry.py` contains a traceparent parser/generator and its unit tests, but the current gateway does not wire it into request middleware or propagate spans through OPA, PostgreSQL and downstream adapters. Do not treat either utility as an active gateway security or tracing control.
 
 ### Agent integration boundary
 
-The LangGraph adapter restricts model-proposed calls to host-configured PACA operations. Its PostgreSQL CI tests exercise the checkpointer, framework store and operation ledger with a deterministic model and test gateway client. The host-isolation harness uses a test gateway and synthetic services. In a deployment, the host must still ensure that every sensitive effect has no alternate direct execution path and that network, filesystem, credential and downstream controls match the declared threat model.
+The LangGraph adapter restricts model-proposed calls to host-configured PACA operations. Its journal is scoped to gateway-verified tenant/principal identity and binds the current authorization context. A durable dispatch marker permits renewal only before an execution request may have been sent; after that boundary the original permit/idempotency key are retained and uncertain outcomes require reconciliation. Its PostgreSQL CI tests exercise the checkpointer, framework store and operation ledger with a deterministic model and test gateway client. The host-isolation harness uses a test gateway and synthetic services. In a deployment, the host must still ensure that every sensitive effect has no alternate direct execution path and that network, filesystem, credential and downstream controls match the declared threat model.
 
 ## Running the production-service checks
 
-The production-service package requires Python 3.11 or newer. From \`production_service/\`:
+The production-service package requires Python 3.11 or newer. From `production_service/`:
 
 ~~~sh
 python -m pip install -e ".[dev,audit-export]"
@@ -67,7 +67,7 @@ ruff check .
 
 The complete production-service GitHub Actions workflow additionally provisions PostgreSQL, starts pinned OPA, tests OPA allow/default-deny behavior, configures a real Keycloak test realm, exercises the OIDC-to-authorization/execution path and starts the Compose stack. A workflow step skipped after an earlier failure is not a passing test.
 
-The LangGraph integration dependencies and tests are defined separately in \`agent/requirements-langgraph.txt\` and \`agent/langgraph_tests/\`. The host-isolation harness is run from the repository root with:
+The LangGraph integration dependencies and tests are defined separately in `agent/requirements-langgraph.txt` and `agent/langgraph_tests/`. The host-isolation harness is run from the repository root with:
 
 ~~~sh
 bash agent/security_harness/run.sh
