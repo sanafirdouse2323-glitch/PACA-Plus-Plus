@@ -4,7 +4,7 @@
 
 **Review date:** 1 December 2026.
 
-**Implementation baseline:** current `main` at `c9717481810c5bdbf91d0f567a662805628a87a3` (1 December 2026), including the merged LangGraph identity/recovery corrections and behavior-preserving prototype persistence modularization. **Verified CI evidence snapshot:** the same exact SHA; all four repository workflows passed on it. See [SECURITY_AUDIT.md](SECURITY_AUDIT.md) for exact run links. This is an engineering evidence record, not an independent security assessment.
+**Implementation baseline:** `main` at `c9717481810c5bdbf91d0f567a662805628a87a3` (1 December 2026), including the merged LangGraph identity/recovery corrections and behavior-preserving prototype persistence modularization. This is the code snapshot underlying this documentation refresh; PR #52 changes documentation only. **Verified CI evidence snapshot:** the same exact SHA; all four repository workflows passed on it. See [SECURITY_AUDIT.md](SECURITY_AUDIT.md) for exact run links. This is an engineering evidence record, not an independent security assessment.
 
 This is a threat-informed engineering baseline, not a certification, compliance assessment, independent penetration test or proof of effectiveness. The frameworks below are used as design and verification references; PACA++ does not claim conformance to every requirement in them.
 
