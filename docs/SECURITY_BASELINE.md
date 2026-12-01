@@ -1,10 +1,10 @@
-# PACA++ security baseline and effectiveness roadmap
+# PACA++ security baseline and hardening roadmap
 
-**Scope:** this document covers this repository only: the FastAPI production-service gateway, PostgreSQL tenant-isolation implementation, Python research prototype and its guarded agent runtime, the limited compiler experiment, and the host-side client in `agent/`. It does not describe or import the separate `PACA-Plus-Plus-New` implementation.
+**Scope:** this document covers this repository only: the FastAPI production-service gateway, PostgreSQL tenant-isolation implementation, Python reference prototype and its guarded agent runtime, the limited compiler experiment, and the host-side client in `agent/`. It does not describe or import the separate `PACA-Plus-Plus-New` implementation.
 
 **Review date:** 1 December 2026.
 
-**Implementation/evidence baseline:** `main` at `a76d384d1b049a99463b706c642dcc9ac02c9446` (30 November 2026). The four repository workflows completed successfully on that exact commit; see the linked follow-up evidence in [SECURITY_AUDIT.md](SECURITY_AUDIT.md). This date refresh corrects implementation and test-status statements; it is not an independent security assessment.
+**Implementation/evidence baseline:** `main` at `a76d384d1b049a99463b706c642dcc9ac02c9446` (30 November 2026 UTC; 1 December 2026 Asia/Kolkata). The four repository workflows completed successfully on that exact commit; see the linked follow-up evidence in [SECURITY_AUDIT.md](SECURITY_AUDIT.md). This date refresh corrects implementation and test-status statements; it is not an independent security assessment.
 
 This is a threat-informed engineering baseline, not a certification, compliance assessment, independent penetration test or proof of effectiveness. The frameworks below are used as design and verification references; PACA++ does not claim conformance to every requirement in them.
 
