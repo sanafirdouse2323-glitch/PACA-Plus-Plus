@@ -591,3 +591,24 @@ class TestPostgresStoreIntegration:
                 assert conn.execute(
                     "SELECT count(*) AS n FROM protected_resources"
                 ).fetchone()["n"] == 0
+
+
+    def test_expired_permit_is_marked_expired_and_never_claimed(self):
+        with psycopg.connect(ADMIN_DATABASE_URL) as admin:
+            admin.execute(
+                """
+                UPDATE authz_permits
+                SET expires_at = now() - interval '1 second'
+                WHERE permit_id = %s AND tenant_id = %s AND principal_id = %s
+                """,
+                (self.permit.permit_id, self.tenant_id, self.principal_id),
+            )
+
+        result = self.claim("expired-" + uuid4().hex)
+        assert result.disposition == "rejected"
+        assert result.reason == "permit_expired"
+        stored = self.store.get_permit(
+            self.permit.permit_id, self.tenant_id, self.principal_id
+        )
+        assert stored is not None
+        assert stored.status == "expired"
