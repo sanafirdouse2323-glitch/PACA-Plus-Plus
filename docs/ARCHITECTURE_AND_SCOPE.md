@@ -4,7 +4,7 @@ This document is the repository-level source of truth for product positioning an
 
 ## 1. Primary purpose
 
-PACA++ investigates and implements **policy-aware authorization at the protected-action boundary**. The goal is to bind an authorization decision to the exact authenticated principal, tenant, action, resource, arguments, trusted context and policy revision that are in force when an effect is attempted.
+PACA++ is a **security-engineering prototype for policy-aware authorization at the protected-action boundary**. It binds an authorization decision to the authenticated principal, tenant, action, resource, arguments, trusted context and policy revision that are in force when an effect is attempted.
 
 The central enforcement sequence is:
 

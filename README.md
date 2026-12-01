@@ -1,8 +1,10 @@
 # PACA++: Policy-Aware Authorization and Controlled Action
 
-PACA++ is a research and engineering repository for policy-aware authorization at the boundary where an application or agent attempts a protected action. It explores how to bind an authorization decision to an authenticated principal, tenant, action, resource, arguments, trusted context and policy revision.
+PACA++ is a security-engineering prototype for policy-aware authorization at the boundary where an application or AI agent attempts a protected action. The gateway binds authorization decisions to the authenticated principal, tenant, action, resource, arguments, trusted context and policy revision.
 
-**Status:** research and controlled-evaluation software. The repository is not independently security-assessed, formally verified, standards-certified or approved for sensitive production deployment. Passing CI demonstrates only the specific tests that ran on the exact commit.
+**Status:** security-engineering prototype intended for technical demonstration, portfolio review and controlled evaluation. It is not independently security-assessed, formally verified, standards-certified or approved for sensitive production deployment. Passing CI demonstrates only the specific tests that ran on the exact commit.
+
+**Start here:** [Portfolio demonstration guide](docs/PORTFOLIO_DEMO.md) · [Architecture and scope](docs/ARCHITECTURE_AND_SCOPE.md) · [Production-service deployment](production_service/DEPLOYMENT.md) · [Security review and evidence](docs/SECURITY_AUDIT.md).
 
 ## Core authorization flow
 

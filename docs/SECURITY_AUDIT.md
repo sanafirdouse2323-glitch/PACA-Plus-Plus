@@ -1,16 +1,27 @@
 # PACA++ Engineering Security Review and Evidence Record
 
 **Review scope:** \`sanafirdouse2323-glitch/PACA-Plus-Plus\` only.  
-**Baseline reviewed:** \`main\` at commit \`f3b5aa2bb6b9c9f7bca324be11d04b0c49b32a5a\` (26 November 2026).  
+**Baseline reviewed:** \`main\` at commit \`a76d384d1b049a99463b706c642dcc9ac02c9446\` (30 November 2026); follow-up repository and CI verification: 1 December 2026.  
 **Status:** repository engineering review; not an independent audit, penetration-test report, certification, formal verification or production approval.
 
 This document records implementation boundaries, selected code-level findings, CI evidence and residual risks. It must not be presented as an external assessor's opinion. The companion repository \`PACA-Plus-Plus-New\` and the text-only archive in this repository are outside the implementation scope.
 
 ## 1. Executive assessment
 
-The repository contains a substantial authorization gateway and related research components. Its central design binds a policy decision to a specific principal, tenant, action, resource, argument digest, trusted context and policy revision, then re-checks current context and policy before attempting a protected effect.
+The repository contains a substantial authorization gateway and separate reference components. Its central design binds a policy decision to a specific principal, tenant, action, resource, argument digest, trusted context and policy revision, then re-checks current context and policy before attempting a protected effect.
 
-That architecture is meaningful, but the available evidence does not justify claims that the system is universally secure, production-ready, formally proven, standards-compliant or independently assessed. The production gateway, Python prototype, LangGraph adapter and policy compiler are separate implementations and must be assessed separately.
+That architecture is meaningful as a security-engineering prototype, but the available evidence does not justify claims that the system is universally secure, production-ready, formally proven, standards-compliant or independently assessed. The production gateway, Python prototype, LangGraph adapter and policy compiler are separate implementations and must be assessed separately.
+
+## Current repository and CI evidence (1 December 2026)
+
+The reviewed `main` branch is at `a76d384d1b049a99463b706c642dcc9ac02c9446`. The four repository workflows completed successfully against that exact SHA:
+
+- [Production-service checks](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46504432239)
+- [Prototype and hardening checks](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46504432286)
+- [LangGraph adapter checks](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46504436284)
+- [Compiler regression checks](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46504432132)
+
+These runs validate only the jobs and tests in those workflows. They do not amount to an independent assessment, live customer deployment, live-model evaluation or production approval. At this review, `main` is not protected by a branch ruleset or required checks. This is a repository-governance gap: enable a protection rule requiring review and the relevant CI checks before treating the repository as a team-maintained or release-managed project.
 
 ## 2. Evidence standard
 
@@ -69,13 +80,9 @@ The prototype's own threat model, hardening guide, runtime guide and threat-cove
 
 The \`agent/langgraph_adapter.py\` adapter binds model-visible tools to a host-configured \`PACAOperation\` allowlist and uses strict Pydantic argument models. The separate \`PostgresOperationLedger\` records request identity/fingerprint, permit ID, stable idempotency key, lease and terminal outcome.
 
-At baseline commit \`f3b5aa2bb6b9c9f7bca324be11d04b0c49b32a5a\`, the LangGraph workflow completed successfully:
+At the current main commit \`a76d384d1b049a99463b706c642dcc9ac02c9446\`, the LangGraph workflow completed successfully in GitHub Actions ([run 46504436284](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46504436284)). The workflow provisions a real PostgreSQL service and runs the LangGraph adapter, PostgreSQL checkpointer/store, operation-ledger and process-reconstruction tests, then runs the declared Docker host-isolation harness.
 
-- The PostgreSQL-backed checkpointer, framework-store and operation-ledger integration suite completed with **12 tests passed**.
-- The host-isolation harness completed successfully.
-- Ruff and Python compile checks passed for the adapter, ledger, tests and harness.
-
-The tests use a deterministic fake chat model and test PACA HTTP client; the host-isolation topology uses a test gateway and synthetic downstream services. This is meaningful adapter/persistence and topology evidence, not validation of a live model provider, customer identity deployment or all host execution paths. The host application must not expose direct unguarded side-effecting tools or alternate routes to protected systems. The adapter currently uses a caller-supplied access token; token acquisition/refresh and sender-constrained token support are not implemented by this adapter.
+The tests use a deterministic fake chat model and test PACA HTTP client; the host-isolation topology uses a test gateway and synthetic downstream services. This is meaningful adapter/persistence and declared-topology evidence, not validation of a live model provider, customer identity deployment or all host execution paths. The host application must not expose direct unguarded side-effecting tools or alternate routes to protected systems. The adapter currently uses a caller-supplied access token; token acquisition/refresh and sender-constrained token support are not implemented by this adapter.
 
 ## 6. Compiler and historical code
 
@@ -125,7 +132,7 @@ The 470-line production adapter module was split along its existing effect bound
 | `adapter_router.py` | Unique adapter selection and lifecycle close |
 | `adapters.py` | Compatibility facade re-exporting the original public names |
 
-The class bodies were moved without intentional logic changes. Existing callers continue to import from `paca_service.adapters`; the facade re-exports the same types so application bootstrap and existing tests do not need to change. The adapter test suite is the required behavior-regression check for this extraction. The maintenance PR must pass the production-service tests and all repository workflows on one exact commit before this refactor is treated as validated.
+The class bodies were moved without intentional logic changes. Existing callers continue to import from `paca_service.adapters`; the facade re-exports the same types so application bootstrap and existing tests do not need to change. The adapter test suite is the required behavior-regression check for this extraction. PR #38 was merged after all four pre-merge workflows passed on its exact head SHA; all four post-merge workflows then passed on the resulting main SHA `a76d384d1b049a99463b706c642dcc9ac02c9446`.
 
 Other inspected modules remain separate because they own coherent lifecycle or transaction boundaries:
 
@@ -152,4 +159,4 @@ Before sensitive production use or claims of comparative effectiveness:
 - Configure and independently verify external audit retention; a mocked S3 CI test is not a live AWS account/policy/KMS assessment.
 - Run the preregistered comparative benchmark described in the separate plan before reporting effectiveness claims.
 
-Until that evidence exists, describe PACA++ as a substantial research and controlled-evaluation implementation with tested properties and explicitly documented residual risks—not as a production-certified security platform.
+Until that evidence exists, describe PACA++ as a security-engineering prototype with tested properties and explicitly documented residual risks—not as a production-certified security platform.

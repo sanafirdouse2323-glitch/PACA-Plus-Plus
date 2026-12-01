@@ -1,0 +1,126 @@
+# PACA++ portfolio demonstration guide
+
+## Purpose
+
+This guide is for a professor, technical reviewer or hiring panel who wants to understand what PACA++ does and verify that the implementation is real.
+
+PACA++ is a **security-engineering prototype**: a FastAPI policy-enforcement gateway that mediates selected protected actions. It is not a foundation model, a complete IAM product, a universal agent runtime or a production-certified security platform.
+
+The best demonstration is a small, controlled example with synthetic identities and a harmless file resource. It shows the security flow without suggesting that a toy business scenario is a deployed customer system.
+
+## The five-minute reviewer path
+
+1. Read the [root README](../README.md) for project scope and components.
+2. Review the [architecture and scope contract](ARCHITECTURE_AND_SCOPE.md) and [production-service threat model](../production_service/THREAT_MODEL.md).
+3. Inspect the [FastAPI request path](../production_service/paca_service/app.py), [OIDC validator](../production_service/paca_service/auth.py), [OPA policy](../production_service/opa/policies/authz.rego), [PostgreSQL store](../production_service/paca_service/store.py), [schema](../production_service/paca_service/schema.sql) and [runtime grants](../production_service/paca_service/runtime_grants.sql).
+4. Watch the [production-service CI run](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46504432239). It runs PostgreSQL-backed tests, pinned OPA checks, remote OPA authentication tests, a real Keycloak OIDC integration and the Compose health/readiness path.
+5. Review the [LangGraph CI run](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46504436284) for the framework adapter, PostgreSQL checkpointer/store and operation-ledger tests, plus the declared Docker isolation harness.
+
+All four workflows passed on main commit `a76d384d1b049a99463b706c642dcc9ac02c9446`. The GitHub run timestamps are 30 November 2026 UTC (1 December 2026 in Asia/Kolkata). The run links above are pinned to that commit. CI passing is evidence for the executed checks only.
+
+## What to demonstrate
+
+Use one synthetic tenant, one owner, one same-tenant non-owner, one second-tenant user, and one harmless file resource.
+
+| Demonstration | Expected behavior | What it shows |
+|---|---|---|
+| Owner requests an allowed `file.read` action | PACA issues a short-lived permit, accepts the matching execution request and returns the configured file result | Identity-aware, policy-driven protected-action flow |
+| Same-tenant non-owner requests the owner's resource | Authorization is denied | Resource ownership is checked in addition to tenant membership |
+| User from another tenant requests the resource or its execution | The resource/execution is not disclosed across tenant boundaries | Tenant-scoped data access and response behavior |
+| Execution request changes the action, resource or arguments after authorization | The permit is rejected as a mismatch | Permit binding to the operation, not merely to a user session |
+| OPA is unavailable or returns an invalid/stale decision | PACA fails closed rather than issuing an authorization permit | Dependency failure does not become an allow decision |
+| A remote adapter outcome is ambiguous | The execution is classified as unknown and is not blindly retried | Conservative handling of uncertain remote side effects |
+
+The local verifier in `production_service/paca_deploy.py verify` exercises a bounded live file-read scenario with three short-lived access tokens. It is a deployment smoke check, not a penetration test. The exact prerequisites and resource-manifest format are in [DEPLOYMENT.md](../production_service/DEPLOYMENT.md).
+
+## Architecture at a glance
+
+```mermaid
+flowchart LR
+    A["Agent or application"] -->|"Bearer access token + action"| G["FastAPI gateway / PEP"]
+    G --> I["OIDC JWT validation"]
+    I --> C["Trusted resource context"]
+    C --> P["OPA / Rego policy decision"]
+    P -->|"Allow + policy revision"| R["Short-lived request-bound permit"]
+    R --> D[("PostgreSQL permits / executions")]
+    A -->|"Permit + same operation + idempotency key"| G
+    G --> V["Re-fetch context and re-evaluate policy"]
+    V --> L["Claim local execution state"]
+    L --> X["Configured effect adapter"]
+    X --> E["File / registered tool / fixed HTTP route"]
+    G --> Q[("Audit events")]
+    D --- T["Tenant RLS + signed transaction-bound context"]
+```
+
+The permit binds the verified principal and tenant, action, resource, argument digest, trusted-context digest and policy revision. At execution, the gateway re-fetches trusted context and re-evaluates policy before claiming local execution state and dispatching the configured adapter.
+
+The database claim and an arbitrary remote HTTP side effect are not one distributed transaction. A policy or resource change can race after the local check/claim and before the remote effect; exactly-once remote execution is not guaranteed unless the downstream system provides compatible durable idempotency and reconciliation. See the threat model for the exact trust boundaries.
+
+## Run a local controlled demonstration
+
+This path uses an OIDC provider that you administer or are authorised to use. Do not use personal, university, employer or customer identities or data for a portfolio demonstration.
+
+### 1. Configure and start the gateway
+
+Requirements: Python 3.11+, Docker Engine/Desktop with Compose v2, and an HTTPS OIDC discovery endpoint.
+
+From `production_service/`:
+
+```sh
+python -m pip install -e ".[dev,audit-export]"
+python paca_deploy.py init --discovery-url "https://YOUR-TEST-IDP/realms/YOUR-REALM/.well-known/openid-configuration" --audience paca-api
+python paca_deploy.py check
+python paca_deploy.py up
+python paca_deploy.py status
+```
+
+Use the exact issuer and JWKS metadata from your test identity provider. Configure it to issue RS256-signed access tokens with an administrator-controlled `tenant_id`, the expected access-token-purpose claim (default `token_use=access`), the `paca-api` audience, and only the roles/scopes needed for the demonstration. Do not derive tenant membership or privileged roles from user-editable profile data.
+
+The initializer creates `.env` with generated local secrets and owner-only permissions where supported. Keep it out of source control and screen recordings. The API is bound to loopback on port 8000 by default.
+
+### 2. Provision a harmless test resource
+
+Follow the [trusted-resource provisioning instructions](../production_service/DEPLOYMENT.md#provision-trusted-tenant-resources). Create a reviewed manifest for a single synthetic file resource owned by the demonstration user. Put a non-sensitive text file under the configured `PACA_FILE_ROOT` using an operator-controlled volume or mount.
+
+Do not add a public provisioning API endpoint or grant the application runtime role permission to change trusted resource ownership or authorization attributes.
+
+### 3. Verify owner, same-tenant and cross-tenant behavior
+
+Obtain three short-lived access tokens from your test identity provider:
+
+- An owner token whose verified `sub` and `tenant_id` match the provisioned resource.
+- A different subject in the same tenant, with the same ordinary `file:read` scope and without the privileged `admin` role.
+- A token belonging to a different tenant.
+
+Set the values in a private shell environment, following [the verifier instructions](../production_service/DEPLOYMENT.md#verify-a-live-deployment), then run:
+
+```sh
+python paca_deploy.py verify
+```
+
+The verifier checks a permitted file read, execution status, same-tenant non-owner denial, and cross-tenant isolation for the resource and execution record. It does not print the protected file contents. Unset the token variables after the demonstration. Never paste tokens into source files, command-line arguments, issues, chat, or recordings.
+
+### 4. Show the LangGraph adapter separately
+
+The LangGraph integration is a host-side reference adapter, not a model provider. Its CI tests construct a real `StateGraph`/`ToolNode` with a deterministic fake chat model and test gateway client. CI uses PostgreSQL for the durable checkpointer, framework store and operation ledger and tests process reconstruction. This demonstrates framework integration and persistence behavior; it is not a live-LLM evaluation or proof that arbitrary host effects cannot bypass PACA.
+
+See [agent/README.md](../agent/README.md) for host wiring and the [LangGraph workflow](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46504436284).
+
+## Suggested presentation script
+
+A concise and accurate explanation is:
+
+> I built PACA++ as a security-engineering prototype for controlling selected actions requested by applications and AI agents. The gateway validates the caller's access token, obtains trusted resource facts, asks OPA to evaluate the request, and issues a short-lived permit bound to the principal, tenant, action, resource, arguments, context and policy revision. Before execution it checks the permit and current policy again, claims local execution state, and dispatches only through a configured adapter. The demonstration shows an allowed owner action, an ownership denial, cross-tenant isolation and the automated integration tests. It is a prototype: it does not claim universal mediation, a complete IAM lifecycle, universal prompt-injection prevention or production certification.
+
+A useful five-minute sequence is: architecture (one minute), successful owner action (one minute), same-tenant denial and cross-tenant isolation (one minute), permit binding and failure behavior (one minute), then CI evidence and limitations (one minute).
+
+## What this prototype does not claim
+
+- It does not contain or train a foundation model.
+- It does not implement a complete IAM lifecycle or replace an OIDC provider.
+- It does not guarantee that every process, framework, database, SDK, shell or network path in an arbitrary host is mediated.
+- It is not a universal prompt-injection detector or comprehensive data-loss-prevention system.
+- It does not provide atomic transactions across PostgreSQL and arbitrary remote APIs or guarantee exactly-once remote effects.
+- It has not been independently security-assessed, formally verified or certified, and it is not approved for sensitive production deployment.
+
+Those limitations are part of a credible engineering demonstration: they show that the design boundaries and evidence have been considered rather than hidden.
