@@ -16,7 +16,13 @@ def test_client_performs_authorize_then_execute_with_same_operation_and_key():
             observed.append((self.path, self.headers.get("Authorization"),
                              self.headers.get("Idempotency-Key"), body))
             if self.path == "/v1/authorizations":
-                result = {"permit_id": "00000000-0000-0000-0000-000000000123"}
+                result = {
+                    "permit_id": "00000000-0000-0000-0000-000000000123",
+                    "tenant_id": "tenant-test",
+                    "principal_id": "principal-test",
+                    "context_digest": "a" * 64,
+                    "policy_revision": "paca-test-policy-v1",
+                }
             else:
                 result = {"execution_id": "exec-123", "status": "succeeded"}
             encoded = json.dumps(result).encode()
@@ -130,7 +136,13 @@ def test_execution_retry_reuses_the_original_permit_and_idempotency_key():
             key = self.headers.get("Idempotency-Key")
             observed.append((self.path, key, body))
             if self.path == "/v1/authorizations":
-                self._send(201, {"permit_id": "00000000-0000-0000-0000-000000000123"})
+                self._send(201, {
+                    "permit_id": "00000000-0000-0000-0000-000000000123",
+                    "tenant_id": "tenant-test",
+                    "principal_id": "principal-test",
+                    "context_digest": "a" * 64,
+                    "policy_revision": "paca-test-policy-v1",
+                })
                 return
             execution_attempts += 1
             if execution_attempts == 1:
