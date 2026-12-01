@@ -225,7 +225,8 @@ def test_journal_rejects_a_replayed_tool_call_with_changed_arguments():
     assert result["messages"][-1].content == "done"
 
     # A second graph/model proposing the same call ID with changed args is not a
-    # new action: the persistent journal rejects the mismatch before gateway I/O.
+    # new action: current authorization is checked, then the journal rejects the
+    # changed request fingerprint before any protected effect is attempted.
     changed_model = FakeModel([tool_call(args={"resource_id": "report-2", "format": "text"})])
     changed_graph = build_graph(changed_model, client, store=store, operation_ledger=ledger)
     with pytest.raises(PACAFrameworkError, match="paca_execution_journal_conflict"):
