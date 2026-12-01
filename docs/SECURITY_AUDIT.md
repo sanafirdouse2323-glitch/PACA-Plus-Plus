@@ -14,12 +14,12 @@ That architecture is meaningful as a security-engineering prototype, but the ava
 
 ## Current repository and CI evidence (1 December 2026)
 
-The reviewed `main` branch is at `a76d384d1b049a99463b706c642dcc9ac02c9446`. The four repository workflows completed successfully against that exact SHA:
+The initial implementation review was performed on `main` at `a76d384d1b049a99463b706c642dcc9ac02c9446`; all four workflows passed on that SHA. Documentation-only PR #39 then merged as `449b9684998c1eb23de5ae8371c5bfbb9a50fdc5`, with no Python, Rego, SQL, dependency, container or workflow changes. The four repository workflows also passed again on this final `main` SHA:
 
-- [Production-service checks](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46504432239)
-- [Prototype and hardening checks](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46504432286)
-- [LangGraph adapter checks](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46504436284)
-- [Compiler regression checks](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46504432132)
+- [Production-service checks on final main](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46652571714)
+- [Prototype and hardening checks on final main](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46652571844)
+- [LangGraph adapter checks on final main](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46652571641)
+- [Compiler regression checks on final main](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46652571654)
 
 These runs validate only the jobs and tests in those workflows. They do not amount to an independent assessment, live customer deployment, live-model evaluation or production approval. At this review, `main` is not protected by a branch ruleset or required checks. This is a repository-governance gap: enable a protection rule requiring review and the relevant CI checks before treating the repository as a team-maintained or release-managed project.
 
@@ -80,7 +80,7 @@ The prototype's own threat model, hardening guide, runtime guide and threat-cove
 
 The \`agent/langgraph_adapter.py\` adapter binds model-visible tools to a host-configured \`PACAOperation\` allowlist and uses strict Pydantic argument models. The separate \`PostgresOperationLedger\` records request identity/fingerprint, permit ID, stable idempotency key, lease and terminal outcome.
 
-At the current main commit \`a76d384d1b049a99463b706c642dcc9ac02c9446\`, the LangGraph workflow completed successfully in GitHub Actions ([run 46504436284](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46504436284)). The workflow provisions a real PostgreSQL service and runs the LangGraph adapter, PostgreSQL checkpointer/store, operation-ledger and process-reconstruction tests, then runs the declared Docker host-isolation harness.
+At the implementation baseline commit \`a76d384d1b049a99463b706c642dcc9ac02c9446\`, the LangGraph workflow completed successfully ([run 46504436284](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46504436284)). It also passed on final main commit \`449b9684998c1eb23de5ae8371c5bfbb9a50fdc5\` ([run 46652571641](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46652571641)). The workflow provisions a real PostgreSQL service and runs the LangGraph adapter, PostgreSQL checkpointer/store, operation-ledger and process-reconstruction tests, then runs the declared Docker host-isolation harness.
 
 The tests use a deterministic fake chat model and test PACA HTTP client; the host-isolation topology uses a test gateway and synthetic downstream services. This is meaningful adapter/persistence and declared-topology evidence, not validation of a live model provider, customer identity deployment or all host execution paths. The host application must not expose direct unguarded side-effecting tools or alternate routes to protected systems. The adapter currently uses a caller-supplied access token; token acquisition/refresh and sender-constrained token support are not implemented by this adapter.
 
