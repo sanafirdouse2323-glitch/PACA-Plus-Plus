@@ -1,4 +1,4 @@
-# PACA++ production-service scaffold
+# PACA++ authorization gateway (controlled-evaluation deployment profile)
 
 This directory contains a separate FastAPI authorization gateway that combines RS256 JWT verification, resource-context lookup, OPA/Rego policy decisions, PostgreSQL-backed permits and execution state, and configured file/tool/API adapters.
 
