@@ -16,7 +16,11 @@ from agent.langgraph_adapter import (
     PACAOperation,
     build_paca_langgraph_agent,
 )
-from agent.operation_ledger import InMemoryOperationLedger, OperationInProgress
+from agent.operation_ledger import (
+    InMemoryOperationLedger,
+    OperationInProgress,
+    OperationLedgerError,
+)
 from agent.paca_client import PACARequestError
 
 PERMIT_ID = "00000000-0000-0000-0000-000000000123"
@@ -392,3 +396,11 @@ def test_cached_success_requires_current_gateway_authorization():
         )
     assert error.value.status == 403
     assert denied_client.executions == []
+
+
+def test_journal_identity_rejects_null_byte_delimiters():
+    ledger = InMemoryOperationLedger()
+    with pytest.raises(OperationLedgerError, match="langgraph_thread_id_required"):
+        ledger.get("tenant-1", "alice", "thread\x00forged", "call-001")
+    with pytest.raises(OperationLedgerError, match="langgraph_tool_call_id_required"):
+        ledger.get("tenant-1", "alice", "thread-1", "call\x00forged")
