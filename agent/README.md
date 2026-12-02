@@ -177,15 +177,22 @@ Important deployment constraints:
 - Do not add raw side-effecting tools to the model or `ToolNode`, and do not create other host code paths that call downstream effects directly. Network egress and downstream authorization controls are still needed to stop bypasses outside this graph.
 - `PACAClient` currently uses a caller-supplied access token. Token acquisition/refresh, sender-constrained tokens, and revocation are Stage 3 work, not implemented by this adapter.
 
-The automated tests execute a real LangGraph `StateGraph` and `ToolNode` with a deterministic
+The separate LangGraph workflow tests execute a real `StateGraph` and `ToolNode` with a deterministic
 fake chat model and a test gateway client. They verify registered calls, rejection of an
 unregistered tool, rejection of model-supplied extra action fields, permit/key reuse after
 a lost response, PostgreSQL uniqueness and worker leases, and process reconstruction using
-the PostgreSQL checkpointer, store and operation ledger. The persistence test exercises a
-real PostgreSQL instance in CI; its model and PACA gateway client remain deterministic test
-doubles. It does not prove that every side effect in an arbitrary host application or
-deployed environment is routed through PACA++. That requires host-specific OS/network
-isolation and independent bypass testing.
+the PostgreSQL checkpointer, store and operation ledger.
+
+The production-service workflow additionally runs the Keycloak OIDC integration through the
+actual FastAPI routes, OPA HTTP client/policy, gateway PostgreSQL store and sandboxed file
+adapter. It then invokes the LangGraph graph with a deterministic model, using a PostgreSQL
+checkpointer and LangGraph store in a dedicated persistence database and a `PostgresOperationLedger`
+in a separate database. The PACA client uses a local HTTP bridge to the in-process FastAPI test
+client. The test asserts the protected file result, persisted checkpoint, framework-store value
+and identity-scoped terminal journal record. This verifies the connected OIDC-to-gateway-to-agent
+path and its persistence contracts; it is not a live-model-provider test or a deployed-host
+bypass assessment. Host-specific OS/network isolation and independent bypass testing remain
+necessary to establish that every protected effect in a real host is mediated.
 
 
 ## Containerized host-bypass isolation harness
