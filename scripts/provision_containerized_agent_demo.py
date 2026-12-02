@@ -23,6 +23,19 @@ from urllib.request import Request, urlopen
 
 from paca_service.auth import JWTAuthenticator
 
+MAX_IDENTITY_RESPONSE_BYTES = 1_000_000
+
+
+def read_json_response(response):
+    raw = response.read(MAX_IDENTITY_RESPONSE_BYTES + 1)
+    if len(raw) > MAX_IDENTITY_RESPONSE_BYTES:
+        raise ValueError("identity provider response exceeded 1 MiB")
+    payload = json.loads(raw)
+    if not isinstance(payload, dict):
+        raise ValueError("identity provider response must be a JSON object")
+    return payload
+
+
 context = ssl.create_default_context(cafile=os.environ["SSL_CERT_FILE"])
 realm_base = "https://keycloak:8443/realms/paca"
 metadata_url = realm_base + "/.well-known/openid-configuration"
@@ -32,7 +45,7 @@ deadline = time.monotonic() + 120
 while time.monotonic() < deadline:
     try:
         with urlopen(metadata_url, timeout=3, context=context) as response:
-            metadata = json.loads(response.read())
+            metadata = read_json_response(response)
         break
     except (URLError, TimeoutError, OSError, ValueError) as exc:
         last_error = exc
@@ -54,7 +67,7 @@ request = Request(
     method="POST",
 )
 with urlopen(request, timeout=8, context=context) as response:
-    token_payload = json.loads(response.read())
+    token_payload = read_json_response(response)
 token = token_payload.get("access_token") if isinstance(token_payload, dict) else None
 if not isinstance(token, str) or not token:
     raise RuntimeError("test_oidc_access_token_missing")
