@@ -63,7 +63,8 @@ openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 1 \
   -addext "basicConstraints=critical,CA:TRUE" \
   -addext "keyUsage=critical,digitalSignature,keyEncipherment,keyCertSign" \
   -addext "extendedKeyUsage=serverAuth"
-chmod 600 "$CERT_DIR/server.key"
+# Test-only ephemeral key: readable by the non-root Keycloak container user.
+chmod 644 "$CERT_DIR/server.key"
 chmod 644 "$CERT_DIR/server.crt"
 
 mapfile -t RANDOM_VALUES < <(python - <<'PY'
