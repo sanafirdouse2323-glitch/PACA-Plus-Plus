@@ -220,6 +220,28 @@ def test_direct_admin_role_check_rejects_missing_audit_sequence_usage(monkeypatc
         )
 
 
+def test_read_manifest_bounds_bytes_read_before_rejecting_oversized_input(monkeypatch):
+    requested_sizes = []
+
+    class BoundedReader:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self, size=-1):
+            requested_sizes.append(size)
+            return b"x" * size
+
+    monkeypatch.setattr(Path, "open", lambda self, mode="r", *args, **kwargs: BoundedReader())
+
+    with pytest.raises(paca_provision.ProvisionError, match="4 MiB"):
+        paca_provision.read_manifest(Path("oversized-resources.json"))
+
+    assert requested_sizes == [paca_provision.MAX_MANIFEST_BYTES + 1]
+
+
 def test_read_manifest_requires_exact_top_level_shape(tmp_path: Path):
     path = tmp_path / "resources.json"
     path.write_text(json.dumps({"resources": [resource()], "tenant": "not-supported"}))
