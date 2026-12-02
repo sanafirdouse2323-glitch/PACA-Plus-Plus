@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -53,6 +55,26 @@ def test_sandboxed_file_read_and_create_are_real_operations_below_root():
         )
         assert created["created"] is True
         assert (root / "new.txt").read_text(encoding="utf-8") == "new report"
+def test_sandboxed_file_adapter_rejects_root_replaced_with_symlink():
+    with tempfile.TemporaryDirectory() as temporary:
+        parent = Path(temporary)
+        root = parent / "root"
+        outside = parent / "outside"
+        root.mkdir()
+        outside.mkdir()
+        (outside / "secret.txt").write_text("outside", encoding="utf-8")
+
+        adapter = SandboxedFileAdapter(str(root))
+        moved_root = parent / "original-root"
+        root.rename(moved_root)
+        root.symlink_to(outside, target_is_directory=True)
+
+        with pytest.raises(EffectRejected, match="resource_path_unavailable"):
+            adapter.execute(
+                request("file.read", "root-swap", {}, file_context("secret.txt"))
+            )
+
+
 def test_sandboxed_file_adapter_rejects_traversal_and_symlinks():
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
@@ -76,11 +98,37 @@ def test_sandboxed_file_adapter_rejects_fifo_without_blocking():
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
         os.mkfifo(root / "pipe.txt")
-        adapter = SandboxedFileAdapter(temporary)
-        with pytest.raises(EffectRejected, match="resource_not_regular_file"):
-            adapter.execute(
-                request("file.read", "fifo", {}, file_context("pipe.txt"))
-            )
+        script = r"""
+import sys
+from paca_service.adapters import EffectRejected, EffectRequest, SandboxedFileAdapter
+from paca_service.auth import Principal
+
+adapter = SandboxedFileAdapter(sys.argv[1])
+principal = Principal("alice", "tenant-1", (), (), ())
+request = EffectRequest(
+    "00000000-0000-0000-0000-000000000001",
+    principal,
+    "file.read",
+    "fifo",
+    {},
+    {"resource": {"kind": "file", "attributes": {"relative_path": "pipe.txt"}}},
+)
+try:
+    adapter.execute(request)
+except EffectRejected as exc:
+    if exc.code != "resource_not_regular_file":
+        raise
+else:
+    raise AssertionError("FIFO was not rejected")
+"""
+        result = subprocess.run(
+            [sys.executable, "-c", script, str(root)],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr or result.stdout
 
 
 def test_sandboxed_file_create_does_not_overwrite_existing_files():
