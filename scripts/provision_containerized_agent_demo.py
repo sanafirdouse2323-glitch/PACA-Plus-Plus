@@ -39,6 +39,8 @@ while time.monotonic() < deadline:
         time.sleep(1)
 if not isinstance(metadata, dict) or not isinstance(metadata.get("issuer"), str):
     raise RuntimeError(f"test_oidc_realm_not_ready: {last_error!r}")
+if metadata["issuer"] != os.environ["PACA_JWT_ISSUER"]:
+    raise RuntimeError("test_oidc_discovery_issuer_does_not_match_gateway_configuration")
 
 form = urlencode({
     "grant_type": "client_credentials",
