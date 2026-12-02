@@ -5,7 +5,6 @@ import json
 import os
 import socket
 import ssl
-import time
 import uuid
 from pathlib import Path
 from urllib.parse import urlencode
