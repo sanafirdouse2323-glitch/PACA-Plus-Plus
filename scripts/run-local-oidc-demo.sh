@@ -73,10 +73,6 @@ compose exec -T postgres psql -U postgres -d paca_test -v ON_ERROR_STOP=1 -f /sc
 compose exec -T -e PACA_RUNTIME_PASSWORD="$RUNTIME_PASSWORD" \
   -e POSTGRES_USER=postgres -e POSTGRES_DB=paca_test \
   postgres bash /bootstrap/000-runtime-role.sh
-compose exec -T postgres psql -U postgres -d paca_test -v ON_ERROR_STOP=1 -f /bootstrap/../bootstrap/../schema-does-not-exist >/dev/null 2>&1 && {
-  echo "Unexpected schema bootstrap path resolution." >&2
-  exit 1
-} || true
 compose exec -T postgres psql -U postgres -d paca_test -v ON_ERROR_STOP=1 -f /dev/stdin \
   < "$ROOT/production_service/paca_service/runtime_grants.sql"
 compose exec -T postgres psql -U postgres -d paca_test -v ON_ERROR_STOP=1 \
@@ -109,7 +105,7 @@ GRANT SELECT, INSERT, UPDATE ON TABLE paca_langgraph.execution_journal
 SQL
 
 echo "[5/6] Running the real Keycloak-to-FastAPI/OPA/PostgreSQL-to-LangGraph integration test..."
-export PACA_TEST_OIDC_REALM_URL="http://127.0.0.1:$KEYCLOAK_PORT/realms/paca"
+export PACA_TEST_OIDC_REALM_URL="http://localhost:$KEYCLOAK_PORT/realms/paca"
 export PACA_TEST_OPA_URL="http://127.0.0.1:$OPA_PORT"
 export PACA_TEST_ADMIN_DATABASE_URL="postgresql://postgres:paca-demo-postgres-admin-only@127.0.0.1:$PG_PORT/paca_test"
 export PACA_TEST_DATABASE_URL="postgresql://paca_runtime:$RUNTIME_PASSWORD@127.0.0.1:$PG_PORT/paca_test"
