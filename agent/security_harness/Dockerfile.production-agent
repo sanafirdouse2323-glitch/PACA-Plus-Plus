@@ -8,7 +8,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /opt/paca-host
 COPY agent/requirements-langgraph.txt /tmp/requirements-langgraph.txt
 RUN python -m pip install --no-cache-dir -r /tmp/requirements-langgraph.txt
-COPY agent /opt/paca-host/agent
+COPY agent/__init__.py /opt/paca-host/agent/__init__.py
+COPY agent/langgraph_adapter.py /opt/paca-host/agent/langgraph_adapter.py
+COPY agent/operation_ledger.py /opt/paca-host/agent/operation_ledger.py
+COPY agent/paca_client.py /opt/paca-host/agent/paca_client.py
 COPY agent/security_harness/production_agent_probe.py /opt/paca-host/production_agent_probe.py
 RUN chown -R 10001:10001 /opt/paca-host
 
