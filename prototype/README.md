@@ -41,7 +41,7 @@ The separate hardening path includes OPA decisions, OIDC/JWKS identity verificat
 
 ### Audit delivery
 
-Audit events and export intents are written transactionally. The `paca-audit-export` worker sends events at least once to a configured HTTPS sink. The receiver must durably deduplicate events and use independently controlled append-only or retention-protected storage. This repository does not provision that receiver. A local hash chain is tamper-evident, not tamper-proof against a database administrator who can also change its stored head.
+Audit events and export intents are written transactionally. The `paca-mvp-audit-export` worker sends events at least once to a configured HTTPS sink. The receiver must durably deduplicate events and use independently controlled append-only or retention-protected storage. This repository does not provision that receiver. A local hash chain is tamper-evident, not tamper-proof against a database administrator who can also change its stored head.
 
 ### LLM-agent boundaries
 
