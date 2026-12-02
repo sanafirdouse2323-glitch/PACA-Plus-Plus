@@ -22,7 +22,7 @@ from agent.paca_client import PACAClient
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.postgres import PostgresSaver
-from langgraph.store.postgres import PostgresStore
+from langgraph.store.postgres import PostgresStore as LangGraphPostgresStore
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from pydantic import Field
@@ -477,7 +477,7 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                     os.environ["LANGGRAPH_STRICT_MSGPACK"] = "true"
                     with PostgresSaver.from_conn_string(LANGGRAPH_DATABASE_URL) as checkpointer:
                         checkpointer.setup()
-                        with PostgresStore.from_conn_string(LANGGRAPH_DATABASE_URL) as store:
+                        with LangGraphPostgresStore.from_conn_string(LANGGRAPH_DATABASE_URL) as store:
                             store.setup()
                             store_namespace = ("paca-oidc-e2e", thread_id)
                             store.put(store_namespace, "persistence-probe", {"ready": True})
