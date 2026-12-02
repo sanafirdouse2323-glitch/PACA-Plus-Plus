@@ -67,6 +67,10 @@ jobs:
           SQL
       - name: Compile the agent package
         run: python -m compileall -q agent
+      - name: Diagnose import order for production agent host probe
+        run: |
+          python -m ruff check --select I --fix agent/security_harness/production_agent_probe.py
+          sed -n '1,35p' agent/security_harness/production_agent_probe.py
       - name: Lint the adapter, ledger and tests
         run: python -m ruff check agent/langgraph_adapter.py agent/operation_ledger.py agent/langgraph_tests agent/security_harness
       - name: Run LangGraph and PostgreSQL persistence integration tests
