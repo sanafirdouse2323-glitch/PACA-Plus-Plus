@@ -22,6 +22,7 @@ from .content_boundary import (
     OutputBlocked,
     ProvenancedDocument,
 )
+from .inter_agent_boundary import InterAgentBoundaryError, InterAgentMessageBoundary
 
 
 _CALL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
@@ -52,6 +53,19 @@ class AgentContextItem:
     kind: str
     trust: str
     content: str
+
+
+@dataclass(frozen=True)
+class AuthenticatedInterAgentEnvelope:
+    """Envelope plus sender identity authenticated by the trusted host transport.
+
+    The sender identity must come from transport authentication, never from the
+    message body or model output. The runtime validates the envelope and always
+    adds its content to model context as untrusted data.
+    """
+
+    envelope: Mapping[str, Any]
+    authenticated_sender_id: str
 
 
 @dataclass(frozen=True)
@@ -290,9 +304,60 @@ class GuardedAgentRuntime:
         if total > self._max_context_characters:
             raise AgentRuntimeError("model context character budget exceeded", "context_character_budget_exceeded")
 
-    def run(self, user_input: str) -> AgentRunResult:
-        """Run one interaction and return only output approved by OutputBoundary."""
+    def run(
+        self,
+        user_input: str,
+        *,
+        inter_agent_messages: Iterable[AuthenticatedInterAgentEnvelope] = (),
+        inter_agent_boundary: InterAgentMessageBoundary | None = None,
+        recipient_id: str | None = None,
+    ) -> AgentRunResult:
+        """Run one interaction and release only output approved by OutputBoundary.
+
+        Inter-agent ingress is optional. When supplied, one boundary instance
+        must be created for this receiver run and the host must authenticate
+        each sender before constructing AuthenticatedInterAgentEnvelope.
+        """
         user_text = _validate_text(user_input, "user_input", self._max_user_input_characters)
+        if isinstance(inter_agent_messages, (str, bytes, Mapping)):
+            raise AgentRuntimeError("inter-agent messages must be an iterable of authenticated envelopes",
+                                    "invalid_inter_agent_messages")
+        try:
+            inbound = list(islice(iter(inter_agent_messages), self._max_context_items + 1))
+        except Exception as exc:
+            raise AgentRuntimeError("inter-agent messages must be an iterable of authenticated envelopes",
+                                    "invalid_inter_agent_messages") from exc
+        if len(inbound) > self._max_context_items:
+            raise AgentRuntimeError("inter-agent message budget exceeded", "inter_agent_message_budget_exceeded")
+        accepted_messages = []
+        if inbound and (
+            not isinstance(inter_agent_boundary, InterAgentMessageBoundary)
+            or not isinstance(recipient_id, str)
+            or not recipient_id
+        ):
+            raise AgentRuntimeError(
+                "inter-agent messages require a configured boundary and trusted recipient ID",
+                "inter_agent_boundary_required",
+            )
+        for item in inbound:
+            if not isinstance(item, AuthenticatedInterAgentEnvelope):
+                raise AgentRuntimeError(
+                    "each inter-agent item must pair an envelope with a transport-authenticated sender",
+                    "invalid_inter_agent_envelope",
+                )
+            try:
+                accepted_messages.append(inter_agent_boundary.receive(
+                    item.envelope,
+                    authenticated_sender_id=item.authenticated_sender_id,
+                    expected_recipient_id=recipient_id,
+                ))
+            except InterAgentBoundaryError as exc:
+                raise AgentRuntimeError(
+                    "inter-agent message was rejected before retrieval or model execution",
+                    "inter_agent_message_rejected",
+                    cause_code=exc.code,
+                ) from exc
+
         candidates = self._bounded_candidates(user_text)
         try:
             retrieval = self._pipeline.retrieve(
@@ -308,6 +373,17 @@ class GuardedAgentRuntime:
             AgentContextItem("system_instruction", "trusted_configuration", self._system_instruction),
             AgentContextItem("user_input", "untrusted_user_input", user_text),
         ]
+        for message in accepted_messages:
+            context.append(AgentContextItem(
+                "inter_agent_message",
+                message.trust,
+                _json_text({
+                    "message_id": message.message_id,
+                    "sender_id": message.sender_id,
+                    "recipient_id": message.recipient_id,
+                    "content": message.content,
+                }, max_bytes=self._max_context_characters * 4 + 4096),
+            ))
         for document in retrieval.included:
             content = _json_text({
                 "document_id": document.document_id,
