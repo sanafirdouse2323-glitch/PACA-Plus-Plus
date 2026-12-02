@@ -2,16 +2,6 @@ from paca import Policy, PolicySet, PolicyEngine, evaluate_policy
 
 
 def test_policy_engine_deny_overrides():
-    allow_manager = Policy(
-        name="allow-manager",
-        action="readFile",
-        expressions=[
-            {"entity": "user", "attribute": "role", "operator": "==", "value": "admin"}.get("entity") and None
-        ],
-        effect="permit",
-    )
-
-    # Keep the test oriented to real API usage.
     policy = Policy(
         name="admin-read",
         action="readFile",
@@ -44,7 +34,8 @@ def test_policy_engine_deny_overrides():
     )
 
     set_result = engine.evaluate_set(policy_set, {"user": {"role": "guest"}})
-    assert set_result.decision == "deny"
+    assert set_result["decision"] == "deny"
+    assert set_result["passed"] is False
 
 
 def test_evaluate_policy_with_or_logic():

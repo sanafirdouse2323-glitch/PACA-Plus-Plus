@@ -1,13 +1,47 @@
-from paca.fuzzer import generate_random_context, generate_random_policy
+from paca import evaluate_policy
+from paca.fuzzer import PolicyEngine as RegisteredPolicyEngine
 
 
-def test_fuzzer_creates_valid_policy():
-    policy = generate_random_policy(seed=7)
-    context = generate_random_context(seed=11)
+def test_evaluate_policy_permit_when_conditions_match():
+    policy_text = "permit readFile when user.role == admin and user.department == engineering"
+    context = {"user": {"role": "admin", "department": "engineering"}}
 
-    assert policy.effect in {"permit", "deny"}
-    assert policy.action
-    assert isinstance(policy.expressions, list)
-    assert len(policy.expressions) >= 1
-    assert isinstance(context, dict)
-    assert "user" in context
+    result = evaluate_policy(policy_text, context)
+
+    assert result.decision == "permit"
+    assert result.passed is True
+    assert result.matched_conditions == 2
+
+
+def test_evaluate_policy_deny_when_conditions_fail():
+    policy_text = "permit readFile when user.role == admin and user.department == engineering"
+    context = {"user": {"role": "user", "department": "finance"}}
+
+    result = evaluate_policy(policy_text, context)
+
+    assert result.decision == "deny"
+    assert result.passed is False
+
+
+def test_evaluate_policy_with_flattened_context_keys():
+    policy_text = "deny writeFile when user.role != admin"
+    context = {"user.role": "guest"}
+
+    result = evaluate_policy(policy_text, context)
+
+    assert result.decision == "deny"
+    assert result.passed is True
+
+
+def test_registered_policy_engine_evaluates_and_compiles_policies():
+    engine = RegisteredPolicyEngine(
+        ["permit readFile when user.role == admin"],
+        name="registered-policies",
+    )
+
+    result = engine.evaluate({"user": {"role": "admin"}})
+
+    assert result.decision == "permit"
+    assert result.passed is True
+    assert engine.compile()[0]["action"] == "readFile"
+    assert engine.to_policy_set().name == "registered-policies"
