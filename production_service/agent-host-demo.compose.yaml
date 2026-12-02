@@ -55,6 +55,7 @@ services:
         condition: service_healthy
       keycloak:
         condition: service_started
+    user: "101:101"
     read_only: true
     cap_drop: ["ALL"]
     security_opt: ["no-new-privileges:true"]
