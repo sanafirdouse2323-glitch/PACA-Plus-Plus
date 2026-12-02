@@ -96,7 +96,10 @@ def validate_manifest(document: Any) -> list[dict[str, Any]]:
 
 def read_manifest(path: Path) -> list[dict[str, Any]]:
     try:
-        raw = path.read_bytes()
+        # Read at most one byte beyond the accepted size. Checking len() after
+        # read_bytes() would reject oversized input only after allocating all of it.
+        with path.open("rb") as manifest_file:
+            raw = manifest_file.read(MAX_MANIFEST_BYTES + 1)
     except OSError as exc:
         raise ProvisionError(f"Could not read manifest: {exc}") from exc
     if len(raw) > MAX_MANIFEST_BYTES:
