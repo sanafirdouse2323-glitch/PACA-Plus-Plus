@@ -483,6 +483,7 @@ jobs:
         if: always()
         run: docker compose --env-file production_service/.env.example -f production_service/compose.yaml down
 
+  # Re-run the same documented local synthetic-identity demo on every PR.
   local-e2e-demo:
     runs-on: ubuntu-latest
     env:
