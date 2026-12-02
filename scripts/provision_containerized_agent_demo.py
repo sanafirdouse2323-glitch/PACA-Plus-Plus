@@ -18,8 +18,8 @@ from paca_provision import build_psql_script, validate_manifest
 from paca_service.auth import JWTAuthenticator
 
 
-def fetch_json(url: str, context: ssl.SSLContext) -> dict:
-    with urlopen(url, timeout=5, context=context) as response:
+def fetch_json(url: str, context: ssl.SSLContext, timeout: float = 3.0) -> dict:
+    with urlopen(url, timeout=timeout, context=context) as response:
         payload = json.loads(response.read())
     if not isinstance(payload, dict):
         raise RuntimeError("identity_provider_response_invalid")
@@ -36,14 +36,15 @@ def main() -> int:
     metadata_url = f"{realm_base}/.well-known/openid-configuration"
     metadata = None
     last_error = None
-    print("Waiting for Keycloak OIDC discovery through the TLS proxy...", flush=True)
-    for _ in range(90):
+    deadline = time.monotonic() + 120
+    print("Waiting up to 120 seconds for Keycloak OIDC discovery through the TLS proxy...", flush=True)
+    while time.monotonic() < deadline:
         try:
-            metadata = fetch_json(metadata_url, context)
+            metadata = fetch_json(metadata_url, context, timeout=3)
             break
         except (URLError, TimeoutError, OSError, ValueError) as exc:
             last_error = exc
-            time.sleep(2)
+            time.sleep(1)
     if metadata is None or not isinstance(metadata.get("issuer"), str):
         detail = (
             f"{type(last_error).__name__}: {last_error}"
