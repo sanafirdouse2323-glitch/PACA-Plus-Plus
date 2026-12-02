@@ -324,7 +324,7 @@ class GuardedAgentRuntime:
                                     "invalid_inter_agent_messages")
         try:
             inbound = list(islice(iter(inter_agent_messages), self._max_context_items + 1))
-        except (TypeError, ValueError) as exc:
+        except Exception as exc:
             raise AgentRuntimeError("inter-agent messages must be an iterable of authenticated envelopes",
                                     "invalid_inter_agent_messages") from exc
         if len(inbound) > self._max_context_items:
