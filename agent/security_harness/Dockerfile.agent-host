@@ -6,6 +6,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /opt/paca-host
 COPY agent/paca_client.py /opt/paca-host/paca_client.py
 COPY agent/security_harness/host_probe.py /opt/paca-host/host_probe.py
+RUN chown -R 10001:10001 /opt/paca-host
 
 USER 10001:10001
 CMD ["python", "/opt/paca-host/host_probe.py"]
