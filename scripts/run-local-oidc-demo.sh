@@ -21,6 +21,7 @@ compose() {
 
 cleanup() {
   status=$?
+  trap - EXIT INT TERM
   if [[ "$KEEP_STACK" == "1" ]]; then
     echo "Keeping isolated demo services under Compose project $PROJECT."
     echo "Stop and remove only this demo stack with:"
@@ -28,9 +29,11 @@ cleanup() {
   else
     compose down --volumes --remove-orphans >/dev/null 2>&1 || true
   fi
-  exit "$status"
+  return "$status"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 command -v docker >/dev/null || { echo "Docker is required." >&2; exit 2; }
 command -v python >/dev/null || { echo "Python 3.11+ is required." >&2; exit 2; }
