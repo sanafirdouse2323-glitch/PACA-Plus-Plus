@@ -58,6 +58,10 @@ jobs:
           python -m pip install -r agent/requirements-langgraph.txt
       - name: Test the host-side PACA++ client
         run: python -m pytest agent/tests -q
+      - name: Validate the self-contained local demo runner
+        run: |
+          bash -n scripts/run-local-oidc-demo.sh
+          docker compose -f production_service/demo-infra.compose.yaml config -q
       - name: Install PostgreSQL client
         run: |
           sudo apt-get update
