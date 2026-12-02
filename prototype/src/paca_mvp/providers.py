@@ -294,7 +294,7 @@ class FilesystemToolAdapter:
             raise ToolInvocationError("filesystem path traversal rejected or parent unavailable") from exc
         try:
             if action == "file.read":
-                fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=parent_fd)
+                fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd)
                 try:
                     info = os.fstat(fd)
                     if not stat.S_ISREG(info.st_mode) or info.st_size > self.max_file_bytes:

@@ -529,6 +529,15 @@ class AdapterTests(unittest.TestCase):
             self.assertEqual(adapter.invoke("file.delete", "file:report-1", {}, "delete-1"),
                              {"deleted": True})
 
+    def test_filesystem_adapter_rejects_fifo_without_blocking(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "root"
+            root.mkdir()
+            os.mkfifo(root / "pipe.txt")
+            adapter = FilesystemToolAdapter(str(root), {"file:pipe": "pipe.txt"})
+            with self.assertRaisesRegex(ToolInvocationError, "regular file"):
+                adapter.invoke("file.read", "file:pipe", {}, "read-fifo")
+
     def test_filesystem_adapter_refuses_symlink_parent(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp) / "root"
