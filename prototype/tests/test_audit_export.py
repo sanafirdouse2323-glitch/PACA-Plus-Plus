@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from importlib.metadata import distribution
 import sys
 import tempfile
 import unittest
@@ -230,6 +231,19 @@ class AuditOutboxWorkerTests(unittest.TestCase):
             "total": 0, "pending": 0, "delivered": 0,
         })
         self.assertTrue(self.store.verify_audit_chain())
+
+
+class PackageEntrypointTests(unittest.TestCase):
+    def test_prototype_exporter_uses_a_package_specific_console_command(self):
+        entry_points = {
+            entry_point.name: entry_point.value
+            for entry_point in distribution("paca-mvp").entry_points
+        }
+        self.assertEqual(
+            entry_points.get("paca-mvp-audit-export"),
+            "paca_mvp.audit_export:main",
+        )
+        self.assertNotIn("paca-audit-export", entry_points)
 
 
 if __name__ == "__main__":
