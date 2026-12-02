@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sqlite3
 import sys
 import tempfile
@@ -534,9 +535,29 @@ class AdapterTests(unittest.TestCase):
             root = Path(temp) / "root"
             root.mkdir()
             os.mkfifo(root / "pipe.txt")
-            adapter = FilesystemToolAdapter(str(root), {"file:pipe": "pipe.txt"})
-            with self.assertRaisesRegex(ToolInvocationError, "regular file"):
-                adapter.invoke("file.read", "file:pipe", {}, "read-fifo")
+            script = r"""
+import sys
+sys.path.insert(0, sys.argv[2])
+from paca_mvp.providers import FilesystemToolAdapter, ToolInvocationError
+
+adapter = FilesystemToolAdapter(sys.argv[1], {"file:pipe": "pipe.txt"})
+try:
+    adapter.invoke("file.read", "file:pipe", {}, "read-fifo")
+except ToolInvocationError as exc:
+    if "regular file" not in str(exc):
+        raise
+else:
+    raise AssertionError("FIFO was not rejected")
+"""
+            result = subprocess.run(
+                [sys.executable, "-c", script, str(root),
+                 str(Path(__file__).resolve().parents[1] / "src")],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
 
     def test_filesystem_adapter_refuses_symlink_parent(self):
         with tempfile.TemporaryDirectory() as temp:
