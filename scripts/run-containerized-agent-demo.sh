@@ -141,14 +141,22 @@ export PYTHONPATH="$ROOT/production_service"
 compose config -q
 
 echo "[1/5] Starting the production gateway dependencies and isolated agent-state database..."
-compose up -d --wait database opa keycloak agent-state-db
+if ! compose up -d --wait --wait-timeout 120 database opa keycloak agent-state-db; then
+  compose ps >&2 || true
+  compose logs --no-color database opa keycloak agent-state-db >&2 || true
+  exit 1
+fi
 
 echo "[2/5] Seeding the protected file into the gateway-only file volume..."
-compose up file-seed
+if ! compose up file-seed; then
+  compose logs --no-color file-seed >&2 || true
+  exit 1
+fi
 
 echo "[3/5] Starting the production FastAPI gateway and restricted TLS proxy..."
-if ! compose up -d --wait api paca-proxy; then
-  compose logs --no-color paca-proxy keycloak api >&2 || true
+if ! compose up -d --wait --wait-timeout 120 api paca-proxy; then
+  compose ps >&2 || true
+  compose logs --no-color database opa keycloak api paca-proxy >&2 || true
   exit 1
 fi
 
