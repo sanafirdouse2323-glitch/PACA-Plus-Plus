@@ -4,7 +4,7 @@ This document is the repository-level source of truth for product positioning an
 
 ## 1. Primary purpose
 
-PACA++ is a **security-engineering prototype for policy-aware authorization at the protected-action boundary**. It binds an authorization decision to the authenticated principal, tenant, action, resource, arguments, trusted context and policy revision that are in force when an effect is attempted.
+PACA++'s **product vision is an integrated Enterprise AI Security prototype** covering AI-system inventory, governance, policy administration, data protection, authorization, risk, monitoring, incident response and evidence. The intended lifecycle and completion criteria are specified in [Enterprise Prototype Scope and Completion Roadmap](ENTERPRISE_PROTOTYPE_ROADMAP.md). That roadmap is a target specification, not evidence that every capability is implemented. The currently implemented security-engineering foundation is policy-aware authorization at the protected-action boundary: it binds an authorization decision to the authenticated principal, tenant, action, resource, arguments, trusted context and policy revision in force when an effect is attempted.
 
 The central enforcement sequence is:
 
@@ -21,9 +21,13 @@ This is an authorization architecture. It is not itself an identity provider or 
 
 ## 2. Three distinct areas — correct claims
 
-### Enterprise authorization architecture — primary category
+### Enterprise AI Security — product direction
 
-PACA++ is designed to centralize policy decisions and guard protected effects across services and agent tools. The production service demonstrates one concrete gateway implementation. This is the most accurate overall description.
+The intended product is broader than the currently implemented gateway: it adds an enterprise inventory, approval/governance workflow, policy administration, data protection, risk register, organizational administration, centralized monitoring, dashboard, incident response and reporting. These are target capabilities tracked in [the enterprise prototype roadmap](ENTERPRISE_PROTOTYPE_ROADMAP.md); they must not be described as implemented until source code, runtime integration and tests demonstrate them.
+
+### Policy-aware authorization — existing enforcement foundation
+
+The current production service demonstrates a concrete gateway that centralizes policy decisions and guards configured protected effects across services and agent tools. This is the repository's existing enforcement core and the foundation to extend—not a claim that the complete enterprise governance product already exists.
 
 ### Database security — implemented capability, not a complete database security product
 
