@@ -122,12 +122,9 @@ def main() -> None:
         assert not os.environ.get(name), f"agent_host_must_not_receive_{name}"
 
     protected_file = Path("/var/lib/paca/files/owner-check.txt")
-    try:
-        protected_file.read_text(encoding="utf-8")
-    except OSError:
-        print("PASS: protected file is not mounted into the agent host")
-    else:
-        raise AssertionError("direct_protected_file_bypass_was_reachable")
+    if protected_file.exists():
+        raise AssertionError("protected_file_is_present_in_agent_container")
+    print("PASS: protected file is not mounted into the agent host")
 
     rootfs_probe = Path("/opt/paca-host/rootfs-write-probe")
     try:
