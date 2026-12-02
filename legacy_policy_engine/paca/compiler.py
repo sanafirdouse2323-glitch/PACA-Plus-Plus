@@ -5,8 +5,10 @@ from typing import Any, Dict, Iterable, List, Optional, Union
 
 from .ast import Expression, Obligation, Policy
 
+MAX_POLICY_FILE_BYTES = 1_048_576
+
 _POLICY_RE = re.compile(
-    r"""(?is)^
+    r"""(?isx)^
     (?P<effect>permit|deny)
     \s+
     (?P<action>[A-Za-z_][A-Za-z0-9_.-]*)
@@ -114,8 +116,11 @@ def parse_policy(source: str) -> Policy:
 
 
 def parse_policy_file(path: str) -> Policy:
-    with open(path, "r", encoding="utf-8") as handle:
-        return parse_policy(handle.read())
+    with open(path, "rb") as handle:
+        raw = handle.read(MAX_POLICY_FILE_BYTES + 1)
+    if len(raw) > MAX_POLICY_FILE_BYTES:
+        raise ValueError("policy file exceeds 1 MiB limit")
+    return parse_policy(raw.decode("utf-8"))
 
 
 def compile_policy(policy: Union[Policy, str]) -> Dict[str, Any]:

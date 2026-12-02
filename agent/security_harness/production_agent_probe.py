@@ -21,6 +21,20 @@ from agent.langgraph_adapter import (
 from agent.operation_ledger import PostgresOperationLedger
 from agent.paca_client import PACAClient, PACARequestError
 
+MAX_IDENTITY_RESPONSE_BYTES = 1_000_000
+
+
+def _read_json_response(response) -> dict:
+    """Read a bounded JSON response from the test identity provider."""
+    raw = response.read(MAX_IDENTITY_RESPONSE_BYTES + 1)
+    if len(raw) > MAX_IDENTITY_RESPONSE_BYTES:
+        raise ValueError("identity provider response exceeded 1 MiB")
+    payload = json.loads(raw)
+    if not isinstance(payload, dict):
+        raise TypeError("identity provider response must be a JSON object")
+    return payload
+
+
 EXPECTED_CONTENT = (
     "This file is protected by the production PACA++ gateway and must never "
     "be mounted into the agent host.\n"
@@ -89,7 +103,7 @@ def access_token(client_id: str, client_secret: str) -> str:
         method="POST",
     )
     with urlopen(request, timeout=8, context=context) as response:
-        payload = json.loads(response.read())
+        payload = _read_json_response(response)
     token = payload.get("access_token") if isinstance(payload, dict) else None
     if not isinstance(token, str) or not token:
         raise AssertionError("test_identity_provider_did_not_issue_access_token")
