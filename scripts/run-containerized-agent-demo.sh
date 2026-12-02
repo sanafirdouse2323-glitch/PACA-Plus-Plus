@@ -146,7 +146,10 @@ echo "[2/5] Seeding the protected file into the gateway-only file volume..."
 compose up file-seed
 
 echo "[3/5] Starting the production FastAPI gateway and restricted TLS proxy..."
-compose up -d --wait api paca-proxy
+if ! compose up -d --wait api paca-proxy; then
+  compose logs --no-color paca-proxy keycloak api >&2 || true
+  exit 1
+fi
 
 echo "[4/5] Provisioning test resources from a cryptographically verified Keycloak identity..."
 python "$ROOT/scripts/provision_containerized_agent_demo.py"
