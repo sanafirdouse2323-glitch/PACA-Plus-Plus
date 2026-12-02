@@ -55,9 +55,11 @@ The HMAC/RLS boundary is designed to constrain a party holding only the restrict
 
 The LangGraph adapter restricts model-proposed calls to host-configured PACA operations. Its journal is scoped to gateway-verified tenant/principal identity and binds the current authorization context. A durable dispatch marker permits renewal only before an execution request may have been sent; after that boundary the original permit/idempotency key are retained and uncertain outcomes require reconciliation. Its PostgreSQL CI tests exercise the checkpointer, framework store and operation ledger with a deterministic model and test gateway client. The host-isolation harness uses a test gateway and synthetic services. In a deployment, the host must still ensure that every sensitive effect has no alternate direct execution path and that network, filesystem, credential and downstream controls match the declared threat model.
 
-## Running the local end-to-end demonstration
+## Running the local end-to-end demonstrations
 
-For the self-contained synthetic Keycloak/OPA/PostgreSQL/LangGraph integration demonstration, see [the local demo instructions](docs/PORTFOLIO_DEMO.md#run-the-self-contained-local-integration-demonstration). The runner is `bash scripts/run-local-oidc-demo.sh`; it uses a uniquely named, isolated Docker Compose project and removes only that project's containers and volumes on exit. It does not use an external identity provider or start the production API container.
+For the fast synthetic Keycloak/OPA/PostgreSQL/LangGraph integration test, see [the local integration demo](docs/PORTFOLIO_DEMO.md#run-the-self-contained-local-integration-demonstration) and run `bash scripts/run-local-oidc-demo.sh`. It exercises the FastAPI application in-process under its test client.
+
+For the stronger containerized host demonstration, see [the production-gateway agent-host demo](docs/PORTFOLIO_DEMO.md#run-the-containerized-production-gateway-agent-host-demonstration) and run `bash scripts/run-containerized-agent-demo.sh`. It starts the actual production FastAPI container, OPA, PostgreSQL and test-only Keycloak, then runs a separate non-root LangGraph agent container through a restricted TLS proxy. The agent has no direct network path to the gateway database, OPA, API or Keycloak and does not receive the protected file mount.
 
 ## Running the production-service checks
 
