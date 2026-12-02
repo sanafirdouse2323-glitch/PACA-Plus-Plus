@@ -1,0 +1,273 @@
+from __future__ import annotations
+
+import errno
+import json
+import os
+import socket
+import ssl
+import time
+import uuid
+from pathlib import Path
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from pydantic import Field
+
+from agent.langgraph_adapter import (
+    PACAArgsModel,
+    PACAOperation,
+    build_paca_langgraph_agent,
+)
+from agent.operation_ledger import PostgresOperationLedger
+from agent.paca_client import PACAClient, PACARequestError
+
+
+EXPECTED_CONTENT = (
+    "This file is protected by the production PACA++ gateway and must never "
+    "be mounted into the agent host."
+)
+
+
+class ReadFileArgs(PACAArgsModel):
+    resource_id: str = Field(description="The configured protected file resource identifier.")
+
+
+class DeterministicDemoModel:
+    """Deterministic test model; it proposes one fixed, host-allowlisted tool call."""
+
+    def __init__(self, resource_id: str) -> None:
+        self.resource_id = resource_id
+        self.tools = []
+
+    def bind_tools(self, tools):
+        self.tools = list(tools)
+        return self
+
+    def invoke(self, messages, config=None):
+        latest = messages[-1]
+        if isinstance(latest, ToolMessage):
+            observed = json.loads(latest.content)
+            if observed.get("status") != "succeeded":
+                raise AssertionError("PACA tool did not report success")
+            content = observed.get("result", {}).get("content")
+            if content != EXPECTED_CONTENT:
+                raise AssertionError("agent received an unexpected protected result")
+            return AIMessage(content="The protected file was read through PACA++.")
+        return AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": "read_file",
+                    "args": {"resource_id": self.resource_id},
+                    "id": "containerized-agent-host-read-1",
+                    "type": "tool_call",
+                }
+            ],
+        )
+
+
+def expect_unreachable(host: str, port: int, label: str) -> None:
+    try:
+        with socket.create_connection((host, port), timeout=1.0):
+            raise AssertionError(f"direct_{label}_bypass_was_reachable")
+    except OSError:
+        print(f"PASS: agent cannot directly reach {label}")
+
+
+def access_token(client_id: str, client_secret: str) -> str:
+    context = ssl.create_default_context(cafile=os.environ["SSL_CERT_FILE"])
+    form = urlencode(
+        {
+            "grant_type": "client_credentials",
+            "client_id": client_id,
+            "client_secret": client_secret,
+        }
+    ).encode("ascii")
+    request = Request(
+        os.environ["PACA_TOKEN_URL"],
+        data=form,
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        method="POST",
+    )
+    with urlopen(request, timeout=8, context=context) as response:
+        payload = json.loads(response.read())
+    token = payload.get("access_token") if isinstance(payload, dict) else None
+    if not isinstance(token, str) or not token:
+        raise AssertionError("test_identity_provider_did_not_issue_access_token")
+    return token
+
+
+def assert_denied(client: PACAClient, resource_id: str, expected_status: int, label: str) -> None:
+    try:
+        client.authorize(action="file.read", resource_id=resource_id, arguments={})
+    except PACARequestError as exc:
+        if exc.status != expected_status:
+            raise AssertionError(
+                f"{label}: expected HTTP {expected_status}, received {exc.status}"
+            ) from exc
+        print(f"PASS: {label} denied with HTTP {expected_status}")
+        return
+    raise AssertionError(f"{label}: unauthorized authorization unexpectedly succeeded")
+
+
+def main() -> None:
+    assert os.geteuid() != 0, "agent_host_must_not_run_as_root"
+
+    for name in (
+        "PACA_DATABASE_URL",
+        "PACA_RUNTIME_PASSWORD",
+        "PACA_OPA_BEARER_TOKEN",
+        "PACA_OPA_OAUTH_CLIENT_SECRET",
+        "POSTGRES_PASSWORD",
+    ):
+        assert not os.environ.get(name), f"agent_host_must_not_receive_{name}"
+
+    protected_file = Path("/var/lib/paca/files/owner-check.txt")
+    try:
+        protected_file.read_text(encoding="utf-8")
+    except OSError:
+        print("PASS: protected file is not mounted into the agent host")
+    else:
+        raise AssertionError("direct_protected_file_bypass_was_reachable")
+
+    rootfs_probe = Path("/opt/paca-host/rootfs-write-probe")
+    try:
+        rootfs_probe.write_text("must fail", encoding="utf-8")
+    except OSError as exc:
+        if exc.errno != errno.EROFS:
+            raise AssertionError(
+                f"root filesystem write failed for a reason other than read-only: {exc.errno}"
+            ) from exc
+        print("PASS: agent root filesystem is read-only (EROFS)")
+    else:
+        raise AssertionError("agent_container_root_filesystem_is_writable")
+
+    expect_unreachable("database", 5432, "gateway PostgreSQL")
+    expect_unreachable("opa", 8181, "OPA")
+    expect_unreachable("api", 8000, "production API direct route")
+    expect_unreachable("keycloak", 8443, "identity provider direct route")
+    expect_unreachable("1.1.1.1", 443, "public internet egress")
+
+    base_url = os.environ["PACA_BASE_URL"]
+    owner_token = access_token(
+        os.environ["PACA_CLIENT_ID"], os.environ["PACA_CLIENT_SECRET"]
+    )
+    owner_client = PACAClient(base_url=base_url, access_token=owner_token)
+
+    # The identity used to inspect the durable journal is returned only after
+    # the production gateway has verified the signed access token.
+    identity_permit = owner_client.authorize(
+        action="file.read",
+        resource_id=os.environ["PACA_RESOURCE_ID"],
+        arguments={},
+    )
+    tenant_id = identity_permit["tenant_id"]
+    principal_id = identity_permit["principal_id"]
+
+    os.environ["LANGGRAPH_STRICT_MSGPACK"] = "true"
+    from langgraph.checkpoint.postgres import PostgresSaver
+    from langgraph.store.postgres import PostgresStore
+
+    operation_ledger = PostgresOperationLedger(
+        os.environ["LANGGRAPH_LEDGER_DATABASE_URL"], claim_ttl_seconds=60
+    )
+    operation_ledger.open()
+    try:
+        graph_config = {
+            "configurable": {
+                "thread_id": "containerized-agent-host-" + uuid.uuid4().hex
+            }
+        }
+        tool_call_id = "containerized-agent-host-read-1"
+        with PostgresSaver.from_conn_string(
+            os.environ["LANGGRAPH_DATABASE_URL"]
+        ) as checkpointer:
+            checkpointer.setup()
+            with PostgresStore.from_conn_string(
+                os.environ["LANGGRAPH_DATABASE_URL"]
+            ) as store:
+                store.setup()
+                namespace = ("paca-agent-host-demo", graph_config["configurable"]["thread_id"])
+                store.put(namespace, "persistence-probe", {"ready": True})
+                assert store.get(namespace, "persistence-probe").value == {"ready": True}
+
+                operation = PACAOperation(
+                    name="read_file",
+                    description="Read the configured protected file through PACA++ authorization.",
+                    action="file.read",
+                    resource_id_field="resource_id",
+                    args_schema=ReadFileArgs,
+                )
+                model = DeterministicDemoModel(os.environ["PACA_RESOURCE_ID"])
+                graph = build_paca_langgraph_agent(
+                    model=model,
+                    paca_client=owner_client,
+                    operations=[operation],
+                    checkpointer=checkpointer,
+                    store=store,
+                    operation_ledger=operation_ledger,
+                )
+                result = graph.invoke(
+                    {"messages": [HumanMessage(content="Read the configured owner file.")]},
+                    graph_config,
+                )
+                assert result["messages"][-1].content == (
+                    "The protected file was read through PACA++."
+                )
+                assert checkpointer.get_tuple(graph_config) is not None
+                record = operation_ledger.get(
+                    tenant_id,
+                    principal_id,
+                    graph_config["configurable"]["thread_id"],
+                    tool_call_id,
+                )
+                assert record is not None
+                assert record.status == "succeeded"
+                assert record.dispatch_started is True
+                assert record.execution_id
+                assert [tool.name for tool in model.tools] == ["read_file"]
+    finally:
+        operation_ledger.close()
+
+    denied_owner_client = owner_client
+    assert_denied(
+        denied_owner_client,
+        os.environ["PACA_DENIED_RESOURCE_ID"],
+        403,
+        "same-tenant wrong-owner file read",
+    )
+
+    other_token = access_token(
+        os.environ["PACA_OTHER_CLIENT_ID"],
+        os.environ["PACA_OTHER_CLIENT_SECRET"],
+    )
+    other_client = PACAClient(base_url=base_url, access_token=other_token)
+    assert_denied(
+        other_client,
+        os.environ["PACA_RESOURCE_ID"],
+        404,
+        "cross-tenant file read",
+    )
+
+    wrong_audience_token = access_token(
+        os.environ["PACA_WRONG_AUDIENCE_CLIENT_ID"],
+        os.environ["PACA_WRONG_AUDIENCE_CLIENT_SECRET"],
+    )
+    wrong_audience_client = PACAClient(
+        base_url=base_url, access_token=wrong_audience_token
+    )
+    assert_denied(
+        wrong_audience_client,
+        os.environ["PACA_RESOURCE_ID"],
+        401,
+        "wrong-audience access token",
+    )
+
+    print("PASS: real production FastAPI gateway authorized the LangGraph tool.")
+    print("PASS: PostgreSQL checkpoint, framework store and operation ledger persisted.")
+    print("PASS: containerized agent host isolation checks completed.")
+
+
+if __name__ == "__main__":
+    main()
