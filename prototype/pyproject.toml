@@ -16,7 +16,7 @@ package-dir = {"" = "src"}
 where = ["src"]
 
 [project.scripts]
-paca-audit-export = "paca_mvp.audit_export:main"
+paca-mvp-audit-export = "paca_mvp.audit_export:main"
 
 [project.optional-dependencies]
 web = ["fastapi>=0.115,<1", "uvicorn>=0.34,<1"]
