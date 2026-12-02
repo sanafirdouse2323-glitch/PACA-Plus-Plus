@@ -30,7 +30,7 @@ def main() -> int:
     cert_file = os.environ["SSL_CERT_FILE"]
     context = ssl.create_default_context(cafile=cert_file)
     proxy_port = os.environ.get("PACA_DEMO_PROXY_PORT", "18443")
-    proxy_base = f"https://localhost:{proxy_port}"
+    proxy_base = f"https://127.0.0.1:{proxy_port}"
     realm_base = f"{proxy_base}/realms/paca"
 
     metadata_url = f"{realm_base}/.well-known/openid-configuration"
