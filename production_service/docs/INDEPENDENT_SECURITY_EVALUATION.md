@@ -15,7 +15,7 @@ The following earlier repository CI run remains useful historical evidence, but 
 
 The run exercised the repository's FastAPI authorization/effect gateway, signed tokens from a real Keycloak test container, a pinned OPA server, a PostgreSQL service container, the sandboxed file adapter, the host-side PACA client and a LangGraph StateGraph/ToolNode integration.
 
-The latest verified main workflow run is [46855028166](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46855028166) on commit `653d8de0918f62b27232568a1cc91ca68e797038`. It published real-service artifact `15589399914` and local-demo artifact `15589454681`. The artifact payloads have not been analyzed in this runbook, so no new measured values are asserted here.
+The verified implementation-baseline workflow run is [46866824713](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46866824713) on commit `61284d8ab393daf1cac06d69a2e46e814b7c4710`. It published real-service artifact `15595323275` and local-demo artifact `15593984733`. The artifact payloads have not been analyzed in this runbook, so no new measured values are asserted here.
 
 **This is repository CI evidence, not an independent security evaluation.** The LangGraph model is deterministic test code, not a production LLM. The OIDC provider and database are ephemeral fixtures. Eight attempts and two legitimate tasks are not a statistically meaningful estimate of production attack success or utility. The report explicitly labels the no-authorization and deny-all reference controls as modeled, not executed competitor implementations.
 
