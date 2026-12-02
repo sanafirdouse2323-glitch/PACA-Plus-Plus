@@ -21,7 +21,6 @@ from agent.operation_ledger import PostgresOperationLedger
 from agent.paca_client import PACAClient
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
-from langgraph.checkpoint.postgres import PostgresSaver
 from langgraph.store.postgres import PostgresStore as LangGraphPostgresStore
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
@@ -475,6 +474,7 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                     # message serializer, and all three persistence components are
                     # backed by databases separate from the PACA gateway database.
                     os.environ["LANGGRAPH_STRICT_MSGPACK"] = "true"
+                    from langgraph.checkpoint.postgres import PostgresSaver
                     with PostgresSaver.from_conn_string(LANGGRAPH_DATABASE_URL) as checkpointer:
                         checkpointer.setup()
                         with LangGraphPostgresStore.from_conn_string(LANGGRAPH_DATABASE_URL) as store:
