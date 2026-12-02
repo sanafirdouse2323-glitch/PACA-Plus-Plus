@@ -73,7 +73,7 @@ python -m pip install -e "production_service[dev]" -r agent/requirements-langgra
 bash scripts/run-containerized-agent-demo.sh
 ```
 
-Docker Compose and OpenSSL are required. The runner creates short-lived test TLS material and random database credentials, starts the production gateway with real OPA and PostgreSQL services, imports the synthetic Keycloak realm, provisions two file resources using a cryptographically verified test identity, and starts the isolated agent host.
+Docker Compose and OpenSSL are required. The runner creates short-lived test TLS material and random database credentials, starts the production gateway with real OPA and PostgreSQL services, imports the synthetic Keycloak realm, provisions two file resources using a cryptographically verified test identity via a short-lived control-plane provisioner container, and starts the isolated agent host.
 
 The agent runs a real LangGraph `StateGraph`/`ToolNode` with a deterministic test model and the production `PACAClient`. It reaches the gateway and Keycloak only through a TLS reverse proxy that exposes the required `/v1/` and `/realms/paca/` paths. It uses separate PostgreSQL databases for its checkpoint/store and operation ledger. The agent container is non-root, has a read-only root filesystem, dropped capabilities, no-new-privileges, no protected-file mount and no direct route to the gateway database, OPA, API, Keycloak or public internet.
 
