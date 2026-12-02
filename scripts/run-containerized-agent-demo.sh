@@ -160,6 +160,14 @@ if ! compose up -d --wait --wait-timeout 120 api paca-proxy; then
   exit 1
 fi
 
+echo "Published TLS proxy endpoint: $(compose port paca-proxy 8443)"
+python - "$PROXY_PORT" <<'PY'
+import socket, sys
+port = int(sys.argv[1])
+with socket.create_connection(("127.0.0.1", port), timeout=3):
+    print("TLS proxy host port accepts TCP connections.")
+PY
+
 echo "[4/5] Provisioning test resources from a cryptographically verified Keycloak identity..."
 if ! python "$ROOT/scripts/provision_containerized_agent_demo.py"; then
   compose logs --no-color paca-proxy keycloak api >&2 || true
