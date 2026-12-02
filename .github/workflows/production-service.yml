@@ -483,6 +483,33 @@ jobs:
         if: always()
         run: docker compose --env-file production_service/.env.example -f production_service/compose.yaml down
 
+  local-e2e-demo:
+    runs-on: ubuntu-latest
+    env:
+      PACA_BENCHMARK_REPORT_PATH: ${{ runner.temp }}/paca-local-oidc-demo-benchmark.json
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: production_service/pyproject.toml
+      - name: Install local demonstration dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e "production_service[dev]" -r agent/requirements-langgraph.txt
+      - name: Run the self-contained Keycloak/OPA/PostgreSQL/LangGraph demonstration
+        run: bash scripts/run-local-oidc-demo.sh
+      - name: Upload local demonstration benchmark
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: paca-local-oidc-demo-benchmark
+          path: ${{ runner.temp }}/paca-local-oidc-demo-benchmark.json
+          if-no-files-found: ignore
+
   opa-policy:
     runs-on: ubuntu-latest
     steps:
