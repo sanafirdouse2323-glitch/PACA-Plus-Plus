@@ -58,7 +58,7 @@ openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 1 \
   -keyout "$CERT_DIR/server.key" \
   -out "$CERT_DIR/server.crt" \
   -subj "/CN=paca-demo-test-ca" \
-  -addext "subjectAltName=DNS:paca-proxy,DNS:keycloak,DNS:localhost,IP:127.0.0.1" \
+  -addext "subjectAltName=DNS:paca-proxy,DNS:keycloak" \
   -addext "basicConstraints=critical,CA:TRUE" \
   -addext "keyUsage=critical,digitalSignature,keyEncipherment,keyCertSign" \
   -addext "extendedKeyUsage=serverAuth"
