@@ -16,6 +16,8 @@ from typing import List, Optional, Tuple
 
 from .ast import Expression, Obligation, Policy
 
+MAX_POLICY_FILE_BYTES = 1_048_576
+
 _POLICY_RE = re.compile(
     r"""(?is)^
     (?P<effect>permit|deny)
@@ -242,8 +244,11 @@ def parse_policy(source: str) -> Policy:
 def parse_policy_file(path: str) -> Policy:
     """Read a policy file and parse it."""
 
-    with open(path, "r", encoding="utf-8") as handle:
-        return parse_policy(handle.read())
+    with open(path, "rb") as handle:
+        raw = handle.read(MAX_POLICY_FILE_BYTES + 1)
+    if len(raw) > MAX_POLICY_FILE_BYTES:
+        raise ValueError("policy file exceeds 1 MiB limit")
+    return parse_policy(raw.decode("utf-8"))
 
 
 __all__ = ["parse_policy", "parse_policy_file"]
