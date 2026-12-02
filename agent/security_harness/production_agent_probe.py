@@ -24,7 +24,7 @@ from agent.paca_client import PACAClient, PACARequestError
 
 EXPECTED_CONTENT = (
     "This file is protected by the production PACA++ gateway and must never "
-    "be mounted into the agent host."
+    "be mounted into the agent host.\n"
 )
 
 
