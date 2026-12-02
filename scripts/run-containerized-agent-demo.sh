@@ -66,27 +66,32 @@ openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 1 \
 chmod 600 "$CERT_DIR/server.key"
 chmod 644 "$CERT_DIR/server.crt"
 
-RANDOM_VALUES="$(python - <<'PY'
-import json, secrets, uuid
-print(json.dumps({
- "postgres_password": secrets.token_hex(24),
- "runtime_password": secrets.token_hex(24),
- "hmac_key": secrets.token_hex(32),
- "state_admin_password": secrets.token_hex(24),
- "agent_test_password": secrets.token_hex(24),
- "ledger_owner_password": secrets.token_hex(24),
- "ledger_runtime_password": secrets.token_hex(24),
- "resource_id": "demo-owner-" + uuid.uuid4().hex,
- "denied_resource_id": "demo-denied-" + uuid.uuid4().hex,
-}))
+mapfile -t RANDOM_VALUES < <(python - <<'PY'
+import secrets
+import uuid
+for value in (
+    secrets.token_hex(24),
+    secrets.token_hex(24),
+    secrets.token_hex(32),
+    secrets.token_hex(24),
+    secrets.token_hex(24),
+    secrets.token_hex(24),
+    secrets.token_hex(24),
+    "demo-owner-" + uuid.uuid4().hex,
+    "demo-denied-" + uuid.uuid4().hex,
+):
+    print(value)
 PY
-)"
-eval "$(python - "$RANDOM_VALUES" <<'PY'
-import json, shlex, sys
-for key, value in json.loads(sys.argv[1]).items():
-    print(f"{key.upper()}={shlex.quote(value)}")
-PY
-)"
+)
+POSTGRES_PASSWORD="${RANDOM_VALUES[0]}"
+RUNTIME_PASSWORD="${RANDOM_VALUES[1]}"
+HMAC_KEY="${RANDOM_VALUES[2]}"
+STATE_ADMIN_PASSWORD="${RANDOM_VALUES[3]}"
+AGENT_TEST_PASSWORD="${RANDOM_VALUES[4]}"
+LEDGER_OWNER_PASSWORD="${RANDOM_VALUES[5]}"
+LEDGER_RUNTIME_PASSWORD="${RANDOM_VALUES[6]}"
+RESOURCE_ID="${RANDOM_VALUES[7]}"
+DENIED_RESOURCE_ID="${RANDOM_VALUES[8]}"
 POLICY_REVISION="$(python - "$ROOT/production_service/opa/data.json" <<'PY'
 import json, sys
 with open(sys.argv[1], encoding="utf-8") as stream:
@@ -122,6 +127,10 @@ PACA_DEMO_WRONG_AUDIENCE_CLIENT_ID=wrong-audience-client
 PACA_DEMO_WRONG_AUDIENCE_CLIENT_SECRET=wrong-audience-only-client-secret
 EOF
 chmod 600 "$ENV_FILE"
+
+set -a
+source "$ENV_FILE"
+set +a
 export PACA_DEMO_PROJECT="$PROJECT"
 export PACA_DEMO_ENV_FILE="$ENV_FILE"
 export SSL_CERT_FILE="$CERT_DIR/server.crt"
@@ -129,17 +138,19 @@ export PYTHONPATH="$ROOT/production_service"
 
 compose config -q
 
-echo "[1/5] Starting the real gateway dependencies and isolated agent-state database..."
+echo "[1/5] Starting the production gateway dependencies and isolated agent-state database..."
 compose up -d --wait database opa keycloak agent-state-db
-echo "[2/5] Seeding the synthetic protected file into the gateway-only file volume..."
+
+echo "[2/5] Seeding the protected file into the gateway-only file volume..."
 compose up file-seed
+
 echo "[3/5] Starting the production FastAPI gateway and restricted TLS proxy..."
 compose up -d --wait api paca-proxy
 
-echo "[4/5] Provisioning test resources from a Keycloak token verified against the real JWKS..."
+echo "[4/5] Provisioning test resources from a cryptographically verified Keycloak identity..."
 python "$ROOT/scripts/provision_containerized_agent_demo.py"
 
-echo "[5/5] Building and running the isolated LangGraph agent host..."
+echo "[5/5] Creating least-privilege LangGraph persistence and operation-ledger roles..."
 compose exec -T agent-state-db psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
   -v agent_test_password="$AGENT_TEST_PASSWORD" \
   -v ledger_owner_password="$LEDGER_OWNER_PASSWORD" \
@@ -159,8 +170,10 @@ GRANT USAGE ON SCHEMA paca_langgraph TO paca_agent_ledger_runtime;
 GRANT SELECT, INSERT, UPDATE ON TABLE paca_langgraph.execution_journal
   TO paca_agent_ledger_runtime;
 SQL
+
+echo "Starting the isolated non-root LangGraph agent host..."
 compose up --build --abort-on-container-exit --exit-code-from agent-host agent-host
 
 echo "Containerized production-gateway/agent-host demonstration passed."
-echo "The agent used a deterministic model and test-only Keycloak clients."
-echo "The agent had no direct network path to the gateway database, OPA or Keycloak."
+echo "The agent used a deterministic model and synthetic Keycloak service identities."
+echo "The agent had no direct route to the gateway database, OPA, API or Keycloak."
