@@ -53,6 +53,26 @@ def test_sandboxed_file_read_and_create_are_real_operations_below_root():
         )
         assert created["created"] is True
         assert (root / "new.txt").read_text(encoding="utf-8") == "new report"
+def test_sandboxed_file_adapter_rejects_root_replaced_with_symlink():
+    with tempfile.TemporaryDirectory() as temporary:
+        parent = Path(temporary)
+        root = parent / "root"
+        outside = parent / "outside"
+        root.mkdir()
+        outside.mkdir()
+        (outside / "secret.txt").write_text("outside", encoding="utf-8")
+
+        adapter = SandboxedFileAdapter(str(root))
+        moved_root = parent / "original-root"
+        root.rename(moved_root)
+        root.symlink_to(outside, target_is_directory=True)
+
+        with pytest.raises(EffectRejected, match="resource_path_unavailable"):
+            adapter.execute(
+                request("file.read", "root-swap", {}, file_context("secret.txt"))
+            )
+
+
 def test_sandboxed_file_adapter_rejects_traversal_and_symlinks():
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
