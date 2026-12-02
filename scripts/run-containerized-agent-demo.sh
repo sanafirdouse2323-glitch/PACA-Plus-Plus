@@ -129,11 +129,12 @@ PACA_DEMO_WRONG_AUDIENCE_CLIENT_SECRET=wrong-audience-only-client-secret
 EOF
 chmod 600 "$ENV_FILE"
 
-set -a
 source "$ENV_FILE"
-set +a
 export PACA_DEMO_PROJECT="$PROJECT"
 export PACA_DEMO_ENV_FILE="$ENV_FILE"
+export PACA_DEMO_PROXY_PORT
+export PACA_DEMO_OWNER_CLIENT_ID PACA_DEMO_OWNER_CLIENT_SECRET
+export PACA_DEMO_RESOURCE_ID PACA_DEMO_DENIED_RESOURCE_ID
 export SSL_CERT_FILE="$CERT_DIR/server.crt"
 export PYTHONPATH="$ROOT/production_service"
 
@@ -155,13 +156,10 @@ echo "[4/5] Provisioning test resources from a cryptographically verified Keyclo
 python "$ROOT/scripts/provision_containerized_agent_demo.py"
 
 echo "[5/5] Creating least-privilege LangGraph persistence and operation-ledger roles..."
-compose exec -T agent-state-db psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
-  -v agent_test_password="$AGENT_TEST_PASSWORD" \
-  -v ledger_owner_password="$LEDGER_OWNER_PASSWORD" \
-  -v ledger_runtime_password="$LEDGER_RUNTIME_PASSWORD" <<'SQL'
-CREATE ROLE paca_agent_test LOGIN PASSWORD :'agent_test_password';
-CREATE ROLE paca_agent_ledger_owner LOGIN PASSWORD :'ledger_owner_password';
-CREATE ROLE paca_agent_ledger_runtime LOGIN PASSWORD :'ledger_runtime_password';
+compose exec -T agent-state-db psql -U postgres -d postgres -v ON_ERROR_STOP=1 <<SQL
+CREATE ROLE paca_agent_test LOGIN PASSWORD '$AGENT_TEST_PASSWORD';
+CREATE ROLE paca_agent_ledger_owner LOGIN PASSWORD '$LEDGER_OWNER_PASSWORD';
+CREATE ROLE paca_agent_ledger_runtime LOGIN PASSWORD '$LEDGER_RUNTIME_PASSWORD';
 CREATE DATABASE paca_langgraph_test OWNER paca_agent_test;
 CREATE DATABASE paca_agent_ledger OWNER paca_agent_ledger_owner;
 SQL
