@@ -35,14 +35,23 @@ def main() -> int:
 
     metadata_url = f"{realm_base}/.well-known/openid-configuration"
     metadata = None
+    last_error = None
+    print("Waiting for Keycloak OIDC discovery through the TLS proxy...", flush=True)
     for _ in range(90):
         try:
             metadata = fetch_json(metadata_url, context)
             break
-        except (URLError, TimeoutError, OSError, ValueError):
+        except (URLError, TimeoutError, OSError, ValueError) as exc:
+            last_error = exc
             time.sleep(2)
     if metadata is None or not isinstance(metadata.get("issuer"), str):
-        raise RuntimeError("test_oidc_realm_not_ready")
+        detail = (
+            f"{type(last_error).__name__}: {last_error}"
+            if last_error is not None
+            else "no metadata response"
+        )
+        raise RuntimeError(f"test_oidc_realm_not_ready: {detail}")
+    print("Keycloak OIDC discovery is ready.", flush=True)
 
     token_url = f"{realm_base}/protocol/openid-connect/token"
     form = urlencode({
@@ -71,6 +80,7 @@ def main() -> int:
         jwks_url=jwks_url,
         timeout_seconds=5,
     ).authenticate(token)
+    print("Verified the synthetic Keycloak access token against JWKS.", flush=True)
 
     manifest = validate_manifest({
         "resources": [
