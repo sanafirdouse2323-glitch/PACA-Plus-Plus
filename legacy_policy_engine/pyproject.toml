@@ -3,20 +3,18 @@ requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "paca-plus-plus"
-version = "0.1.0"
-description = "Provenance-anchored continuous authorization framework for autonomous LLM agents"
+name = "paca-legacy-policy-engine"
+version = "0.2.0"
+description = "Experimental legacy PACA++ policy DSL parser, compiler, and evaluator"
 readme = "README.md"
 requires-python = ">=3.10"
 authors = [{ name = "sanafirdouse2323-glitch" }]
-license = { text = "MIT" }
-keywords = ["authorization", "policy", "provenance", "ai", "security"]
+keywords = ["authorization", "policy", "dsl", "compiler", "evaluator"]
 classifiers = [
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3.10",
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
-  "License :: OSI Approved :: MIT License",
   "Operating System :: OS Independent",
 ]
 
