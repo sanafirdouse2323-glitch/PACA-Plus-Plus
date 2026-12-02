@@ -31,7 +31,7 @@ def _read_json_response(response) -> dict:
         raise ValueError("identity provider response exceeded 1 MiB")
     payload = json.loads(raw)
     if not isinstance(payload, dict):
-        raise ValueError("identity provider response must be a JSON object")
+        raise TypeError("identity provider response must be a JSON object")
     return payload
 
 
