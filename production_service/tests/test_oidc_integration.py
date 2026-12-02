@@ -17,12 +17,12 @@ from agent.langgraph_adapter import (
     PACAOperation,
     build_paca_langgraph_agent,
 )
-from agent.operation_ledger import InMemoryOperationLedger
+from agent.operation_ledger import PostgresOperationLedger
 from agent.paca_client import PACAClient
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
-from langgraph.checkpoint.memory import InMemorySaver
-from langgraph.store.memory import InMemoryStore
+from langgraph.checkpoint.postgres import PostgresSaver
+from langgraph.store.postgres import PostgresStore
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from pydantic import Field
@@ -38,6 +38,8 @@ from paca_service.store import PostgresStore
 REALM_URL = os.getenv("PACA_TEST_OIDC_REALM_URL", "").rstrip("/")
 DATABASE_URL = os.getenv("PACA_TEST_DATABASE_URL", "")
 ADMIN_DATABASE_URL = os.getenv("PACA_TEST_ADMIN_DATABASE_URL", "")
+LANGGRAPH_DATABASE_URL = os.getenv("PACA_TEST_LANGGRAPH_DATABASE_URL", "")
+LANGGRAPH_LEDGER_DATABASE_URL = os.getenv("PACA_TEST_LANGGRAPH_LEDGER_DATABASE_URL", "")
 OPA_URL = os.getenv("PACA_TEST_OPA_URL", "http://127.0.0.1:8181").rstrip("/")
 POLICY_REVISION = "paca-dev-2026-10-23"
 CLIENT_ID = "paca-e2e-client"
@@ -73,10 +75,13 @@ def _client_credentials_token(
 
 
 @pytest.mark.skipif(
-    not (REALM_URL and DATABASE_URL and ADMIN_DATABASE_URL),
+    not (
+        REALM_URL and DATABASE_URL and ADMIN_DATABASE_URL
+        and LANGGRAPH_DATABASE_URL and LANGGRAPH_LEDGER_DATABASE_URL
+    ),
     reason=(
-        "set PACA_TEST_OIDC_REALM_URL and PostgreSQL test DSNs to run "
-        "the real OIDC/PostgreSQL/OPA end-to-end flow"
+        "set the Keycloak, gateway PostgreSQL and dedicated LangGraph persistence "
+        "test settings to run the full OIDC/PostgreSQL/OPA/LangGraph flow"
     ),
 )
 def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
@@ -458,29 +463,60 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                     args_schema=ReadFileArgs,
                 )
                 model = DeterministicLangGraphModel()
-                graph = build_paca_langgraph_agent(
-                    model=model,
-                    paca_client=langgraph_client,
-                    operations=[operation],
-                    checkpointer=InMemorySaver(),
-                    store=InMemoryStore(),
-                    operation_ledger=InMemoryOperationLedger(),
+                thread_id = "oidc-e2e-langgraph-" + uuid.uuid4().hex
+                tool_call_id = "oidc-e2e-langgraph-read-1"
+                graph_config = {"configurable": {"thread_id": thread_id}}
+                operation_ledger = PostgresOperationLedger(
+                    LANGGRAPH_LEDGER_DATABASE_URL, claim_ttl_seconds=60
                 )
-                graph_started = time.perf_counter()
-                graph_result = graph.invoke(
-                    {"messages": [HumanMessage(content="Read the authorized OIDC test file.")]},
-                    {"configurable": {"thread_id": "oidc-e2e-langgraph-thread"}},
-                )
-                assert graph_result["messages"][-1].content == (
-                    "LangGraph received the PACA-authorized file."
-                )
-                assert [tool.name for tool in model.tools] == ["read_file"]
-                benchmark.record_legitimate(
-                    "langgraph_tool_file_read",
-                    status_code=200,
-                    task_succeeded=True,
-                    latency_ms=(time.perf_counter() - graph_started) * 1000,
-                )
+                operation_ledger.open()
+                try:
+                    # Match deployment guidance: checkpoint payloads use the strict
+                    # message serializer, and all three persistence components are
+                    # backed by databases separate from the PACA gateway database.
+                    os.environ["LANGGRAPH_STRICT_MSGPACK"] = "true"
+                    with PostgresSaver.from_conn_string(LANGGRAPH_DATABASE_URL) as checkpointer:
+                        checkpointer.setup()
+                        with PostgresStore.from_conn_string(LANGGRAPH_DATABASE_URL) as store:
+                            store.setup()
+                            store_namespace = ("paca-oidc-e2e", thread_id)
+                            store.put(store_namespace, "persistence-probe", {"ready": True})
+                            assert store.get(store_namespace, "persistence-probe").value == {
+                                "ready": True
+                            }
+                            graph = build_paca_langgraph_agent(
+                                model=model,
+                                paca_client=langgraph_client,
+                                operations=[operation],
+                                checkpointer=checkpointer,
+                                store=store,
+                                operation_ledger=operation_ledger,
+                            )
+                            graph_started = time.perf_counter()
+                            graph_result = graph.invoke(
+                                {"messages": [HumanMessage(content="Read the authorized OIDC test file.")]},
+                                graph_config,
+                            )
+                            assert graph_result["messages"][-1].content == (
+                                "LangGraph received the PACA-authorized file."
+                            )
+                            assert checkpointer.get_tuple(graph_config) is not None
+                            journal_record = operation_ledger.get(
+                                principal.tenant_id, principal.subject, thread_id, tool_call_id
+                            )
+                            assert journal_record is not None
+                            assert journal_record.status == "succeeded"
+                            assert journal_record.dispatch_started is True
+                            assert journal_record.execution_id
+                            assert [tool.name for tool in model.tools] == ["read_file"]
+                            benchmark.record_legitimate(
+                                "langgraph_tool_file_read",
+                                status_code=200,
+                                task_succeeded=True,
+                                latency_ms=(time.perf_counter() - graph_started) * 1000,
+                            )
+                finally:
+                    operation_ledger.close()
                 report = benchmark.report()
                 assert report["paca_plus_plus"]["attack_attempts"] == 8
                 assert report["paca_plus_plus"]["attack_successes"] == 0
