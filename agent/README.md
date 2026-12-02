@@ -194,6 +194,11 @@ path and its persistence contracts; it is not a live-model-provider test or a de
 bypass assessment. Host-specific OS/network isolation and independent bypass testing remain
 necessary to establish that every protected effect in a real host is mediated.
 
+The containerized production-gateway/agent-host demonstration is exercised by the
+[production-service workflow](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46785392079).
+The [LangGraph workflow](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46785391869)
+also runs the PostgreSQL persistence and Docker host-isolation checks.
+
 
 ## Containerized host-bypass isolation harness
 
