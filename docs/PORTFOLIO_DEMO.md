@@ -60,6 +60,27 @@ The permit binds the verified principal and tenant, action, resource, argument d
 
 The database claim and an arbitrary remote HTTP side effect are not one distributed transaction. A policy or resource change can race after the local check/claim and before the remote effect; exactly-once remote execution is not guaranteed unless the downstream system provides compatible durable idempotency and reconciliation. See the threat model for the exact trust boundaries.
 
+## Run the containerized production-gateway agent-host demonstration
+
+This is the stronger host-integration demonstration. It runs the actual production FastAPI gateway in its Compose container and a separate non-root LangGraph agent container, using the test-only Keycloak realm.
+
+Install the host provisioning and agent dependencies in a virtual environment:
+
+```sh
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -e "production_service[dev]" -r agent/requirements-langgraph.txt
+bash scripts/run-containerized-agent-demo.sh
+```
+
+Docker Compose and OpenSSL are required. The runner creates short-lived test TLS material and random database credentials, starts the production gateway with real OPA and PostgreSQL services, imports the synthetic Keycloak realm, provisions two file resources using a cryptographically verified test identity, and starts the isolated agent host.
+
+The agent runs a real LangGraph `StateGraph`/`ToolNode` with a deterministic test model and the production `PACAClient`. It reaches the gateway and Keycloak only through a TLS reverse proxy that exposes the required `/v1/` and `/realms/paca/` paths. It uses separate PostgreSQL databases for its checkpoint/store and operation ledger. The agent container is non-root, has a read-only root filesystem, dropped capabilities, no-new-privileges, no protected-file mount and no direct route to the gateway database, OPA, API, Keycloak or public internet.
+
+The run verifies a permitted protected-file read, a same-tenant wrong-owner denial, a cross-tenant denial, a wrong-audience token denial, durable LangGraph state and the declared network/filesystem restrictions. The root-filesystem probe specifically requires `EROFS`, not merely a permission-denied error.
+
+This is evidence for this declared local Docker topology only. The model is deterministic, the identities and resources are synthetic, and no live model provider or external identity tenant is used. The agent uses a supplied short-lived test access token; token refresh, revocation propagation and production host/orchestrator controls are not established by this demo. The script removes its uniquely named Compose project, volumes and temporary secrets/certificates on exit. To retain the stack for debugging, set `KEEP_PACA_DEMO_STACK=1`.
+
 ## Run the self-contained local integration demonstration
 
 For a reproducible software demonstration without configuring an external identity provider, use the committed **test-only** Keycloak realm and isolated local infrastructure.
