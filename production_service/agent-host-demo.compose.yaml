@@ -82,8 +82,8 @@ services:
 
   agent-host:
     build:
-      context: ..
-      dockerfile: agent/security_harness/Dockerfile.production-agent
+      context: ../agent
+      dockerfile: security_harness/Dockerfile.production-agent
     environment:
       PACA_BASE_URL: https://paca-proxy:8443
       PACA_TOKEN_URL: https://paca-proxy:8443/realms/paca/protocol/openid-connect/token
