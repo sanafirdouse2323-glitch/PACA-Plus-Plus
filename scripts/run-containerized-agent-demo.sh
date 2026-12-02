@@ -1,0 +1,191 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PROJECT="paca-production-agent-demo-$$"
+TMP_DIR="$(mktemp -d /tmp/paca-production-agent-demo.XXXXXX)"
+CERT_DIR="$TMP_DIR/certs"
+ENV_FILE="$TMP_DIR/demo.env"
+KEEP_STACK="${KEEP_PACA_DEMO_STACK:-0}"
+
+mkdir -p "$CERT_DIR"
+chmod 700 "$TMP_DIR" "$CERT_DIR"
+
+compose() {
+  docker compose --project-name "$PROJECT" --env-file "$ENV_FILE" \
+    -f "$ROOT/production_service/compose.yaml" \
+    -f "$ROOT/production_service/agent-host-demo.compose.yaml" "$@"
+}
+
+cleanup() {
+  status=$?
+  trap - EXIT INT TERM
+  if [[ "$KEEP_STACK" == "1" ]]; then
+    echo "Keeping isolated demo project $PROJECT."
+    echo "Remove it with:"
+    echo "  docker compose --project-name $PROJECT --env-file $ENV_FILE -f $ROOT/production_service/compose.yaml -f $ROOT/production_service/agent-host-demo.compose.yaml down --volumes --remove-orphans"
+    echo "Temporary environment and certificate files retained at $TMP_DIR."
+  else
+    if [[ -f "$ENV_FILE" ]]; then
+      compose down --volumes --remove-orphans >/dev/null 2>&1 || true
+    fi
+    rm -rf "$TMP_DIR"
+  fi
+  return "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+command -v docker >/dev/null || { echo "Docker is required." >&2; exit 2; }
+command -v openssl >/dev/null || { echo "OpenSSL is required." >&2; exit 2; }
+command -v python >/dev/null || { echo "Python 3.11+ is required." >&2; exit 2; }
+docker compose version >/dev/null
+python - <<'PY'
+import sys
+if sys.version_info < (3, 11):
+    raise SystemExit("Python 3.11 or newer is required.")
+try:
+    import jwt, psycopg
+except ImportError as exc:
+    raise SystemExit(
+        "Install host provisioning dependencies first: "
+        "python -m pip install -e 'production_service[dev]'"
+    ) from exc
+PY
+
+openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 1 \
+  -keyout "$CERT_DIR/server.key" \
+  -out "$CERT_DIR/server.crt" \
+  -subj "/CN=paca-demo-test-ca" \
+  -addext "subjectAltName=DNS:paca-proxy,DNS:keycloak" \
+  -addext "basicConstraints=critical,CA:TRUE" \
+  -addext "keyUsage=critical,digitalSignature,keyEncipherment,keyCertSign" \
+  -addext "extendedKeyUsage=serverAuth"
+# Test-only ephemeral key: readable by the non-root Keycloak container user.
+chmod 644 "$CERT_DIR/server.key"
+chmod 644 "$CERT_DIR/server.crt"
+
+mapfile -t RANDOM_VALUES < <(python - <<'PY'
+import secrets
+import uuid
+for value in (
+    secrets.token_hex(24),
+    secrets.token_hex(24),
+    secrets.token_hex(32),
+    secrets.token_hex(24),
+    secrets.token_hex(24),
+    secrets.token_hex(24),
+    secrets.token_hex(24),
+    "demo-owner-" + uuid.uuid4().hex,
+    "demo-denied-" + uuid.uuid4().hex,
+):
+    print(value)
+PY
+)
+POSTGRES_PASSWORD="${RANDOM_VALUES[0]}"
+RUNTIME_PASSWORD="${RANDOM_VALUES[1]}"
+HMAC_KEY="${RANDOM_VALUES[2]}"
+STATE_ADMIN_PASSWORD="${RANDOM_VALUES[3]}"
+AGENT_TEST_PASSWORD="${RANDOM_VALUES[4]}"
+LEDGER_OWNER_PASSWORD="${RANDOM_VALUES[5]}"
+LEDGER_RUNTIME_PASSWORD="${RANDOM_VALUES[6]}"
+RESOURCE_ID="${RANDOM_VALUES[7]}"
+DENIED_RESOURCE_ID="${RANDOM_VALUES[8]}"
+POLICY_REVISION="$(python - "$ROOT/production_service/opa/data.json" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as stream:
+    print(json.load(stream)["paca"]["meta"]["revision"])
+PY
+)"
+
+cat > "$ENV_FILE" <<EOF
+POSTGRES_PASSWORD=$POSTGRES_PASSWORD
+PACA_RUNTIME_PASSWORD=$RUNTIME_PASSWORD
+PACA_TENANT_CONTEXT_HMAC_KEY=$HMAC_KEY
+PACA_TENANT_CONTEXT_KEY_ID=v1
+PACA_EXPECTED_POLICY_REVISION=$POLICY_REVISION
+PACA_JWT_ISSUER=https://keycloak:8443/realms/paca
+PACA_JWT_AUDIENCE=paca-api
+PACA_JWT_JWKS_URL=https://keycloak:8443/realms/paca/protocol/openid-connect/certs
+PACA_JWT_TOKEN_USE_CLAIM=token_use
+PACA_JWT_EXPECTED_TOKEN_USE=access
+PACA_API_ROUTES_JSON={}
+PACA_DEMO_CERT_DIR=$CERT_DIR
+PACA_DEMO_AGENT_STATE_ADMIN_PASSWORD=$STATE_ADMIN_PASSWORD
+PACA_DEMO_AGENT_TEST_PASSWORD=$AGENT_TEST_PASSWORD
+PACA_DEMO_LEDGER_OWNER_PASSWORD=$LEDGER_OWNER_PASSWORD
+PACA_DEMO_LEDGER_RUNTIME_PASSWORD=$LEDGER_RUNTIME_PASSWORD
+PACA_DEMO_RESOURCE_ID=$RESOURCE_ID
+PACA_DEMO_DENIED_RESOURCE_ID=$DENIED_RESOURCE_ID
+PACA_DEMO_OWNER_CLIENT_ID=paca-e2e-client
+PACA_DEMO_OWNER_CLIENT_SECRET=paca-e2e-only-client-secret
+PACA_DEMO_OTHER_CLIENT_ID=paca-other-e2e-client
+PACA_DEMO_OTHER_CLIENT_SECRET=paca-other-e2e-only-client-secret
+PACA_DEMO_WRONG_AUDIENCE_CLIENT_ID=wrong-audience-client
+PACA_DEMO_WRONG_AUDIENCE_CLIENT_SECRET=wrong-audience-only-client-secret
+EOF
+chmod 600 "$ENV_FILE"
+
+source "$ENV_FILE"
+export PACA_DEMO_PROJECT="$PROJECT"
+export PACA_DEMO_ENV_FILE="$ENV_FILE"
+export PACA_DEMO_OWNER_CLIENT_ID PACA_DEMO_OWNER_CLIENT_SECRET
+export PACA_DEMO_RESOURCE_ID PACA_DEMO_DENIED_RESOURCE_ID
+export PYTHONPATH="$ROOT/production_service"
+
+compose config -q
+
+echo "[1/5] Starting the production gateway dependencies and isolated agent-state database..."
+if ! compose up -d --wait --wait-timeout 120 database opa keycloak agent-state-db; then
+  compose ps >&2 || true
+  compose logs --no-color database opa keycloak agent-state-db >&2 || true
+  exit 1
+fi
+
+echo "[2/5] Seeding the protected file into the gateway-only file volume..."
+if ! compose up file-seed; then
+  compose logs --no-color file-seed >&2 || true
+  exit 1
+fi
+
+echo "[3/5] Starting the production FastAPI gateway and restricted TLS proxy..."
+if ! compose up -d --wait --wait-timeout 120 api paca-proxy; then
+  compose ps >&2 || true
+  compose logs --no-color database opa keycloak api paca-proxy >&2 || true
+  exit 1
+fi
+
+echo "[4/5] Provisioning test resources from a cryptographically verified Keycloak identity..."
+if ! python "$ROOT/scripts/provision_containerized_agent_demo.py"; then
+  compose logs --no-color paca-proxy keycloak api >&2 || true
+  exit 1
+fi
+
+echo "[5/5] Creating least-privilege LangGraph persistence and operation-ledger roles..."
+compose exec -T agent-state-db psql -U postgres -d postgres -v ON_ERROR_STOP=1 <<SQL
+CREATE ROLE paca_agent_test LOGIN PASSWORD '$AGENT_TEST_PASSWORD';
+CREATE ROLE paca_agent_ledger_owner LOGIN PASSWORD '$LEDGER_OWNER_PASSWORD';
+CREATE ROLE paca_agent_ledger_runtime LOGIN PASSWORD '$LEDGER_RUNTIME_PASSWORD';
+CREATE DATABASE paca_langgraph_test OWNER paca_agent_test;
+CREATE DATABASE paca_agent_ledger OWNER paca_agent_ledger_owner;
+SQL
+compose exec -T agent-state-db psql -U paca_agent_ledger_owner -d paca_agent_ledger \
+  -v ON_ERROR_STOP=1 -f /ledger/0001-operation-ledger.sql
+compose exec -T agent-state-db psql -U postgres -d paca_agent_ledger -v ON_ERROR_STOP=1 <<'SQL'
+REVOKE ALL ON DATABASE paca_agent_ledger FROM PUBLIC;
+GRANT CONNECT ON DATABASE paca_agent_ledger TO paca_agent_ledger_runtime;
+GRANT USAGE ON SCHEMA paca_langgraph TO paca_agent_ledger_runtime;
+GRANT SELECT, INSERT, UPDATE ON TABLE paca_langgraph.execution_journal
+  TO paca_agent_ledger_runtime;
+SQL
+
+echo "Starting the isolated non-root LangGraph agent host..."
+if ! compose up --build --abort-on-container-exit --exit-code-from agent-host agent-host; then
+  compose logs --no-color agent-host paca-proxy api keycloak agent-state-db >&2 || true
+  exit 1
+fi
+
+echo "Containerized production-gateway/agent-host demonstration passed."
+echo "The agent used a deterministic model and synthetic Keycloak service identities."
+echo "The agent had no direct route to the gateway database, OPA, API or Keycloak."

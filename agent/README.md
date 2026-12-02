@@ -206,3 +206,20 @@ bash agent/security_harness/run.sh
 The harness creates two isolated internal Docker networks. The agent container is attached only to the gateway network; the mock PACA gateway is attached to both networks; and the protected PostgreSQL and downstream API services are attached only to the backend network. The protected test file is mounted into the gateway container, not the agent container. The agent runs as a non-root UID with a read-only root filesystem, dropped Linux capabilities, no-new-privileges, and no external network egress. The script creates a short-lived test-only TLS certificate so the agent uses the real `PACAClient` over verified HTTPS.
 
 The probe asserts that direct protected-file reads, root-filesystem writes, database connections, downstream API connections and arbitrary internet egress are blocked, while the PACA authorize/execute path remains reachable. The gateway, database and API in this harness are test services—not the production gateway or production host. This is evidence that the declared Docker topology enforces those specific boundaries; it does not certify a deployment, prove every host kernel/runtime configuration, or replace testing the actual host application's mounts, credentials, firewall and orchestration policies. Never reuse the harness certificate or token in a real deployment.
+
+## Containerized agent against the production gateway
+
+Run the second, stronger integration harness from the repository root:
+
+```sh
+python -m pip install -e "production_service[dev]" -r agent/requirements-langgraph.txt
+bash scripts/run-containerized-agent-demo.sh
+```
+
+Unlike `agent/security_harness/run.sh`, this harness does not use the mock gateway stub. It starts the production `production_service/compose.yaml` FastAPI application, the real OPA policy service, PostgreSQL and the committed test-only Keycloak realm. A separate non-root LangGraph agent container reaches the API and Keycloak only through `paca-proxy`, a TLS reverse proxy with explicit route prefixes. The proxy and API are on the control-plane network; the agent is not.
+
+The agent has a separate internal network to its own LangGraph PostgreSQL state database. It has no direct network route to the gateway database, OPA, API, Keycloak or public internet. The protected file is mounted only into the gateway's named file volume. The host runner launches a short-lived provisioner using the production API image on the control-plane network. That provisioner obtains a test-only Keycloak token over the internal TLS endpoint and verifies its signature, issuer, audience and token-use claims with the production JWT authenticator and configured JWKS. The host runner then uses the verified tenant/principal claims to provision the synthetic resource rows. The agent itself has no direct Keycloak route; its token endpoint is available only through the restricted TLS proxy.
+
+The probe verifies a successful LangGraph file read through the real PACA HTTP client, durable checkpoint/store/operation-ledger state, same-tenant wrong-owner denial, cross-tenant denial, wrong-audience denial, unavailable direct network paths, absence of the protected file mount, and a read-only root filesystem failure with `EROFS`.
+
+This is still a controlled test topology with a deterministic model and synthetic identities. It is not a production sandbox, live-LLM evaluation, token-refresh/revocation implementation or proof against every possible host/runtime bypass. The test-only TLS certificate and Keycloak credentials must never be reused outside this harness.

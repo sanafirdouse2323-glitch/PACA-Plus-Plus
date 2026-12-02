@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import os
 import socket
 from pathlib import Path
@@ -31,8 +32,12 @@ def main() -> None:
 
     try:
         Path("/opt/paca-host/rootfs-write-probe").write_text("must fail", encoding="utf-8")
-    except OSError:
-        print("PASS: container root filesystem is read-only")
+    except OSError as exc:
+        if exc.errno != errno.EROFS:
+            raise AssertionError(
+                f"root filesystem write failed for a reason other than read-only: {exc.errno}"
+            ) from exc
+        print("PASS: container root filesystem is read-only (EROFS)")
     else:
         raise AssertionError("agent_container_root_filesystem_is_writable")
 
