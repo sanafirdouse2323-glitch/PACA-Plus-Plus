@@ -62,7 +62,7 @@ class SandboxedFileAdapter(ExecutionAdapter):
         parts = relative_path.split("/")
         if any(part in {"", ".", ".."} for part in parts):
             raise EffectRejected("unsafe_resource_path")
-        fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+        fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             for part in parts[:-1]:
                 child_fd = os.open(
