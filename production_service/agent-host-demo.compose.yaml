@@ -47,8 +47,6 @@ services:
       - ./agent-host-demo/nginx.conf:/etc/nginx/conf.d/default.conf:ro
       - ${PACA_DEMO_CERT_DIR:?set by run script}/server.crt:/etc/nginx/certs/server.crt:ro
       - ${PACA_DEMO_CERT_DIR:?set by run script}/server.key:/etc/nginx/certs/server.key:ro
-    ports:
-      - "127.0.0.1:${PACA_DEMO_PROXY_PORT:-18443}:8443"
     networks: [control-plane, agent_gateway]
     depends_on:
       api:
