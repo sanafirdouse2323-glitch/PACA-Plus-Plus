@@ -60,9 +60,30 @@ The permit binds the verified principal and tenant, action, resource, argument d
 
 The database claim and an arbitrary remote HTTP side effect are not one distributed transaction. A policy or resource change can race after the local check/claim and before the remote effect; exactly-once remote execution is not guaranteed unless the downstream system provides compatible durable idempotency and reconciliation. See the threat model for the exact trust boundaries.
 
+## Run the self-contained local integration demonstration
+
+For a reproducible software demonstration without configuring an external identity provider, use the committed **test-only** Keycloak realm and isolated local infrastructure.
+
+From the repository root, create and activate a virtual environment, install the test dependencies, then run:
+
+```sh
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -e "production_service[dev]" -r agent/requirements-langgraph.txt
+bash scripts/run-local-oidc-demo.sh
+```
+
+The script starts an isolated PostgreSQL instance, pinned OPA and the test-only Keycloak realm. It creates fresh random database passwords and a tenant-context HMAC key, applies the production gateway schema and restricted grants, provisions separate LangGraph checkpoint/store and operation-ledger databases, then runs the same end-to-end OIDC integration test used by CI.
+
+The test obtains signed access tokens from Keycloak, exercises the FastAPI application and OPA policy, verifies protected file access and authorization denials, and invokes the deterministic LangGraph agent with PostgreSQL-backed checkpointing, framework storage and a separately permissioned operation ledger. It writes a benchmark JSON report under the system temporary directory by default.
+
+This is an integration test and demonstration harness: the FastAPI app runs in-process under its test client, while PostgreSQL, OPA and Keycloak run in isolated Docker containers. It does not start the production Compose API container, connect to an external identity provider, use real user data, or evaluate a live LLM. The script removes only its uniquely named demo Compose project and its volumes on exit. To retain the containers for debugging, set `KEEP_PACA_DEMO_STACK=1`; to change ports, set `PACA_DEMO_POSTGRES_PORT`, `PACA_DEMO_OPA_PORT` or `PACA_DEMO_KEYCLOAK_PORT`.
+
+Do not reuse the test realm's clients, secrets, claims, HTTP settings or credentials outside this local test harness. Do not use personal, university, employer or customer identities or data for a portfolio demonstration.
+
 ## Run a local controlled demonstration
 
-This path uses an OIDC provider that you administer or are authorised to use. Do not use personal, university, employer or customer identities or data for a portfolio demonstration.
+This separate deployment path uses an OIDC provider that you administer or are authorised to use. Do not use personal, university, employer or customer identities or data for a portfolio demonstration.
 
 ### 1. Configure and start the gateway
 
