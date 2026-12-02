@@ -175,9 +175,21 @@ Do not use `docker compose down -v` or delete the named volumes to solve an upgr
 
 ## Remote services and protected effects
 
-The supplied Compose stack runs OPA privately and uses the private Compose network for database/control-plane traffic. If you configure remote OPA, PACA requires HTTPS and a dedicated `PACA_OPA_BEARER_TOKEN`; the remote OPA operator must separately enable token authentication and a reviewed default-deny authorization policy. Sending a bearer header from PACA does not enable authentication on OPA.
+The supplied Compose stack runs OPA privately and uses the private Compose network for database/control-plane traffic. For a remote OPA endpoint, PACA requires HTTPS and one dedicated service-credential mode:
 
-Configured remote effect routes require HTTPS and a separate `PACA_API_BEARER_TOKEN`. These are injected service credentials. PACA does not acquire or refresh them automatically. Keep routes administrator-configured; never accept endpoint URLs or credentials from model output or API callers.
+- **Static bearer token:** set `PACA_OPA_BEARER_TOKEN` to a pre-provisioned service token.
+- **OAuth 2.0 client credentials:** set `PACA_OPA_OAUTH_TOKEN_URL`, `PACA_OPA_OAUTH_CLIENT_ID`, and `PACA_OPA_OAUTH_CLIENT_SECRET`; optionally set `PACA_OPA_OAUTH_SCOPE`, and set `PACA_OPA_OAUTH_RESOURCE` to the OPA resource URI. Remote OAuth configuration requires this resource indicator.
+
+Do not configure both modes for the same service. The OAuth client uses `client_secret_basic`, obtains and caches a bearer token, and refreshes it before expiry. If refresh fails, a still-valid cached token may be used only until its expiry; after expiry, requests fail closed. Supply client secrets through a secrets manager. Use a dedicated least-privilege OAuth client for OPA, not an end-user token or the downstream API client.
+
+The remote OPA operator must separately enable token authentication and a reviewed default-deny authorization policy. That policy must validate the service token's audience/resource and required scope, and restrict access to the decision endpoint and explicitly required operational endpoints. Sending a bearer header from PACA does not enable authentication or authorization on OPA. Keep the OPA listener behind HTTPS with certificate verification and network restrictions.
+
+Configured remote effect routes also require HTTPS and a separate service-credential mode:
+
+- **Static bearer token:** set `PACA_API_BEARER_TOKEN`.
+- **OAuth 2.0 client credentials:** set `PACA_API_OAUTH_TOKEN_URL`, `PACA_API_OAUTH_CLIENT_ID`, and `PACA_API_OAUTH_CLIENT_SECRET`; optionally set `PACA_API_OAUTH_SCOPE`, and set `PACA_API_OAUTH_RESOURCE` to the downstream API resource URI. Remote OAuth configuration requires this resource indicator.
+
+Do not configure both modes for the downstream API. OAuth credentials and token caches are separate from OPA's; configuration rejects reuse of the OPA OAuth client ID, client secret, or resource indicator. The downstream service must validate the issued token's audience and scope. PACA does not use an end-user access token for service-to-service calls. Keep all routes administrator-configured; never accept endpoint URLs or credentials from model output or API callers.
 
 Keep `PACA_API_ROUTES_JSON={}` until you have reviewed and tested a specific downstream adapter contract. In particular, test idempotency, timeout-after-commit, redirects, error semantics and reconciliation. An ambiguous outcome is recorded as `unknown`; PACA cannot make an arbitrary remote effect exactly-once.
 
