@@ -6,7 +6,6 @@ PROJECT="paca-production-agent-demo-$$"
 TMP_DIR="$(mktemp -d /tmp/paca-production-agent-demo.XXXXXX)"
 CERT_DIR="$TMP_DIR/certs"
 ENV_FILE="$TMP_DIR/demo.env"
-PROXY_PORT="${PACA_DEMO_PROXY_PORT:-18443}"
 KEEP_STACK="${KEEP_PACA_DEMO_STACK:-0}"
 
 mkdir -p "$CERT_DIR"
@@ -113,7 +112,6 @@ PACA_JWT_TOKEN_USE_CLAIM=token_use
 PACA_JWT_EXPECTED_TOKEN_USE=access
 PACA_API_ROUTES_JSON={}
 PACA_DEMO_CERT_DIR=$CERT_DIR
-PACA_DEMO_PROXY_PORT=$PROXY_PORT
 PACA_DEMO_AGENT_STATE_ADMIN_PASSWORD=$STATE_ADMIN_PASSWORD
 PACA_DEMO_AGENT_TEST_PASSWORD=$AGENT_TEST_PASSWORD
 PACA_DEMO_LEDGER_OWNER_PASSWORD=$LEDGER_OWNER_PASSWORD
@@ -132,7 +130,6 @@ chmod 600 "$ENV_FILE"
 source "$ENV_FILE"
 export PACA_DEMO_PROJECT="$PROJECT"
 export PACA_DEMO_ENV_FILE="$ENV_FILE"
-export PACA_DEMO_PROXY_PORT
 export PACA_DEMO_OWNER_CLIENT_ID PACA_DEMO_OWNER_CLIENT_SECRET
 export PACA_DEMO_RESOURCE_ID PACA_DEMO_DENIED_RESOURCE_ID
 export SSL_CERT_FILE="$CERT_DIR/server.crt"
@@ -159,14 +156,6 @@ if ! compose up -d --wait --wait-timeout 120 api paca-proxy; then
   compose logs --no-color database opa keycloak api paca-proxy >&2 || true
   exit 1
 fi
-
-echo "Published TLS proxy endpoint: $(compose port paca-proxy 8443)"
-python - "$PROXY_PORT" <<'PY'
-import socket, sys
-port = int(sys.argv[1])
-with socket.create_connection(("127.0.0.1", port), timeout=3):
-    print("TLS proxy host port accepts TCP connections.")
-PY
 
 echo "[4/5] Provisioning test resources from a cryptographically verified Keycloak identity..."
 if ! python "$ROOT/scripts/provision_containerized_agent_demo.py"; then
