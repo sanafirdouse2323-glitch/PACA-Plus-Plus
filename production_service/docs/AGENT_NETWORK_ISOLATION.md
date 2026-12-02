@@ -8,7 +8,11 @@ This repository contains a **test harness** for one Docker network topology. It 
 
 ## 2. What the repository actually tests
 
-Run the harness from the repository root:
+The repository now has two distinct Docker harnesses. Do not confuse their evidence.
+
+### 2.1 Synthetic gateway boundary harness
+
+Run the original focused stub-gateway harness from the repository root:
 
 ~~~sh
 bash agent/security_harness/run.sh
@@ -25,7 +29,25 @@ The harness is defined by \`agent/security_harness/compose.yaml\` and \`agent/se
 
 The probe attempts direct access to the protected file, root-filesystem writes, PostgreSQL, the downstream API and arbitrary internet egress, while also checking that the declared PACA authorize/execute route remains reachable.
 
-The harness validates only the network/container configuration and probe paths it creates. The gateway, database and downstream API are test services. The test does not run the production FastAPI gateway, a live identity provider, a customer tool adapter or a customer host application.
+The original harness validates only the network/container configuration and probe paths it creates. Its gateway, database and downstream API are test services. It does not run the production FastAPI gateway, a live identity provider, a customer tool adapter or a customer host application.
+
+### 2.2 Production gateway and isolated LangGraph host
+
+Run the production integration harness from the repository root:
+
+~~~sh
+python -m pip install -e "production_service[dev]" -r agent/requirements-langgraph.txt
+bash scripts/run-containerized-agent-demo.sh
+~~~
+
+This harness starts the actual `production_service/compose.yaml` FastAPI service, real OPA and PostgreSQL, plus the synthetic Keycloak realm. It uses a short-lived test CA and a restricted TLS reverse proxy. The proxy is attached to the control-plane and agent-gateway networks; the agent is attached only to the agent-gateway and its separate agent-state networks. The gateway API and Keycloak are not directly attached to the agent network. OPA and the gateway database remain on the control-plane network. The separate agent-state PostgreSQL service is not connected to the gateway control plane.
+
+The protected file is placed in the gateway's named file volume and is not mounted into the agent. The agent uses the production `PACAClient` and LangGraph adapter with a deterministic model, PostgreSQL checkpoint/store persistence and a separately permissioned operation ledger. The test verifies the authorized file read, same-tenant wrong-owner denial, cross-tenant denial, wrong-audience denial, no direct agent route to the database/OPA/API/Keycloak/public internet, and an actual `EROFS` response when attempting a root-filesystem write.
+
+The host-side provisioning helper obtains a test-only Keycloak token, verifies its signature and claims against the test JWKS, and only then provisions the synthetic owner-scoped resource. The agent receives no gateway database or OPA credential. The only route from the agent to the production API is the TLS proxy's explicit `/v1/` location; the test token endpoint is exposed through the proxy's `/realms/paca/` location.
+
+This is stronger evidence than the stub harness, but it remains one local Docker topology with synthetic identities, test resources and a deterministic model. It does not establish token refresh/revocation, live-model behavior, universal host mediation, production orchestration security or resistance to every possible host/runtime bypass.
+
 
 ## 3. Deployment requirements
 
