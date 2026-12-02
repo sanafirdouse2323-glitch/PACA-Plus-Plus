@@ -38,7 +38,7 @@ class IdentityResponseLimitTests(unittest.TestCase):
     def test_rejects_non_object_json_response(self) -> None:
         response = FakeResponse(b"[]")
 
-        with self.assertRaisesRegex(ValueError, "must be a JSON object"):
+        with self.assertRaisesRegex(TypeError, "must be a JSON object"):
             _read_json_response(response)
 
 
