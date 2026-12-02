@@ -79,6 +79,8 @@ The agent runs a real LangGraph `StateGraph`/`ToolNode` with a deterministic tes
 
 The run verifies a permitted protected-file read, a same-tenant wrong-owner denial, a cross-tenant denial, a wrong-audience token denial, durable LangGraph state and the declared network/filesystem restrictions. The root-filesystem probe specifically requires `EROFS`, not merely a permission-denied error.
 
+**Verified CI evidence:** all four workflows passed on exact PR #59 head `0855aca3caa5273d9278cf42eeda89c888e48acd`. The [production-service run](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46784843372) includes this containerized gateway/agent demonstration; the [LangGraph run](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46784843437) includes the PostgreSQL persistence and host-bypass harness. The [prototype](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46784843554) and [compiler](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46784843368) workflows also passed on that same commit.
+
 This is evidence for this declared local Docker topology only. The model is deterministic, the identities and resources are synthetic, and no live model provider or external identity tenant is used. The agent uses a supplied short-lived test access token; token refresh, revocation propagation and production host/orchestrator controls are not established by this demo. The script removes its uniquely named Compose project, volumes and temporary secrets/certificates on exit. To retain the stack for debugging, set `KEEP_PACA_DEMO_STACK=1`.
 
 ## Run the self-contained local integration demonstration
