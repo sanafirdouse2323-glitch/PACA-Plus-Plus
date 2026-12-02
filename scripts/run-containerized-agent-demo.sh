@@ -161,7 +161,10 @@ if ! compose up -d --wait --wait-timeout 120 api paca-proxy; then
 fi
 
 echo "[4/5] Provisioning test resources from a cryptographically verified Keycloak identity..."
-python "$ROOT/scripts/provision_containerized_agent_demo.py"
+if ! python "$ROOT/scripts/provision_containerized_agent_demo.py"; then
+  compose logs --no-color paca-proxy keycloak api >&2 || true
+  exit 1
+fi
 
 echo "[5/5] Creating least-privilege LangGraph persistence and operation-ledger roles..."
 compose exec -T agent-state-db psql -U postgres -d postgres -v ON_ERROR_STOP=1 <<SQL
@@ -182,7 +185,10 @@ GRANT SELECT, INSERT, UPDATE ON TABLE paca_langgraph.execution_journal
 SQL
 
 echo "Starting the isolated non-root LangGraph agent host..."
-compose up --build --abort-on-container-exit --exit-code-from agent-host agent-host
+if ! compose up --build --abort-on-container-exit --exit-code-from agent-host agent-host; then
+  compose logs --no-color agent-host paca-proxy api keycloak agent-state-db >&2 || true
+  exit 1
+fi
 
 echo "Containerized production-gateway/agent-host demonstration passed."
 echo "The agent used a deterministic model and synthetic Keycloak service identities."
