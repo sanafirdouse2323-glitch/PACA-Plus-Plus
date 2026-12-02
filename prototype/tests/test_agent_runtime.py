@@ -336,25 +336,28 @@ class GuardedAgentRuntimeTests(unittest.TestCase):
         self.assertEqual(model_calls, [])
         self.assertEqual(self.effects, [])
 
-    def test_inter_agent_replay_is_rejected_by_the_supplied_run_boundary(self):
+    def test_inter_agent_replay_is_rejected_within_one_receiver_run(self):
         boundary = InterAgentMessageBoundary({"worker-a": ("manager",)})
         envelope = AuthenticatedInterAgentEnvelope(
-            {"message_id": "message-004", "recipient_id": "manager", "content": "first delivery"},
+            {"message_id": "message-004", "recipient_id": "manager", "content": "duplicate delivery"},
             authenticated_sender_id="worker-a",
         )
-        runtime = self.runtime(lambda context, tools: ModelTurn(final_text="accepted"))
-        kwargs = {
-            "inter_agent_messages": [envelope],
-            "inter_agent_boundary": boundary,
-            "recipient_id": "manager",
-        }
+        model_calls = []
+        runtime = self.runtime(
+            lambda context, tools: model_calls.append(True) or ModelTurn(final_text="unexpected")
+        )
 
-        self.assertEqual(runtime.run("Task.", **kwargs).answer, "accepted")
         with self.assertRaises(AgentRuntimeError) as caught:
-            runtime.run("Task.", **kwargs)
+            runtime.run(
+                "Task.",
+                inter_agent_messages=[envelope, envelope],
+                inter_agent_boundary=boundary,
+                recipient_id="manager",
+            )
 
         self.assertEqual(caught.exception.code, "inter_agent_message_rejected")
         self.assertEqual(caught.exception.cause_code, "message_replay")
+        self.assertEqual(model_calls, [])
 
     def test_unbounded_json_arguments_are_rejected_before_effect(self):
         runtime = self.runtime(lambda context, tools: ModelTurn(
