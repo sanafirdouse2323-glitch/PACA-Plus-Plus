@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import tempfile
 from pathlib import Path
 
@@ -68,6 +69,20 @@ def test_sandboxed_file_adapter_rejects_traversal_and_symlinks():
                 adapter.execute(request("file.read", "symlink", {}, file_context("link.txt")))
         finally:
             outside.unlink(missing_ok=True)
+def test_sandboxed_file_adapter_rejects_fifo_without_blocking():
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("named pipes require POSIX")
+
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        os.mkfifo(root / "pipe.txt")
+        adapter = SandboxedFileAdapter(temporary)
+        with pytest.raises(EffectRejected, match="resource_not_regular_file"):
+            adapter.execute(
+                request("file.read", "fifo", {}, file_context("pipe.txt"))
+            )
+
+
 def test_sandboxed_file_create_does_not_overwrite_existing_files():
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)

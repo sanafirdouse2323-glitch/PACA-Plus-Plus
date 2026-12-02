@@ -79,7 +79,7 @@ class SandboxedFileAdapter(ExecutionAdapter):
 
     def _read(self, parent_fd: int, leaf: str, resource_id: str) -> dict[str, Any]:
         try:
-            fd = os.open(leaf, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=parent_fd)
+            fd = os.open(leaf, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd)
         except OSError as exc:
             raise EffectRejected("file_not_readable") from exc
         try:
