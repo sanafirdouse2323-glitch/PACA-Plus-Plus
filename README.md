@@ -1,8 +1,24 @@
-# PACA++: Policy-Aware Authorization and Controlled Action
+# PACA++ — Enterprise AI Security
+
+**Product vision:** an integrated enterprise AI security prototype for AI-system inventory, governance, policy control, data protection, access enforcement, risk management, monitoring and incident response.
+
+**Existing enforcement foundation:** Policy-Aware Authorization and Controlled Action. The current repository contains a substantial authorization gateway and related reference components; the broader enterprise governance capabilities are a target to build, not a claim that they are all implemented today.
 
 PACA++ is a security-engineering prototype for policy-aware authorization at the boundary where an application or AI agent attempts a protected action. The gateway binds authorization decisions to the authenticated principal, tenant, action, resource, arguments, trusted context and policy revision.
 
 **Status:** security-engineering prototype intended for technical demonstration, portfolio review and controlled evaluation. It is not independently security-assessed, formally verified, standards-certified or approved for sensitive production deployment. Passing CI demonstrates only the specific tests that ran on the exact commit.
+
+## Enterprise AI Security prototype roadmap
+
+The target lifecycle is:
+
+**Discover AI systems → Register them → Assess risk → Approve them → Apply policies → Protect data → Enforce access → Monitor activity → Respond to incidents.**
+
+The detailed [Enterprise Prototype Scope and Completion Roadmap](docs/ENTERPRISE_PROTOTYPE_ROADMAP.md) records all 11 target capability areas, their acceptance tests, the target architecture, cross-cutting engineering requirements, nine implementation phases, the integrated three-application demonstration, explicit out-of-scope items, definition of done and a 14-item completion tracker.
+
+**Status discipline:** the roadmap is a target specification, not a live implementation report. The existing FastAPI/OIDC/OPA/PostgreSQL authorization foundation is present in this repository. Enterprise inventory, approval workflow, policy administration, data-protection workflow, risk register, centralized monitoring, organizational administration, dashboard, incident management and reporting must each be verified against implementation and tests before being described as complete. The roadmap tracker starts at **0/14 verified complete**; update it only with code-level and test evidence.
+
+The required demonstration uses three synthetic applications: Customer Support AI (approved), Fraud Detection AI (approved), and Document Processing AI (pending). It must prove real registry-to-gateway enforcement, cross-department denial, allow/redact/block data handling, monitoring alerts, incident containment/suspension, policy or approval revocation, live dashboard data and report export. It must not rely on hard-coded metrics or simulated authorization outcomes.
 
 **Start here:** [Portfolio demonstration guide](docs/PORTFOLIO_DEMO.md) · [Architecture and scope](docs/ARCHITECTURE_AND_SCOPE.md) · [Production-service deployment](production_service/DEPLOYMENT.md) · [Security review and evidence](docs/SECURITY_AUDIT.md).
 
