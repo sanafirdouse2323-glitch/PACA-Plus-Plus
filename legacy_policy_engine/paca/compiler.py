@@ -8,7 +8,7 @@ from .ast import Expression, Obligation, Policy
 MAX_POLICY_FILE_BYTES = 1_048_576
 
 _POLICY_RE = re.compile(
-    r"""(?is)^
+    r"""(?isx)^
     (?P<effect>permit|deny)
     \s+
     (?P<action>[A-Za-z_][A-Za-z0-9_.-]*)
