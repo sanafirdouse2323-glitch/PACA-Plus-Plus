@@ -1,0 +1,12 @@
+.git
+.venv
+**/__pycache__
+**/.pytest_cache
+**/.ruff_cache
+**/*.pyc
+production_service/.env
+production_service/demo-files
+archive
+legacy_policy_engine
+prototype
+tests
