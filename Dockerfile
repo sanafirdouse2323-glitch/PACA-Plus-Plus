@@ -1,19 +1,4 @@
-FROM python:3.12-slim
-
-ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1
-
-RUN groupadd --system paca \
-    && useradd --system --gid paca --home-dir /app paca \
-    && mkdir -p /app /var/lib/paca/files \
-    && chown -R paca:paca /app /var/lib/paca
-
-WORKDIR /app
-COPY production_service/pyproject.toml /app/pyproject.toml
-COPY production_service/paca_service /app/paca_service
-RUN pip install --no-cache-dir .
-
-USER paca
-EXPOSE 8000
-CMD ["sh", "-c", "exec uvicorn paca_service.bootstrap:app --host 0.0.0.0 --port ${PORT:-8000} --workers 2"]
+FROM openpolicyagent/opa:1.21.3@sha256:22a9db16423b94d2acbd4a94da3bebeb79583ed6a52ac15cad459d3de2dbbc4d
+COPY data.json /bundle/data.json
+COPY policies /bundle/policies
+CMD ["run", "--server", "--addr=0.0.0.0:8181", "--log-format=json", "/bundle"]
