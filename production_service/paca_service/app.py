@@ -694,6 +694,17 @@ def create_app(
             )
         if claim.disposition == "conflict":
             raise HTTPException(status_code=409, detail={"code": claim.reason or "idempotency_conflict"})
+        if claim.reason in {
+            "workload_unregistered",
+            "workload_pending",
+            "workload_suspended",
+            "workload_revoked",
+            "workload_not_approved",
+        }:
+            raise HTTPException(
+                status_code=403,
+                detail={"code": "workload_not_approved", "reason": claim.reason},
+            )
         if claim.disposition != "claimed" or not claim.execution_id:
             status_code = 404 if claim.reason == "invalid_permit" else 409
             raise HTTPException(status_code=status_code, detail={"code": claim.reason or "permit_rejected"})
