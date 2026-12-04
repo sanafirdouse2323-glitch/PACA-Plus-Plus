@@ -78,22 +78,23 @@ def test_database_root_ca_rejects_private_key_material():
         )
 
 
-def test_database_root_ca_rejects_conflicting_url_sslrootcert():
+def test_database_root_ca_can_override_legacy_url_sslrootcert():
     certificate = (
         "-----BEGIN CERTIFICATE-----\n"
         "YWJj\n"
         "-----END CERTIFICATE-----"
     )
-    with pytest.raises(ConfigurationError, match="not both"):
-        Settings.from_env(
-            base_env(
-                PACA_DATABASE_URL=(
-                    "postgresql://user:password@postgres.railway.internal/paca"
-                    "?sslmode=verify-full&sslrootcert=/tmp/other-ca.crt"
-                ),
-                PACA_DATABASE_SSLROOTCERT_PEM=certificate,
-            )
+    settings = Settings.from_env(
+        base_env(
+            PACA_DATABASE_URL=(
+                "postgresql://user:password@postgres.railway.internal/paca"
+                "?sslmode=verify-full&sslrootcert=/tmp/old-ca.crt"
+            ),
+            PACA_DATABASE_SSLROOTCERT_PEM=certificate,
         )
+    )
+    assert settings.database_sslrootcert_pem == certificate
+    assert "sslmode=verify-full" in settings.database_url
 
 
 @pytest.mark.parametrize("url", ["http://opa.example.org:8181", "http://policy.internal:8181"])

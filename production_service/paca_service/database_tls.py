@@ -15,9 +15,13 @@ def database_url_with_sslrootcert(database_url: str, root_certificate_pem: str) 
         return database_url
 
     parts = urlsplit(database_url)
-    query = parse_qsl(parts.query, keep_blank_values=True)
-    if any(key.lower() == "sslrootcert" for key, _ in query):
-        raise ValueError("sslrootcert is already configured in PACA_DATABASE_URL")
+    # This explicitly supplied CA is the deployment's verified trust anchor;
+    # replace any stale URL path while leaving sslmode and other parameters intact.
+    query = [
+        (key, value)
+        for key, value in parse_qsl(parts.query, keep_blank_values=True)
+        if key.lower() != "sslrootcert"
+    ]
 
     descriptor, certificate_path = tempfile.mkstemp(
         prefix="paca-postgres-root-", suffix=".crt"

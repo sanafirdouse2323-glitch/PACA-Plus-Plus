@@ -203,10 +203,6 @@ class Settings:
                 raise ConfigurationError(
                     "PACA_DATABASE_SSLROOTCERT_PEM must contain valid PEM/base64 encoding."
                 ) from exc
-            if parse_qs(urlsplit(database_url).query, keep_blank_values=True).get("sslrootcert"):
-                raise ConfigurationError(
-                    "Set either PACA_DATABASE_SSLROOTCERT_PEM or sslrootcert in PACA_DATABASE_URL, not both."
-                )
         raw_context_key = _required(env, "PACA_TENANT_CONTEXT_HMAC_KEY")
         if not re.fullmatch(r"[0-9a-fA-F]{64}", raw_context_key):
             raise ConfigurationError(
