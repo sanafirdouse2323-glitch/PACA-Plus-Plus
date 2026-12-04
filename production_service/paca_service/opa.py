@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from .config import is_trusted_private_opa_url
 from .service_tokens import ClientCredentialsTokenProvider, TokenProviderUnavailable
 
 
@@ -47,7 +48,8 @@ class OPAClient:
             raise ValueError("OPA base URL must not contain credentials, query or fragment.")
         host = parts.hostname.lower().rstrip(".")
         local_hosts = {"localhost", "127.0.0.1", "::1", "opa"}
-        if parts.scheme == "http" and host not in local_hosts:
+        trusted_private_endpoint = is_trusted_private_opa_url(base_url)
+        if parts.scheme == "http" and host not in local_hosts and not trusted_private_endpoint:
             raise ValueError("remote OPA must use HTTPS.")
         if token_provider is not None and not isinstance(
             token_provider, ClientCredentialsTokenProvider
@@ -55,7 +57,12 @@ class OPAClient:
             raise TypeError("OPA token_provider must be a ClientCredentialsTokenProvider.")
         if bearer_token is not None and token_provider is not None:
             raise ValueError("configure either a static OPA bearer token or an OAuth token provider, not both.")
-        if host not in local_hosts and not bearer_token and token_provider is None:
+        if (
+            host not in local_hosts
+            and not trusted_private_endpoint
+            and not bearer_token
+            and token_provider is None
+        ):
             raise ValueError("remote OPA requires a configured service credential.")
         if bearer_token is not None and (
             not isinstance(bearer_token, str)
