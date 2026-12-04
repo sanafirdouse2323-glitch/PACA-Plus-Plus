@@ -52,6 +52,7 @@ authenticator = JWTAuthenticator(
     settings.jwt_timeout_seconds,
     token_use_claim=settings.jwt_token_use_claim,
     expected_token_use=settings.jwt_expected_token_use,
+    claim_namespace=settings.jwt_claim_namespace,
 )
 
 adapters = []
@@ -109,3 +110,4 @@ app = create_app(
     authenticator=authenticator,
     adapter_router=AdapterRouter(adapters),
 )
+
