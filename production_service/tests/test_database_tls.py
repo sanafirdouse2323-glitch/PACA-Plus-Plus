@@ -9,7 +9,6 @@ import pytest
 
 from paca_service.database_tls import database_url_with_sslrootcert
 
-
 _ROOT_CA = (
     "-----BEGIN CERTIFICATE-----\n"
     "YWJj\n"
