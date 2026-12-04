@@ -144,6 +144,95 @@ The verifier sends a real `file.read` authorization request with the owner token
 
 For a remote API URL, use HTTPS. The command does not mint tokens, configure the identity provider or provision the resource/file for you. It also does not exercise every protected action, every downstream adapter, remote OPA authentication, host-level bypass, backup/restore or operational controls. It is a deployment smoke check for one real file-read route, not a penetration test or production certification. Always use dedicated synthetic identities and data; avoid running it against customer resources. Treat the tokens as secrets and unset them after the check.
 
+## AI application registry and approval enforcement
+
+This revision adds a tenant-scoped AI application registry to the active gateway.
+It is separate from the protected-resource inventory: a registered workload is
+not trusted merely because it can present a valid token.
+
+The registry API requires an administrator-controlled role claim:
+
+- `admin` or `security`: register applications and submit lifecycle reviews;
+- `admin`, `security` or `auditor`: read the application inventory and review history.
+
+The identity provider must issue a verified `workload_id` claim for agent
+workloads. If that claim is absent, the gateway uses the verified token
+`sub` as the workload identity. The registered `workload_subject` must match
+that value exactly. Do not accept a workload identity or approval status from
+operation JSON, model output or an untrusted profile field.
+
+### Database migration and safe enablement
+
+The registry tables and restricted grants are part of
+`paca_service/schema.sql` and `paca_service/runtime_grants.sql`. They must
+both be applied by the trusted database migration administrator, in that
+order, before deploying this code to an existing database. Take and verify a
+backup first, follow the existing volume-upgrade procedure, and never run
+these SQL files as `paca_runtime`. The schema migration resets the canonical
+policies/triggers for the existing authorization tables; do not add operator
+policies or triggers to those tables.
+
+Keep `PACA_ENFORCE_AI_APPLICATION_REGISTRY=false` during migration and
+onboarding. The registry API itself requires the new tables even when runtime
+enforcement is disabled, so the database migration must precede the API code
+deployment. After the migration, provision each intended workload through the
+registry API. Registration always creates a `pending` record; a separate
+`admin` or `security` reviewer must approve it. The registrant and declared
+owner cannot approve their own application. A revoked application is terminal.
+
+Example registration request (use synthetic values and a short-lived
+administrator access token):
+
+```sh
+curl --fail-with-body -X POST "$PACA_API_URL/v1/applications" \
+  -H "Authorization: Bearer $PACA_ADMIN_ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "workload_subject": "demo-customer-support-agent",
+    "name": "Customer Support AI",
+    "owner_subject": "demo-owner-subject",
+    "department_id": "customer-service",
+    "provider": "demo-provider",
+    "model": "demo-model",
+    "purpose": "Answer synthetic customer support questions",
+    "environment": "demo",
+    "data_scopes": ["support-records"]
+  }'
+```
+
+The response contains the generated `application_id` and starts with
+`status=pending`. A separate reviewer then submits:
+
+```sh
+curl --fail-with-body -X POST \
+  "$PACA_API_URL/v1/applications/$PACA_APPLICATION_ID/reviews" \
+  -H "Authorization: Bearer $PACA_REVIEWER_ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "new_status": "approved",
+    "rationale": "Independent reviewer approved the synthetic workload.",
+    "conditions": {"ticket": "DEMO-001"}
+  }'
+```
+
+Verify the inventory and review history through
+`GET /v1/applications` and
+`GET /v1/applications/{application_id}/reviews`. Confirm that the registered
+workload subject exactly matches the value in a short-lived workload token.
+
+Only after every workload expected to call protected operations is registered
+and approved should the operator set
+`PACA_ENFORCE_AI_APPLICATION_REGISTRY=true` and deploy. With enforcement
+enabled, an unknown, pending, suspended or revoked workload is denied before
+OPA evaluation; the registry is checked again during execution, so an earlier
+permit cannot be used after suspension or revocation. If the registry database
+is unavailable, protected operations fail closed.
+
+This is a deliberately small approval lifecycle, not a complete workforce IAM,
+credential issuance, risk-management, policy-authoring or incident-management
+system. Workload data scopes are recorded as inventory metadata in this
+increment; they are not yet a general-purpose data-scope policy engine.
+
 ## Daily operation
 
 Run these commands from `production_service/`:
