@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import re
 import time
+
+import psycopg
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -309,51 +311,39 @@ class PostgresStore:
             raise ApplicationTransitionError("invalid_application_status")
         with self.pool.connection() as conn, conn.transaction():
             self._set_tenant_context(conn, tenant_id, reviewer_subject)
-            current = conn.execute(
-                """
-                SELECT application_id, workload_subject, owner_subject, created_by, status
-                FROM public.ai_applications
-                WHERE tenant_id = %s AND application_id = %s
-                FOR UPDATE
-                """,
-                (tenant_id, UUID(str(application_id))),
-            ).fetchone()
-            if current is None:
-                return None
-            previous_status = current["status"]
-            if new_status == "approved" and reviewer_subject in {
-                current["owner_subject"], current["created_by"]
-            }:
-                raise ApplicationTransitionError("self_approval_not_permitted")
-            if new_status not in _APPLICATION_TRANSITIONS.get(
-                previous_status, frozenset()
-            ):
-                raise ApplicationTransitionError(
-                    f"transition_not_allowed:{previous_status}:{new_status}"
-                )
-            updated = conn.execute(
-                """
-                SELECT *
-                FROM public.paca_review_ai_application(
-                    %s, %s, %s, %s, %s, %s
-                )
-                """,
-                (
-                    tenant_id,
-                    reviewer_subject,
-                    UUID(str(application_id)),
-                    new_status,
-                    rationale,
-                    Jsonb(conditions),
-                ),
-            ).fetchone()
+            try:
+                updated = conn.execute(
+                    """
+                    SELECT *
+                    FROM public.paca_review_ai_application(
+                        %s, %s, %s, %s, %s, %s
+                    )
+                    """,
+                    (
+                        tenant_id,
+                        reviewer_subject,
+                        UUID(str(application_id)),
+                        new_status,
+                        rationale,
+                        Jsonb(conditions),
+                    ),
+                ).fetchone()
+            except psycopg.Error as exc:
+                # Lifecycle validity is decided by the locked SECURITY DEFINER
+                # function. Do not pre-read with SELECT FOR UPDATE: the runtime
+                # deliberately has no direct UPDATE privilege on this table.
+                if exc.sqlstate in {"22023", "55006"}:
+                    raise ApplicationTransitionError(
+                        "active_execution_in_progress"
+                        if exc.sqlstate == "55006"
+                        else "invalid_application_transition"
+                    ) from exc
+                raise
             if updated is None:
                 return None
-            # The application row lock is still held, so another reviewer cannot
-            # commit a later transition for this application before this transaction.
             review = conn.execute(
                 """
-                SELECT review_id
+                SELECT review_id, previous_status
                 FROM public.ai_application_reviews
                 WHERE tenant_id = %s AND application_id = %s
                 ORDER BY review_id DESC
@@ -361,6 +351,8 @@ class PostgresStore:
                 """,
                 (tenant_id, UUID(str(application_id))),
             ).fetchone()
+            if review is None:
+                raise StoreError("AI application transition returned no reviewer history")
             self._audit(
                 conn,
                 request_id=request_id,
@@ -370,13 +362,12 @@ class PostgresStore:
                 reason_code="reviewer_decision",
                 details={
                     "application_id": str(application_id),
-                    "workload_subject": current["workload_subject"],
-                    "previous_status": previous_status,
+                    "workload_subject": updated["workload_subject"],
+                    "previous_status": review["previous_status"],
                     "new_status": new_status,
                     "review_id": review["review_id"],
                 },
             )
-        return dict(updated)
 
     def issue_permit(
         self,
