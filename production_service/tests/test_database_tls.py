@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from pathlib import Path
 import stat
 import tempfile
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
