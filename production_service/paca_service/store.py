@@ -725,7 +725,7 @@ class PostgresStore:
                 WHERE e.execution_id = %s
                   AND e.tenant_id = %s
                   AND e.principal_id = %s
-                  AND (%s IS NULL OR e.workload_subject = %s)
+                  AND (%s::text IS NULL OR e.workload_subject = %s::text)
                 """,
                 (
                     UUID(str(execution_id)), tenant_id, principal_id,
