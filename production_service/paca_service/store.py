@@ -26,6 +26,14 @@ class ApplicationTransitionError(ValueError):
     """The requested AI application lifecycle transition is not permitted."""
 
 
+class WorkloadApprovalError(PermissionError):
+    """A workload is not currently approved to receive a new execution permit."""
+
+    def __init__(self, reason_code: str) -> None:
+        self.reason_code = reason_code
+        super().__init__(reason_code)
+
+
 _APPLICATION_TRANSITIONS = {
     "pending": frozenset({"approved", "revoked"}),
     "approved": frozenset({"suspended", "revoked"}),
@@ -383,11 +391,29 @@ class PostgresStore:
         decision_id: str | None,
         ttl_seconds: int,
         request_id: str | None,
+        workload_application_id: UUID | str | None = None,
     ) -> PermitRecord:
         permit_id = uuid4()
         expires_at = datetime.now(UTC) + timedelta(seconds=ttl_seconds)
         with self.pool.connection() as conn, conn.transaction():
                 self._set_tenant_context(conn, tenant_id, principal_id)
+                if workload_application_id is not None:
+                    application = conn.execute(
+                        """
+                        SELECT application_id, status
+                        FROM public.paca_lock_ai_application_for_execution(%s, %s)
+                        """,
+                        (tenant_id, UUID(str(workload_application_id))),
+                    ).fetchone()
+                    if application is None:
+                        raise WorkloadApprovalError("workload_unregistered")
+                    if application["status"] != "approved":
+                        reason = {
+                            "pending": "workload_pending",
+                            "suspended": "workload_suspended",
+                            "revoked": "workload_revoked",
+                        }.get(application["status"], "workload_not_approved")
+                        raise WorkloadApprovalError(reason)
                 conn.execute(
                     """
                     INSERT INTO authz_permits
