@@ -1255,6 +1255,20 @@ class TestPostgresStoreIntegration:
             request_id="replay-workload-first-" + uuid4().hex,
         )
         assert first.disposition == "claimed"
+        matching_workload_status = self.store.get_execution_status(
+            first.execution_id,
+            self.tenant_id,
+            self.principal_id,
+            workload_subject=workload_subject,
+        )
+        other_workload_status = self.store.get_execution_status(
+            first.execution_id,
+            self.tenant_id,
+            self.principal_id,
+            workload_subject="different-workload-" + uuid4().hex,
+        )
+        assert matching_workload_status is not None
+        assert other_workload_status is None
         self.store.finish_execution(
             execution_id=first.execution_id,
             tenant_id=self.tenant_id,
