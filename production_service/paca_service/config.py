@@ -4,6 +4,7 @@ import hmac
 import json
 import os
 import re
+import ssl
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -164,6 +165,7 @@ class Settings:
     api_routes: dict[str, dict[str, Any]]
     api_bearer_token: str | None = field(repr=False)
     file_root: str | None
+    database_sslrootcert_pem: str = field(default="", repr=False)
     jwt_token_use_claim: str = "token_use"
     jwt_expected_token_use: str = "access"
     jwt_claim_namespace: str | None = None
@@ -183,6 +185,28 @@ class Settings:
     def from_env(cls, environ: dict[str, str] | None = None) -> Settings:
         env = dict(os.environ if environ is None else environ)
         database_url = _validate_database_url(_required(env, "PACA_DATABASE_URL"))
+        database_sslrootcert_pem = env.get("PACA_DATABASE_SSLROOTCERT_PEM", "").strip()
+        if database_sslrootcert_pem:
+            if (
+                not database_sslrootcert_pem.startswith("-----BEGIN CERTIFICATE-----")
+                or not database_sslrootcert_pem.endswith("-----END CERTIFICATE-----")
+                or database_sslrootcert_pem.count("-----BEGIN CERTIFICATE-----") != 1
+                or database_sslrootcert_pem.count("-----END CERTIFICATE-----") != 1
+                or "PRIVATE KEY" in database_sslrootcert_pem
+            ):
+                raise ConfigurationError(
+                    "PACA_DATABASE_SSLROOTCERT_PEM must contain exactly one public PEM certificate."
+                )
+            try:
+                ssl.PEM_cert_to_DER_cert(database_sslrootcert_pem)
+            except (ValueError, UnicodeEncodeError) as exc:
+                raise ConfigurationError(
+                    "PACA_DATABASE_SSLROOTCERT_PEM must contain valid PEM/base64 encoding."
+                ) from exc
+            if parse_qs(urlsplit(database_url).query, keep_blank_values=True).get("sslrootcert"):
+                raise ConfigurationError(
+                    "Set either PACA_DATABASE_SSLROOTCERT_PEM or sslrootcert in PACA_DATABASE_URL, not both."
+                )
         raw_context_key = _required(env, "PACA_TENANT_CONTEXT_HMAC_KEY")
         if not re.fullmatch(r"[0-9a-fA-F]{64}", raw_context_key):
             raise ConfigurationError(
@@ -373,6 +397,7 @@ class Settings:
             api_routes=routes,
             api_bearer_token=api_bearer_token,
             file_root=env.get("PACA_FILE_ROOT", "").strip() or None,
+            database_sslrootcert_pem=database_sslrootcert_pem,
             jwt_token_use_claim=token_use_claim,
             jwt_expected_token_use=expected_token_use,
             jwt_claim_namespace=claim_namespace,
