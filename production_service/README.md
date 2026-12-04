@@ -21,8 +21,6 @@ See [DEPLOYMENT.md](DEPLOYMENT.md) for prerequisites, non-interactive setup, dai
 
 For the Railway-only prototype sequence, see [the Railway prototype runbook](docs/RAILWAY_PROTOTYPE_RUNBOOK.md). It documents the administrator-only database bootstrap, OIDC setup, synthetic smoke test and explicit prototype limits.
 
-For the Railway-only prototype sequence, see [the Railway prototype runbook](docs/RAILWAY_PROTOTYPE_RUNBOOK.md). It documents the administrator-only database bootstrap, OIDC setup, synthetic smoke test and explicit prototype limits.
-
 For the underlying Compose configuration, manual environment setup and detailed security behavior, continue with the sections below.
 
 ## Provision trusted resource records and verify a deployment
@@ -65,6 +63,8 @@ Set:
 - `PACA_JWT_AUDIENCE` to the API audience configured in the access token; in the example below this is `paca-api`.
 
 The provider must issue **RS256-signed access tokens** with `sub`, `iss`, `aud`, `exp`, `iat`, a trusted `tenant_id` claim, and the configured access-only marker (by default `token_use=access`). The marker must not appear in ID tokens. The service also reads optional string-list `roles` and `tools` claims, and authorization scopes from a string-list `scopes` claim or the standard space-delimited `scope` claim. Do not accept tenant membership or privileged roles from user-editable profile fields. Provision/map them through administrator-controlled identity attributes, groups, app roles, or an equivalent trusted authorization source. The OPA policy in this repository currently expects the resource owner to equal the verified token's `sub` (unless a trusted `admin` role applies).
+
+For Auth0, set `PACA_JWT_CLAIM_NAMESPACE` to the exact HTTPS namespace used by the Credentials Exchange Action, without its trailing slash. PACA then reads namespaced claims such as `https://paca-plus-plus.example/tenant_id` while retaining support for the unnamespaced claims used by the checked-in Keycloak/CI realm. If both forms are present with different values, authentication fails closed.
 
 See [IDENTITY_PROVIDER.md](IDENTITY_PROVIDER.md) for the provider claim contract, production client setup guidance, and the end-to-end verification performed against Keycloak.
 
