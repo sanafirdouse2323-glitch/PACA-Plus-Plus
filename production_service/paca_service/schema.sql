@@ -799,7 +799,7 @@ BEGIN
        OR length(p_reviewer_subject) > 256 THEN
         RAISE EXCEPTION 'invalid reviewer identity' USING ERRCODE = '22023';
     END IF;
-    IF p_new_status NOT IN ('approved', 'suspended', 'revoked') THEN
+    IF p_new_status IS NULL OR p_new_status NOT IN ('approved', 'suspended', 'revoked') THEN
         RAISE EXCEPTION 'invalid AI application target status' USING ERRCODE = '22023';
     END IF;
     IF p_rationale IS NULL OR length(btrim(p_rationale)) < 12
