@@ -16,8 +16,12 @@ ALTER TABLE public.authz_permits OWNER TO CURRENT_USER;
 ALTER TABLE public.authz_executions OWNER TO CURRENT_USER;
 ALTER TABLE public.audit_events OWNER TO CURRENT_USER;
 ALTER SEQUENCE public.audit_events_event_id_seq OWNER TO CURRENT_USER;
+ALTER TABLE public.ai_applications OWNER TO CURRENT_USER;
+ALTER TABLE public.ai_application_reviews OWNER TO CURRENT_USER;
+ALTER SEQUENCE public.ai_application_reviews_review_id_seq OWNER TO CURRENT_USER;
 ALTER FUNCTION public.paca_constant_time_equal(bytea, bytea) OWNER TO CURRENT_USER;
 ALTER FUNCTION public.paca_reject_audit_mutation() OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_reject_ai_application_review_mutation() OWNER TO CURRENT_USER;
 
 -- Runtime can invoke the verifier/setter but cannot read the private HMAC key.
 REVOKE ALL ON SCHEMA paca_private FROM PUBLIC;
@@ -38,7 +42,10 @@ REVOKE CREATE ON SCHEMA public FROM PUBLIC, paca_runtime;
 REVOKE ALL ON TABLE public.protected_resources, public.authz_permits,
     public.authz_executions, public.audit_events FROM PUBLIC, paca_runtime;
 REVOKE ALL ON SEQUENCE public.audit_events_event_id_seq FROM PUBLIC, paca_runtime;
+REVOKE ALL ON TABLE public.ai_applications, public.ai_application_reviews FROM PUBLIC, paca_runtime;
+REVOKE ALL ON SEQUENCE public.ai_application_reviews_review_id_seq FROM PUBLIC, paca_runtime;
 REVOKE ALL ON FUNCTION public.paca_reject_audit_mutation() FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_reject_ai_application_review_mutation() FROM PUBLIC, paca_runtime;
 
 -- Lock trusted resource rows for the duration of an execution-claim transaction
 -- without granting the API UPDATE privilege on the resource table.
@@ -150,4 +157,8 @@ GRANT SELECT, INSERT, UPDATE ON authz_permits TO paca_runtime;
 GRANT SELECT, INSERT, UPDATE ON authz_executions TO paca_runtime;
 GRANT SELECT, INSERT ON audit_events TO paca_runtime;
 GRANT USAGE, SELECT ON SEQUENCE audit_events_event_id_seq TO paca_runtime;
+-- The API can manage lifecycle state but cannot delete inventory or rewrite review history.
+GRANT SELECT, INSERT, UPDATE ON public.ai_applications TO paca_runtime;
+GRANT SELECT, INSERT ON public.ai_application_reviews TO paca_runtime;
+GRANT USAGE ON SEQUENCE public.ai_application_reviews_review_id_seq TO paca_runtime;
 COMMIT;
