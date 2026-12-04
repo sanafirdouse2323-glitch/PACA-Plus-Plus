@@ -912,3 +912,96 @@ class TestPostgresStoreIntegration:
                 "DELETE FROM public.ai_application_reviews WHERE review_id = %s",
                 (review["review_id"],),
             )
+
+    def test_ai_application_registration_and_review_bind_to_signed_runtime_principal(self):
+        application_id = uuid4()
+        workload_subject = "spoof-check-" + uuid4().hex
+
+        # The registration function is executable by paca_runtime, but a caller
+        # cannot attribute a registration to a different actor than the signed context.
+        with self.store.pool.connection() as conn, conn.transaction():
+            self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
+            with pytest.raises(InsufficientPrivilege):
+                conn.execute(
+                    """
+                    SELECT * FROM public.paca_register_ai_application(
+                        %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                    )
+                    """,
+                    (
+                        self.tenant_id,
+                        "forged-actor",
+                        application_id,
+                        workload_subject,
+                        "Spoof Test AI",
+                        self.principal_id,
+                        None,
+                        "test-provider",
+                        "test-model",
+                        "Validate signed actor binding.",
+                        "test",
+                        Jsonb(["synthetic"]),
+                    ),
+                )
+
+        application = self.store.create_ai_application(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="signed-registration-" + uuid4().hex,
+            workload_subject=workload_subject,
+            name="Signed Context AI",
+            owner_subject=self.principal_id,
+            department_id=None,
+            provider="test-provider",
+            model="test-model",
+            purpose="Validate signed registration and reviewer context.",
+            environment="test",
+            data_scopes=["synthetic"],
+        )
+        with self.store.pool.connection() as conn, conn.transaction():
+            self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
+            with pytest.raises(InsufficientPrivilege):
+                conn.execute(
+                    """
+                    SELECT * FROM public.paca_review_ai_application(
+                        %s, %s, %s, 'approved', %s, '{}'::jsonb
+                    )
+                    """,
+                    (
+                        self.tenant_id,
+                        "forged-reviewer",
+                        application["application_id"],
+                        "Attempted reviewer impersonation must fail.",
+                    ),
+                )
+            with pytest.raises(InsufficientPrivilege):
+                conn.execute(
+                    """
+                    INSERT INTO public.ai_applications (
+                        tenant_id, application_id, workload_subject, name,
+                        owner_subject, provider, model, purpose, environment,
+                        data_scopes, status, conditions, created_by
+                    ) VALUES (
+                        %s, %s, %s, 'Direct Insert AI', %s, 'provider',
+                        'model', 'purpose', 'test', '[]'::jsonb,
+                        'pending', '{}'::jsonb, %s
+                    )
+                    """,
+                    (
+                        self.tenant_id,
+                        uuid4(),
+                        "direct-" + uuid4().hex,
+                        self.principal_id,
+                        self.principal_id,
+                    ),
+                )
+
+        stored = self.store.get_ai_application(
+            self.tenant_id, self.principal_id, application["application_id"]
+        )
+        reviews = self.store.list_ai_application_reviews(
+            self.tenant_id, self.principal_id, application["application_id"]
+        )
+        assert stored is not None and stored["status"] == "pending"
+        assert reviews == []
+
