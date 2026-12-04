@@ -108,6 +108,14 @@ class TestPostgresStoreIntegration:
                     has_table_privilege(current_user, 'authz_permits', 'DELETE') AS can_delete_permits,
                     has_table_privilege(current_user, 'authz_executions', 'DELETE') AS can_delete_executions,
                     has_table_privilege(current_user, 'audit_events', 'SELECT') AS can_read_audit,
+                    has_table_privilege(current_user, 'ai_applications', 'SELECT') AS can_read_ai_applications,
+                    has_table_privilege(current_user, 'ai_applications', 'INSERT') AS can_insert_ai_applications,
+                    has_table_privilege(current_user, 'ai_applications', 'UPDATE') AS can_update_ai_applications,
+                    has_table_privilege(current_user, 'ai_applications', 'DELETE') AS can_delete_ai_applications,
+                    has_table_privilege(current_user, 'ai_application_reviews', 'SELECT') AS can_read_ai_application_reviews,
+                    has_table_privilege(current_user, 'ai_application_reviews', 'INSERT') AS can_insert_ai_application_reviews,
+                    has_table_privilege(current_user, 'ai_application_reviews', 'UPDATE') AS can_update_ai_application_reviews,
+                    has_table_privilege(current_user, 'ai_application_reviews', 'DELETE') AS can_delete_ai_application_reviews,
                     has_table_privilege(current_user, 'audit_events', 'UPDATE') AS can_update_audit,
                     has_table_privilege(current_user, 'audit_events', 'DELETE') AS can_delete_audit,
                     has_table_privilege(current_user, 'audit_events', 'TRUNCATE') AS can_truncate_audit,
@@ -116,8 +124,10 @@ class TestPostgresStoreIntegration:
                     has_sequence_privilege(current_user, 'public.audit_events_event_id_seq', 'USAGE') AS can_use_audit_sequence,
                     has_sequence_privilege(current_user, 'public.audit_events_event_id_seq', 'SELECT') AS can_select_audit_sequence,
                     has_sequence_privilege(current_user, 'public.audit_events_event_id_seq', 'UPDATE') AS can_update_audit_sequence,
+                    has_sequence_privilege(current_user, 'public.ai_application_reviews_review_id_seq', 'USAGE') AS can_use_ai_application_review_sequence,
                     has_function_privilege(current_user, 'public.paca_constant_time_equal(bytea, bytea)', 'EXECUTE') AS can_call_constant_time_helper,
-                    has_function_privilege(current_user, 'public.paca_reject_audit_mutation()', 'EXECUTE') AS can_call_audit_trigger_function
+                    has_function_privilege(current_user, 'public.paca_reject_audit_mutation()', 'EXECUTE') AS can_call_audit_trigger_function,
+                    has_function_privilege(current_user, 'public.paca_reject_ai_application_review_mutation()', 'EXECUTE') AS can_call_ai_application_review_trigger_function
                 """
             ).fetchone()
             rls_rows = conn.execute(
@@ -151,6 +161,16 @@ class TestPostgresStoreIntegration:
         assert role["rolbypassrls"] is False
         assert role["rolreplication"] is False
         assert privileges["can_read_resources"] is True
+        assert privileges["can_read_ai_applications"] is True
+        assert privileges["can_insert_ai_applications"] is True
+        assert privileges["can_update_ai_applications"] is True
+        assert privileges["can_delete_ai_applications"] is False
+        assert privileges["can_read_ai_application_reviews"] is True
+        assert privileges["can_insert_ai_application_reviews"] is True
+        assert privileges["can_update_ai_application_reviews"] is False
+        assert privileges["can_delete_ai_application_reviews"] is False
+        assert privileges["can_use_ai_application_review_sequence"] is True
+        assert privileges["can_call_ai_application_review_trigger_function"] is False
         assert privileges["can_insert_resources"] is False
         assert privileges["can_update_resources"] is False
         assert privileges["can_delete_resources"] is False
