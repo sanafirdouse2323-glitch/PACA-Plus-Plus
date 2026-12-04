@@ -136,7 +136,9 @@ class TestPostgresStoreIntegration:
                     has_function_privilege(current_user, 'public.paca_guard_ai_application_insert()', 'EXECUTE') AS can_call_ai_application_insert_guard,
                     has_function_privilege(current_user, 'public.paca_constant_time_equal(bytea, bytea)', 'EXECUTE') AS can_call_constant_time_helper,
                     has_function_privilege(current_user, 'public.paca_reject_audit_mutation()', 'EXECUTE') AS can_call_audit_trigger_function,
-                    has_function_privilege(current_user, 'public.paca_reject_ai_application_review_mutation()', 'EXECUTE') AS can_call_ai_application_review_trigger_function
+                    has_function_privilege(current_user, 'public.paca_reject_ai_application_review_mutation()', 'EXECUTE') AS can_call_ai_application_review_trigger_function,
+                    has_function_privilege(current_user, 'public.paca_reject_execution_workload_rebind()', 'EXECUTE') AS can_call_execution_workload_binding_trigger,
+                    has_function_privilege(current_user, 'public.paca_reject_permit_workload_rebind()', 'EXECUTE') AS can_call_permit_workload_binding_trigger
                 """
             ).fetchone()
             rls_rows = conn.execute(
@@ -183,6 +185,8 @@ class TestPostgresStoreIntegration:
         assert privileges["can_delete_ai_application_reviews"] is False
         assert privileges["can_use_ai_application_review_sequence"] is False
         assert privileges["can_call_ai_application_review_trigger_function"] is False
+        assert privileges["can_call_execution_workload_binding_trigger"] is False
+        assert privileges["can_call_permit_workload_binding_trigger"] is False
         assert privileges["can_lock_ai_application_for_execution"] is True
         assert privileges["can_review_ai_application"] is True
         assert privileges["can_register_ai_application"] is True
@@ -235,6 +239,8 @@ class TestPostgresStoreIntegration:
             ("ai_application_reviews", "ai_application_reviews_no_mutation"),
             ("ai_applications", "ai_applications_no_direct_update"),
             ("ai_applications", "ai_applications_pending_registration_only"),
+            ("authz_executions", "authz_executions_workload_binding_immutable"),
+            ("authz_permits", "authz_permits_workload_binding_immutable"),
         }
         with self.store.pool.connection() as conn:
             policies = conn.execute(
@@ -1388,6 +1394,30 @@ class TestPostgresStoreIntegration:
         )
         assert claim.disposition == "claimed"
         assert claim.execution_id is not None
+
+        with pytest.raises(psycopg.errors.RaiseException), self.store.pool.connection() as conn:
+            with conn.transaction():
+                self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
+                conn.execute(
+                    """
+                    UPDATE public.authz_permits
+                    SET workload_application_id = %s
+                    WHERE permit_id = %s
+                    """,
+                    (uuid4(), UUID(str(permit.permit_id))),
+                )
+
+        with pytest.raises(psycopg.errors.RaiseException), self.store.pool.connection() as conn:
+            with conn.transaction():
+                self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
+                conn.execute(
+                    """
+                    UPDATE public.authz_executions
+                    SET workload_subject = %s
+                    WHERE execution_id = %s
+                    """,
+                    ("forged-workload-subject", claim.execution_id),
+                )
 
         with pytest.raises(ApplicationTransitionError) as suspension_error:
             self.store.review_ai_application(
