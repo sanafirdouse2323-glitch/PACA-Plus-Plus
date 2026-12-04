@@ -55,6 +55,21 @@ REVOKE ALL ON TABLE public.protected_resources, public.authz_permits,
 REVOKE ALL ON SEQUENCE public.audit_events_event_id_seq FROM PUBLIC, paca_runtime;
 REVOKE ALL ON TABLE public.ai_applications, public.ai_application_reviews FROM PUBLIC, paca_runtime;
 REVOKE ALL ON SEQUENCE public.ai_application_reviews_review_id_seq FROM PUBLIC, paca_runtime;
+
+-- Older text-ID governance tables are preserved as read-only migration
+-- archives. Reclaim ownership and revoke all former runtime access explicitly.
+DO $paca_secure_legacy_registry$
+BEGIN
+    IF to_regclass('public.ai_applications_legacy') IS NOT NULL THEN
+        ALTER TABLE public.ai_applications_legacy OWNER TO CURRENT_USER;
+        EXECUTE 'REVOKE ALL ON TABLE public.ai_applications_legacy FROM PUBLIC, paca_runtime';
+    END IF;
+    IF to_regclass('public.ai_application_reviews_legacy') IS NOT NULL THEN
+        ALTER TABLE public.ai_application_reviews_legacy OWNER TO CURRENT_USER;
+        EXECUTE 'REVOKE ALL ON TABLE public.ai_application_reviews_legacy FROM PUBLIC, paca_runtime';
+    END IF;
+END
+$paca_secure_legacy_registry$;
 REVOKE ALL ON FUNCTION public.paca_reject_audit_mutation() FROM PUBLIC, paca_runtime;
 REVOKE ALL ON FUNCTION public.paca_reject_ai_application_review_mutation() FROM PUBLIC, paca_runtime;
 REVOKE ALL ON FUNCTION public.paca_reject_execution_workload_rebind() FROM PUBLIC, paca_runtime;
