@@ -26,6 +26,7 @@ ALTER FUNCTION public.paca_constant_time_equal(bytea, bytea) OWNER TO CURRENT_US
 ALTER FUNCTION public.paca_reject_audit_mutation() OWNER TO CURRENT_USER;
 ALTER FUNCTION public.paca_reject_ai_application_review_mutation() OWNER TO CURRENT_USER;
 ALTER FUNCTION public.paca_guard_ai_application_update() OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_guard_ai_application_insert() OWNER TO CURRENT_USER;
 ALTER FUNCTION public.paca_review_ai_application(text, text, uuid, text, text, jsonb)
     OWNER TO CURRENT_USER;
 
@@ -53,6 +54,7 @@ REVOKE ALL ON SEQUENCE public.ai_application_reviews_review_id_seq FROM PUBLIC, 
 REVOKE ALL ON FUNCTION public.paca_reject_audit_mutation() FROM PUBLIC, paca_runtime;
 REVOKE ALL ON FUNCTION public.paca_reject_ai_application_review_mutation() FROM PUBLIC, paca_runtime;
 REVOKE ALL ON FUNCTION public.paca_guard_ai_application_update() FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_guard_ai_application_insert() FROM PUBLIC, paca_runtime;
 REVOKE ALL ON FUNCTION public.paca_review_ai_application(
     text, text, uuid, text, text, jsonb
 ) FROM PUBLIC, paca_runtime;
