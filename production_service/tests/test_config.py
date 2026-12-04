@@ -80,8 +80,8 @@ def test_database_root_ca_rejects_private_key_material():
 
 def test_database_root_ca_can_override_legacy_url_sslrootcert():
     certificate = (
-        "-----BEGIN CERTIFICATE-----\\n"
-        "YWJj\\n"
+        "-----BEGIN CERTIFICATE-----\n"
+        "YWJj\n"
         "-----END CERTIFICATE-----"
     )
     settings = Settings.from_env(
