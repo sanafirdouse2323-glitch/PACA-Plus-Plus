@@ -687,7 +687,7 @@ class TestPostgresStoreIntegration:
         )
 
         with self.store.pool.connection() as conn, pytest.raises(InsufficientPrivilege), conn.transaction():
-                self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
+            self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
                 conn.execute(
                     """
                     SELECT * FROM public.paca_register_ai_application(
@@ -710,9 +710,8 @@ class TestPostgresStoreIntegration:
                     ),
                 ).fetchone()
 
-        with pytest.raises(InsufficientPrivilege), self.store.pool.connection() as conn:
-            with conn.transaction():
-                self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
+        with self.store.pool.connection() as conn, pytest.raises(InsufficientPrivilege), conn.transaction():
+            self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
                 conn.execute(
                     """
                     SELECT * FROM public.paca_review_ai_application(
