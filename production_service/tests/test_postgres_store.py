@@ -1395,7 +1395,7 @@ class TestPostgresStoreIntegration:
         assert claim.disposition == "claimed"
         assert claim.execution_id is not None
 
-        with pytest.raises(psycopg.errors.RaiseException), self.store.pool.connection() as conn:
+        with pytest.raises(InsufficientPrivilege), self.store.pool.connection() as conn:
             with conn.transaction():
                 self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
                 conn.execute(
@@ -1407,7 +1407,7 @@ class TestPostgresStoreIntegration:
                     (uuid4(), permit.permit_id),
                 )
 
-        with pytest.raises(psycopg.errors.RaiseException), self.store.pool.connection() as conn:
+        with pytest.raises(InsufficientPrivilege), self.store.pool.connection() as conn:
             with conn.transaction():
                 self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
                 conn.execute(
