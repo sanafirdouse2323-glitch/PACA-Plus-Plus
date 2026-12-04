@@ -4,6 +4,8 @@
 **Implementation baseline reviewed:** commit `61284d8ab393daf1cac06d69a2e46e814b7c4710` on `main` (2 December 2026), including PR #61's authenticated inter-agent ingress integration, PR #75's bounded demo/legacy policy inputs, PR #76's legacy policy test-discovery repair, PR #77's legacy package identity and repository-boundary corrections, and PR #80's distinct prototype audit-exporter command.  
 **Status:** repository engineering review; not an independent audit, penetration-test report, certification, formal verification or production approval.
 
+**Evidence boundary:** this review's historical implementation baseline and workflow links must not be read as validation of later Railway/Auth0 follow-up commits. The current follow-up audit is recorded separately in the repository working history and requires fresh CI evidence on the exact candidate commit.
+
 This document records implementation boundaries, selected code-level findings, CI evidence and residual risks. It must not be presented as an external assessor's opinion. The companion repository `PACA-Plus-Plus-New` and the text-only archive in this repository are outside the implementation scope.
 
 ## 1. Executive assessment
@@ -193,3 +195,4 @@ Before sensitive production use or claims of comparative effectiveness:
 - Run the preregistered comparative benchmark described in the separate plan before reporting effectiveness claims.
 
 Until that evidence exists, describe PACA++ as a security-engineering prototype with tested properties and explicitly documented residual risks—not as a production-certified security platform.
+
