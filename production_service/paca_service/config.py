@@ -218,7 +218,7 @@ class Settings:
             "PACA_OPA_URL",
             _required(env, "PACA_OPA_URL"),
             allow_http=True,
-            http_host_allowlist=frozenset({"opa"}),
+            http_host_allowlist=frozenset({"opa", "opa.railway.internal"}),
         )
         decision_path = env.get("PACA_OPA_DECISION_PATH", "/v1/data/paca/authz/decision")
         if not decision_path.startswith("/v1/data/") or "?" in decision_path or "#" in decision_path:
