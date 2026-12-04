@@ -4,9 +4,9 @@ This document describes how to reproduce verification. It is not a live dashboar
 
 ## Verification layers
 
-- **Root compiler tests:** run `PYTHONPATH=. python -m unittest discover -s tests -p "test_fuzzer.py" -v` from repository root. These test the supported parser/emitter subset only.
+- **Root compiler tests:** install the parser dependency with `python -m pip install lark-parser`, then run `PYTHONPATH=. python -m unittest discover -s tests -p "test_fuzzer.py" -v` from repository root. These test the supported parser/emitter subset only.
 - **Prototype suite:** run `python -m unittest discover -s tests -v`, `python examples/demo.py`, and `python experiments/run_experiments.py` from `prototype/`. The suite includes the legacy demo and the separate hardening path.
-- **Production service:** run `pytest -q` and `ruff check .` from `production_service/`; database-specific tests require a restricted runtime DSN and a separate admin DSN for fixture/schema setup.
+- **Production service:** install `production_service[dev]` plus `agent/requirements-langgraph.txt`, then run `PYTHONPATH=.:production_service pytest production_service/tests -q` and `ruff check production_service` from repository root. Database-specific tests require a restricted runtime DSN and a separate admin DSN for fixture/schema setup; POSIX filesystem-hardening cases require Linux/WSL or Docker/CI.
 - **CI:** [open the repository Actions history](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions) and confirm required workflows passed on the exact candidate commit. A green run on another SHA or branch does not verify this revision.
 
 ## Scenario result artifact
@@ -16,3 +16,4 @@ This document describes how to reproduce verification. It is not a live dashboar
 ## Limits
 
 All hand-authored tests cover specific scenarios only. They are not an external benchmark, independent security audit, formal proof, standards-conformance evidence, production-readiness approval, or proof of research novelty. Real downstream behavior, OIDC configuration/key rotation, failure/recovery handling, operational controls, and deployment security require separate evaluation.
+
