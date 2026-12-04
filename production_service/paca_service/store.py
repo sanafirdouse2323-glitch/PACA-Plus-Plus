@@ -325,30 +325,33 @@ class PostgresStore:
                 )
             updated = conn.execute(
                 """
-                UPDATE public.ai_applications
-                SET status = %s, conditions = %s, updated_at = now()
-                WHERE tenant_id = %s AND application_id = %s
-                RETURNING application_id, tenant_id, workload_subject, name, owner_subject,
-                          department_id, provider, model, purpose, environment, data_scopes,
-                          status, conditions, created_by, created_at, updated_at
+                SELECT *
+                FROM public.paca_review_ai_application(
+                    %s, %s, %s, %s, %s, %s
+                )
                 """,
                 (
-                    new_status, Jsonb(conditions), tenant_id, UUID(str(application_id)),
+                    tenant_id,
+                    reviewer_subject,
+                    UUID(str(application_id)),
+                    new_status,
+                    rationale,
+                    Jsonb(conditions),
                 ),
             ).fetchone()
+            if updated is None:
+                return None
+            # The application row lock is still held, so another reviewer cannot
+            # commit a later transition for this application before this transaction.
             review = conn.execute(
                 """
-                INSERT INTO public.ai_application_reviews (
-                    tenant_id, application_id, reviewer_subject, previous_status,
-                    new_status, rationale, conditions
-                )
-                VALUES (%s, %s, %s, %s, %s, %s, %s)
-                RETURNING review_id
+                SELECT review_id
+                FROM public.ai_application_reviews
+                WHERE tenant_id = %s AND application_id = %s
+                ORDER BY review_id DESC
+                LIMIT 1
                 """,
-                (
-                    tenant_id, UUID(str(application_id)), reviewer_subject,
-                    previous_status, new_status, rationale, Jsonb(conditions),
-                ),
+                (tenant_id, UUID(str(application_id))),
             ).fetchone()
             self._audit(
                 conn,
