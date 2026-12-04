@@ -36,14 +36,6 @@ class WorkloadApprovalError(PermissionError):
         super().__init__(reason_code)
 
 
-_APPLICATION_TRANSITIONS = {
-    "pending": frozenset({"approved", "revoked"}),
-    "approved": frozenset({"suspended", "revoked"}),
-    "suspended": frozenset({"approved", "revoked"}),
-    "revoked": frozenset(),
-}
-
-
 @dataclass(frozen=True)
 class PermitRecord:
     permit_id: str
@@ -368,6 +360,7 @@ class PostgresStore:
                     "review_id": review["review_id"],
                 },
             )
+        return dict(updated)
 
     def issue_permit(
         self,
