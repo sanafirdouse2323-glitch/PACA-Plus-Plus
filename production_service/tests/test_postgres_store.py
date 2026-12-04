@@ -686,8 +686,7 @@ class TestPostgresStoreIntegration:
             data_scopes=["synthetic"],
         )
 
-        with pytest.raises(InsufficientPrivilege), self.store.pool.connection() as conn:
-            with conn.transaction():
+        with self.store.pool.connection() as conn, pytest.raises(InsufficientPrivilege), conn.transaction():
                 self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
                 conn.execute(
                     """
@@ -963,7 +962,7 @@ class TestPostgresStoreIntegration:
             ).fetchone()
         assert review is not None
 
-        with pytest.raises(InsufficientPrivilege), self.store.pool.connection() as runtime:
+        with self.store.pool.connection() as runtime, pytest.raises(InsufficientPrivilege), runtime.transaction():
             runtime.execute(
                 "UPDATE public.ai_application_reviews SET rationale = 'tampered' WHERE review_id = %s",
                 (review["review_id"],),
