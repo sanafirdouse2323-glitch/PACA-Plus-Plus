@@ -21,6 +21,28 @@ _PRIVATE_OPA_HOSTS = frozenset({"opa", "opa.railway.internal"})
 _RAILWAY_PRIVATE_OPA_PORT = 8080
 
 
+def is_trusted_private_opa_url(value: str) -> bool:
+    """Return whether OPA is reached through an approved local/private network URL."""
+    try:
+        parts = urlsplit(value)
+        host = (parts.hostname or "").lower().rstrip(".")
+        if (
+            not host
+            or parts.username
+            or parts.password
+            or parts.query
+            or parts.fragment
+        ):
+            return False
+        if host in _LOOPBACK_HOSTS | {"opa"}:
+            return True
+        if parts.scheme != "http" or host != "opa.railway.internal":
+            return False
+        return parts.port == _RAILWAY_PRIVATE_OPA_PORT
+    except ValueError:
+        return False
+
+
 def _required(env: dict[str, str], name: str) -> str:
     value = env.get(name, "").strip()
     if not value:
@@ -245,7 +267,7 @@ class Settings:
         )
         opa_parts = urlsplit(opa_url)
         opa_host = (opa_parts.hostname or "").lower().rstrip(".")
-        is_private_opa = opa_host in _LOOPBACK_HOSTS | _PRIVATE_OPA_HOSTS
+        is_private_opa = is_trusted_private_opa_url(opa_url)
         try:
             opa_port = opa_parts.port
         except ValueError as exc:
