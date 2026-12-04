@@ -208,8 +208,13 @@ class TestPostgresStoreIntegration:
             ("authz_permits", "authz_permits_tenant_isolation"),
             ("authz_executions", "authz_executions_tenant_isolation"),
             ("audit_events", "audit_events_tenant_isolation"),
+            ("ai_applications", "ai_applications_tenant_isolation"),
+            ("ai_application_reviews", "ai_application_reviews_tenant_isolation"),
         }
-        expected_triggers = {("audit_events", "audit_events_no_update")}
+        expected_triggers = {
+            ("audit_events", "audit_events_no_update"),
+            ("ai_application_reviews", "ai_application_reviews_no_mutation"),
+        }
         with self.store.pool.connection() as conn:
             policies = conn.execute(
                 """
@@ -220,7 +225,8 @@ class TestPostgresStoreIntegration:
                 WHERE ns.nspname = 'public'
                   AND cls.relname IN (
                       'protected_resources', 'authz_permits',
-                      'authz_executions', 'audit_events'
+                      'authz_executions', 'audit_events',
+                      'ai_applications', 'ai_application_reviews'
                   )
                 """
             ).fetchall()
@@ -344,7 +350,10 @@ class TestPostgresStoreIntegration:
 
         # Missing tenant context is fail-closed for all tenant-scoped tables.
         with self.store.pool.connection() as conn, conn.transaction():
-            for table in ("protected_resources", "authz_permits", "authz_executions", "audit_events"):
+            for table in (
+                "protected_resources", "authz_permits", "authz_executions",
+                "audit_events", "ai_applications", "ai_application_reviews",
+            ):
                 assert conn.execute(f"SELECT count(*) AS n FROM public.{table}").fetchone()["n"] == 0
 
     def test_resource_lock_function_rejects_tenant_mismatch_with_transaction_context(self):
