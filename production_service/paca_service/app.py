@@ -812,6 +812,43 @@ def create_app(
         request: Request,
         principal: Principal = Depends(current_principal),
     ) -> dict[str, Any]:
+        if settings.enforce_ai_application_registry:
+            workload_subject = principal.workload_id or principal.subject
+            try:
+                application = store.fetch_ai_application_for_workload(
+                    principal.tenant_id, principal.subject, workload_subject
+                )
+            except Exception as exc:
+                logger.exception("AI workload registry lookup failed during execution status read")
+                raise HTTPException(
+                    status_code=503,
+                    detail={"code": "application_registry_unavailable"},
+                ) from exc
+            if application is None:
+                reason_code = "workload_unregistered"
+            else:
+                reason_code = {
+                    "pending": "workload_pending",
+                    "suspended": "workload_suspended",
+                    "revoked": "workload_revoked",
+                }.get(application.get("status"), None)
+                if application.get("status") != "approved" and reason_code is None:
+                    reason_code = "workload_not_approved"
+            if reason_code is not None:
+                record_audit_or_503(
+                    event_type="workload_execution_status_denied",
+                    tenant_id=principal.tenant_id,
+                    principal_id=principal.subject,
+                    request_id=request_id(request),
+                    action="execution.status.read",
+                    resource_id=str(execution_id),
+                    reason_code=reason_code,
+                    details={"workload_subject": workload_subject},
+                )
+                raise HTTPException(
+                    status_code=403,
+                    detail={"code": "workload_not_approved", "reason": reason_code},
+                )
         try:
             status = store.get_execution_status(
                 execution_id, principal.tenant_id, principal.subject
