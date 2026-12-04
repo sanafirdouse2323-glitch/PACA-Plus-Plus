@@ -28,7 +28,7 @@ from .context import (
 from .http_boundary import RequestBoundaryMiddleware
 from .opa import OPAClient, PolicyEngineUnavailable
 from .security import InvalidCanonicalValue, canonical_digest
-from .store import ApplicationTransitionError
+from .store import ApplicationTransitionError, WorkloadApprovalError
 
 logger = logging.getLogger("paca_service")
 _ACTION_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.:-]{0,127}$")
@@ -494,7 +494,27 @@ def create_app(
                 decision_id=decision.decision_id,
                 ttl_seconds=settings.permit_ttl_seconds,
                 request_id=rid,
+                workload_application_id=(context.get("workload") or {}).get("application_id"),
             )
+        except WorkloadApprovalError as exc:
+            record_audit_or_503(
+                event_type="workload_authorization_denied",
+                tenant_id=principal.tenant_id,
+                principal_id=principal.subject,
+                request_id=rid,
+                action=operation.action,
+                resource_id=operation.resource_id,
+                reason_code=exc.reason_code,
+                details={
+                    "workload_subject": (
+                        context.get("workload") or {}
+                    ).get("subject"),
+                },
+            )
+            raise HTTPException(
+                status_code=403,
+                detail={"code": "workload_not_approved", "reason": exc.reason_code},
+            ) from exc
         except Exception as exc:
             logger.exception("permit issuance transaction failed")
             raise HTTPException(status_code=503, detail={"code": "permit_store_unavailable"}) from exc
