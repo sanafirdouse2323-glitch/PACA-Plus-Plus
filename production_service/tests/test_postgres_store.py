@@ -999,7 +999,7 @@ class TestPostgresStoreIntegration:
         # cannot attribute a registration to a different actor than the signed context.
         with self.store.pool.connection() as conn, conn.transaction():
             self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
-            with pytest.raises(InsufficientPrivilege):
+            with pytest.raises(InsufficientPrivilege), conn.transaction():
                 conn.execute(
                     """
                     SELECT * FROM public.paca_register_ai_application(
@@ -1038,7 +1038,7 @@ class TestPostgresStoreIntegration:
         )
         with self.store.pool.connection() as conn, conn.transaction():
             self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
-            with pytest.raises(InsufficientPrivilege):
+            with pytest.raises(InsufficientPrivilege), conn.transaction():
                 conn.execute(
                     """
                     SELECT * FROM public.paca_review_ai_application(
@@ -1052,7 +1052,7 @@ class TestPostgresStoreIntegration:
                         "Attempted reviewer impersonation must fail.",
                     ),
                 )
-            with pytest.raises(InsufficientPrivilege):
+            with pytest.raises(InsufficientPrivilege), conn.transaction():
                 conn.execute(
                     """
                     INSERT INTO public.ai_applications (
