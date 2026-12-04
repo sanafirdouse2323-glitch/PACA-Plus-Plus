@@ -80,7 +80,7 @@ jobs:
           psql "$PACA_TEST_ADMIN_DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
           CREATE OR REPLACE FUNCTION public.paca_current_tenant_id()
           RETURNS text LANGUAGE sql STABLE
-          AS $ SELECT nullif(current_setting('paca.ctx_tenant_id', true), '') $;
+          AS $paca_test_legacy_context$ SELECT nullif(current_setting('paca.ctx_tenant_id', true), '') $paca_test_legacy_context$;
           CREATE TABLE public.ai_applications (
               application_id text NOT NULL,
               tenant_id text NOT NULL,
