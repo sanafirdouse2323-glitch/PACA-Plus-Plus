@@ -180,3 +180,14 @@ The exporter is at-least-once. Each event has a deterministic object key and can
 
 The AWS bucket, KMS key, account boundary, IAM policy, retention period, lifecycle rules and monitoring must be created and administered outside this repository. The exporter role must not be allowed to delete S3 objects or versions, bypass Object Lock retention, alter bucket policy, or administer the KMS key. The identity used by the exporter needs the S3 permissions required to verify bucket Lock/versioning, read object retention, put retained objects, and use the configured KMS key. This code does not create the customer's AWS resources, and a CI mock-S3 test does not prove that a live external bucket is independently controlled or compliant.
 
+
+
+## Remote PostgreSQL with a private CA
+
+For a remote PostgreSQL endpoint whose certificate chain is anchored by a private CA, set
+`PACA_DATABASE_SSLROOTCERT_PEM` to the **public root CA certificate** in PEM format.
+The service writes it at startup to a mode-`0600` temporary file and adds that path as
+libpq's `sslrootcert` connection parameter. The original database URL must still use
+`sslmode=verify-full`; this option only supplies the trust anchor and does not weaken
+hostname or certificate verification. Do not set this variable together with an
+`sslrootcert` URL parameter. Never supply `root.key`, `server.key`, or a private key.
