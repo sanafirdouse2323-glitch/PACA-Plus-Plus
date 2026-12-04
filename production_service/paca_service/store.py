@@ -22,6 +22,18 @@ class StoreError(RuntimeError):
     """Database operation failed; callers must fail closed."""
 
 
+class ApplicationTransitionError(ValueError):
+    """The requested AI application lifecycle transition is not permitted."""
+
+
+_APPLICATION_TRANSITIONS = {
+    "pending": frozenset({"approved", "revoked"}),
+    "approved": frozenset({"suspended", "revoked"}),
+    "suspended": frozenset({"approved", "revoked"}),
+    "revoked": frozenset(),
+}
+
+
 @dataclass(frozen=True)
 class PermitRecord:
     permit_id: str
@@ -140,6 +152,220 @@ class PostgresStore:
                 (tenant_id, resource_id),
             ).fetchone()
         return dict(row) if row else None
+
+    def fetch_ai_application_for_workload(
+        self, tenant_id: str, principal_id: str, workload_subject: str
+    ) -> dict[str, Any] | None:
+        """Resolve a token-bound workload within the caller's signed tenant context."""
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            row = conn.execute(
+                """
+                SELECT application_id, tenant_id, workload_subject, name, owner_subject,
+                       department_id, provider, model, purpose, environment, data_scopes,
+                       status, conditions, created_by, created_at, updated_at
+                FROM public.ai_applications
+                WHERE tenant_id = %s AND workload_subject = %s
+                """,
+                (tenant_id, workload_subject),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def create_ai_application(
+        self,
+        *,
+        tenant_id: str,
+        actor_subject: str,
+        request_id: str | None,
+        workload_subject: str,
+        name: str,
+        owner_subject: str,
+        department_id: str | None,
+        provider: str,
+        model: str,
+        purpose: str,
+        environment: str,
+        data_scopes: list[str],
+    ) -> dict[str, Any]:
+        """Register a workload as pending and audit the insertion atomically."""
+        application_id = uuid4()
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, actor_subject)
+            row = conn.execute(
+                """
+                INSERT INTO public.ai_applications (
+                    tenant_id, application_id, workload_subject, name, owner_subject,
+                    department_id, provider, model, purpose, environment, data_scopes,
+                    status, conditions, created_by
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                        'pending', '{}'::jsonb, %s)
+                RETURNING application_id, tenant_id, workload_subject, name, owner_subject,
+                          department_id, provider, model, purpose, environment, data_scopes,
+                          status, conditions, created_by, created_at, updated_at
+                """,
+                (
+                    tenant_id, application_id, workload_subject, name, owner_subject,
+                    department_id, provider, model, purpose, environment,
+                    Jsonb(data_scopes), actor_subject,
+                ),
+            ).fetchone()
+            self._audit(
+                conn,
+                request_id=request_id,
+                tenant_id=tenant_id,
+                principal_id=actor_subject,
+                event_type="ai_application_registered",
+                reason_code="initial_status_pending",
+                details={
+                    "application_id": str(application_id),
+                    "workload_subject": workload_subject,
+                    "owner_subject": owner_subject,
+                },
+            )
+        return dict(row)
+
+    def get_ai_application(
+        self, tenant_id: str, principal_id: str, application_id: UUID | str
+    ) -> dict[str, Any] | None:
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            row = conn.execute(
+                """
+                SELECT application_id, tenant_id, workload_subject, name, owner_subject,
+                       department_id, provider, model, purpose, environment, data_scopes,
+                       status, conditions, created_by, created_at, updated_at
+                FROM public.ai_applications
+                WHERE tenant_id = %s AND application_id = %s
+                """,
+                (tenant_id, UUID(str(application_id))),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def list_ai_applications(
+        self, tenant_id: str, principal_id: str, *, limit: int = 100
+    ) -> list[dict[str, Any]]:
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 250:
+            raise ValueError("application list limit must be between 1 and 250")
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            rows = conn.execute(
+                """
+                SELECT application_id, tenant_id, workload_subject, name, owner_subject,
+                       department_id, provider, model, purpose, environment, data_scopes,
+                       status, conditions, created_by, created_at, updated_at
+                FROM public.ai_applications
+                WHERE tenant_id = %s
+                ORDER BY created_at DESC, application_id
+                LIMIT %s
+                """,
+                (tenant_id, limit),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def list_ai_application_reviews(
+        self,
+        tenant_id: str,
+        principal_id: str,
+        application_id: UUID | str,
+        *,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 250:
+            raise ValueError("application review limit must be between 1 and 250")
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            rows = conn.execute(
+                """
+                SELECT review_id, tenant_id, application_id, reviewer_subject,
+                       previous_status, new_status, rationale, conditions, occurred_at
+                FROM public.ai_application_reviews
+                WHERE tenant_id = %s AND application_id = %s
+                ORDER BY occurred_at DESC, review_id DESC
+                LIMIT %s
+                """,
+                (tenant_id, UUID(str(application_id)), limit),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def review_ai_application(
+        self,
+        *,
+        tenant_id: str,
+        reviewer_subject: str,
+        request_id: str | None,
+        application_id: UUID | str,
+        new_status: str,
+        rationale: str,
+        conditions: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        """Change lifecycle state, append reviewer history and audit in one transaction."""
+        allowed_statuses = {"approved", "suspended", "revoked"}
+        if new_status not in allowed_statuses:
+            raise ApplicationTransitionError("invalid_application_status")
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, reviewer_subject)
+            current = conn.execute(
+                """
+                SELECT application_id, workload_subject, status
+                FROM public.ai_applications
+                WHERE tenant_id = %s AND application_id = %s
+                FOR UPDATE
+                """,
+                (tenant_id, UUID(str(application_id))),
+            ).fetchone()
+            if current is None:
+                return None
+            previous_status = current["status"]
+            if new_status not in _APPLICATION_TRANSITIONS.get(
+                previous_status, frozenset()
+            ):
+                raise ApplicationTransitionError(
+                    f"transition_not_allowed:{previous_status}:{new_status}"
+                )
+            updated = conn.execute(
+                """
+                UPDATE public.ai_applications
+                SET status = %s, conditions = %s, updated_at = now()
+                WHERE tenant_id = %s AND application_id = %s
+                RETURNING application_id, tenant_id, workload_subject, name, owner_subject,
+                          department_id, provider, model, purpose, environment, data_scopes,
+                          status, conditions, created_by, created_at, updated_at
+                """,
+                (
+                    new_status, Jsonb(conditions), tenant_id, UUID(str(application_id)),
+                ),
+            ).fetchone()
+            review = conn.execute(
+                """
+                INSERT INTO public.ai_application_reviews (
+                    tenant_id, application_id, reviewer_subject, previous_status,
+                    new_status, rationale, conditions
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                RETURNING review_id
+                """,
+                (
+                    tenant_id, UUID(str(application_id)), reviewer_subject,
+                    previous_status, new_status, rationale, Jsonb(conditions),
+                ),
+            ).fetchone()
+            self._audit(
+                conn,
+                request_id=request_id,
+                tenant_id=tenant_id,
+                principal_id=reviewer_subject,
+                event_type="ai_application_status_changed",
+                reason_code="reviewer_decision",
+                details={
+                    "application_id": str(application_id),
+                    "workload_subject": current["workload_subject"],
+                    "previous_status": previous_status,
+                    "new_status": new_status,
+                    "review_id": review["review_id"],
+                },
+            )
+        return dict(updated)
 
     def issue_permit(
         self,
