@@ -1576,6 +1576,7 @@ class TestPostgresStoreIntegration:
             decision_id="test-replay-workload-decision",
             ttl_seconds=60,
             request_id="replay-workload-permit-" + uuid4().hex,
+            workload_application_id=application["application_id"],
         )
         idempotency_key = "replay-workload-" + uuid4().hex
         first = self.store.claim_execution(
