@@ -439,7 +439,10 @@ def create_app(
         except ApplicationTransitionError as exc:
             raise HTTPException(
                 status_code=409,
-                detail={"code": "invalid_application_transition"},
+                detail={
+                    "code": "invalid_application_transition",
+                    "reason": exc.reason_code,
+                },
             ) from exc
         except Exception as exc:
             logger.exception("AI application review transaction failed")
