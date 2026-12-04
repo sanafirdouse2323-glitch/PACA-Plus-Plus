@@ -544,6 +544,28 @@ class PostgresStore:
                 elif permit["context_digest"].strip() != context_digest:
                     mismatch = "context_changed"
 
+                if not mismatch and "workload" in context:
+                    workload = context.get("workload")
+                    if not isinstance(workload, dict) or not workload.get("application_id"):
+                        mismatch = "workload_not_approved"
+                    else:
+                        application_id = UUID(str(workload["application_id"]))
+                        application = conn.execute(
+                            """
+                            SELECT application_id, status
+                            FROM public.paca_lock_ai_application_for_execution(%s, %s)
+                            """,
+                            (tenant_id, application_id),
+                        ).fetchone()
+                        if application is None:
+                            mismatch = "workload_unregistered"
+                        elif application["status"] != "approved":
+                            mismatch = {
+                                "pending": "workload_pending",
+                                "suspended": "workload_suspended",
+                                "revoked": "workload_revoked",
+                            }.get(application["status"], "workload_not_approved")
+
                 if not mismatch:
                     resource = conn.execute(
                         """
@@ -572,7 +594,11 @@ class PostgresStore:
                             mismatch = "context_changed"
 
                 if mismatch:
-                    if mismatch in {"context_changed", "resource_not_found", "stale_policy"}:
+                    if mismatch in {
+                        "context_changed", "resource_not_found", "stale_policy",
+                        "workload_unregistered", "workload_pending", "workload_suspended",
+                        "workload_revoked", "workload_not_approved",
+                    }:
                         conn.execute(
                             """
                             UPDATE authz_permits SET status = 'revoked', updated_at = now()
