@@ -123,13 +123,15 @@ The role-creation script is idempotent so it can be rerun for a controlled upgra
 
 ## Test and lint
 
-From this directory:
+From the repository root for the complete suite (the OIDC test imports `agent/` and requires the separate LangGraph test dependencies):
 
 ```sh
-python -m pip install -e ".[dev]"
-pytest -q
-ruff check .
+python -m pip install -e "production_service[dev]" -r agent/requirements-langgraph.txt
+PYTHONPATH=.:production_service pytest production_service/tests -q
+ruff check production_service
 ```
+
+The POSIX filesystem-hardening cases require Linux/WSL or the repository's Docker/CI environment. They intentionally refuse to run on Windows, where `O_NOFOLLOW`, FIFOs, Unix permission bits and unrestricted symlink creation are unavailable. That is a platform limitation of the test boundary, not permission to weaken the adapter.
 
 PostgreSQL integration tests need both `PACA_TEST_DATABASE_URL` (restricted runtime role) and `PACA_TEST_ADMIN_DATABASE_URL` (fixture/schema administration). If either is missing, those tests are skipped; skipped tests are not passing database tests.
 
