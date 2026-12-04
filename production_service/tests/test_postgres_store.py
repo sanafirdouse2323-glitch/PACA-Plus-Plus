@@ -11,7 +11,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from paca_service.security import canonical_digest
-from paca_service.store import PostgresStore
+from paca_service.store import ApplicationTransitionError, PostgresStore
 
 DATABASE_URL = os.getenv("PACA_TEST_DATABASE_URL")
 ADMIN_DATABASE_URL = os.getenv("PACA_TEST_ADMIN_DATABASE_URL")
@@ -641,3 +641,242 @@ class TestPostgresStoreIntegration:
         )
         assert stored is not None
         assert stored.status == "expired"
+
+
+    def test_ai_application_registry_lifecycle_is_persisted_and_reviewed_atomically(self):
+        workload_subject = "workload-" + uuid4().hex
+        application = self.store.create_ai_application(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="registry-create-" + uuid4().hex,
+            workload_subject=workload_subject,
+            name="Integration Test AI",
+            owner_subject=self.principal_id,
+            department_id="test-department",
+            provider="test-provider",
+            model="test-model",
+            purpose="Validate registry persistence and reviewer lifecycle.",
+            environment="test",
+            data_scopes=["synthetic-test-data"],
+        )
+        application_id = application["application_id"]
+        assert application["status"] == "pending"
+        assert application["created_by"] == self.principal_id
+
+        pending = self.store.fetch_ai_application_for_workload(
+            self.tenant_id, self.principal_id, workload_subject
+        )
+        assert pending is not None
+        assert pending["status"] == "pending"
+
+        approved = self.store.review_ai_application(
+            tenant_id=self.tenant_id,
+            reviewer_subject=self.principal_id,
+            request_id="registry-approve-" + uuid4().hex,
+            application_id=application_id,
+            new_status="approved",
+            rationale="Approved after integration-test review.",
+            conditions={"ticket": "TEST-APPROVE"},
+        )
+        assert approved is not None and approved["status"] == "approved"
+
+        suspended = self.store.review_ai_application(
+            tenant_id=self.tenant_id,
+            reviewer_subject=self.principal_id,
+            request_id="registry-suspend-" + uuid4().hex,
+            application_id=application_id,
+            new_status="suspended",
+            rationale="Suspended for integration-test validation.",
+            conditions={"reason": "test"},
+        )
+        assert suspended is not None and suspended["status"] == "suspended"
+
+        revoked = self.store.review_ai_application(
+            tenant_id=self.tenant_id,
+            reviewer_subject=self.principal_id,
+            request_id="registry-revoke-" + uuid4().hex,
+            application_id=application_id,
+            new_status="revoked",
+            rationale="Revoked after integration-test lifecycle checks.",
+            conditions={},
+        )
+        assert revoked is not None and revoked["status"] == "revoked"
+
+        with pytest.raises(ApplicationTransitionError):
+            self.store.review_ai_application(
+                tenant_id=self.tenant_id,
+                reviewer_subject=self.principal_id,
+                request_id="registry-reapprove-" + uuid4().hex,
+                application_id=application_id,
+                new_status="approved",
+                rationale="This transition must not reopen a revoked workload.",
+                conditions={},
+            )
+
+        history = self.store.list_ai_application_reviews(
+            self.tenant_id, self.principal_id, application_id
+        )
+        assert [item["new_status"] for item in reversed(history)] == [
+            "approved", "suspended", "revoked"
+        ]
+        assert history[0]["reviewer_subject"] == self.principal_id
+        assert history[0]["rationale"]
+
+        with self.store.pool.connection() as conn, conn.transaction():
+            self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
+            events = conn.execute(
+                """
+                SELECT event_type FROM public.audit_events
+                WHERE tenant_id = %s AND details->>'application_id' = %s
+                ORDER BY event_id
+                """,
+                (self.tenant_id, str(application_id)),
+            ).fetchall()
+        event_types = [item["event_type"] for item in events]
+        assert event_types.count("ai_application_registered") == 1
+        assert event_types.count("ai_application_status_changed") == 3
+
+    def test_ai_application_registry_rls_prevents_cross_tenant_reads_and_reassignment(self):
+        other_tenant = "registry-other-" + uuid4().hex
+        other_principal = "registry-admin-" + uuid4().hex
+        current_workload = "current-workload-" + uuid4().hex
+        other_workload = "other-workload-" + uuid4().hex
+
+        current_application = self.store.create_ai_application(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="current-registry-create",
+            workload_subject=current_workload,
+            name="Current Tenant AI",
+            owner_subject=self.principal_id,
+            department_id=None,
+            provider="test-provider",
+            model="test-model",
+            purpose="Validate current tenant registry isolation.",
+            environment="test",
+            data_scopes=[],
+        )
+        other_application = self.store.create_ai_application(
+            tenant_id=other_tenant,
+            actor_subject=other_principal,
+            request_id="other-registry-create",
+            workload_subject=other_workload,
+            name="Other Tenant AI",
+            owner_subject=other_principal,
+            department_id=None,
+            provider="test-provider",
+            model="test-model",
+            purpose="Validate cross-tenant registry isolation.",
+            environment="test",
+            data_scopes=[],
+        )
+        self.store.review_ai_application(
+            tenant_id=other_tenant,
+            reviewer_subject=other_principal,
+            request_id="other-registry-review",
+            application_id=other_application["application_id"],
+            new_status="approved",
+            rationale="Approved only inside the other tenant test context.",
+            conditions={},
+        )
+
+        with self.store.pool.connection() as conn, conn.transaction():
+            self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
+            assert conn.execute(
+                "SELECT count(*) AS n FROM public.ai_applications"
+            ).fetchone()["n"] == 1
+            assert conn.execute(
+                "SELECT count(*) AS n FROM public.ai_application_reviews"
+            ).fetchone()["n"] == 0
+            assert conn.execute(
+                """
+                SELECT 1 FROM public.ai_applications
+                WHERE application_id = %s
+                """,
+                (other_application["application_id"],),
+            ).fetchone() is None
+            assert conn.execute(
+                """
+                SELECT 1 FROM public.ai_application_reviews
+                WHERE application_id = %s
+                """,
+                (other_application["application_id"],),
+            ).fetchone() is None
+            with pytest.raises(InsufficientPrivilege), conn.transaction():
+                conn.execute(
+                    """
+                    UPDATE public.ai_applications
+                    SET tenant_id = %s
+                    WHERE application_id = %s
+                    """,
+                    (other_tenant, current_application["application_id"]),
+                )
+
+        with self.store.pool.connection() as conn, conn.transaction():
+            assert conn.execute(
+                "SELECT count(*) AS n FROM public.ai_applications"
+            ).fetchone()["n"] == 0
+            assert conn.execute(
+                "SELECT count(*) AS n FROM public.ai_application_reviews"
+            ).fetchone()["n"] == 0
+
+    def test_ai_application_review_history_is_append_only_for_runtime_and_owner(self):
+        application = self.store.create_ai_application(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="append-only-registry-create",
+            workload_subject="append-only-" + uuid4().hex,
+            name="Append-only Review AI",
+            owner_subject=self.principal_id,
+            department_id=None,
+            provider="test-provider",
+            model="test-model",
+            purpose="Validate immutable reviewer history.",
+            environment="test",
+            data_scopes=[],
+        )
+        self.store.review_ai_application(
+            tenant_id=self.tenant_id,
+            reviewer_subject=self.principal_id,
+            request_id="append-only-registry-review",
+            application_id=application["application_id"],
+            new_status="approved",
+            rationale="Approved for append-only review history test.",
+            conditions={},
+        )
+        with self.store.pool.connection() as conn, conn.transaction():
+            self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
+            review = conn.execute(
+                """
+                SELECT review_id FROM public.ai_application_reviews
+                WHERE tenant_id = %s AND application_id = %s
+                """,
+                (self.tenant_id, application["application_id"]),
+            ).fetchone()
+        assert review is not None
+
+        with pytest.raises(InsufficientPrivilege), self.store.pool.connection() as runtime:
+            runtime.execute(
+                "UPDATE public.ai_application_reviews SET rationale = 'tampered' WHERE review_id = %s",
+                (review["review_id"],),
+            )
+        with pytest.raises(InsufficientPrivilege), self.store.pool.connection() as runtime:
+            runtime.execute(
+                "DELETE FROM public.ai_application_reviews WHERE review_id = %s",
+                (review["review_id"],),
+            )
+
+        with pytest.raises(psycopg.errors.RaiseException), psycopg.connect(
+            ADMIN_DATABASE_URL
+        ) as admin:
+            admin.execute(
+                "UPDATE public.ai_application_reviews SET rationale = 'tampered owner' WHERE review_id = %s",
+                (review["review_id"],),
+            )
+        with pytest.raises(psycopg.errors.RaiseException), psycopg.connect(
+            ADMIN_DATABASE_URL
+        ) as admin:
+            admin.execute(
+                "DELETE FROM public.ai_application_reviews WHERE review_id = %s",
+                (review["review_id"],),
+            )
