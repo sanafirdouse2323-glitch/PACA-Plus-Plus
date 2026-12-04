@@ -603,6 +603,11 @@ class PostgresStore:
                                 "status": resource["status"],
                                 "attributes": resource["attributes"] or {},
                             },
+                            **(
+                                {"workload": context["workload"]}
+                                if "workload" in context
+                                else {}
+                            ),
                             "arguments": context.get("arguments"),
                         }
                         if canonical_digest(locked_context) != context_digest:
