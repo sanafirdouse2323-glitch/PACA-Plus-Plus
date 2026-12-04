@@ -186,6 +186,11 @@ class FakeStore:
         }
         previous = row["status"]
         new_status = kwargs["new_status"]
+        if new_status == "approved" and kwargs["reviewer_subject"] in {
+            row["created_by"], row["owner_subject"]
+        }:
+            from paca_service.store import ApplicationTransitionError
+            raise ApplicationTransitionError("self_approval_not_permitted")
         if new_status not in allowed.get(previous, set()):
             from paca_service.store import ApplicationTransitionError
             raise ApplicationTransitionError("transition_not_allowed")
@@ -745,6 +750,9 @@ def test_ai_application_review_requires_rationale_and_preserves_terminal_revocat
             headers=auth_headers("signed-by-security"),
             json={"new_status": "approved", "rationale": "ok", "conditions": {}},
         )
+        self_approval = review_test_application(
+            client, application_id, "approved", "signed-by-admin"
+        )
         approved = review_test_application(
             client, application_id, "approved", "signed-by-security"
         )
@@ -762,6 +770,8 @@ def test_ai_application_review_requires_rationale_and_preserves_terminal_revocat
         )
 
     assert short_rationale.status_code == 422
+    assert self_approval.status_code == 409
+    assert self_approval.json()["detail"]["code"] == "invalid_application_transition"
     assert approved.status_code == 200 and approved.json()["status"] == "approved"
     assert suspended.status_code == 200 and suspended.json()["status"] == "suspended"
     assert restored.status_code == 200 and restored.json()["status"] == "approved"
