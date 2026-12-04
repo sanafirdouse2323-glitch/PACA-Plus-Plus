@@ -622,13 +622,17 @@ class PostgresStore:
                 inserted = conn.execute(
                     """
                     INSERT INTO authz_executions
-                    (execution_id, permit_id, tenant_id, principal_id, idempotency_key,
-                     request_digest, status)
-                    VALUES (%s, %s, %s, %s, %s, %s, 'executing')
+                    (execution_id, permit_id, tenant_id, principal_id, workload_subject,
+                     idempotency_key, request_digest, status)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, 'executing')
                     ON CONFLICT DO NOTHING
                     RETURNING execution_id
                     """,
-                    (execution_id, permit_uuid, tenant_id, principal_id, idempotency_key, request_digest),
+                    (
+                        execution_id, permit_uuid, tenant_id, principal_id,
+                        (context.get("workload") or {}).get("subject"),
+                        idempotency_key, request_digest,
+                    ),
                 ).fetchone()
                 if not inserted:
                     conflict = conn.execute(
@@ -699,7 +703,12 @@ class PostgresStore:
 
 
     def get_execution_status(
-        self, execution_id: UUID | str, tenant_id: str, principal_id: str
+        self,
+        execution_id: UUID | str,
+        tenant_id: str,
+        principal_id: str,
+        *,
+        workload_subject: str | None = None,
     ) -> dict[str, Any] | None:
         """Return status metadata only; result data is retrievable only via the authorized idempotent retry."""
         with self.pool.connection() as conn, conn.transaction():
@@ -713,9 +722,15 @@ class PostgresStore:
                   ON p.permit_id = e.permit_id
                  AND p.tenant_id = e.tenant_id
                  AND p.principal_id = e.principal_id
-                WHERE e.execution_id = %s AND e.tenant_id = %s AND e.principal_id = %s
+                WHERE e.execution_id = %s
+                  AND e.tenant_id = %s
+                  AND e.principal_id = %s
+                  AND (%s IS NULL OR e.workload_subject = %s)
                 """,
-                (UUID(str(execution_id)), tenant_id, principal_id),
+                (
+                    UUID(str(execution_id)), tenant_id, principal_id,
+                    workload_subject, workload_subject,
+                ),
             ).fetchone()
         if not row:
             return None
