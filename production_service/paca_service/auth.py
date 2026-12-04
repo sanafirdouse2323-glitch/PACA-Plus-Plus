@@ -23,6 +23,9 @@ class Principal:
     scopes: tuple[str, ...]
     tools: tuple[str, ...]
     token_id: str | None = None
+    department_id: str | None = None
+    workload_id: str | None = None
+    actor_subject: str | None = None
 
 
 class JWTAuthenticator:
@@ -41,6 +44,7 @@ class JWTAuthenticator:
         jwks_client: Any | None = None,
         token_use_claim: str = "token_use",
         expected_token_use: str = "access",
+        claim_namespace: str | None = None,
     ) -> None:
         if (
             not isinstance(token_use_claim, str)
@@ -54,6 +58,7 @@ class JWTAuthenticator:
         self.audience = audience
         self.token_use_claim = token_use_claim
         self.expected_token_use = expected_token_use
+        self.claim_namespace = claim_namespace.rstrip("/") if claim_namespace else None
         self.jwks_client = jwks_client or jwt.PyJWKClient(
             jwks_url,
             cache_jwk_set=True,
@@ -75,8 +80,7 @@ class JWTAuthenticator:
                 audience=self.audience,
                 leeway=2,
                 options={"require": [
-                    "sub", "exp", "iat", "iss", "aud", "tenant_id",
-                    self.token_use_claim,
+                    "sub", "exp", "iat", "iss", "aud",
                 ]},
             )
         except PyJWKClientConnectionError as exc:
@@ -84,19 +88,50 @@ class JWTAuthenticator:
         except (InvalidTokenError, PyJWKClientError, TypeError, ValueError) as exc:
             raise AuthenticationError("invalid_bearer_token") from exc
 
-        if claims.get(self.token_use_claim) != self.expected_token_use:
+        token_use = self._claim(claims, self.token_use_claim)
+        if token_use != self.expected_token_use:
             raise AuthenticationError("wrong_token_use")
 
         subject = claims.get("sub")
-        tenant_id = claims.get("tenant_id")
+        tenant_id = self._claim(claims, "tenant_id")
         if not isinstance(subject, str) or not subject.strip():
             raise AuthenticationError("invalid_subject")
         if not isinstance(tenant_id, str) or not tenant_id.strip():
             raise AuthenticationError("invalid_tenant_claim")
 
-        roles = self._string_list(claims.get("roles", []), "roles")
-        tools = self._string_list(claims.get("tools", []), "tools")
-        raw_scopes = claims.get("scopes")
+        roles = self._string_list(self._claim(claims, "roles", []), "roles")
+        tools = self._string_list(self._claim(claims, "tools", []), "tools")
+        raw_department_id = self._claim(claims, "department_id")
+        if raw_department_id is not None and (
+            not isinstance(raw_department_id, str)
+            or not raw_department_id
+            or raw_department_id != raw_department_id.strip()
+            or len(raw_department_id) > 128
+            or "\x00" in raw_department_id
+        ):
+            raise AuthenticationError("invalid_department_id_claim")
+        raw_workload_id = self._claim(claims, "workload_id")
+        if raw_workload_id is not None and (
+            not isinstance(raw_workload_id, str)
+            or not raw_workload_id
+            or raw_workload_id != raw_workload_id.strip()
+            or len(raw_workload_id) > 256
+            or "\x00" in raw_workload_id
+        ):
+            raise AuthenticationError("invalid_workload_id_claim")
+        raw_actor_subject = self._claim(claims, "actor_subject")
+        if raw_actor_subject is None and isinstance(claims.get("act"), dict):
+            raw_actor_subject = claims["act"].get("sub")
+        if raw_actor_subject is not None and (
+            not isinstance(raw_actor_subject, str)
+            or not raw_actor_subject
+            or raw_actor_subject != raw_actor_subject.strip()
+            or len(raw_actor_subject) > 256
+            or "\x00" in raw_actor_subject
+            or raw_actor_subject == subject
+        ):
+            raise AuthenticationError("invalid_actor_subject_claim")
+        raw_scopes = self._claim(claims, "scopes")
         if raw_scopes is None:
             raw_scopes = claims.get("scope", "")
         if isinstance(raw_scopes, str):
@@ -110,6 +145,9 @@ class JWTAuthenticator:
             scopes=scopes,
             tools=tools,
             token_id=claims.get("jti") if isinstance(claims.get("jti"), str) else None,
+            department_id=raw_department_id,
+            workload_id=raw_workload_id,
+            actor_subject=raw_actor_subject,
         )
 
     @staticmethod
@@ -120,3 +158,17 @@ class JWTAuthenticator:
         ):
             raise AuthenticationError(f"invalid_{claim_name}_claim")
         return tuple(sorted(set(value)))
+
+    def _claim(self, claims: dict[str, Any], name: str, default: Any = None) -> Any:
+        """Read one configured namespaced claim without allowing conflicts."""
+        plain_present = name in claims
+        namespaced_name = f"{self.claim_namespace}/{name}" if self.claim_namespace else None
+        namespaced_present = namespaced_name is not None and namespaced_name in claims
+        if plain_present and namespaced_present and claims[name] != claims[namespaced_name]:
+            raise AuthenticationError(f"conflicting_{name}_claims")
+        if namespaced_present:
+            return claims[namespaced_name]
+        if plain_present:
+            return claims[name]
+        return default
+
