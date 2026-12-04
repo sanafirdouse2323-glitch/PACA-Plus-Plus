@@ -682,20 +682,32 @@ class TestPostgresStoreIntegration:
         assert pending is not None
         assert pending["status"] == "pending"
 
+        with pytest.raises(ApplicationTransitionError):
+            self.store.review_ai_application(
+                tenant_id=self.tenant_id,
+                reviewer_subject=self.principal_id,
+                request_id="registry-self-approve-" + uuid4().hex,
+                application_id=application_id,
+                new_status="approved",
+                rationale="Registrants cannot approve their own applications.",
+                conditions={},
+            )
+
+        reviewer_subject = "reviewer-" + uuid4().hex
         approved = self.store.review_ai_application(
             tenant_id=self.tenant_id,
-            reviewer_subject=self.principal_id,
+            reviewer_subject=reviewer_subject,
             request_id="registry-approve-" + uuid4().hex,
             application_id=application_id,
             new_status="approved",
-            rationale="Approved after integration-test review.",
+            rationale="Approved after independent integration-test review.",
             conditions={"ticket": "TEST-APPROVE"},
         )
         assert approved is not None and approved["status"] == "approved"
 
         suspended = self.store.review_ai_application(
             tenant_id=self.tenant_id,
-            reviewer_subject=self.principal_id,
+            reviewer_subject=reviewer_subject,
             request_id="registry-suspend-" + uuid4().hex,
             application_id=application_id,
             new_status="suspended",
@@ -706,7 +718,7 @@ class TestPostgresStoreIntegration:
 
         revoked = self.store.review_ai_application(
             tenant_id=self.tenant_id,
-            reviewer_subject=self.principal_id,
+            reviewer_subject=reviewer_subject,
             request_id="registry-revoke-" + uuid4().hex,
             application_id=application_id,
             new_status="revoked",
@@ -718,7 +730,7 @@ class TestPostgresStoreIntegration:
         with pytest.raises(ApplicationTransitionError):
             self.store.review_ai_application(
                 tenant_id=self.tenant_id,
-                reviewer_subject=self.principal_id,
+                reviewer_subject=reviewer_subject,
                 request_id="registry-reapprove-" + uuid4().hex,
                 application_id=application_id,
                 new_status="approved",
@@ -732,7 +744,7 @@ class TestPostgresStoreIntegration:
         assert [item["new_status"] for item in reversed(history)] == [
             "approved", "suspended", "revoked"
         ]
-        assert history[0]["reviewer_subject"] == self.principal_id
+        assert history[0]["reviewer_subject"] == reviewer_subject
         assert history[0]["rationale"]
 
         with self.store.pool.connection() as conn, conn.transaction():
@@ -785,7 +797,7 @@ class TestPostgresStoreIntegration:
         )
         self.store.review_ai_application(
             tenant_id=other_tenant,
-            reviewer_subject=other_principal,
+            reviewer_subject=other_principal + "-reviewer",
             request_id="other-registry-review",
             application_id=other_application["application_id"],
             new_status="approved",
@@ -850,7 +862,7 @@ class TestPostgresStoreIntegration:
         )
         self.store.review_ai_application(
             tenant_id=self.tenant_id,
-            reviewer_subject=self.principal_id,
+            reviewer_subject=self.principal_id + "-reviewer",
             request_id="append-only-registry-review",
             application_id=application["application_id"],
             new_status="approved",
