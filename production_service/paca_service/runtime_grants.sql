@@ -22,6 +22,9 @@ ALTER SEQUENCE public.ai_application_reviews_review_id_seq OWNER TO CURRENT_USER
 ALTER FUNCTION public.paca_constant_time_equal(bytea, bytea) OWNER TO CURRENT_USER;
 ALTER FUNCTION public.paca_reject_audit_mutation() OWNER TO CURRENT_USER;
 ALTER FUNCTION public.paca_reject_ai_application_review_mutation() OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_guard_ai_application_update() OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_review_ai_application(text, text, uuid, text, text, jsonb)
+    OWNER TO CURRENT_USER;
 
 -- Runtime can invoke the verifier/setter but cannot read the private HMAC key.
 REVOKE ALL ON SCHEMA paca_private FROM PUBLIC;
@@ -46,6 +49,10 @@ REVOKE ALL ON TABLE public.ai_applications, public.ai_application_reviews FROM P
 REVOKE ALL ON SEQUENCE public.ai_application_reviews_review_id_seq FROM PUBLIC, paca_runtime;
 REVOKE ALL ON FUNCTION public.paca_reject_audit_mutation() FROM PUBLIC, paca_runtime;
 REVOKE ALL ON FUNCTION public.paca_reject_ai_application_review_mutation() FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_guard_ai_application_update() FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_review_ai_application(
+    text, text, uuid, text, text, jsonb
+) FROM PUBLIC, paca_runtime;
 
 -- Lock trusted resource rows for the duration of an execution-claim transaction
 -- without granting the API UPDATE privilege on the resource table.
@@ -157,8 +164,11 @@ GRANT SELECT, INSERT, UPDATE ON authz_permits TO paca_runtime;
 GRANT SELECT, INSERT, UPDATE ON authz_executions TO paca_runtime;
 GRANT SELECT, INSERT ON audit_events TO paca_runtime;
 GRANT USAGE, SELECT ON SEQUENCE audit_events_event_id_seq TO paca_runtime;
--- The API can manage lifecycle state but cannot delete inventory or rewrite review history.
-GRANT SELECT, INSERT, UPDATE ON public.ai_applications TO paca_runtime;
-GRANT SELECT, INSERT ON public.ai_application_reviews TO paca_runtime;
-GRANT USAGE ON SEQUENCE public.ai_application_reviews_review_id_seq TO paca_runtime;
+-- Registration is an insert-only operation for the runtime role. The
+-- SECURITY DEFINER transition function owns all lifecycle updates and review inserts.
+GRANT SELECT, INSERT ON public.ai_applications TO paca_runtime;
+GRANT SELECT ON public.ai_application_reviews TO paca_runtime;
+GRANT EXECUTE ON FUNCTION public.paca_review_ai_application(
+    text, text, uuid, text, text, jsonb
+) TO paca_runtime;
 COMMIT;
