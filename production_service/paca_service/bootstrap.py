@@ -13,6 +13,7 @@ from .adapters import (
 from .app import create_app
 from .auth import JWTAuthenticator
 from .config import Settings
+from .database_tls import database_url_with_sslrootcert
 from .opa import OPAClient
 from .service_tokens import ClientCredentialsTokenProvider
 from .store import PostgresStore
@@ -21,7 +22,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 
 settings = Settings.from_env()
 store = PostgresStore(
-    settings.database_url,
+    database_url_with_sslrootcert(settings.database_url, settings.database_sslrootcert_pem),
     settings.tenant_context_hmac_key,
     settings.tenant_context_key_id,
 )
