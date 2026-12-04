@@ -168,9 +168,19 @@ The registry tables and restricted grants are part of
 both be applied by the trusted database migration administrator, in that
 order, before deploying this code to an existing database. Take and verify a
 backup first, follow the existing volume-upgrade procedure, and never run
-these SQL files as `paca_runtime`. The schema migration resets the canonical
-policies/triggers for the existing authorization tables; do not add operator
-policies or triggers to those tables.
+these SQL files as `paca_runtime`. The schema migration detects the older text-ID enterprise registry
+layout and preserves it by renaming the existing tables to
+`ai_applications_legacy` and `ai_application_reviews_legacy`. It does not
+cast legacy text IDs to UUIDs or discard legacy review records. Existing
+constraints, indexes, inbound foreign keys and tenant RLS policies remain with
+the renamed archive tables. The new gateway uses fresh UUID-backed
+`ai_applications` and `ai_application_reviews` tables. The runtime grants
+migration reclaims ownership of the legacy tables and removes all
+`paca_runtime` access to them; they remain available to trusted database
+administrators for historical review or a separately planned data migration.
+
+The schema migration resets the canonical policies/triggers for the existing
+authorization tables; do not add operator policies or triggers to those tables.
 
 Keep `PACA_ENFORCE_AI_APPLICATION_REGISTRY=false` during migration and
 onboarding. The registry API itself requires the new tables even when runtime
