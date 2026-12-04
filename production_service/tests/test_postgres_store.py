@@ -126,7 +126,8 @@ class TestPostgresStoreIntegration:
                     has_sequence_privilege(current_user, 'public.audit_events_event_id_seq', 'UPDATE') AS can_update_audit_sequence,
                     has_sequence_privilege(current_user, 'public.ai_application_reviews_review_id_seq', 'USAGE') AS can_use_ai_application_review_sequence,
                     has_function_privilege(current_user, 'public.paca_review_ai_application(text, text, uuid, text, text, jsonb)', 'EXECUTE') AS can_review_ai_application,
-                    has_function_privilege(current_user, 'public.paca_guard_ai_application_update()', 'EXECUTE') AS can_call_ai_application_update_guard
+                    has_function_privilege(current_user, 'public.paca_register_ai_application(text, text, uuid, text, text, text, text, text, text, text, text, jsonb)', 'EXECUTE') AS can_register_ai_application,
+                    has_function_privilege(current_user, 'public.paca_guard_ai_application_update()', 'EXECUTE') AS can_call_ai_application_update_guard,
                     has_function_privilege(current_user, 'public.paca_constant_time_equal(bytea, bytea)', 'EXECUTE') AS can_call_constant_time_helper,
                     has_function_privilege(current_user, 'public.paca_reject_audit_mutation()', 'EXECUTE') AS can_call_audit_trigger_function,
                     has_function_privilege(current_user, 'public.paca_reject_ai_application_review_mutation()', 'EXECUTE') AS can_call_ai_application_review_trigger_function
@@ -167,7 +168,7 @@ class TestPostgresStoreIntegration:
         assert role["rolreplication"] is False
         assert privileges["can_read_resources"] is True
         assert privileges["can_read_ai_applications"] is True
-        assert privileges["can_insert_ai_applications"] is True
+        assert privileges["can_insert_ai_applications"] is False
         assert privileges["can_update_ai_applications"] is False
         assert privileges["can_delete_ai_applications"] is False
         assert privileges["can_read_ai_application_reviews"] is True
@@ -177,6 +178,7 @@ class TestPostgresStoreIntegration:
         assert privileges["can_use_ai_application_review_sequence"] is False
         assert privileges["can_call_ai_application_review_trigger_function"] is False
         assert privileges["can_review_ai_application"] is True
+        assert privileges["can_register_ai_application"] is True
         assert privileges["can_call_ai_application_update_guard"] is False
         assert privileges["can_insert_resources"] is False
         assert privileges["can_update_resources"] is False
@@ -527,6 +529,7 @@ class TestPostgresStoreIntegration:
                     'paca_context_is_valid',
                     'paca_current_tenant_id',
                     'paca_set_tenant_context',
+                    'paca_register_ai_application',
                     'paca_review_ai_application'
                   )
                 """
@@ -538,6 +541,7 @@ class TestPostgresStoreIntegration:
             "paca_context_is_valid",
             "paca_current_tenant_id",
             "paca_set_tenant_context",
+            "paca_register_ai_application",
             "paca_review_ai_application",
         }
         for name, row in by_name.items():
