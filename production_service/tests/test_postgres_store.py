@@ -11,7 +11,11 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from paca_service.security import canonical_digest
-from paca_service.store import ApplicationTransitionError, PostgresStore
+from paca_service.store import (
+    ApplicationTransitionError,
+    PostgresStore,
+    WorkloadApprovalError,
+)
 
 DATABASE_URL = os.getenv("PACA_TEST_DATABASE_URL")
 ADMIN_DATABASE_URL = os.getenv("PACA_TEST_ADMIN_DATABASE_URL")
@@ -1314,4 +1318,73 @@ class TestPostgresStoreIntegration:
         )
         assert denied_status_read is None
         assert prior is not None and prior["status"] == "succeeded"
+
+    def test_suspension_between_policy_and_permit_issue_prevents_new_permit(self):
+        workload_subject = "permit-workload-" + uuid4().hex
+        application = self.store.create_ai_application(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="permit-registry-create-" + uuid4().hex,
+            workload_subject=workload_subject,
+            name="Permit Issue Race AI",
+            owner_subject=self.principal_id,
+            department_id=None,
+            provider="test-provider",
+            model="test-model",
+            purpose="Verify approval is rechecked before a new permit is committed.",
+            environment="test",
+            data_scopes=["synthetic"],
+        )
+        reviewer = "permit-reviewer-" + uuid4().hex
+        approved = self.store.review_ai_application(
+            tenant_id=self.tenant_id,
+            reviewer_subject=reviewer,
+            request_id="permit-registry-approve-" + uuid4().hex,
+            application_id=application["application_id"],
+            new_status="approved",
+            rationale="Approved for permit-issuance serialization test.",
+            conditions={},
+        )
+        assert approved is not None and approved["status"] == "approved"
+        suspended = self.store.review_ai_application(
+            tenant_id=self.tenant_id,
+            reviewer_subject=reviewer,
+            request_id="permit-registry-suspend-" + uuid4().hex,
+            application_id=application["application_id"],
+            new_status="suspended",
+            rationale="Suspended before a new permit could be inserted.",
+            conditions={"reason": "permit-issue-race"},
+        )
+        assert suspended is not None and suspended["status"] == "suspended"
+
+        with pytest.raises(WorkloadApprovalError) as error:
+            self.store.issue_permit(
+                tenant_id=self.tenant_id,
+                principal_id=self.principal_id,
+                action="file.read",
+                resource_id=self.resource_id,
+                arguments_digest=self.arguments_digest,
+                context_digest=canonical_digest({**self.context, "workload": {
+                    "application_id": str(application["application_id"]),
+                    "subject": workload_subject,
+                }}),
+                policy_revision="test-revision",
+                decision_id="permit-workload-race",
+                ttl_seconds=60,
+                request_id="permit-workload-race-" + uuid4().hex,
+                workload_application_id=application["application_id"],
+            )
+        assert error.value.reason_code == "workload_suspended"
+
+        with self.store.pool.connection() as conn, conn.transaction():
+            self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
+            issued = conn.execute(
+                """
+                SELECT count(*) AS n FROM public.authz_permits
+                WHERE tenant_id = %s AND principal_id = %s
+                  AND decision_id = 'permit-workload-race'
+                """,
+                (self.tenant_id, self.principal_id),
+            ).fetchone()
+        assert issued["n"] == 0
 
