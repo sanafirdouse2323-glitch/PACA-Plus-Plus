@@ -1137,6 +1137,7 @@ class TestPostgresStoreIntegration:
             decision_id="test-workload-decision",
             ttl_seconds=60,
             request_id="claim-workload-permit-" + uuid4().hex,
+            workload_application_id=application["application_id"],
         )
 
         suspended = self.store.review_ai_application(
@@ -1184,6 +1185,127 @@ class TestPostgresStoreIntegration:
             ).fetchone()
         assert rejected is not None
         assert rejected["reason_code"] == "workload_suspended"
+
+    def test_active_execution_serializes_with_registry_suspension_and_revocation(self):
+        workload_subject = "active-workload-" + uuid4().hex
+        application = self.store.create_ai_application(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="active-registry-create-" + uuid4().hex,
+            workload_subject=workload_subject,
+            name="Active Execution AI",
+            owner_subject=self.principal_id,
+            department_id=None,
+            provider="test-provider",
+            model="test-model",
+            purpose="Validate that active effects fence workload suspension and revocation.",
+            environment="test",
+            data_scopes=["synthetic"],
+        )
+        reviewer = "active-reviewer-" + uuid4().hex
+        approved = self.store.review_ai_application(
+            tenant_id=self.tenant_id,
+            reviewer_subject=reviewer,
+            request_id="active-registry-approve-" + uuid4().hex,
+            application_id=application["application_id"],
+            new_status="approved",
+            rationale="Approved for active execution lifecycle test.",
+            conditions={},
+        )
+        assert approved is not None and approved["status"] == "approved"
+
+        workload_context = {
+            "application_id": str(application["application_id"]),
+            "subject": workload_subject,
+            "name": application["name"],
+            "owner_subject": application["owner_subject"],
+            "department_id": None,
+            "provider": application["provider"],
+            "model": application["model"],
+            "purpose": application["purpose"],
+            "environment": application["environment"],
+            "data_scopes": ["synthetic"],
+            "status": "approved",
+        }
+        context = {**self.context, "workload": workload_context}
+        context_digest = canonical_digest(context)
+        permit = self.store.issue_permit(
+            tenant_id=self.tenant_id,
+            principal_id=self.principal_id,
+            action="file.read",
+            resource_id=self.resource_id,
+            arguments_digest=self.arguments_digest,
+            context_digest=context_digest,
+            policy_revision="test-revision",
+            decision_id="active-execution-decision",
+            ttl_seconds=60,
+            request_id="active-execution-permit-" + uuid4().hex,
+            workload_application_id=application["application_id"],
+        )
+        claim = self.store.claim_execution(
+            permit_id=permit.permit_id,
+            tenant_id=self.tenant_id,
+            principal_id=self.principal_id,
+            action="file.read",
+            resource_id=self.resource_id,
+            arguments_digest=self.arguments_digest,
+            context_digest=context_digest,
+            policy_revision="test-revision",
+            idempotency_key="active-execution-" + uuid4().hex,
+            context=context,
+            request_id="active-execution-claim-" + uuid4().hex,
+        )
+        assert claim.disposition == "claimed"
+        assert claim.execution_id is not None
+
+        with pytest.raises(ApplicationTransitionError) as suspension_error:
+            self.store.review_ai_application(
+                tenant_id=self.tenant_id,
+                reviewer_subject=reviewer,
+                request_id="active-execution-suspend-" + uuid4().hex,
+                application_id=application["application_id"],
+                new_status="suspended",
+                rationale="Suspension must wait for active effect finalization.",
+                conditions={"reason": "active-effect"},
+            )
+        assert suspension_error.value.reason_code == "active_execution_in_progress"
+
+        with pytest.raises(ApplicationTransitionError) as revocation_error:
+            self.store.review_ai_application(
+                tenant_id=self.tenant_id,
+                reviewer_subject=reviewer,
+                request_id="active-execution-revoke-" + uuid4().hex,
+                application_id=application["application_id"],
+                new_status="revoked",
+                rationale="Revocation must wait for active effect finalization.",
+                conditions={"reason": "active-effect"},
+            )
+        assert revocation_error.value.reason_code == "active_execution_in_progress"
+
+        still_approved = self.store.fetch_ai_application_for_workload(
+            self.tenant_id, self.principal_id, workload_subject
+        )
+        assert still_approved is not None and still_approved["status"] == "approved"
+
+        self.store.finish_execution(
+            execution_id=claim.execution_id,
+            tenant_id=self.tenant_id,
+            principal_id=self.principal_id,
+            outcome="succeeded",
+            result={"synthetic": True},
+            error_code=None,
+            request_id="active-execution-finish-" + uuid4().hex,
+        )
+        suspended = self.store.review_ai_application(
+            tenant_id=self.tenant_id,
+            reviewer_subject=reviewer,
+            request_id="active-execution-suspend-after-finish-" + uuid4().hex,
+            application_id=application["application_id"],
+            new_status="suspended",
+            rationale="Suspended after the active synthetic effect was finalized.",
+            conditions={"reason": "post-effect-review"},
+        )
+        assert suspended is not None and suspended["status"] == "suspended"
 
     def test_suspension_blocks_post_completion_idempotent_result_replay(self):
         workload_subject = "replay-workload-" + uuid4().hex
