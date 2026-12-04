@@ -581,7 +581,7 @@ DECLARE
     tenant_context text;
 BEGIN
     tenant_context := public.paca_current_tenant_id();
-    IF tenant_context IS NULL OR tenant_context <> p_tenant_id THEN
+    IF tenant_context IS DISTINCT FROM p_tenant_id THEN
         RAISE EXCEPTION 'AI application review tenant context mismatch'
             USING ERRCODE = '42501';
     END IF;
@@ -611,6 +611,12 @@ BEGIN
     FOR UPDATE;
     IF NOT FOUND THEN
         RETURN;
+    END IF;
+
+    IF p_new_status = 'approved'
+       AND p_reviewer_subject IN (current_row.owner_subject, current_row.created_by) THEN
+        RAISE EXCEPTION 'AI application cannot be approved by its owner or registrant'
+            USING ERRCODE = '42501';
     END IF;
 
     IF NOT (
