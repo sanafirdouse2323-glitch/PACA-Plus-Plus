@@ -494,6 +494,28 @@ CREATE INDEX IF NOT EXISTS authz_executions_active_workload_application_idx
     ON public.authz_executions (tenant_id, workload_application_id)
     WHERE workload_application_id IS NOT NULL AND status = 'executing';
 
+-- Bind issued permits to the approved workload so suspension/revocation can
+-- invalidate outstanding permits in the same transaction as the review.
+ALTER TABLE public.authz_permits
+    ADD COLUMN IF NOT EXISTS workload_application_id UUID;
+DO $paca_permit_application_fk$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'public.authz_permits'::regclass
+          AND conname = 'authz_permits_workload_application_fkey'
+    ) THEN
+        ALTER TABLE public.authz_permits
+            ADD CONSTRAINT authz_permits_workload_application_fkey
+            FOREIGN KEY (tenant_id, workload_application_id)
+            REFERENCES public.ai_applications (tenant_id, application_id);
+    END IF;
+END
+$paca_permit_application_fk$;
+CREATE INDEX IF NOT EXISTS authz_permits_issued_workload_application_idx
+    ON public.authz_permits (tenant_id, workload_application_id)
+    WHERE workload_application_id IS NOT NULL AND status = 'issued';
+
 CREATE INDEX IF NOT EXISTS ai_applications_tenant_status_idx
     ON public.ai_applications (tenant_id, status, created_at DESC);
 CREATE INDEX IF NOT EXISTS ai_applications_tenant_owner_idx
@@ -871,6 +893,14 @@ BEGIN
         p_tenant_id, p_application_id, p_reviewer_subject, current_row.status,
         p_new_status, btrim(p_rationale), p_conditions
     );
+
+    IF p_new_status IN ('suspended', 'revoked') THEN
+        UPDATE public.authz_permits
+        SET status = 'revoked', updated_at = now()
+        WHERE tenant_id = p_tenant_id
+          AND workload_application_id = p_application_id
+          AND status = 'issued';
+    END IF;
 
     RETURN NEXT updated_row;
     RETURN;
