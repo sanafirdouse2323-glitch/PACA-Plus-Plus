@@ -230,6 +230,10 @@ CREATE TABLE IF NOT EXISTS authz_executions (
     permit_id UUID NOT NULL UNIQUE,
     tenant_id TEXT NOT NULL,
     principal_id TEXT NOT NULL,
+    workload_subject TEXT CHECK (
+        workload_subject IS NULL
+        OR (workload_subject <> '' AND length(workload_subject) <= 256)
+    ),
     idempotency_key VARCHAR(128) NOT NULL,
     request_digest CHAR(64) NOT NULL,
     status TEXT NOT NULL CHECK (status IN ('executing', 'succeeded', 'failed', 'unknown')),
@@ -243,6 +247,31 @@ CREATE TABLE IF NOT EXISTS authz_executions (
         FOREIGN KEY (permit_id, tenant_id, principal_id)
         REFERENCES authz_permits (permit_id, tenant_id, principal_id)
 );
+
+-- Bind execution records to the workload identity that was checked by the gateway.
+-- Legacy rows remain NULL and are not disclosed through registry-enforced status reads.
+ALTER TABLE public.authz_executions
+    ADD COLUMN IF NOT EXISTS workload_subject TEXT;
+DO $paca_execution_workload_constraint$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'public.authz_executions'::regclass
+          AND conname = 'authz_executions_workload_subject_valid'
+    ) THEN
+        ALTER TABLE public.authz_executions
+            ADD CONSTRAINT authz_executions_workload_subject_valid
+            CHECK (
+                workload_subject IS NULL
+                OR (workload_subject <> '' AND length(workload_subject) <= 256)
+            );
+    END IF;
+END
+$paca_execution_workload_constraint$;
+
+CREATE INDEX IF NOT EXISTS authz_executions_workload_identity_idx
+    ON public.authz_executions (tenant_id, principal_id, workload_subject, created_at DESC)
+    WHERE workload_subject IS NOT NULL;
 
 -- Upgrade older schemas from a permit_id-only relationship to a tenant/principal-bound one.
 -- The unique permit_id primary key means the composite key cannot collide with another permit.
