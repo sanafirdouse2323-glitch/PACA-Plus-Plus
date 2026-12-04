@@ -1303,8 +1303,15 @@ class TestPostgresStoreIntegration:
         )
         assert replay.disposition == "rejected"
         assert replay.reason == "workload_suspended"
+        denied_status_read = self.store.get_execution_status(
+            first.execution_id,
+            self.tenant_id,
+            self.principal_id,
+            workload_subject=workload_subject,
+        )
         prior = self.store.get_execution_status(
             first.execution_id, self.tenant_id, self.principal_id
         )
+        assert denied_status_read is None
         assert prior is not None and prior["status"] == "succeeded"
 
