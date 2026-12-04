@@ -128,6 +128,7 @@ class TestPostgresStoreIntegration:
                     has_function_privilege(current_user, 'public.paca_review_ai_application(text, text, uuid, text, text, jsonb)', 'EXECUTE') AS can_review_ai_application,
                     has_function_privilege(current_user, 'public.paca_register_ai_application(text, text, uuid, text, text, text, text, text, text, text, text, jsonb)', 'EXECUTE') AS can_register_ai_application,
                     has_function_privilege(current_user, 'public.paca_guard_ai_application_update()', 'EXECUTE') AS can_call_ai_application_update_guard,
+                    has_function_privilege(current_user, 'public.paca_guard_ai_application_insert()', 'EXECUTE') AS can_call_ai_application_insert_guard,
                     has_function_privilege(current_user, 'public.paca_constant_time_equal(bytea, bytea)', 'EXECUTE') AS can_call_constant_time_helper,
                     has_function_privilege(current_user, 'public.paca_reject_audit_mutation()', 'EXECUTE') AS can_call_audit_trigger_function,
                     has_function_privilege(current_user, 'public.paca_reject_ai_application_review_mutation()', 'EXECUTE') AS can_call_ai_application_review_trigger_function
@@ -180,6 +181,7 @@ class TestPostgresStoreIntegration:
         assert privileges["can_review_ai_application"] is True
         assert privileges["can_register_ai_application"] is True
         assert privileges["can_call_ai_application_update_guard"] is False
+        assert privileges["can_call_ai_application_insert_guard"] is False
         assert privileges["can_insert_resources"] is False
         assert privileges["can_update_resources"] is False
         assert privileges["can_delete_resources"] is False
@@ -226,6 +228,7 @@ class TestPostgresStoreIntegration:
             ("audit_events", "audit_events_no_update"),
             ("ai_application_reviews", "ai_application_reviews_no_mutation"),
             ("ai_applications", "ai_applications_no_direct_update"),
+            ("ai_applications", "ai_applications_pending_registration_only"),
         }
         with self.store.pool.connection() as conn:
             policies = conn.execute(
