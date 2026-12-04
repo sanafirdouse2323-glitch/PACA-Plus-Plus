@@ -352,7 +352,7 @@ class RecordingAdapter:
         return {"ok": True, "resource_id": request.resource_id}
 
 
-def make_settings() -> Settings:
+def make_settings(*, enforce_ai_application_registry: bool = False) -> Settings:
     return Settings(
         database_url="postgresql://test:test@localhost/test",
         tenant_context_hmac_key=bytes.fromhex("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
@@ -371,15 +371,22 @@ def make_settings() -> Settings:
         api_routes={},
         api_bearer_token=None,
         file_root=None,
+        enforce_ai_application_registry=enforce_ai_application_registry,
     )
 
 
-def make_client(store: FakeStore | None = None, opa: FakeOPA | None = None, adapter: Any = None):
+def make_client(
+    store: FakeStore | None = None,
+    opa: FakeOPA | None = None,
+    adapter: Any = None,
+    *,
+    enforce_ai_application_registry: bool = False,
+):
     store = store or FakeStore()
     opa = opa or FakeOPA()
     adapter = adapter or RecordingAdapter()
     app = create_app(
-        settings=make_settings(),
+        settings=make_settings(enforce_ai_application_registry=enforce_ai_application_registry),
         store=store,
         opa=opa,  # type: ignore[arg-type]
         authenticator=FakeAuthenticator(),  # type: ignore[arg-type]
