@@ -1186,6 +1186,137 @@ class TestPostgresStoreIntegration:
         assert rejected is not None
         assert rejected["reason_code"] == "workload_suspended"
 
+    def test_suspension_and_revocation_atomically_revoke_outstanding_permits(self):
+        workload_subject = "permit-revoke-" + uuid4().hex
+        application = self.store.create_ai_application(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="permit-revoke-create-" + uuid4().hex,
+            workload_subject=workload_subject,
+            name="Permit Revocation AI",
+            owner_subject=self.principal_id,
+            department_id=None,
+            provider="test-provider",
+            model="test-model",
+            purpose="Verify issued permits are revoked with workload lifecycle changes.",
+            environment="test",
+            data_scopes=["synthetic"],
+        )
+        reviewer = "permit-revoke-reviewer-" + uuid4().hex
+        approved = self.store.review_ai_application(
+            tenant_id=self.tenant_id,
+            reviewer_subject=reviewer,
+            request_id="permit-revoke-approve-" + uuid4().hex,
+            application_id=application["application_id"],
+            new_status="approved",
+            rationale="Approved for permit revocation integration test.",
+            conditions={},
+        )
+        assert approved is not None and approved["status"] == "approved"
+
+        workload = {
+            "application_id": str(application["application_id"]),
+            "subject": workload_subject,
+            "name": application["name"],
+            "owner_subject": application["owner_subject"],
+            "department_id": None,
+            "provider": application["provider"],
+            "model": application["model"],
+            "purpose": application["purpose"],
+            "environment": application["environment"],
+            "data_scopes": ["synthetic"],
+            "status": "approved",
+        }
+        context = {**self.context, "workload": workload}
+        context_digest = canonical_digest(context)
+
+        first = self.store.issue_permit(
+            tenant_id=self.tenant_id,
+            principal_id=self.principal_id,
+            action="file.read",
+            resource_id=self.resource_id,
+            arguments_digest=self.arguments_digest,
+            context_digest=context_digest,
+            policy_revision="test-revision",
+            decision_id="permit-revoke-first",
+            ttl_seconds=60,
+            request_id="permit-revoke-first-" + uuid4().hex,
+            workload_application_id=application["application_id"],
+        )
+        second = self.store.issue_permit(
+            tenant_id=self.tenant_id,
+            principal_id=self.principal_id,
+            action="file.read",
+            resource_id=self.resource_id,
+            arguments_digest=self.arguments_digest,
+            context_digest=context_digest,
+            policy_revision="test-revision",
+            decision_id="permit-revoke-second",
+            ttl_seconds=60,
+            request_id="permit-revoke-second-" + uuid4().hex,
+            workload_application_id=application["application_id"],
+        )
+        assert self.store.get_permit(
+            first.permit_id, self.tenant_id, self.principal_id
+        ).status == "issued"
+        assert self.store.get_permit(
+            second.permit_id, self.tenant_id, self.principal_id
+        ).status == "issued"
+
+        suspended = self.store.review_ai_application(
+            tenant_id=self.tenant_id,
+            reviewer_subject=reviewer,
+            request_id="permit-revoke-suspend-" + uuid4().hex,
+            application_id=application["application_id"],
+            new_status="suspended",
+            rationale="Suspend and invalidate every outstanding workload permit.",
+            conditions={"reason": "permit-revocation-test"},
+        )
+        assert suspended is not None and suspended["status"] == "suspended"
+        assert self.store.get_permit(
+            first.permit_id, self.tenant_id, self.principal_id
+        ).status == "revoked"
+        assert self.store.get_permit(
+            second.permit_id, self.tenant_id, self.principal_id
+        ).status == "revoked"
+
+        reapproved = self.store.review_ai_application(
+            tenant_id=self.tenant_id,
+            reviewer_subject=reviewer,
+            request_id="permit-revoke-reapprove-" + uuid4().hex,
+            application_id=application["application_id"],
+            new_status="approved",
+            rationale="Re-approve after verifying suspension permit revocation.",
+            conditions={},
+        )
+        assert reapproved is not None and reapproved["status"] == "approved"
+        third = self.store.issue_permit(
+            tenant_id=self.tenant_id,
+            principal_id=self.principal_id,
+            action="file.read",
+            resource_id=self.resource_id,
+            arguments_digest=self.arguments_digest,
+            context_digest=context_digest,
+            policy_revision="test-revision",
+            decision_id="permit-revoke-third",
+            ttl_seconds=60,
+            request_id="permit-revoke-third-" + uuid4().hex,
+            workload_application_id=application["application_id"],
+        )
+        revoked = self.store.review_ai_application(
+            tenant_id=self.tenant_id,
+            reviewer_subject=reviewer,
+            request_id="permit-revoke-final-" + uuid4().hex,
+            application_id=application["application_id"],
+            new_status="revoked",
+            rationale="Terminal revocation must invalidate issued permits immediately.",
+            conditions={"reason": "terminal-permit-revocation-test"},
+        )
+        assert revoked is not None and revoked["status"] == "revoked"
+        assert self.store.get_permit(
+            third.permit_id, self.tenant_id, self.principal_id
+        ).status == "revoked"
+
     def test_active_execution_serializes_with_registry_suspension_and_revocation(self):
         workload_subject = "active-workload-" + uuid4().hex
         application = self.store.create_ai_application(
