@@ -489,6 +489,29 @@ class PostgresStore:
         })
         with self.pool.connection() as conn, conn.transaction():
                 self._set_tenant_context(conn, tenant_id, principal_id)
+                workload_mismatch = None
+                if "workload" in context:
+                    workload = context.get("workload")
+                    if not isinstance(workload, dict) or not workload.get("application_id"):
+                        workload_mismatch = "workload_not_approved"
+                    else:
+                        application_id = UUID(str(workload["application_id"]))
+                        application = conn.execute(
+                            """
+                            SELECT application_id, status
+                            FROM public.paca_lock_ai_application_for_execution(%s, %s)
+                            """,
+                            (tenant_id, application_id),
+                        ).fetchone()
+                        if application is None:
+                            workload_mismatch = "workload_unregistered"
+                        elif application["status"] != "approved":
+                            workload_mismatch = {
+                                "pending": "workload_pending",
+                                "suspended": "workload_suspended",
+                                "revoked": "workload_revoked",
+                            }.get(application["status"], "workload_not_approved")
+
                 existing = conn.execute(
                     """
                     SELECT execution_id, request_digest, status, result_json, error_code
@@ -498,7 +521,7 @@ class PostgresStore:
                     """,
                     (tenant_id, principal_id, idempotency_key),
                 ).fetchone()
-                if existing:
+                if existing and not workload_mismatch:
                     return self._existing_claim(existing, request_digest)
 
                 permit = conn.execute(
@@ -517,8 +540,8 @@ class PostgresStore:
                     )
                     return ClaimResult("rejected", reason="invalid_permit")
 
-                mismatch = None
-                if permit["status"] != "issued":
+                mismatch = workload_mismatch
+                if not mismatch and permit["status"] != "issued":
                     prior_by_permit = conn.execute(
                         """
                         SELECT execution_id, idempotency_key, request_digest, status, result_json, error_code
@@ -529,42 +552,22 @@ class PostgresStore:
                     if prior_by_permit and prior_by_permit["idempotency_key"] == idempotency_key:
                         return self._existing_claim(prior_by_permit, request_digest)
                     mismatch = "permit_not_issued"
-                elif permit["expires_at"] <= datetime.now(UTC):
+                elif not mismatch and permit["expires_at"] <= datetime.now(UTC):
                     conn.execute(
                         "UPDATE authz_permits SET status = 'expired', updated_at = now() WHERE permit_id = %s",
                         (permit_uuid,),
                     )
                     mismatch = "permit_expired"
-                elif permit["action"] != action or permit["resource_id"] != resource_id:
+                elif not mismatch and (
+                    permit["action"] != action or permit["resource_id"] != resource_id
+                ):
                     mismatch = "operation_mismatch"
-                elif permit["arguments_digest"].strip() != arguments_digest:
+                elif not mismatch and permit["arguments_digest"].strip() != arguments_digest:
                     mismatch = "arguments_mismatch"
-                elif permit["policy_revision"] != policy_revision:
+                elif not mismatch and permit["policy_revision"] != policy_revision:
                     mismatch = "stale_policy"
-                elif permit["context_digest"].strip() != context_digest:
+                elif not mismatch and permit["context_digest"].strip() != context_digest:
                     mismatch = "context_changed"
-
-                if not mismatch and "workload" in context:
-                    workload = context.get("workload")
-                    if not isinstance(workload, dict) or not workload.get("application_id"):
-                        mismatch = "workload_not_approved"
-                    else:
-                        application_id = UUID(str(workload["application_id"]))
-                        application = conn.execute(
-                            """
-                            SELECT application_id, status
-                            FROM public.paca_lock_ai_application_for_execution(%s, %s)
-                            """,
-                            (tenant_id, application_id),
-                        ).fetchone()
-                        if application is None:
-                            mismatch = "workload_unregistered"
-                        elif application["status"] != "approved":
-                            mismatch = {
-                                "pending": "workload_pending",
-                                "suspended": "workload_suspended",
-                                "revoked": "workload_revoked",
-                            }.get(application["status"], "workload_not_approved")
 
                 if not mismatch:
                     resource = conn.execute(
