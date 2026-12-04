@@ -166,6 +166,7 @@ class Settings:
     file_root: str | None
     jwt_token_use_claim: str = "token_use"
     jwt_expected_token_use: str = "access"
+    jwt_claim_namespace: str | None = None
     opa_bearer_token: str | None = field(default=None, repr=False)
     opa_oauth_token_url: str | None = None
     opa_oauth_client_id: str | None = None
@@ -257,6 +258,20 @@ class Settings:
         jwks_url = _validate_service_url(
             "PACA_JWT_JWKS_URL", _required(env, "PACA_JWT_JWKS_URL"), allow_http=False
         )
+        claim_namespace = env.get("PACA_JWT_CLAIM_NAMESPACE", "").strip().rstrip("/") or None
+        if claim_namespace:
+            namespace_parts = urlsplit(claim_namespace)
+            if (
+                namespace_parts.scheme != "https"
+                or not namespace_parts.hostname
+                or namespace_parts.username
+                or namespace_parts.password
+                or namespace_parts.query
+                or namespace_parts.fragment
+            ):
+                raise ConfigurationError(
+                    "PACA_JWT_CLAIM_NAMESPACE must be an absolute HTTPS URL without credentials/query/fragment."
+                )
         expected_revision = _required(env, "PACA_EXPECTED_POLICY_REVISION")
 
         try:
@@ -360,6 +375,7 @@ class Settings:
             file_root=env.get("PACA_FILE_ROOT", "").strip() or None,
             jwt_token_use_claim=token_use_claim,
             jwt_expected_token_use=expected_token_use,
+            jwt_claim_namespace=claim_namespace,
             opa_bearer_token=opa_bearer_token,
             opa_oauth_token_url=opa_oauth_token_url,
             opa_oauth_client_id=opa_oauth_client_id,
@@ -372,3 +388,4 @@ class Settings:
             api_oauth_scope=api_oauth_scope,
             api_oauth_resource=api_oauth_resource,
         )
+
