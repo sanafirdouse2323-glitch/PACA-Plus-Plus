@@ -1183,3 +1183,116 @@ class TestPostgresStoreIntegration:
         assert rejected is not None
         assert rejected["reason_code"] == "workload_suspended"
 
+    def test_suspension_blocks_post_completion_idempotent_result_replay(self):
+        workload_subject = "replay-workload-" + uuid4().hex
+        application = self.store.create_ai_application(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="replay-registry-create-" + uuid4().hex,
+            workload_subject=workload_subject,
+            name="Replay Control AI",
+            owner_subject=self.principal_id,
+            department_id=None,
+            provider="test-provider",
+            model="test-model",
+            purpose="Verify suspension is checked before stored result replay.",
+            environment="test",
+            data_scopes=["synthetic"],
+        )
+        reviewer = "replay-reviewer-" + uuid4().hex
+        approved = self.store.review_ai_application(
+            tenant_id=self.tenant_id,
+            reviewer_subject=reviewer,
+            request_id="replay-registry-approve-" + uuid4().hex,
+            application_id=application["application_id"],
+            new_status="approved",
+            rationale="Approved for post-completion replay integration test.",
+            conditions={},
+        )
+        assert approved is not None and approved["status"] == "approved"
+
+        context = {
+            **self.context,
+            "workload": {
+                "application_id": str(application["application_id"]),
+                "subject": workload_subject,
+                "name": application["name"],
+                "owner_subject": application["owner_subject"],
+                "department_id": None,
+                "provider": application["provider"],
+                "model": application["model"],
+                "purpose": application["purpose"],
+                "environment": application["environment"],
+                "data_scopes": ["synthetic"],
+                "status": "approved",
+            },
+        }
+        context_digest = canonical_digest(context)
+        permit = self.store.issue_permit(
+            tenant_id=self.tenant_id,
+            principal_id=self.principal_id,
+            action="file.read",
+            resource_id=self.resource_id,
+            arguments_digest=self.arguments_digest,
+            context_digest=context_digest,
+            policy_revision="test-revision",
+            decision_id="test-replay-workload-decision",
+            ttl_seconds=60,
+            request_id="replay-workload-permit-" + uuid4().hex,
+        )
+        idempotency_key = "replay-workload-" + uuid4().hex
+        first = self.store.claim_execution(
+            permit_id=permit.permit_id,
+            tenant_id=self.tenant_id,
+            principal_id=self.principal_id,
+            action="file.read",
+            resource_id=self.resource_id,
+            arguments_digest=self.arguments_digest,
+            context_digest=context_digest,
+            policy_revision="test-revision",
+            idempotency_key=idempotency_key,
+            context=context,
+            request_id="replay-workload-first-" + uuid4().hex,
+        )
+        assert first.disposition == "claimed"
+        self.store.finish_execution(
+            execution_id=first.execution_id,
+            tenant_id=self.tenant_id,
+            principal_id=self.principal_id,
+            outcome="succeeded",
+            result={"synthetic": True},
+            error_code=None,
+            request_id="replay-workload-finish-" + uuid4().hex,
+        )
+
+        suspended = self.store.review_ai_application(
+            tenant_id=self.tenant_id,
+            reviewer_subject=reviewer,
+            request_id="replay-registry-suspend-" + uuid4().hex,
+            application_id=application["application_id"],
+            new_status="suspended",
+            rationale="Suspended before any subsequent result replay.",
+            conditions={"reason": "replay-test"},
+        )
+        assert suspended is not None and suspended["status"] == "suspended"
+
+        replay = self.store.claim_execution(
+            permit_id=permit.permit_id,
+            tenant_id=self.tenant_id,
+            principal_id=self.principal_id,
+            action="file.read",
+            resource_id=self.resource_id,
+            arguments_digest=self.arguments_digest,
+            context_digest=context_digest,
+            policy_revision="test-revision",
+            idempotency_key=idempotency_key,
+            context=context,
+            request_id="replay-workload-after-suspension-" + uuid4().hex,
+        )
+        assert replay.disposition == "rejected"
+        assert replay.reason == "workload_suspended"
+        prior = self.store.get_execution_status(
+            first.execution_id, self.tenant_id, self.principal_id
+        )
+        assert prior is not None and prior["status"] == "succeeded"
+
