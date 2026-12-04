@@ -20,7 +20,7 @@ def database_url_with_sslrootcert(database_url: str, root_certificate_pem: str) 
         raise ValueError("sslrootcert is already configured in PACA_DATABASE_URL")
 
     descriptor, certificate_path = tempfile.mkstemp(
-        prefix="paca-postgres-root-", suffix=".crt", dir="/tmp"
+        prefix="paca-postgres-root-", suffix=".crt"
     )
     try:
         with os.fdopen(descriptor, "w", encoding="ascii", newline="\n") as certificate_file:
