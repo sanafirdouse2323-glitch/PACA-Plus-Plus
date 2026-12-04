@@ -40,9 +40,6 @@ class AuthorizationContextProvider:
         resource_id: str,
         arguments: dict[str, Any],
     ) -> dict[str, Any]:
-        row = self.store.fetch_resource(principal.tenant_id, principal.subject, resource_id)
-        if row is None:
-            raise ResourceNotFound("resource_not_found")
         workload_context = None
         if self.enforce_ai_application_registry:
             # workload_id is accepted only from the verified OIDC access token.
@@ -74,6 +71,11 @@ class AuthorizationContextProvider:
                 "data_scopes": application["data_scopes"],
                 "status": "approved",
             }
+        # Do not disclose whether a protected resource exists to an unregistered
+        # or non-approved workload. Establish workload eligibility first.
+        row = self.store.fetch_resource(principal.tenant_id, principal.subject, resource_id)
+        if row is None:
+            raise ResourceNotFound("resource_not_found")
         attributes = row.get("attributes") or {}
         if not isinstance(attributes, dict):
             raise TypeError("resource_attributes_invalid")
