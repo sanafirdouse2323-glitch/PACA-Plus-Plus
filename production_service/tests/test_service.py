@@ -28,6 +28,7 @@ class FakeAuthenticator:
                 "alice", "tenant-1", "jwt-unregistered", (), "workload-not-registered"
             ),
             "signed-by-no-workload-claim": ("alice", "tenant-1", "jwt-no-workload", (), None),
+            "signed-by-other-workload": ("alice", "tenant-1", "jwt-other-workload", (), "workload-other"),
             "signed-by-other-tenant-admin": (
                 "admin-2", "tenant-2", "jwt-other-tenant-admin", ("admin",), None
             ),
@@ -344,6 +345,7 @@ class FakeStore:
             "tenant_id": kwargs["tenant_id"], "principal_id": kwargs["principal_id"],
             "permit_id": permit.permit_id, "action": kwargs["action"],
             "resource_id": kwargs["resource_id"],
+            "workload_subject": (kwargs["context"].get("workload") or {}).get("subject"),
         }
         self.permits[permit.permit_id] = replace(permit, status="executing")
         return ClaimResult("claimed", execution_id=execution_id, status="executing")
@@ -363,10 +365,17 @@ class FakeStore:
         self.permits[item["permit_id"]] = replace(permit, status=outcome)
 
     def get_execution_status(
-        self, execution_id: Any, tenant_id: str, principal_id: str
+        self,
+        execution_id: Any,
+        tenant_id: str,
+        principal_id: str,
+        *,
+        workload_subject: str | None = None,
     ) -> dict[str, Any] | None:
         item = self.executions.get(str(execution_id))
         if not item or (item["tenant_id"], item["principal_id"]) != (tenant_id, principal_id):
+            return None
+        if workload_subject is not None and item.get("workload_subject") != workload_subject:
             return None
         return {
             "execution_id": str(execution_id),
