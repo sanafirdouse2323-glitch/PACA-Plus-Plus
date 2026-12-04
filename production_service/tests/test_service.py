@@ -1007,3 +1007,32 @@ def test_suspended_workload_cannot_read_previous_execution_result():
         for event in store.audits
     )
 
+def test_execution_status_is_bound_to_the_originating_workload_not_only_actor():
+    app, _store, _opa, _adapter = make_client(enforce_ai_application_registry=True)
+    with TestClient(app) as client:
+        first = register_test_application(client, "workload-support")
+        second = register_test_application(client, "workload-other")
+        first_approval = review_test_application(
+            client, first["application_id"], "approved", "signed-by-security"
+        )
+        second_approval = review_test_application(
+            client, second["application_id"], "approved", "signed-by-security"
+        )
+        permit = authorize(client)
+        completed = execute(client, permit["permit_id"])
+        execution_id = completed.json()["execution_id"]
+        same_workload = client.get(
+            f"/v1/executions/{execution_id}",
+            headers=auth_headers("signed-by-test-idp"),
+        )
+        different_workload_same_actor = client.get(
+            f"/v1/executions/{execution_id}",
+            headers=auth_headers("signed-by-other-workload"),
+        )
+
+    assert first_approval.status_code == 200
+    assert second_approval.status_code == 200
+    assert completed.status_code == 200
+    assert same_workload.status_code == 200
+    assert different_workload_same_actor.status_code == 404
+
