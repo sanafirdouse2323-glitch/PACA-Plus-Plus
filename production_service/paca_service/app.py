@@ -723,6 +723,7 @@ def create_app(
             "workload_suspended",
             "workload_revoked",
             "workload_not_approved",
+            "workload_identity_mismatch",
         }:
             raise HTTPException(
                 status_code=403,
