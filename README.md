@@ -16,7 +16,7 @@ The target lifecycle is:
 
 The detailed [Enterprise Prototype Scope and Completion Roadmap](docs/ENTERPRISE_PROTOTYPE_ROADMAP.md) records all 11 target capability areas, their acceptance tests, the target architecture, cross-cutting engineering requirements, nine implementation phases, the integrated three-application demonstration, explicit out-of-scope items, definition of done and a 14-item completion tracker.
 
-**Status discipline:** the roadmap is a target specification, not a live implementation report. The existing FastAPI/OIDC/OPA/PostgreSQL authorization foundation is present in this repository. Enterprise inventory, approval workflow, policy administration, data-protection workflow, risk register, centralized monitoring, organizational administration, dashboard, incident management and reporting must each be verified against implementation and tests before being described as complete. The roadmap tracker starts at **0/14 verified complete**; update it only with code-level and test evidence.
+**Status discipline:** the roadmap is a target specification, not a live implementation report. The repository contains verified narrow slices of inventory, approval/review history, policy lifecycle, data protection, risk history, deterministic monitoring, incident containment, dashboarding and JSON/CSV reporting. The roadmap tracker remains **0/14 fully verified target gates** because the complete integrated enterprise demonstration, IAM administration and external-service evidence are not yet complete.
 
 The required demonstration uses three synthetic applications: Customer Support AI (approved), Fraud Detection AI (approved), and Document Processing AI (pending). It must prove real registry-to-gateway enforcement, cross-department denial, allow/redact/block data handling, monitoring alerts, incident containment/suspension, policy or approval revocation, live dashboard data and report export. It must not rely on hard-coded metrics or simulated authorization outcomes.
 
@@ -56,6 +56,14 @@ The production service includes:
 - RS256 access-token verification against a configured issuer, audience and JWKS source, including an access-only token-purpose claim.
 - OPA decisions with fail-closed handling and expected policy-revision checks.
 - PostgreSQL row-level security for the gateway's tenant-bearing tables, using a short-lived HMAC-signed tenant context bound to the verified principal, backend PID and transaction ID.
+- Optional department-scoped authorization for resources with trusted `attributes.department_id`, matched against the signed OIDC access token's `department_id` claim; missing or mismatched claims deny, while the existing global `admin` role bypasses the check. This is a scoped enforcement primitive, not department administration or a complete enterprise identity registry.
+- Tenant-scoped AI application registration and approval state are checked against the verified workload subject before authorization and execution. Unknown or non-approved workloads are denied, including reuse of an earlier permit; administrator status transitions require reviewer rationale, retain review history, and keep `revoked` terminal. The prototype also persists application-linked risks, supports active policy revision assignment with fail-closed enforcement, records incidents with containment/suspension, and exports governance data; full enterprise identity lifecycle and risk-gated approval remain outside this increment.
+- Delegated requests can carry a separately verified actor subject and workload ID; both are bound into the authorization context and permit digest. This is an identity-binding primitive, not a complete workforce IAM or delegation service.
+- The gateway applies a limited persisted-resource data release decision to adapter results: public/internal allow, confidential deterministic text redaction, restricted block, and unknown classification deny. This is a tested prototype boundary for supported text fields, not a complete DLP engine.
+- Rejected unapproved workload attempts produce persisted tenant-scoped high-severity alerts that authorized security readers can retrieve; this is a deterministic rule, not a SIEM or behavioral analytics system.
+- The dashboard endpoint derives application lifecycle and alert counts from tenant-scoped persisted records, while `/v1/reports/governance` exports persisted applications, risks, alerts and incidents; these remain a small operational summary, not the complete enterprise reporting and incident console described in the roadmap.
+- A tenant-scoped risk register now stores application-linked severity, likelihood, impact, mitigation, residual risk and status for authorized governance roles; it remains separate from approval and policy activation.
+- Policy version records can be created and activated, and assigned revisions are checked against the OPA decision revision at both authorization and execution. The prototype still requires the OPA bundle to be deployed separately; database policy documents do not silently change runtime policy.
 - Restricted runtime database privileges and administrator-controlled resource provisioning.
 - Permit/request binding, execution-time context and policy re-checks, local idempotency state and explicit unknown-outcome handling.
 - Configurable effect adapters with fixed server-side route configuration, redirect rejection and bounded response handling.
@@ -80,13 +88,15 @@ For the stronger containerized host demonstration, see [the production-gateway a
 
 ## Running the production-service checks
 
-The production-service package requires Python 3.11 or newer. From `production_service/`:
+The production-service package requires Python 3.11 or newer. The focused gateway suite can be run from `production_service/`. The complete collection, including the OIDC/LangGraph integration module, should be run from the repository root after installing the optional LangGraph test dependencies:
 
 ~~~sh
-python -m pip install -e ".[dev,audit-export]"
-pytest
-ruff check .
+python -m pip install -e "production_service[dev,audit-export]" -r agent/requirements-langgraph.txt
+PYTHONPATH=.:production_service pytest production_service/tests -q
+ruff check production_service
 ~~~
+
+On Windows, the POSIX filesystem-hardening cases are expected to be unavailable because the platform does not provide `O_NOFOLLOW`, FIFOs, Unix permission bits or unrestricted symlink creation. Run those cases in Linux/WSL or the repository's Docker/CI environment; do not weaken the adapter to make them pass on Windows.
 
 The complete production-service GitHub Actions workflow additionally provisions PostgreSQL, starts pinned OPA, tests OPA allow/default-deny behavior, configures a real Keycloak test realm, exercises the OIDC-to-authorization/execution path and starts the Compose stack. A workflow step skipped after an earlier failure is not a passing test. The containerized production-gateway/agent-host demonstration also runs in the [verified production-service workflow](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46866824713); the [LangGraph workflow](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46866824482) exercises the durable agent adapter and Docker host-isolation harness.
 
@@ -97,3 +107,4 @@ bash agent/security_harness/run.sh
 ~~~
 
 See [the architecture and scope contract](docs/ARCHITECTURE_AND_SCOPE.md), [the production-service threat model](production_service/THREAT_MODEL.md), [the prototype threat model](prototype/THREAT_MODEL.md), and [the evidence-based security review](docs/SECURITY_AUDIT.md) for component boundaries, assumptions, test evidence and remaining work.
+
