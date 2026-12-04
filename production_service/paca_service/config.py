@@ -50,6 +50,18 @@ def _required(env: dict[str, str], name: str) -> str:
     return value
 
 
+def _strict_bool(env: dict[str, str], name: str, default: bool = False) -> bool:
+    raw = env.get(name)
+    if raw is None:
+        return default
+    value = raw.strip().lower()
+    if value == "true":
+        return True
+    if value == "false":
+        return False
+    raise ConfigurationError(f"{name} must be exactly 'true' or 'false'.")
+
+
 def _positive_float(env: dict[str, str], name: str, default: str, maximum: float) -> float:
     try:
         value = float(env.get(name, default))
@@ -207,10 +219,15 @@ class Settings:
     api_oauth_scope: str | None = None
     api_oauth_resource: str | None = None
 
+    enforce_ai_application_registry: bool = False
+
     @classmethod
     def from_env(cls, environ: dict[str, str] | None = None) -> Settings:
         env = dict(os.environ if environ is None else environ)
         database_url = _validate_database_url(_required(env, "PACA_DATABASE_URL"))
+        enforce_ai_application_registry = _strict_bool(
+            env, "PACA_ENFORCE_AI_APPLICATION_REGISTRY", default=False
+        )
         database_sslrootcert_pem = env.get("PACA_DATABASE_SSLROOTCERT_PEM", "").strip()
         if database_sslrootcert_pem:
             if (
@@ -444,5 +461,6 @@ class Settings:
             api_oauth_client_secret=api_oauth_client_secret,
             api_oauth_scope=api_oauth_scope,
             api_oauth_resource=api_oauth_resource,
+            enforce_ai_application_registry=enforce_ai_application_registry,
         )
 
