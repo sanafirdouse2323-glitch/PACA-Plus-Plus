@@ -570,19 +570,36 @@ BEGIN
             USING ERRCODE = '42501';
     END IF;
     IF p_application_id IS NULL
-       OR p_workload_subject IS NULL OR p_workload_subject = '' OR length(p_workload_subject) > 256
-       OR p_name IS NULL OR btrim(p_name) = '' OR length(p_name) > 200
-       OR p_owner_subject IS NULL OR p_owner_subject = '' OR length(p_owner_subject) > 256
-       OR (p_department_id IS NOT NULL AND (p_department_id = '' OR length(p_department_id) > 128))
-       OR p_provider IS NULL OR btrim(p_provider) = '' OR length(p_provider) > 128
-       OR p_model IS NULL OR btrim(p_model) = '' OR length(p_model) > 200
-       OR p_purpose IS NULL OR btrim(p_purpose) = '' OR length(p_purpose) > 2000
-       OR p_environment IS NULL OR btrim(p_environment) = '' OR length(p_environment) > 64 THEN
+       OR p_actor_subject IS NULL OR p_actor_subject = ''
+       OR p_actor_subject <> btrim(p_actor_subject) OR length(p_actor_subject) > 256
+       OR p_workload_subject IS NULL OR p_workload_subject = ''
+       OR p_workload_subject <> btrim(p_workload_subject)
+       OR length(p_workload_subject) > 256
+       OR p_name IS NULL OR p_name <> btrim(p_name) OR length(p_name) < 1
+       OR length(p_name) > 200
+       OR p_owner_subject IS NULL OR p_owner_subject = ''
+       OR p_owner_subject <> btrim(p_owner_subject) OR length(p_owner_subject) > 256
+       OR (p_department_id IS NOT NULL AND (
+            p_department_id = '' OR p_department_id <> btrim(p_department_id)
+            OR length(p_department_id) > 128
+       ))
+       OR p_provider IS NULL OR p_provider <> btrim(p_provider)
+       OR length(p_provider) < 1 OR length(p_provider) > 128
+       OR p_model IS NULL OR p_model <> btrim(p_model)
+       OR length(p_model) < 1 OR length(p_model) > 200
+       OR p_purpose IS NULL OR p_purpose <> btrim(p_purpose)
+       OR length(p_purpose) < 1 OR length(p_purpose) > 2000
+       OR p_environment IS NULL OR p_environment <> btrim(p_environment)
+       OR length(p_environment) < 1 OR length(p_environment) > 64 THEN
         RAISE EXCEPTION 'invalid AI application registration fields'
             USING ERRCODE = '22023';
     END IF;
-    IF p_data_scopes IS NULL OR jsonb_typeof(p_data_scopes) <> 'array'
-       OR pg_column_size(p_data_scopes) > 16384
+    IF p_data_scopes IS NULL OR jsonb_typeof(p_data_scopes) <> 'array' THEN
+        RAISE EXCEPTION 'AI application data_scopes must be a JSON array'
+            USING ERRCODE = '22023';
+    END IF;
+    IF pg_column_size(p_data_scopes) > 16384
+       OR jsonb_array_length(p_data_scopes) > 64
        OR EXISTS (
             SELECT 1
             FROM jsonb_array_elements(p_data_scopes) AS item(value)
@@ -590,8 +607,16 @@ BEGIN
                OR length(item.value #>> '{}') < 1
                OR length(item.value #>> '{}') > 128
                OR btrim(item.value #>> '{}') = ''
+               OR item.value #>> '{}' <> btrim(item.value #>> '{}')
+       )
+       OR (
+            SELECT count(*)
+            FROM jsonb_array_elements_text(p_data_scopes) AS scope(value)
+       ) <> (
+            SELECT count(DISTINCT scope.value)
+            FROM jsonb_array_elements_text(p_data_scopes) AS scope(value)
        ) THEN
-        RAISE EXCEPTION 'AI application data_scopes must be a bounded array of strings'
+        RAISE EXCEPTION 'AI application data_scopes must be a bounded array of unique strings'
             USING ERRCODE = '22023';
     END IF;
 
