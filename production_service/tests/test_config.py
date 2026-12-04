@@ -27,6 +27,35 @@ def test_compose_internal_database_and_opa_urls_are_accepted():
     assert settings.opa_url == "http://opa:8181"
 
 
+def test_railway_private_opa_fqdn_is_allowed_over_http():
+    settings = Settings.from_env(
+        base_env(PACA_OPA_URL="http://opa.railway.internal:8080")
+    )
+    assert settings.opa_url == "http://opa.railway.internal:8080"
+    assert settings.opa_bearer_token is None
+    assert settings.opa_oauth_token_url is None
+
+
+def test_railway_private_opa_fqdn_requires_its_configured_port():
+    with pytest.raises(ConfigurationError, match="must use port 8080"):
+        Settings.from_env(
+            base_env(PACA_OPA_URL="http://opa.railway.internal:8181")
+        )
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://evil.railway.internal:8080",
+        "http://opa.railway.internal.attacker.example:8080",
+        "http://opa.railway.internal.example:8080",
+    ],
+)
+def test_only_exact_railway_private_opa_hostname_is_allowed_over_http(url: str):
+    with pytest.raises(ConfigurationError, match="must use HTTPS"):
+        Settings.from_env(base_env(PACA_OPA_URL=url))
+
+
 def test_remote_database_requires_full_tls_verification():
     with pytest.raises(ConfigurationError, match="sslmode=verify-full"):
         Settings.from_env(

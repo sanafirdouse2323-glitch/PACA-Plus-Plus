@@ -16,6 +16,10 @@ class ConfigurationError(RuntimeError):
 
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
+# Railway private OPA is reachable only inside this project environment over WireGuard.
+_PRIVATE_OPA_HOSTS = frozenset({"opa", "opa.railway.internal"})
+_RAILWAY_PRIVATE_OPA_PORT = 8080
+
 
 def _required(env: dict[str, str], name: str) -> str:
     value = env.get(name, "").strip()
@@ -218,7 +222,7 @@ class Settings:
             "PACA_OPA_URL",
             _required(env, "PACA_OPA_URL"),
             allow_http=True,
-            http_host_allowlist=frozenset({"opa"}),
+            http_host_allowlist=_PRIVATE_OPA_HOSTS,
         )
         decision_path = env.get("PACA_OPA_DECISION_PATH", "/v1/data/paca/authz/decision")
         if not decision_path.startswith("/v1/data/") or "?" in decision_path or "#" in decision_path:
@@ -239,13 +243,23 @@ class Settings:
         ) = _oauth_client_configuration(
             env, "PACA_OPA", static_token=opa_bearer_token
         )
-        opa_host = urlsplit(opa_url).hostname.lower().rstrip(".")
-        if opa_host not in _LOOPBACK_HOSTS | {"opa"} and opa_oauth_token_url and not opa_oauth_resource:
+        opa_parts = urlsplit(opa_url)
+        opa_host = (opa_parts.hostname or "").lower().rstrip(".")
+        is_private_opa = opa_host in _LOOPBACK_HOSTS | _PRIVATE_OPA_HOSTS
+        try:
+            opa_port = opa_parts.port
+        except ValueError as exc:
+            raise ConfigurationError("PACA_OPA_URL contains an invalid port.") from exc
+        if opa_host == "opa.railway.internal" and opa_port != _RAILWAY_PRIVATE_OPA_PORT:
+            raise ConfigurationError(
+                "PACA_OPA_URL for opa.railway.internal must use port 8080."
+            )
+        if not is_private_opa and opa_oauth_token_url and not opa_oauth_resource:
             raise ConfigurationError(
                 "Remote OPA OAuth credentials require PACA_OPA_OAUTH_RESOURCE for audience restriction."
             )
         if (
-            opa_host not in _LOOPBACK_HOSTS | {"opa"}
+            not is_private_opa
             and not opa_bearer_token
             and opa_oauth_token_url is None
         ):

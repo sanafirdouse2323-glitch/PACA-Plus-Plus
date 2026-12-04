@@ -50,6 +50,29 @@ The API must not be redeployed as “ready” before steps 4 and 5 are complete.
 An online Railway container without a schema or OIDC configuration is not an
 end-to-end PACA deployment.
 
+## Railway private OPA trust boundary
+
+For this Railway prototype profile, the API calls OPA only through
+`http://opa.railway.internal:8080`. Keep the OPA service's private endpoint
+named `opa` and do not attach a public `*.up.railway.app` domain to it.
+Railway private networking encrypts same-environment service traffic over
+WireGuard and isolates the network by project and environment.
+
+This is an infrastructure-bound trust decision, not per-service application
+authentication: any service admitted to this same project environment may be
+able to reach the private OPA endpoint. Keep only trusted services in this
+environment, review service additions and deployment permissions, and do not
+connect untrusted workloads to this private network. If OPA must be reachable
+from outside this private trust boundary, use a separate HTTPS deployment with
+OPA token authentication and a default-deny `system.authz` policy; do not
+expand this HTTP hostname allowlist or expose the current unauthenticated OPA
+listener publicly.
+
+The API service must define `PORT=8000`, matching its Uvicorn listener and
+Railway domain target port. Its `/healthz` health check confirms process
+availability; `/readyz` must additionally prove PostgreSQL and OPA are
+reachable before the prototype is considered ready.
+
 ## Required acceptance evidence
 
 Record the following for the prototype demonstration:
