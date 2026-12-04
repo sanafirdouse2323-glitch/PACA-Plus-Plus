@@ -926,3 +926,75 @@ def test_verified_subject_is_the_workload_identity_when_workload_claim_is_absent
     assert approved.status_code == 200
     assert response.status_code == 201, response.text
     assert opa.inputs[-1]["workload"]["subject"] == "alice"
+
+def test_workload_suspension_between_opa_decision_and_execution_claim_blocks_adapter():
+    app, store, opa, adapter = make_client(enforce_ai_application_registry=True)
+    with TestClient(app) as client:
+        application = register_test_application(client)
+        approved = review_test_application(
+            client, application["application_id"], "approved", "signed-by-security"
+        )
+        permit = authorize(client)
+
+        def suspend_after_opa(_decision_input: dict[str, Any]) -> None:
+            store.review_ai_application(
+                tenant_id="tenant-1",
+                reviewer_subject="security-1",
+                request_id="test-suspend-between-policy-and-claim",
+                application_id=application["application_id"],
+                new_status="suspended",
+                rationale="Suspended during execution race test.",
+                conditions={"reason": "race-test"},
+            )
+
+        opa.after_evaluate = suspend_after_opa
+        response = execute(client, permit["permit_id"])
+
+    assert approved.status_code == 200
+    assert response.status_code == 403
+    assert response.json()["detail"]["code"] == "workload_not_approved"
+    assert response.json()["detail"]["reason"] == "workload_suspended"
+    assert adapter.requests == []
+    assert store.permits[permit["permit_id"]].status == "revoked"
+    assert any(
+        event.get("event_type") == "execution_rejected"
+        and event.get("reason_code") == "workload_suspended"
+        for event in store.audits
+    )
+
+
+def test_suspended_workload_cannot_read_previous_execution_result():
+    app, store, _opa, _adapter = make_client(enforce_ai_application_registry=True)
+    with TestClient(app) as client:
+        application = register_test_application(client)
+        approved = review_test_application(
+            client, application["application_id"], "approved", "signed-by-security"
+        )
+        permit = authorize(client)
+        completed = execute(client, permit["permit_id"])
+        execution_id = completed.json()["execution_id"]
+        readable = client.get(
+            f"/v1/executions/{execution_id}",
+            headers=auth_headers(),
+        )
+        suspended = review_test_application(
+            client, application["application_id"], "suspended"
+        )
+        denied = client.get(
+            f"/v1/executions/{execution_id}",
+            headers=auth_headers(),
+        )
+
+    assert approved.status_code == 200
+    assert completed.status_code == 200
+    assert readable.status_code == 200
+    assert suspended.status_code == 200
+    assert denied.status_code == 403
+    assert denied.json()["detail"]["code"] == "workload_not_approved"
+    assert denied.json()["detail"]["reason"] == "workload_suspended"
+    assert any(
+        event.get("event_type") == "workload_execution_status_denied"
+        and event.get("reason_code") == "workload_suspended"
+        for event in store.audits
+    )
+
