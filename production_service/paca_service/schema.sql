@@ -230,10 +230,7 @@ CREATE TABLE IF NOT EXISTS authz_executions (
     permit_id UUID NOT NULL UNIQUE,
     tenant_id TEXT NOT NULL,
     principal_id TEXT NOT NULL,
-    workload_subject TEXT CHECK (
-        workload_subject IS NULL
-        OR (workload_subject <> '' AND length(workload_subject) <= 256)
-    ),
+    workload_subject TEXT,
     idempotency_key VARCHAR(128) NOT NULL,
     request_digest CHAR(64) NOT NULL,
     status TEXT NOT NULL CHECK (status IN ('executing', 'succeeded', 'failed', 'unknown')),
