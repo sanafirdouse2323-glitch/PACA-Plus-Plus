@@ -18,6 +18,9 @@ ALTER TABLE public.audit_events OWNER TO CURRENT_USER;
 ALTER SEQUENCE public.audit_events_event_id_seq OWNER TO CURRENT_USER;
 ALTER TABLE public.ai_applications OWNER TO CURRENT_USER;
 ALTER TABLE public.ai_application_reviews OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_register_ai_application(
+    text, text, uuid, text, text, text, text, text, text, text, text, jsonb
+) OWNER TO CURRENT_USER;
 ALTER SEQUENCE public.ai_application_reviews_review_id_seq OWNER TO CURRENT_USER;
 ALTER FUNCTION public.paca_constant_time_equal(bytea, bytea) OWNER TO CURRENT_USER;
 ALTER FUNCTION public.paca_reject_audit_mutation() OWNER TO CURRENT_USER;
@@ -52,6 +55,9 @@ REVOKE ALL ON FUNCTION public.paca_reject_ai_application_review_mutation() FROM 
 REVOKE ALL ON FUNCTION public.paca_guard_ai_application_update() FROM PUBLIC, paca_runtime;
 REVOKE ALL ON FUNCTION public.paca_review_ai_application(
     text, text, uuid, text, text, jsonb
+) FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_register_ai_application(
+    text, text, uuid, text, text, text, text, text, text, text, text, jsonb
 ) FROM PUBLIC, paca_runtime;
 
 -- Lock trusted resource rows for the duration of an execution-claim transaction
@@ -166,8 +172,10 @@ GRANT SELECT, INSERT ON audit_events TO paca_runtime;
 GRANT USAGE, SELECT ON SEQUENCE audit_events_event_id_seq TO paca_runtime;
 -- Registration is an insert-only operation for the runtime role. The
 -- SECURITY DEFINER transition function owns all lifecycle updates and review inserts.
-GRANT SELECT, INSERT ON public.ai_applications TO paca_runtime;
-GRANT SELECT ON public.ai_application_reviews TO paca_runtime;
+GRANT SELECT ON public.ai_applications, public.ai_application_reviews TO paca_runtime;
+GRANT EXECUTE ON FUNCTION public.paca_register_ai_application(
+    text, text, uuid, text, text, text, text, text, text, text, text, jsonb
+) TO paca_runtime;
 GRANT EXECUTE ON FUNCTION public.paca_review_ai_application(
     text, text, uuid, text, text, jsonb
 ) TO paca_runtime;
