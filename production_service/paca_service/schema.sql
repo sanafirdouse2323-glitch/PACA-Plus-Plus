@@ -639,6 +639,27 @@ REVOKE ALL ON FUNCTION public.paca_register_ai_application(
     text, text, uuid, text, text, text, text, text, text, text, text, jsonb
 ) FROM PUBLIC;
 
+-- Serialize an execution claim with concurrent approval/suspension/revocation.
+-- The caller keeps this row lock until the same transaction inserts its claim.
+CREATE OR REPLACE FUNCTION public.paca_lock_ai_application_for_execution(
+    p_tenant_id text,
+    p_application_id uuid
+)
+RETURNS TABLE (application_id uuid, status text)
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $paca_lock_ai_application$
+    SELECT application.application_id, application.status
+    FROM public.ai_applications AS application
+    WHERE p_tenant_id = public.paca_current_tenant_id()
+      AND application.tenant_id = p_tenant_id
+      AND application.application_id = p_application_id
+    FOR SHARE
+$paca_lock_ai_application$;
+REVOKE ALL ON FUNCTION public.paca_lock_ai_application_for_execution(text, uuid)
+    FROM PUBLIC;
+
 CREATE OR REPLACE FUNCTION public.paca_guard_ai_application_update()
 RETURNS trigger
 LANGUAGE plpgsql
