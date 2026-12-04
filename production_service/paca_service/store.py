@@ -713,6 +713,26 @@ class PostgresStore:
         """Return status metadata only; result data is retrievable only via the authorized idempotent retry."""
         with self.pool.connection() as conn, conn.transaction():
             self._set_tenant_context(conn, tenant_id, principal_id)
+            if workload_subject is not None:
+                registered = conn.execute(
+                    """
+                    SELECT application_id
+                    FROM public.ai_applications
+                    WHERE tenant_id = %s AND workload_subject = %s
+                    """,
+                    (tenant_id, workload_subject),
+                ).fetchone()
+                if registered is None:
+                    return None
+                current_application = conn.execute(
+                    """
+                    SELECT application_id, status
+                    FROM public.paca_lock_ai_application_for_execution(%s, %s)
+                    """,
+                    (tenant_id, registered["application_id"]),
+                ).fetchone()
+                if current_application is None or current_application["status"] != "approved":
+                    return None
             row = conn.execute(
                 """
                 SELECT e.execution_id, e.status, e.error_code, e.created_at, e.started_at,
