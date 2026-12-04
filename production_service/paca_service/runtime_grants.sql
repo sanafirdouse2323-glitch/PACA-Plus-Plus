@@ -23,8 +23,6 @@ ALTER FUNCTION public.paca_register_ai_application(
 ) OWNER TO CURRENT_USER;
 ALTER FUNCTION public.paca_lock_ai_application_for_execution(text, uuid)
     OWNER TO CURRENT_USER;
-ALTER FUNCTION public.paca_lock_ai_application_for_execution(text, uuid)
-    OWNER TO CURRENT_USER;
 ALTER SEQUENCE public.ai_application_reviews_review_id_seq OWNER TO CURRENT_USER;
 ALTER FUNCTION public.paca_constant_time_equal(bytea, bytea) OWNER TO CURRENT_USER;
 ALTER FUNCTION public.paca_reject_audit_mutation() OWNER TO CURRENT_USER;
@@ -65,8 +63,6 @@ REVOKE ALL ON FUNCTION public.paca_review_ai_application(
 REVOKE ALL ON FUNCTION public.paca_register_ai_application(
     text, text, uuid, text, text, text, text, text, text, text, text, jsonb
 ) FROM PUBLIC, paca_runtime;
-REVOKE ALL ON FUNCTION public.paca_lock_ai_application_for_execution(text, uuid)
-    FROM PUBLIC, paca_runtime;
 REVOKE ALL ON FUNCTION public.paca_lock_ai_application_for_execution(text, uuid)
     FROM PUBLIC, paca_runtime;
 
@@ -186,8 +182,6 @@ GRANT SELECT ON public.ai_applications, public.ai_application_reviews TO paca_ru
 GRANT EXECUTE ON FUNCTION public.paca_register_ai_application(
     text, text, uuid, text, text, text, text, text, text, text, text, jsonb
 ) TO paca_runtime;
-GRANT EXECUTE ON FUNCTION public.paca_lock_ai_application_for_execution(text, uuid)
-    TO paca_runtime;
 GRANT EXECUTE ON FUNCTION public.paca_lock_ai_application_for_execution(text, uuid)
     TO paca_runtime;
 GRANT EXECUTE ON FUNCTION public.paca_review_ai_application(
