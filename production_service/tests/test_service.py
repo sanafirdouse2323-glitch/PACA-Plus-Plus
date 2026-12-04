@@ -17,21 +17,33 @@ from paca_service.store import ClaimResult, PermitRecord
 
 class FakeAuthenticator:
     def authenticate(self, token: str) -> Principal:
-        if token == "signed-by-test-idp":
-            subject, tenant_id, token_id = "alice", "tenant-1", "jwt-test-id"
-        elif token == "signed-by-other-user":
-            subject, tenant_id, token_id = "bob", "tenant-1", "jwt-other-user"
-        elif token == "signed-by-other-tenant":
-            subject, tenant_id, token_id = "alice", "tenant-2", "jwt-other-tenant"
-        else:
+        identities = {
+            "signed-by-test-idp": ("alice", "tenant-1", "jwt-test-id", (), "workload-support"),
+            "signed-by-other-user": ("bob", "tenant-1", "jwt-other-user", (), None),
+            "signed-by-other-tenant": ("alice", "tenant-2", "jwt-other-tenant", (), None),
+            "signed-by-admin": ("admin-1", "tenant-1", "jwt-admin", ("admin",), None),
+            "signed-by-security": ("security-1", "tenant-1", "jwt-security", ("security",), None),
+            "signed-by-auditor": ("auditor-1", "tenant-1", "jwt-auditor", ("auditor",), None),
+            "signed-by-unregistered-workload": (
+                "alice", "tenant-1", "jwt-unregistered", (), "workload-not-registered"
+            ),
+            "signed-by-no-workload-claim": ("alice", "tenant-1", "jwt-no-workload", (), None),
+            "signed-by-other-tenant-admin": (
+                "admin-2", "tenant-2", "jwt-other-tenant-admin", ("admin",), None
+            ),
+        }
+        identity = identities.get(token)
+        if identity is None:
             raise AuthenticationError("invalid_bearer_token")
+        subject, tenant_id, token_id, roles, workload_id = identity
         return Principal(
             subject=subject,
             tenant_id=tenant_id,
-            roles=(),
+            roles=roles,
             scopes=("file:read", "document:read"),
             tools=("text.word_count",),
             token_id=token_id,
+            workload_id=workload_id,
         )
 
 
@@ -78,6 +90,9 @@ class FakeStore:
         self.permits: dict[str, PermitRecord] = {}
         self.audits: list[dict[str, Any]] = []
         self.executions: dict[str, dict[str, Any]] = {}
+        self.ai_applications: dict[tuple[str, str], dict[str, Any]] = {}
+        self.ai_application_workloads: dict[tuple[str, str], str] = {}
+        self.ai_application_reviews: dict[tuple[str, str], list[dict[str, Any]]] = {}
         self.idempotency: dict[tuple[str, str, str], str] = {}
         self.opened = False
         self.claim_count = 0
@@ -94,6 +109,114 @@ class FakeStore:
     def fetch_resource(self, tenant_id: str, principal_id: str, resource_id: str) -> dict[str, Any] | None:
         row = self.resources.get((tenant_id, resource_id))
         return dict(row) if row else None
+
+    def fetch_ai_application_for_workload(
+        self, tenant_id: str, principal_id: str, workload_subject: str
+    ) -> dict[str, Any] | None:
+        application_id = self.ai_application_workloads.get((tenant_id, workload_subject))
+        if application_id is None:
+            return None
+        row = self.ai_applications.get((tenant_id, application_id))
+        return dict(row) if row else None
+
+    def create_ai_application(self, **kwargs: Any) -> dict[str, Any]:
+        key = (kwargs["tenant_id"], kwargs["workload_subject"])
+        if key in self.ai_application_workloads:
+            raise ValueError("workload_already_registered")
+        application_id = str(uuid4())
+        now = datetime.now(UTC)
+        row = {
+            "application_id": application_id,
+            "tenant_id": kwargs["tenant_id"],
+            "workload_subject": kwargs["workload_subject"],
+            "name": kwargs["name"],
+            "owner_subject": kwargs["owner_subject"],
+            "department_id": kwargs["department_id"],
+            "provider": kwargs["provider"],
+            "model": kwargs["model"],
+            "purpose": kwargs["purpose"],
+            "environment": kwargs["environment"],
+            "data_scopes": list(kwargs["data_scopes"]),
+            "status": "pending",
+            "conditions": {},
+            "created_by": kwargs["actor_subject"],
+            "created_at": now,
+            "updated_at": now,
+        }
+        self.ai_applications[(kwargs["tenant_id"], application_id)] = row
+        self.ai_application_workloads[key] = application_id
+        self.ai_application_reviews[(kwargs["tenant_id"], application_id)] = []
+        self.audits.append({
+            "event_type": "ai_application_registered",
+            "tenant_id": kwargs["tenant_id"],
+            "principal_id": kwargs["actor_subject"],
+            "request_id": kwargs["request_id"],
+            "details": {"application_id": application_id},
+        })
+        return dict(row)
+
+    def get_ai_application(self, tenant_id: str, principal_id: str, application_id: Any):
+        row = self.ai_applications.get((tenant_id, str(application_id)))
+        return dict(row) if row else None
+
+    def list_ai_applications(self, tenant_id: str, principal_id: str, *, limit: int = 100):
+        rows = [
+            dict(row) for (tenant, _), row in self.ai_applications.items()
+            if tenant == tenant_id
+        ]
+        rows.sort(key=lambda row: row["created_at"], reverse=True)
+        return rows[:limit]
+
+    def list_ai_application_reviews(
+        self, tenant_id: str, principal_id: str, application_id: Any, *, limit: int = 100
+    ):
+        rows = self.ai_application_reviews.get((tenant_id, str(application_id)), [])
+        return [dict(row) for row in reversed(rows[-limit:])]
+
+    def review_ai_application(self, **kwargs: Any):
+        key = (kwargs["tenant_id"], str(kwargs["application_id"]))
+        row = self.ai_applications.get(key)
+        if row is None:
+            return None
+        allowed = {
+            "pending": {"approved", "revoked"},
+            "approved": {"suspended", "revoked"},
+            "suspended": {"approved", "revoked"},
+            "revoked": set(),
+        }
+        previous = row["status"]
+        new_status = kwargs["new_status"]
+        if new_status not in allowed.get(previous, set()):
+            from paca_service.store import ApplicationTransitionError
+            raise ApplicationTransitionError("transition_not_allowed")
+        now = datetime.now(UTC)
+        review = {
+            "review_id": len(self.ai_application_reviews[key]) + 1,
+            "tenant_id": kwargs["tenant_id"],
+            "application_id": str(kwargs["application_id"]),
+            "reviewer_subject": kwargs["reviewer_subject"],
+            "previous_status": previous,
+            "new_status": new_status,
+            "rationale": kwargs["rationale"],
+            "conditions": dict(kwargs["conditions"]),
+            "occurred_at": now,
+        }
+        self.ai_application_reviews[key].append(review)
+        row["status"] = new_status
+        row["conditions"] = dict(kwargs["conditions"])
+        row["updated_at"] = now
+        self.audits.append({
+            "event_type": "ai_application_status_changed",
+            "tenant_id": kwargs["tenant_id"],
+            "principal_id": kwargs["reviewer_subject"],
+            "request_id": kwargs["request_id"],
+            "details": {
+                "application_id": str(kwargs["application_id"]),
+                "previous_status": previous,
+                "new_status": new_status,
+            },
+        })
+        return dict(row)
 
     def issue_permit(self, **kwargs: Any) -> PermitRecord:
         permit_id = str(uuid4())
