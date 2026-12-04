@@ -812,6 +812,7 @@ def create_app(
         request: Request,
         principal: Principal = Depends(current_principal),
     ) -> dict[str, Any]:
+        status_workload_subject = None
         if settings.enforce_ai_application_registry:
             workload_subject = principal.workload_id or principal.subject
             try:
@@ -849,9 +850,13 @@ def create_app(
                     status_code=403,
                     detail={"code": "workload_not_approved", "reason": reason_code},
                 )
+            status_workload_subject = workload_subject
         try:
             status = store.get_execution_status(
-                execution_id, principal.tenant_id, principal.subject
+                execution_id,
+                principal.tenant_id,
+                principal.subject,
+                workload_subject=status_workload_subject,
             )
         except Exception as exc:
             logger.exception("execution status lookup failed")
