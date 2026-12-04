@@ -531,3 +531,118 @@ DROP TRIGGER IF EXISTS ai_application_reviews_no_mutation
 CREATE TRIGGER ai_application_reviews_no_mutation
     BEFORE UPDATE OR DELETE ON public.ai_application_reviews
     FOR EACH ROW EXECUTE FUNCTION public.paca_reject_ai_application_review_mutation();
+
+
+-- Direct runtime UPDATEs must not change identity or approval state. Lifecycle
+-- transitions are performed only by the SECURITY DEFINER function below, which
+-- locks the row, validates the signed tenant context, and appends review history.
+CREATE OR REPLACE FUNCTION public.paca_guard_ai_application_update()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public
+AS $paca_ai_application_update_guard$
+DECLARE
+    trusted_owner text;
+BEGIN
+    SELECT pg_get_userbyid(c.relowner)
+    INTO trusted_owner
+    FROM pg_class AS c
+    WHERE c.oid = 'public.ai_applications'::regclass;
+
+    IF current_user <> trusted_owner THEN
+        RAISE EXCEPTION 'AI application updates must use the reviewer transition function'
+            USING ERRCODE = '42501';
+    END IF;
+    RETURN NEW;
+END;
+$paca_ai_application_update_guard$;
+REVOKE ALL ON FUNCTION public.paca_guard_ai_application_update() FROM PUBLIC;
+DROP TRIGGER IF EXISTS ai_applications_no_direct_update ON public.ai_applications;
+CREATE TRIGGER ai_applications_no_direct_update
+    BEFORE UPDATE ON public.ai_applications
+    FOR EACH ROW EXECUTE FUNCTION public.paca_guard_ai_application_update();
+
+CREATE OR REPLACE FUNCTION public.paca_review_ai_application(
+    p_tenant_id text,
+    p_reviewer_subject text,
+    p_application_id uuid,
+    p_new_status text,
+    p_rationale text,
+    p_conditions jsonb
+)
+RETURNS SETOF public.ai_applications
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $paca_review_ai_application$
+DECLARE
+    current_row public.ai_applications%ROWTYPE;
+    updated_row public.ai_applications%ROWTYPE;
+    tenant_context text;
+BEGIN
+    tenant_context := public.paca_current_tenant_id();
+    IF tenant_context IS NULL OR tenant_context <> p_tenant_id THEN
+        RAISE EXCEPTION 'AI application review tenant context mismatch'
+            USING ERRCODE = '42501';
+    END IF;
+    IF p_reviewer_subject IS NULL OR p_reviewer_subject = ''
+       OR length(p_reviewer_subject) > 256 THEN
+        RAISE EXCEPTION 'invalid reviewer identity' USING ERRCODE = '22023';
+    END IF;
+    IF p_new_status NOT IN ('approved', 'suspended', 'revoked') THEN
+        RAISE EXCEPTION 'invalid AI application target status' USING ERRCODE = '22023';
+    END IF;
+    IF p_rationale IS NULL OR length(btrim(p_rationale)) < 12
+       OR length(p_rationale) > 1000 THEN
+        RAISE EXCEPTION 'review rationale must contain 12 to 1000 characters'
+            USING ERRCODE = '22023';
+    END IF;
+    IF p_conditions IS NULL OR jsonb_typeof(p_conditions) <> 'object'
+       OR pg_column_size(p_conditions) > 32000 THEN
+        RAISE EXCEPTION 'review conditions must be a bounded JSON object'
+            USING ERRCODE = '22023';
+    END IF;
+
+    SELECT *
+    INTO current_row
+    FROM public.ai_applications
+    WHERE tenant_id = p_tenant_id
+      AND application_id = p_application_id
+    FOR UPDATE;
+    IF NOT FOUND THEN
+        RETURN;
+    END IF;
+
+    IF NOT (
+        (current_row.status = 'pending' AND p_new_status IN ('approved', 'revoked'))
+        OR (current_row.status = 'approved' AND p_new_status IN ('suspended', 'revoked'))
+        OR (current_row.status = 'suspended' AND p_new_status IN ('approved', 'revoked'))
+    ) THEN
+        RAISE EXCEPTION 'AI application transition not permitted: % -> %',
+            current_row.status, p_new_status
+            USING ERRCODE = '22023';
+    END IF;
+
+    UPDATE public.ai_applications
+    SET status = p_new_status,
+        conditions = p_conditions,
+        updated_at = now()
+    WHERE tenant_id = p_tenant_id
+      AND application_id = p_application_id
+    RETURNING * INTO updated_row;
+
+    INSERT INTO public.ai_application_reviews (
+        tenant_id, application_id, reviewer_subject, previous_status,
+        new_status, rationale, conditions
+    ) VALUES (
+        p_tenant_id, p_application_id, p_reviewer_subject, current_row.status,
+        p_new_status, btrim(p_rationale), p_conditions
+    );
+
+    RETURN NEXT updated_row;
+    RETURN;
+END;
+$paca_review_ai_application$;
+REVOKE ALL ON FUNCTION public.paca_review_ai_application(
+    text, text, uuid, text, text, jsonb
+) FROM PUBLIC;
