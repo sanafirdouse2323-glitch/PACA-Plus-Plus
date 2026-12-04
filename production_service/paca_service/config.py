@@ -246,7 +246,11 @@ class Settings:
         opa_parts = urlsplit(opa_url)
         opa_host = (opa_parts.hostname or "").lower().rstrip(".")
         is_private_opa = opa_host in _LOOPBACK_HOSTS | _PRIVATE_OPA_HOSTS
-        if opa_host == "opa.railway.internal" and opa_parts.port != _RAILWAY_PRIVATE_OPA_PORT:
+        try:
+            opa_port = opa_parts.port
+        except ValueError as exc:
+            raise ConfigurationError("PACA_OPA_URL contains an invalid port.") from exc
+        if opa_host == "opa.railway.internal" and opa_port != _RAILWAY_PRIVATE_OPA_PORT:
             raise ConfigurationError(
                 "PACA_OPA_URL for opa.railway.internal must use port 8080."
             )
