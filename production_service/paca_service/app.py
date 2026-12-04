@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import re
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
@@ -20,10 +20,15 @@ from .adapters import (
 )
 from .auth import AuthenticationError, IdentityProviderUnavailable, JWTAuthenticator, Principal
 from .config import Settings
-from .context import AuthorizationContextProvider, ResourceNotFound
+from .context import (
+    AuthorizationContextProvider,
+    ResourceNotFound,
+    WorkloadNotApproved,
+)
 from .http_boundary import RequestBoundaryMiddleware
 from .opa import OPAClient, PolicyEngineUnavailable
 from .security import InvalidCanonicalValue, canonical_digest
+from .store import ApplicationTransitionError
 
 logger = logging.getLogger("paca_service")
 _ACTION_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.:-]{0,127}$")
@@ -68,6 +73,86 @@ class OperationRequest(BaseModel):
 class ExecuteRequest(OperationRequest):
     permit_id: UUID
 
+
+class AIApplicationRegistrationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    workload_subject: str = Field(min_length=1, max_length=256)
+    name: str = Field(min_length=1, max_length=200)
+    owner_subject: str = Field(min_length=1, max_length=256)
+    department_id: str | None = Field(default=None, max_length=128)
+    provider: str = Field(min_length=1, max_length=128)
+    model: str = Field(min_length=1, max_length=200)
+    purpose: str = Field(min_length=1, max_length=2000)
+    environment: str = Field(min_length=1, max_length=64)
+    data_scopes: list[str] = Field(default_factory=list, max_length=64)
+
+    @field_validator("workload_subject", "name", "owner_subject", "provider", "model", "purpose", "environment")
+    @classmethod
+    def trimmed_nonempty_text(cls, value: str) -> str:
+        if value != value.strip() or not value or chr(0) in value:
+            raise ValueError("must be non-empty trimmed text without NUL")
+        return value
+
+    @field_validator("department_id")
+    @classmethod
+    def valid_department(cls, value: str | None) -> str | None:
+        if value is not None and (value != value.strip() or not value or chr(0) in value):
+            raise ValueError("department_id must be non-empty trimmed text")
+        return value
+
+    @field_validator("data_scopes")
+    @classmethod
+    def valid_data_scopes(cls, value: list[str]) -> list[str]:
+        if any(not isinstance(item, str) or not item or item != item.strip() or len(item) > 128 or chr(0) in item for item in value):
+            raise ValueError("data_scopes must contain non-empty trimmed strings")
+        if len(value) != len(set(value)):
+            raise ValueError("data_scopes must not contain duplicates")
+        return value
+
+
+class AIApplicationReviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    new_status: Literal["approved", "suspended", "revoked"]
+    rationale: str = Field(min_length=12, max_length=1000)
+    conditions: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("rationale")
+    @classmethod
+    def valid_rationale(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 12 or chr(0) in value:
+            raise ValueError("rationale must contain at least 12 non-NUL characters")
+        return value
+
+    @field_validator("conditions")
+    @classmethod
+    def finite_conditions(cls, value: dict[str, Any]) -> dict[str, Any]:
+        try:
+            canonical_digest(value)
+        except InvalidCanonicalValue as exc:
+            raise ValueError("conditions_must_be_finite_json") from exc
+        if len(str(value)) > 32000:
+            raise ValueError("conditions_size_limit_exceeded")
+        return value
+
+
+def _application_payload(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        **row,
+        "application_id": str(row["application_id"]),
+        "created_at": row["created_at"].isoformat(),
+        "updated_at": row["updated_at"].isoformat(),
+    }
+
+
+def _review_payload(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        **row,
+        "application_id": str(row["application_id"]),
+        "occurred_at": row["occurred_at"].isoformat(),
+    }
 def create_app(
     settings: Settings,
     store: Any,
@@ -76,7 +161,17 @@ def create_app(
     adapter_router: AdapterRouter,
     context_provider: AuthorizationContextProvider | None = None,
 ) -> FastAPI:
-    context_provider = context_provider or AuthorizationContextProvider(store)
+    if context_provider is None:
+        context_provider = AuthorizationContextProvider(
+            store,
+            enforce_ai_application_registry=settings.enforce_ai_application_registry,
+        )
+    elif settings.enforce_ai_application_registry and not getattr(
+        context_provider, "enforce_ai_application_registry", False
+    ):
+        raise ValueError(
+            "AI application registry enforcement cannot be bypassed by a custom context provider"
+        )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -136,6 +231,13 @@ def create_app(
     def request_id(request: Request) -> str:
         return request.state.request_id
 
+    def require_governance_role(principal: Principal, *, write: bool = False) -> None:
+        permitted = {"admin", "security"} if write else {"admin", "security", "auditor"}
+        if not permitted.intersection(principal.roles):
+            raise HTTPException(
+                status_code=403,
+                detail={"code": "governance_role_required"},
+            )
     def record_audit_or_503(**kwargs: Any) -> None:
         try:
             store.record_audit(**kwargs)
