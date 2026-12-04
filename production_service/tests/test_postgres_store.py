@@ -1395,10 +1395,13 @@ class TestPostgresStoreIntegration:
         assert claim.disposition == "claimed"
         assert claim.execution_id is not None
 
-        with pytest.raises(InsufficientPrivilege), self.store.pool.connection() as conn:
-            with conn.transaction():
-                self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
-                conn.execute(
+        with (
+            pytest.raises(InsufficientPrivilege),
+            self.store.pool.connection() as conn,
+            conn.transaction(),
+        ):
+            self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
+            conn.execute(
                     """
                     UPDATE public.authz_permits
                     SET workload_application_id = %s
@@ -1407,10 +1410,13 @@ class TestPostgresStoreIntegration:
                     (uuid4(), permit.permit_id),
                 )
 
-        with pytest.raises(InsufficientPrivilege), self.store.pool.connection() as conn:
-            with conn.transaction():
-                self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
-                conn.execute(
+        with (
+            pytest.raises(InsufficientPrivilege),
+            self.store.pool.connection() as conn,
+            conn.transaction(),
+        ):
+            self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
+            conn.execute(
                     """
                     UPDATE public.authz_executions
                     SET workload_subject = %s
