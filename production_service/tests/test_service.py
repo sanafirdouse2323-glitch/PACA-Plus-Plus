@@ -12,7 +12,7 @@ from paca_service.app import create_app
 from paca_service.auth import AuthenticationError, Principal
 from paca_service.config import Settings
 from paca_service.opa import PolicyDecision, PolicyEngineUnavailable
-from paca_service.store import ClaimResult, PermitRecord
+from paca_service.store import ClaimResult, PermitRecord, WorkloadApprovalError
 
 
 class FakeAuthenticator:
@@ -230,6 +230,20 @@ class FakeStore:
         return dict(row)
 
     def issue_permit(self, **kwargs: Any) -> PermitRecord:
+        application_id = kwargs.get("workload_application_id")
+        if application_id is not None:
+            application = self.ai_applications.get(
+                (kwargs["tenant_id"], str(application_id))
+            )
+            if application is None:
+                raise WorkloadApprovalError("workload_unregistered")
+            if application.get("status") != "approved":
+                reason = {
+                    "pending": "workload_pending",
+                    "suspended": "workload_suspended",
+                    "revoked": "workload_revoked",
+                }.get(application.get("status"), "workload_not_approved")
+                raise WorkloadApprovalError(reason)
         permit_id = str(uuid4())
         permit = PermitRecord(
             permit_id=permit_id,
@@ -1041,4 +1055,41 @@ def test_execution_status_is_bound_to_the_originating_workload_not_only_actor():
     assert completed.status_code == 200
     assert same_workload.status_code == 200
     assert different_workload_same_actor.status_code == 404
+
+def test_suspension_during_opa_evaluation_prevents_permit_issuance():
+    app, store, opa, _adapter = make_client(enforce_ai_application_registry=True)
+    with TestClient(app) as client:
+        application = register_test_application(client)
+        approved = review_test_application(
+            client, application["application_id"], "approved", "signed-by-security"
+        )
+
+        def suspend_after_opa(_decision_input: dict[str, Any]) -> None:
+            store.review_ai_application(
+                tenant_id="tenant-1",
+                reviewer_subject="security-1",
+                request_id="test-suspend-before-permit-issue",
+                application_id=application["application_id"],
+                new_status="suspended",
+                rationale="Suspended before permit issuance race test.",
+                conditions={"reason": "permit-issue-race"},
+            )
+
+        opa.after_evaluate = suspend_after_opa
+        response = client.post(
+            "/v1/authorizations",
+            headers=auth_headers(),
+            json={"action": "file.read", "resource_id": "file-1", "arguments": {}},
+        )
+
+    assert approved.status_code == 200
+    assert response.status_code == 403
+    assert response.json()["detail"]["code"] == "workload_not_approved"
+    assert response.json()["detail"]["reason"] == "workload_suspended"
+    assert store.permits == {}
+    assert any(
+        event.get("event_type") == "workload_authorization_denied"
+        and event.get("reason_code") == "workload_suspended"
+        for event in store.audits
+    )
 
