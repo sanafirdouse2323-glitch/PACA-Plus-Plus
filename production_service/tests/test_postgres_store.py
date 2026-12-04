@@ -148,10 +148,12 @@ class TestPostgresStoreIntegration:
             ownership = conn.execute(
                 """
                 SELECT (n.nspowner = r.oid) AS runtime_owns_public_schema,
-                       (seq.relowner = r.oid) AS runtime_owns_audit_sequence
+                       (seq.relowner = r.oid) AS runtime_owns_audit_sequence,
+                       (review_seq.relowner = r.oid) AS runtime_owns_ai_review_sequence
                 FROM pg_roles AS r
                 JOIN pg_namespace AS n ON n.nspname = 'public'
                 JOIN pg_class AS seq ON seq.oid = 'public.audit_events_event_id_seq'::regclass
+                 JOIN pg_class AS review_seq ON review_seq.oid = 'public.ai_application_reviews_review_id_seq'::regclass
                 WHERE r.rolname = current_user
                 """
             ).fetchone()
@@ -242,7 +244,8 @@ class TestPostgresStoreIntegration:
                 WHERE ns.nspname = 'public'
                   AND cls.relname IN (
                       'protected_resources', 'authz_permits',
-                      'authz_executions', 'audit_events'
+                      'authz_executions', 'audit_events',
+                       'ai_applications', 'ai_application_reviews'
                   )
                   AND NOT trg.tgisinternal
                 """
