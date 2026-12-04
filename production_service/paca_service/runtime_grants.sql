@@ -18,6 +18,8 @@ ALTER TABLE public.audit_events OWNER TO CURRENT_USER;
 ALTER SEQUENCE public.audit_events_event_id_seq OWNER TO CURRENT_USER;
 ALTER TABLE public.ai_applications OWNER TO CURRENT_USER;
 ALTER TABLE public.ai_application_reviews OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_reject_execution_workload_rebind() OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_reject_permit_workload_rebind() OWNER TO CURRENT_USER;
 ALTER FUNCTION public.paca_register_ai_application(
     text, text, uuid, text, text, text, text, text, text, text, text, jsonb
 ) OWNER TO CURRENT_USER;
@@ -55,6 +57,8 @@ REVOKE ALL ON TABLE public.ai_applications, public.ai_application_reviews FROM P
 REVOKE ALL ON SEQUENCE public.ai_application_reviews_review_id_seq FROM PUBLIC, paca_runtime;
 REVOKE ALL ON FUNCTION public.paca_reject_audit_mutation() FROM PUBLIC, paca_runtime;
 REVOKE ALL ON FUNCTION public.paca_reject_ai_application_review_mutation() FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_reject_execution_workload_rebind() FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_reject_permit_workload_rebind() FROM PUBLIC, paca_runtime;
 REVOKE ALL ON FUNCTION public.paca_guard_ai_application_update() FROM PUBLIC, paca_runtime;
 REVOKE ALL ON FUNCTION public.paca_guard_ai_application_insert() FROM PUBLIC, paca_runtime;
 REVOKE ALL ON FUNCTION public.paca_review_ai_application(
