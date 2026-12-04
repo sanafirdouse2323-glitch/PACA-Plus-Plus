@@ -307,7 +307,7 @@ class PostgresStore:
             self._set_tenant_context(conn, tenant_id, reviewer_subject)
             current = conn.execute(
                 """
-                SELECT application_id, workload_subject, status
+                SELECT application_id, workload_subject, owner_subject, created_by, status
                 FROM public.ai_applications
                 WHERE tenant_id = %s AND application_id = %s
                 FOR UPDATE
@@ -317,6 +317,10 @@ class PostgresStore:
             if current is None:
                 return None
             previous_status = current["status"]
+            if new_status == "approved" and reviewer_subject in {
+                current["owner_subject"], current["created_by"]
+            }:
+                raise ApplicationTransitionError("self_approval_not_permitted")
             if new_status not in _APPLICATION_TRANSITIONS.get(
                 previous_status, frozenset()
             ):
