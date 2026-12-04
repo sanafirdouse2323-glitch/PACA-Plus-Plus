@@ -1438,6 +1438,88 @@ class TestPostgresStoreIntegration:
         )
         assert suspended is not None and suspended["status"] == "suspended"
 
+    def test_permit_cannot_be_rebound_to_a_different_approved_workload(self):
+        reviewer = "binding-reviewer-" + uuid4().hex
+
+        def create_approved_workload(label: str):
+            subject = f"{label}-" + uuid4().hex
+            application = self.store.create_ai_application(
+                tenant_id=self.tenant_id,
+                actor_subject=self.principal_id,
+                request_id=f"{label}-create-" + uuid4().hex,
+                workload_subject=subject,
+                name=f"{label} AI",
+                owner_subject=self.principal_id,
+                department_id=None,
+                provider="test-provider",
+                model="test-model",
+                purpose="Validate permit binding to one exact approved workload.",
+                environment="test",
+                data_scopes=["synthetic"],
+            )
+            approved = self.store.review_ai_application(
+                tenant_id=self.tenant_id,
+                reviewer_subject=reviewer,
+                request_id=f"{label}-approve-" + uuid4().hex,
+                application_id=application["application_id"],
+                new_status="approved",
+                rationale=f"Approved {label} for permit binding integration test.",
+                conditions={},
+            )
+            assert approved is not None and approved["status"] == "approved"
+            return application, subject
+
+        application_a, _subject_a = create_approved_workload("binding-a")
+        application_b, subject_b = create_approved_workload("binding-b")
+        workload_b = {
+            "application_id": str(application_b["application_id"]),
+            "subject": subject_b,
+            "name": application_b["name"],
+            "owner_subject": application_b["owner_subject"],
+            "department_id": None,
+            "provider": application_b["provider"],
+            "model": application_b["model"],
+            "purpose": application_b["purpose"],
+            "environment": application_b["environment"],
+            "data_scopes": ["synthetic"],
+            "status": "approved",
+        }
+        context_b = {**self.context, "workload": workload_b}
+        context_b_digest = canonical_digest(context_b)
+
+        permit_a = self.store.issue_permit(
+            tenant_id=self.tenant_id,
+            principal_id=self.principal_id,
+            action="file.read",
+            resource_id=self.resource_id,
+            arguments_digest=self.arguments_digest,
+            context_digest=context_b_digest,
+            policy_revision="test-revision",
+            decision_id="binding-a-permit",
+            ttl_seconds=60,
+            request_id="binding-a-permit-" + uuid4().hex,
+            workload_application_id=application_a["application_id"],
+        )
+        claim = self.store.claim_execution(
+            permit_id=permit_a.permit_id,
+            tenant_id=self.tenant_id,
+            principal_id=self.principal_id,
+            action="file.read",
+            resource_id=self.resource_id,
+            arguments_digest=self.arguments_digest,
+            context_digest=context_b_digest,
+            policy_revision="test-revision",
+            idempotency_key="binding-cross-app-" + uuid4().hex,
+            context=context_b,
+            request_id="binding-cross-app-" + uuid4().hex,
+        )
+        assert claim.disposition == "rejected"
+        assert claim.reason == "workload_identity_mismatch"
+        stored = self.store.get_permit(
+            permit_a.permit_id, self.tenant_id, self.principal_id
+        )
+        assert stored is not None and stored.status == "revoked"
+
     def test_suspension_blocks_post_completion_idempotent_result_replay(self):
         workload_subject = "replay-workload-" + uuid4().hex
         application = self.store.create_ai_application(
