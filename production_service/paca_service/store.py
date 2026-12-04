@@ -405,12 +405,14 @@ class PostgresStore:
                     """
                     INSERT INTO authz_permits
                     (permit_id, tenant_id, principal_id, action, resource_id, arguments_digest,
-                     context_digest, policy_revision, decision_id, status, expires_at)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'issued', %s)
+                     context_digest, policy_revision, decision_id, status, expires_at,
+                     workload_application_id)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'issued', %s, %s)
                     """,
                     (
                         permit_id, tenant_id, principal_id, action, resource_id,
                         arguments_digest, context_digest, policy_revision, decision_id, expires_at,
+                        UUID(str(workload_application_id)) if workload_application_id is not None else None,
                     ),
                 )
                 self._audit(
@@ -556,6 +558,9 @@ class PostgresStore:
                     return ClaimResult("rejected", reason="invalid_permit")
 
                 mismatch = workload_mismatch
+                permit_application_id = permit.get("workload_application_id")
+                if not mismatch and permit_application_id != workload_application_id:
+                    mismatch = "workload_identity_mismatch"
                 if not mismatch and permit["status"] != "issued":
                     prior_by_permit = conn.execute(
                         """
@@ -621,6 +626,7 @@ class PostgresStore:
                         "context_changed", "resource_not_found", "stale_policy",
                         "workload_unregistered", "workload_pending", "workload_suspended",
                         "workload_revoked", "workload_not_approved",
+                        "workload_identity_mismatch",
                     }:
                         conn.execute(
                             """
