@@ -439,6 +439,92 @@ CREATE TRIGGER audit_events_no_update
     FOR EACH ROW EXECUTE FUNCTION paca_reject_audit_mutation();
 
 
+-- Preserve the older enterprise inventory schema before creating the new
+-- UUID-backed gateway registry. The legacy schema uses TEXT application IDs
+-- and different review columns; CREATE TABLE IF NOT EXISTS alone would leave
+-- those incompatible tables in place and make the new gateway fail at runtime.
+-- Renaming preserves every legacy row, constraint, index and inbound FK.
+DO $paca_preserve_legacy_ai_registry$
+DECLARE
+    v_application_id_type text;
+    v_review_application_id_type text;
+BEGIN
+    IF to_regclass('public.ai_applications') IS NOT NULL THEN
+        SELECT udt_name INTO v_application_id_type
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'ai_applications'
+          AND column_name = 'application_id';
+
+        IF v_application_id_type = 'text' THEN
+            IF to_regclass('public.ai_applications_legacy') IS NOT NULL THEN
+                RAISE EXCEPTION
+                    'both legacy and active ai_applications tables exist; manual migration review required';
+            END IF;
+            ALTER TABLE public.ai_applications RENAME TO ai_applications_legacy;
+
+            IF EXISTS (
+                SELECT 1 FROM pg_constraint
+                WHERE conrelid = 'public.ai_applications_legacy'::regclass
+                  AND conname = 'ai_applications_pkey'
+            ) THEN
+                ALTER TABLE public.ai_applications_legacy
+                    RENAME CONSTRAINT ai_applications_pkey TO ai_applications_legacy_pkey;
+            END IF;
+            IF EXISTS (
+                SELECT 1 FROM pg_constraint
+                WHERE conrelid = 'public.ai_applications_legacy'::regclass
+                  AND conname = 'ai_applications_tenant_id_workload_subject_key'
+            ) THEN
+                ALTER TABLE public.ai_applications_legacy
+                    RENAME CONSTRAINT ai_applications_tenant_id_workload_subject_key
+                    TO ai_applications_legacy_tenant_workload_key;
+            END IF;
+            IF to_regclass('public.ai_applications_workload_idx') IS NOT NULL THEN
+                ALTER INDEX public.ai_applications_workload_idx
+                    RENAME TO ai_applications_legacy_workload_idx;
+            END IF;
+        END IF;
+    END IF;
+
+    IF to_regclass('public.ai_application_reviews') IS NOT NULL THEN
+        SELECT udt_name INTO v_review_application_id_type
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'ai_application_reviews'
+          AND column_name = 'application_id';
+
+        IF v_review_application_id_type = 'text' OR EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public'
+              AND table_name = 'ai_application_reviews'
+              AND column_name = 'reviewer_id'
+        ) THEN
+            IF to_regclass('public.ai_application_reviews_legacy') IS NOT NULL THEN
+                RAISE EXCEPTION
+                    'both legacy and active ai_application_reviews tables exist; manual migration review required';
+            END IF;
+            ALTER TABLE public.ai_application_reviews
+                RENAME TO ai_application_reviews_legacy;
+
+            IF EXISTS (
+                SELECT 1 FROM pg_constraint
+                WHERE conrelid = 'public.ai_application_reviews_legacy'::regclass
+                  AND conname = 'ai_application_reviews_pkey'
+            ) THEN
+                ALTER TABLE public.ai_application_reviews_legacy
+                    RENAME CONSTRAINT ai_application_reviews_pkey
+                    TO ai_application_reviews_legacy_pkey;
+            END IF;
+            IF to_regclass('public.ai_application_reviews_tenant_time_idx') IS NOT NULL THEN
+                ALTER INDEX public.ai_application_reviews_tenant_time_idx
+                    RENAME TO ai_application_reviews_legacy_tenant_time_idx;
+            END IF;
+        END IF;
+    END IF;
+END
+$paca_preserve_legacy_ai_registry$;
+
 -- Tenant-scoped AI workload inventory. Registration always starts pending;
 -- the runtime role cannot delete applications or rewrite review history.
 CREATE TABLE IF NOT EXISTS public.ai_applications (
