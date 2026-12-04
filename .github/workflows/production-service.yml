@@ -74,7 +74,103 @@ jobs:
           PGPASSWORD: postgres
         run: |
           set -euo pipefail
+          # Simulate the older deployed enterprise registry schema before the
+          # current gateway schema is applied. Keep a non-UUID ID and review row
+          # so the migration must preserve rather than cast or discard them.
+          psql "$PACA_TEST_ADMIN_DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE OR REPLACE FUNCTION public.paca_current_tenant_id()
+          RETURNS text LANGUAGE sql STABLE
+          AS $ SELECT nullif(current_setting('paca.ctx_tenant_id', true), '') $;
+          CREATE TABLE public.ai_applications (
+              application_id text NOT NULL,
+              tenant_id text NOT NULL,
+              workload_subject text NOT NULL,
+              name text NOT NULL,
+              owner_id text NOT NULL,
+              department_id text,
+              status text NOT NULL CHECK (status IN ('pending','approved','suspended','revoked')),
+              purpose text,
+              provider text,
+              workload_type text,
+              environment text,
+              credential_status text NOT NULL DEFAULT 'managed_external'
+                  CHECK (credential_status IN ('managed_external','active','suspended','revoked')),
+              approval_expires_at timestamptz,
+              approval_conditions text,
+              created_at timestamptz NOT NULL DEFAULT now(),
+              updated_at timestamptz NOT NULL DEFAULT now(),
+              PRIMARY KEY (tenant_id, application_id),
+              UNIQUE (tenant_id, workload_subject)
+          );
+          CREATE INDEX ai_applications_workload_idx
+              ON public.ai_applications (tenant_id, workload_subject);
+          CREATE TABLE public.ai_application_reviews (
+              review_id uuid PRIMARY KEY,
+              tenant_id text NOT NULL,
+              application_id text NOT NULL,
+              previous_status text NOT NULL,
+              status text NOT NULL,
+              reviewer_id text NOT NULL,
+              rationale text NOT NULL,
+              conditions text,
+              created_at timestamptz NOT NULL DEFAULT now(),
+              FOREIGN KEY (tenant_id, application_id)
+                  REFERENCES public.ai_applications (tenant_id, application_id)
+          );
+          CREATE INDEX ai_application_reviews_tenant_time_idx
+              ON public.ai_application_reviews (tenant_id, created_at DESC);
+          ALTER TABLE public.ai_applications ENABLE ROW LEVEL SECURITY;
+          ALTER TABLE public.ai_applications FORCE ROW LEVEL SECURITY;
+          CREATE POLICY ai_applications_tenant_isolation ON public.ai_applications
+              USING (tenant_id = public.paca_current_tenant_id())
+              WITH CHECK (tenant_id = public.paca_current_tenant_id());
+          ALTER TABLE public.ai_application_reviews ENABLE ROW LEVEL SECURITY;
+          ALTER TABLE public.ai_application_reviews FORCE ROW LEVEL SECURITY;
+          CREATE POLICY ai_application_reviews_tenant_isolation ON public.ai_application_reviews
+              USING (tenant_id = public.paca_current_tenant_id())
+              WITH CHECK (tenant_id = public.paca_current_tenant_id());
+          INSERT INTO public.ai_applications (
+              application_id, tenant_id, workload_subject, name, owner_id,
+              status, purpose, provider, environment
+          ) VALUES (
+              'legacy-app:not-a-uuid', 'legacy-tenant-ci', 'legacy-workload-ci',
+              'Legacy AI', 'legacy-owner-ci', 'approved', 'preserve legacy row',
+              'legacy-provider', 'legacy'
+          );
+          INSERT INTO public.ai_application_reviews (
+              review_id, tenant_id, application_id, previous_status, status,
+              reviewer_id, rationale, conditions
+          ) VALUES (
+              '00000000-0000-4000-8000-000000000001',
+              'legacy-tenant-ci', 'legacy-app:not-a-uuid', 'pending', 'approved',
+              'legacy-reviewer-ci', 'Legacy reviewer history must survive upgrade.',
+              'legacy-condition'
+          );
+          SQL
           psql "$PACA_TEST_ADMIN_DATABASE_URL" -v ON_ERROR_STOP=1 -f production_service/paca_service/schema.sql
+          # The new canonical UUID registry is separate; the legacy rows, FK and
+          # existing tenant RLS boundary remain intact under the archive names.
+          psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
+            -c "SELECT data_type = 'uuid' FROM information_schema.columns WHERE table_schema='public' AND table_name='ai_applications' AND column_name='application_id'" \
+            | grep -qx t
+          psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
+            -c "SELECT data_type = 'text' FROM information_schema.columns WHERE table_schema='public' AND table_name='ai_applications_legacy' AND column_name='application_id'" \
+            | grep -qx t
+          psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
+            -c "SELECT count(*) = 1 FROM public.ai_applications_legacy WHERE tenant_id='legacy-tenant-ci' AND application_id='legacy-app:not-a-uuid' AND workload_subject='legacy-workload-ci'" \
+            | grep -qx t
+          psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
+            -c "SELECT count(*) = 1 FROM public.ai_application_reviews_legacy WHERE tenant_id='legacy-tenant-ci' AND application_id='legacy-app:not-a-uuid' AND reviewer_id='legacy-reviewer-ci'" \
+            | grep -qx t
+          psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
+            -c "SELECT c.relrowsecurity AND c.relforcerowsecurity FROM pg_class c WHERE c.oid='public.ai_applications_legacy'::regclass" \
+            | grep -qx t
+          psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
+            -c "SELECT count(*) = 1 FROM pg_policies WHERE schemaname='public' AND tablename='ai_applications_legacy' AND policyname='ai_applications_tenant_isolation'" \
+            | grep -qx t
+          psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
+            -c "SELECT to_regclass('public.ai_applications_legacy_pkey') IS NOT NULL AND to_regclass('public.ai_applications_legacy_workload_idx') IS NOT NULL AND to_regclass('public.ai_application_reviews_legacy_pkey') IS NOT NULL AND to_regclass('public.ai_application_reviews_legacy_tenant_time_idx') IS NOT NULL" \
+            | grep -qx t
           # Seed an intentionally over-privileged membership to exercise the
           # existing-role hardening performed by the real bootstrap script.
           psql "$PACA_TEST_ADMIN_DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
@@ -139,6 +235,9 @@ jobs:
           REVOKE CREATE ON DATABASE paca_test FROM paca_runtime;
           SQL
           psql "$PACA_TEST_ADMIN_DATABASE_URL" -v ON_ERROR_STOP=1 -f production_service/paca_service/runtime_grants.sql
+          psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
+            -c "SELECT NOT has_table_privilege('paca_runtime','public.ai_applications_legacy','SELECT') AND NOT has_table_privilege('paca_runtime','public.ai_applications_legacy','INSERT') AND NOT has_table_privilege('paca_runtime','public.ai_applications_legacy','UPDATE') AND NOT has_table_privilege('paca_runtime','public.ai_application_reviews_legacy','SELECT') AND NOT has_table_privilege('paca_runtime','public.ai_application_reviews_legacy','INSERT')" \
+            | grep -qx t
           psql "$PACA_TEST_ADMIN_DATABASE_URL" -v ON_ERROR_STOP=1 -f production_service/paca_service/audit_export.sql
           psql "$PACA_TEST_ADMIN_DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
           CREATE ROLE paca_audit_exporter_ci LOGIN PASSWORD 'paca_audit_exporter_ci_password';
