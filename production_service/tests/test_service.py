@@ -646,3 +646,236 @@ def test_execution_status_is_not_disclosed_to_other_principals_or_tenants():
 
     assert same_tenant_other_principal.status_code == 404
     assert other_tenant.status_code == 404
+
+
+def register_test_application(
+    client: TestClient, workload_subject: str = "workload-support"
+) -> dict[str, Any]:
+    response = client.post(
+        "/v1/applications",
+        headers=auth_headers("signed-by-admin"),
+        json={
+            "workload_subject": workload_subject,
+            "name": "Customer Support AI",
+            "owner_subject": "alice",
+            "department_id": "customer-service",
+            "provider": "example-provider",
+            "model": "support-model-v1",
+            "purpose": "Answer customer support questions using approved support records.",
+            "environment": "demo",
+            "data_scopes": ["support-records"],
+        },
+    )
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def review_test_application(
+    client: TestClient,
+    application_id: str,
+    new_status: str,
+    token: str = "signed-by-admin",
+) -> Any:
+    return client.post(
+        f"/v1/applications/{application_id}/reviews",
+        headers=auth_headers(token),
+        json={
+            "new_status": new_status,
+            "rationale": f"Reviewed change to {new_status} for prototype validation.",
+            "conditions": {"review_ticket": "DEMO-001"},
+        },
+    )
+
+
+def test_ai_application_registry_routes_require_governance_roles_and_start_pending():
+    app, store, _, _ = make_client()
+    registration = {
+        "workload_subject": "workload-support",
+        "name": "Customer Support AI",
+        "owner_subject": "alice",
+        "department_id": "customer-service",
+        "provider": "example-provider",
+        "model": "support-model-v1",
+        "purpose": "Answer customer support questions.",
+        "environment": "demo",
+        "data_scopes": ["support-records"],
+    }
+    with TestClient(app) as client:
+        non_admin = client.post(
+            "/v1/applications", headers=auth_headers(), json=registration
+        )
+        caller_selected_status = client.post(
+            "/v1/applications",
+            headers=auth_headers("signed-by-admin"),
+            json={**registration, "status": "approved"},
+        )
+        created = client.post(
+            "/v1/applications",
+            headers=auth_headers("signed-by-admin"),
+            json=registration,
+        )
+        inventory = client.get(
+            "/v1/applications", headers=auth_headers("signed-by-security")
+        )
+        other_tenant_inventory = client.get(
+            "/v1/applications",
+            headers=auth_headers("signed-by-other-tenant-admin"),
+        )
+
+    assert non_admin.status_code == 403
+    assert caller_selected_status.status_code == 422
+    assert created.status_code == 201, created.text
+    assert created.json()["status"] == "pending"
+    assert created.json()["created_by"] == "admin-1"
+    assert inventory.status_code == 200
+    assert len(inventory.json()["items"]) == 1
+    assert other_tenant_inventory.status_code == 200
+    assert other_tenant_inventory.json()["items"] == []
+    assert len(store.ai_applications) == 1
+    assert any(audit.get("event_type") == "ai_application_registered" for audit in store.audits)
+
+
+def test_ai_application_review_requires_rationale_and_preserves_terminal_revocation():
+    app, store, _, _ = make_client()
+    with TestClient(app) as client:
+        application = register_test_application(client)
+        application_id = application["application_id"]
+        short_rationale = client.post(
+            f"/v1/applications/{application_id}/reviews",
+            headers=auth_headers("signed-by-security"),
+            json={"new_status": "approved", "rationale": "ok", "conditions": {}},
+        )
+        approved = review_test_application(
+            client, application_id, "approved", "signed-by-security"
+        )
+        suspended = review_test_application(client, application_id, "suspended")
+        restored = review_test_application(
+            client, application_id, "approved", "signed-by-security"
+        )
+        revoked = review_test_application(client, application_id, "revoked")
+        reapprove_revoked = review_test_application(
+            client, application_id, "approved", "signed-by-security"
+        )
+        history = client.get(
+            f"/v1/applications/{application_id}/reviews",
+            headers=auth_headers("signed-by-auditor"),
+        )
+
+    assert short_rationale.status_code == 422
+    assert approved.status_code == 200 and approved.json()["status"] == "approved"
+    assert suspended.status_code == 200 and suspended.json()["status"] == "suspended"
+    assert restored.status_code == 200 and restored.json()["status"] == "approved"
+    assert revoked.status_code == 200 and revoked.json()["status"] == "revoked"
+    assert reapprove_revoked.status_code == 409
+    assert history.status_code == 200
+    items = history.json()["items"]
+    assert [item["new_status"] for item in reversed(items)] == [
+        "approved", "suspended", "approved", "revoked"
+    ]
+    assert items[0]["reviewer_subject"] == "admin-1"
+    assert items[0]["rationale"]
+    assert len(store.ai_application_reviews[("tenant-1", application_id)]) == 4
+    assert sum(
+        audit.get("event_type") == "ai_application_status_changed"
+        for audit in store.audits
+    ) == 4
+
+
+def test_registry_enforcement_denies_unregistered_and_pending_workloads_before_opa():
+    app, store, opa, _ = make_client(enforce_ai_application_registry=True)
+    with TestClient(app) as client:
+        register_test_application(client, "workload-support")
+        pending = client.post(
+            "/v1/authorizations",
+            headers=auth_headers(),
+            json={"action": "file.read", "resource_id": "file-1", "arguments": {}},
+        )
+        unregistered = client.post(
+            "/v1/authorizations",
+            headers=auth_headers("signed-by-unregistered-workload"),
+            json={"action": "file.read", "resource_id": "file-1", "arguments": {}},
+        )
+
+    assert pending.status_code == 403
+    assert pending.json()["detail"]["reason"] == "workload_pending"
+    assert unregistered.status_code == 403
+    assert unregistered.json()["detail"]["reason"] == "workload_unregistered"
+    assert store.permits == {}
+    assert opa.inputs == []
+    denied = [
+        item for item in store.audits
+        if item.get("event_type") == "workload_authorization_denied"
+    ]
+    assert {item["reason_code"] for item in denied} == {
+        "workload_pending", "workload_unregistered"
+    }
+
+
+def test_approved_workload_is_bound_to_registry_identity_and_can_receive_permit():
+    app, store, opa, _ = make_client(enforce_ai_application_registry=True)
+    with TestClient(app) as client:
+        application = register_test_application(client)
+        approved = review_test_application(
+            client, application["application_id"], "approved", "signed-by-security"
+        )
+        authorization = client.post(
+            "/v1/authorizations",
+            headers=auth_headers(),
+            json={"action": "file.read", "resource_id": "file-1", "arguments": {}},
+        )
+
+    assert approved.status_code == 200, approved.text
+    assert authorization.status_code == 201, authorization.text
+    workload = opa.inputs[-1]["workload"]
+    assert workload["application_id"] == application["application_id"]
+    assert workload["subject"] == "workload-support"
+    assert workload["status"] == "approved"
+    assert authorization.json()["context_digest"] == next(
+        permit.context_digest for permit in store.permits.values()
+    )
+
+
+def test_suspension_after_authorization_revokes_permit_before_any_effect():
+    app, store, _, adapter = make_client(enforce_ai_application_registry=True)
+    with TestClient(app) as client:
+        application = register_test_application(client)
+        approved = review_test_application(
+            client, application["application_id"], "approved", "signed-by-security"
+        )
+        permit = authorize(client)
+        suspended = review_test_application(
+            client, application["application_id"], "suspended"
+        )
+        response = execute(client, permit["permit_id"])
+
+    assert approved.status_code == 200
+    assert suspended.status_code == 200
+    assert response.status_code == 403
+    assert response.json()["detail"]["code"] == "workload_not_approved"
+    assert response.json()["detail"]["reason"] == "workload_suspended"
+    assert store.permits[permit["permit_id"]].status == "revoked"
+    assert store.claim_count == 0
+    assert adapter.requests == []
+    assert any(
+        audit.get("event_type") == "execution_rejected"
+        and audit.get("reason_code") == "workload_suspended"
+        for audit in store.audits
+    )
+
+
+def test_verified_subject_is_the_workload_identity_when_workload_claim_is_absent():
+    app, _store, opa, _ = make_client(enforce_ai_application_registry=True)
+    with TestClient(app) as client:
+        application = register_test_application(client, "alice")
+        approved = review_test_application(
+            client, application["application_id"], "approved", "signed-by-security"
+        )
+        response = client.post(
+            "/v1/authorizations",
+            headers=auth_headers("signed-by-no-workload-claim"),
+            json={"action": "file.read", "resource_id": "file-1", "arguments": {}},
+        )
+
+    assert approved.status_code == 200
+    assert response.status_code == 201, response.text
+    assert opa.inputs[-1]["workload"]["subject"] == "alice"
