@@ -21,6 +21,27 @@ def base_env(**overrides: str) -> dict[str, str]:
     return env
 
 
+def test_ai_application_registry_enforcement_defaults_to_legacy_compatible_false():
+    settings = Settings.from_env(base_env())
+    assert settings.enforce_ai_application_registry is False
+
+
+@pytest.mark.parametrize("value", ["true", "TRUE"])
+def test_ai_application_registry_enforcement_can_be_enabled(value: str):
+    settings = Settings.from_env(
+        base_env(PACA_ENFORCE_AI_APPLICATION_REGISTRY=value)
+    )
+    assert settings.enforce_ai_application_registry is True
+
+
+@pytest.mark.parametrize("value", ["", "yes", "1", "on", "enabled", "falsehood"])
+def test_ai_application_registry_enforcement_rejects_ambiguous_values(value: str):
+    with pytest.raises(ConfigurationError, match="exactly 'true' or 'false'"):
+        Settings.from_env(
+            base_env(PACA_ENFORCE_AI_APPLICATION_REGISTRY=value)
+        )
+
+
 def test_compose_internal_database_and_opa_urls_are_accepted():
     settings = Settings.from_env(base_env())
     assert settings.database_url.startswith("postgresql://")
