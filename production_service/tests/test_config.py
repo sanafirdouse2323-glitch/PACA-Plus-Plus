@@ -44,8 +44,8 @@ def test_remote_database_requires_full_tls_verification():
 
 def test_remote_database_accepts_explicit_root_ca_without_weakening_tls():
     certificate = (
-        "-----BEGIN CERTIFICATE-----\\n"
-        "YWJj\\n"
+        "-----BEGIN CERTIFICATE-----\n"
+        "YWJj\n"
         "-----END CERTIFICATE-----"
     )
     settings = Settings.from_env(
@@ -72,7 +72,7 @@ def test_database_root_ca_rejects_private_key_material():
         Settings.from_env(
             base_env(
                 PACA_DATABASE_SSLROOTCERT_PEM=(
-                    "-----BEGIN PRIVATE KEY-----\\nYWJj\\n-----END PRIVATE KEY-----"
+                    "-----BEGIN PRIVATE KEY-----\nYWJj\n-----END PRIVATE KEY-----"
                 )
             )
         )
@@ -80,8 +80,8 @@ def test_database_root_ca_rejects_private_key_material():
 
 def test_database_root_ca_rejects_conflicting_url_sslrootcert():
     certificate = (
-        "-----BEGIN CERTIFICATE-----\\n"
-        "YWJj\\n"
+        "-----BEGIN CERTIFICATE-----\n"
+        "YWJj\n"
         "-----END CERTIFICATE-----"
     )
     with pytest.raises(ConfigurationError, match="not both"):
