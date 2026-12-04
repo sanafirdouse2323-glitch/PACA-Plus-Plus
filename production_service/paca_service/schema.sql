@@ -475,6 +475,28 @@ CREATE TABLE IF NOT EXISTS public.ai_applications (
 -- workload identity was checked. NULL preserves pre-registry historical rows.
 ALTER TABLE public.authz_executions
     ADD COLUMN IF NOT EXISTS workload_application_id UUID;
+
+CREATE OR REPLACE FUNCTION public.paca_reject_execution_workload_rebind()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public
+AS $paca_execution_workload_binding$
+BEGIN
+    IF OLD.workload_application_id IS DISTINCT FROM NEW.workload_application_id
+       OR OLD.workload_subject IS DISTINCT FROM NEW.workload_subject THEN
+        RAISE EXCEPTION 'execution workload identity is immutable'
+            USING ERRCODE = '42501';
+    END IF;
+    RETURN NEW;
+END;
+$paca_execution_workload_binding$;
+REVOKE ALL ON FUNCTION public.paca_reject_execution_workload_rebind() FROM PUBLIC;
+DROP TRIGGER IF EXISTS authz_executions_workload_binding_immutable
+    ON public.authz_executions;
+CREATE TRIGGER authz_executions_workload_binding_immutable
+    BEFORE UPDATE OF workload_application_id, workload_subject
+    ON public.authz_executions
+    FOR EACH ROW EXECUTE FUNCTION public.paca_reject_execution_workload_rebind();
 DO $paca_execution_application_fk$
 BEGIN
     IF NOT EXISTS (
@@ -498,6 +520,27 @@ CREATE INDEX IF NOT EXISTS authz_executions_active_workload_application_idx
 -- invalidate outstanding permits in the same transaction as the review.
 ALTER TABLE public.authz_permits
     ADD COLUMN IF NOT EXISTS workload_application_id UUID;
+
+CREATE OR REPLACE FUNCTION public.paca_reject_permit_workload_rebind()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public
+AS $paca_permit_workload_binding$
+BEGIN
+    IF OLD.workload_application_id IS DISTINCT FROM NEW.workload_application_id THEN
+        RAISE EXCEPTION 'permit workload application binding is immutable'
+            USING ERRCODE = '42501';
+    END IF;
+    RETURN NEW;
+END;
+$paca_permit_workload_binding$;
+REVOKE ALL ON FUNCTION public.paca_reject_permit_workload_rebind() FROM PUBLIC;
+DROP TRIGGER IF EXISTS authz_permits_workload_binding_immutable
+    ON public.authz_permits;
+CREATE TRIGGER authz_permits_workload_binding_immutable
+    BEFORE UPDATE OF workload_application_id
+    ON public.authz_permits
+    FOR EACH ROW EXECUTE FUNCTION public.paca_reject_permit_workload_rebind();
 DO $paca_permit_application_fk$
 BEGIN
     IF NOT EXISTS (
