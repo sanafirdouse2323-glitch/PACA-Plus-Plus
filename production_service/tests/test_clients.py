@@ -219,6 +219,41 @@ def test_opa_named_decision_result_is_parsed_with_decision_id():
         {"result": {"allow": True, "reason": "ok", "policy_revision": "wrong-revision"}},
     ],
 )
+def test_opa_client_allows_exact_railway_private_endpoint_without_service_credential():
+    client = opa_client(
+        lambda req: httpx.Response(
+            200,
+            json={"result": {
+                "allow": False,
+                "reason": "default_deny",
+                "policy_revision": "paca-dev-2026-10-23",
+            }},
+        ),
+        base_url="http://opa.railway.internal:8080",
+    )
+    decision = client.evaluate({"action": "document.read"})
+    assert decision.allowed is False
+    client.close()
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "http://evil.railway.internal:8080",
+        "http://opa.railway.internal.attacker.example:8080",
+        "http://opa.railway.internal.example:8080",
+        "http://opa.railway.internal:8181",
+    ],
+)
+def test_opa_client_rejects_untrusted_railway_private_http_endpoints(base_url: str):
+    with pytest.raises(ValueError, match="remote OPA must use HTTPS"):
+        OPAClient(
+            base_url,
+            "/v1/data/paca/authz/decision",
+            "paca-dev-2026-10-23",
+        )
+
+
 def test_opa_undefined_or_malformed_decision_fails_closed(body):
     client = opa_client(lambda req: httpx.Response(200, json=body))
     with pytest.raises(PolicyEngineUnavailable):
