@@ -375,8 +375,14 @@ class FakeStore:
         item = self.executions.get(str(execution_id))
         if not item or (item["tenant_id"], item["principal_id"]) != (tenant_id, principal_id):
             return None
-        if workload_subject is not None and item.get("workload_subject") != workload_subject:
-            return None
+        if workload_subject is not None:
+            if item.get("workload_subject") != workload_subject:
+                return None
+            application = self.ai_applications.get(
+                (tenant_id, self.ai_application_workloads.get((tenant_id, workload_subject), ""))
+            )
+            if application is None or application.get("status") != "approved":
+                return None
         return {
             "execution_id": str(execution_id),
             "status": item["status"],
