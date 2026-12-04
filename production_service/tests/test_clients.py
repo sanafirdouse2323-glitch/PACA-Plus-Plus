@@ -209,16 +209,6 @@ def test_opa_named_decision_result_is_parsed_with_decision_id():
     client.close()
 
 
-@pytest.mark.parametrize(
-    "body",
-    [
-        {},
-        {"result": True},
-        {"result": {"allow": "true", "reason": "bad", "policy_revision": "paca-dev-2026-10-23"}},
-        {"result": {"allow": True, "reason": "ok"}},
-        {"result": {"allow": True, "reason": "ok", "policy_revision": "wrong-revision"}},
-    ],
-)
 def test_opa_client_allows_exact_railway_private_endpoint_without_service_credential():
     client = opa_client(
         lambda req: httpx.Response(
@@ -254,6 +244,16 @@ def test_opa_client_rejects_untrusted_railway_private_http_endpoints(base_url: s
         )
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"result": True},
+        {"result": {"allow": "true", "reason": "bad", "policy_revision": "paca-dev-2026-10-23"}},
+        {"result": {"allow": True, "reason": "ok"}},
+        {"result": {"allow": True, "reason": "ok", "policy_revision": "wrong-revision"}},
+    ],
+)
 def test_opa_undefined_or_malformed_decision_fails_closed(body):
     client = opa_client(lambda req: httpx.Response(200, json=body))
     with pytest.raises(PolicyEngineUnavailable):
