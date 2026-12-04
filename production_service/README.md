@@ -149,7 +149,7 @@ The harness is not the production FastAPI gateway or a customer host. Its passin
 ## Residual limits
 
 - Compose is for local evaluation, not a production deployment recipe.
-- Remote PostgreSQL must use `sslmode=verify-full`; remote OPA and downstream HTTP endpoints must use HTTPS.
+- Remote PostgreSQL must use `sslmode=verify-full`; remote OPA and downstream HTTP endpoints must use HTTPS. The Railway prototype's exact `opa.railway.internal:8080` exception is documented in the Railway runbook and relies on its private WireGuard network; it is not available to arbitrary remote OPA hosts.
 - The runtime role cannot provision or alter trusted resource facts. An administrator-controlled process must provision them.
 - The checked-in OPA policy enforces the configured action/scope, tenant, resource status and owner/admin rules for its supported file, document and tool operations. It is a small sample policy, not a department-administration or enterprise policy-authoring system.
 - The tenant-scoped AI application registry stores workload subject, owner, department metadata, provider/model, purpose, environment, data-scope metadata and lifecycle status (`pending`, `approved`, `suspended`, `revoked`). The API exposes `POST/GET /v1/applications`, application lookup, reviewer history, and `POST /v1/applications/{application_id}/reviews`. Registration always starts pending; only `admin` or `security` token roles can register or review, and `auditor` can read. A registrant or declared owner cannot approve the same application. Review transitions are constrained, rationale is mandatory, review history is append-only, and `revoked` is terminal.
