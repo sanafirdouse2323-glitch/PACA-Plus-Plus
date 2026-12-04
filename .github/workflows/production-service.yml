@@ -292,7 +292,27 @@ jobs:
           psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
             -c "SELECT count(*) = 1 FROM pg_trigger WHERE tgrelid = 'public.audit_events'::regclass AND tgname = 'audit_events_no_update' AND NOT tgisinternal" \
             | grep -qx t
+          # Reintroduce unsafe legacy archive permissions and ownership. The
+          # repeated grants migration must restore the trusted owner and revoke ACLs.
+          psql "$PACA_TEST_ADMIN_DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          GRANT ALL PRIVILEGES ON TABLE
+            public.ai_applications_legacy, public.ai_application_reviews_legacy TO paca_runtime;
+          ALTER TABLE public.ai_applications_legacy OWNER TO paca_runtime;
+          ALTER TABLE public.ai_application_reviews_legacy OWNER TO paca_runtime;
+          SQL
           psql "$PACA_TEST_ADMIN_DATABASE_URL" -v ON_ERROR_STOP=1 -f production_service/paca_service/runtime_grants.sql
+          psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
+            -c "SELECT NOT has_table_privilege('paca_runtime','public.ai_applications_legacy','SELECT') AND NOT has_table_privilege('paca_runtime','public.ai_applications_legacy','INSERT') AND NOT has_table_privilege('paca_runtime','public.ai_applications_legacy','UPDATE') AND NOT has_table_privilege('paca_runtime','public.ai_application_reviews_legacy','SELECT') AND NOT has_table_privilege('paca_runtime','public.ai_application_reviews_legacy','INSERT')" \
+            | grep -qx t
+          psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
+            -c "SELECT count(*) = 0 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_roles r ON r.oid=c.relowner WHERE n.nspname='public' AND c.relname IN ('ai_applications_legacy','ai_application_reviews_legacy') AND r.rolname='paca_runtime'" \
+            | grep -qx t
+          psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
+            -c "SELECT count(*) = 1 FROM public.ai_applications_legacy WHERE tenant_id='legacy-tenant-ci' AND application_id='legacy-app:not-a-uuid'" \
+            | grep -qx t
+          psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
+            -c "SELECT count(*) = 1 FROM public.ai_application_reviews_legacy WHERE tenant_id='legacy-tenant-ci' AND application_id='legacy-app:not-a-uuid'" \
+            | grep -qx t
           psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
             -c "SELECT NOT rolbypassrls AND NOT rolreplication FROM pg_roles WHERE rolname = 'paca_runtime'" \
             | grep -qx t
