@@ -27,6 +27,13 @@ def test_compose_internal_database_and_opa_urls_are_accepted():
     assert settings.opa_url == "http://opa:8181"
 
 
+def test_railway_private_opa_fqdn_is_allowed_over_http():
+    settings = Settings.from_env(
+        base_env(PACA_OPA_URL="http://opa.railway.internal:8080")
+    )
+    assert settings.opa_url == "http://opa.railway.internal:8080"
+
+
 def test_remote_database_requires_full_tls_verification():
     with pytest.raises(ConfigurationError, match="sslmode=verify-full"):
         Settings.from_env(
