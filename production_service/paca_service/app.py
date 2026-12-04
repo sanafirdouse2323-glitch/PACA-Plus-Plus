@@ -153,6 +153,8 @@ def _review_payload(row: dict[str, Any]) -> dict[str, Any]:
         "application_id": str(row["application_id"]),
         "occurred_at": row["occurred_at"].isoformat(),
     }
+
+
 def create_app(
     settings: Settings,
     store: Any,
@@ -238,6 +240,7 @@ def create_app(
                 status_code=403,
                 detail={"code": "governance_role_required"},
             )
+
     def record_audit_or_503(**kwargs: Any) -> None:
         try:
             store.record_audit(**kwargs)
@@ -246,7 +249,7 @@ def create_app(
             raise HTTPException(status_code=503, detail={"code": "audit_store_unavailable"}) from exc
 
     def build_context_or_respond(
-        principal: Principal, operation: OperationRequest
+        principal: Principal, operation: OperationRequest, request_id_value: str
     ) -> dict[str, Any]:
         try:
             context = context_provider.build(
@@ -259,7 +262,7 @@ def create_app(
                 event_type="workload_authorization_denied",
                 tenant_id=principal.tenant_id,
                 principal_id=principal.subject,
-                request_id=request_id(request),
+                request_id=request_id_value,
                 action=operation.action,
                 resource_id=operation.resource_id,
                 reason_code=exc.reason_code,
@@ -456,7 +459,7 @@ def create_app(
         rid = request_id(request)
         argument_hash = canonical_digest(operation.arguments)
         try:
-            context = build_context_or_respond(principal, operation)
+            context = build_context_or_respond(principal, operation, rid)
         except HTTPException as exc:
             if exc.status_code == 404:
                 record_audit_or_503(
