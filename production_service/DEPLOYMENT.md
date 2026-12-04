@@ -231,7 +231,7 @@ is evaluating cannot leave a newly issued permit. The PostgreSQL execution-claim
 transaction locks the registry row and checks its current state
 before it creates a claim or returns an idempotently replayed result. A suspension
 or revocation that commits before the claim is therefore observed and denied.
-If the claim obtains the row lock first, the operation has crossed the execution
+If the claim obtains the row lock first, the reviewer waits. While its execution remains `executing`, suspension/revocation returns a conflict instead of implying that an external effect can be cancelled. Once the adapter outcome has been finalized (or recovered as `unknown`), the reviewer can proceed. Suspension/revocation then invalidates all still-issued permits for the workload in the same transaction as the status and review-history update.
 claim boundary and is in flight; a later status change cannot reliably cancel
 an arbitrary external effect already dispatched by an adapter.
 
