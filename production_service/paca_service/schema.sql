@@ -640,6 +640,37 @@ CREATE TRIGGER ai_applications_no_direct_update
     BEFORE UPDATE ON public.ai_applications
     FOR EACH ROW EXECUTE FUNCTION public.paca_guard_ai_application_update();
 
+-- Runtime inserts can register workloads but cannot pre-approve them or
+-- attribute registration to another identity. Bind INSERT to the signed context.
+CREATE OR REPLACE FUNCTION public.paca_guard_ai_application_insert()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public
+AS $paca_ai_application_insert_guard$
+DECLARE
+    tenant_context text;
+    tenant_principal text;
+BEGIN
+    tenant_context := public.paca_current_tenant_id();
+    tenant_principal := current_setting('paca.ctx_principal_id', true);
+    IF tenant_context IS DISTINCT FROM NEW.tenant_id
+       OR tenant_principal IS DISTINCT FROM NEW.created_by THEN
+        RAISE EXCEPTION 'AI application registration does not match signed tenant context'
+            USING ERRCODE = '42501';
+    END IF;
+    IF NEW.status <> 'pending' OR NEW.conditions <> '{}'::jsonb THEN
+        RAISE EXCEPTION 'AI applications must be registered pending without review conditions'
+            USING ERRCODE = '42501';
+    END IF;
+    RETURN NEW;
+END;
+$paca_ai_application_insert_guard$;
+REVOKE ALL ON FUNCTION public.paca_guard_ai_application_insert() FROM PUBLIC;
+DROP TRIGGER IF EXISTS ai_applications_pending_registration_only ON public.ai_applications;
+CREATE TRIGGER ai_applications_pending_registration_only
+    BEFORE INSERT ON public.ai_applications
+    FOR EACH ROW EXECUTE FUNCTION public.paca_guard_ai_application_insert();
+
 CREATE OR REPLACE FUNCTION public.paca_review_ai_application(
     p_tenant_id text,
     p_reviewer_subject text,
