@@ -688,45 +688,45 @@ class TestPostgresStoreIntegration:
 
         with self.store.pool.connection() as conn, pytest.raises(InsufficientPrivilege), conn.transaction():
             self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
-                conn.execute(
-                    """
-                    SELECT * FROM public.paca_register_ai_application(
-                        %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
-                    )
-                    """,
-                    (
-                        self.tenant_id,
-                        "forged-registrant",
-                        uuid4(),
-                        "forged-workload-" + uuid4().hex,
-                        "Forged Registration",
-                        "forged-owner",
-                        None,
-                        "test-provider",
-                        "test-model",
-                        "This registration must not be accepted.",
-                        "test",
-                        Jsonb([]),
-                    ),
-                ).fetchone()
+            conn.execute(
+                """
+                SELECT * FROM public.paca_register_ai_application(
+                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                )
+                """,
+                (
+                    self.tenant_id,
+                    "forged-registrant",
+                    uuid4(),
+                    "forged-workload-" + uuid4().hex,
+                    "Forged Registration",
+                    "forged-owner",
+                    None,
+                    "test-provider",
+                    "test-model",
+                    "This registration must not be accepted.",
+                    "test",
+                    Jsonb([]),
+                ),
+            ).fetchone()
 
         with self.store.pool.connection() as conn, pytest.raises(InsufficientPrivilege), conn.transaction():
             self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
-                conn.execute(
-                    """
-                    SELECT * FROM public.paca_review_ai_application(
-                        %s, %s, %s, %s, %s, %s
-                    )
-                    """,
-                    (
-                        self.tenant_id,
-                        "forged-reviewer",
-                        application["application_id"],
-                        "approved",
-                        "This forged reviewer must not approve the workload.",
-                        Jsonb({}),
-                    ),
-                ).fetchone()
+            conn.execute(
+                """
+                SELECT * FROM public.paca_review_ai_application(
+                    %s, %s, %s, %s, %s, %s
+                )
+                """,
+                (
+                    self.tenant_id,
+                    "forged-reviewer",
+                    application["application_id"],
+                    "approved",
+                    "This forged reviewer must not approve the workload.",
+                    Jsonb({}),
+                ),
+            ).fetchone()
 
         current = self.store.get_ai_application(
             self.tenant_id, self.principal_id, application["application_id"]
