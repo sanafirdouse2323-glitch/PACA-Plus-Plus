@@ -140,7 +140,8 @@ class TestPostgresStoreIntegration:
                 WHERE n.nspname = 'public' AND r.rolname = current_user
                   AND c.relname IN (
                     'protected_resources', 'authz_permits',
-                    'authz_executions', 'audit_events'
+                    'authz_executions', 'audit_events',
+                    'ai_applications', 'ai_application_reviews'
                   )
                 """
             ).fetchall()
@@ -193,9 +194,11 @@ class TestPostgresStoreIntegration:
         assert ownership is not None
         assert ownership["runtime_owns_public_schema"] is False
         assert ownership["runtime_owns_audit_sequence"] is False
+        assert ownership["runtime_owns_ai_review_sequence"] is False
         rls = {row["relname"]: row for row in rls_rows}
         assert set(rls) == {
-            "protected_resources", "authz_permits", "authz_executions", "audit_events"
+            "protected_resources", "authz_permits", "authz_executions", "audit_events",
+            "ai_applications", "ai_application_reviews"
         }
         for table, details in rls.items():
             assert details["relrowsecurity"] is True, table
