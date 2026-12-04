@@ -663,6 +663,78 @@ class TestPostgresStoreIntegration:
         assert stored.status == "expired"
 
 
+
+
+    def test_registry_security_definer_functions_reject_forged_actor_and_reviewer(self):
+        workload_subject = "signed-identity-" + uuid4().hex
+        application = self.store.create_ai_application(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="signed-identity-create",
+            workload_subject=workload_subject,
+            name="Signed Identity AI",
+            owner_subject="registered-owner",
+            department_id=None,
+            provider="test-provider",
+            model="test-model",
+            purpose="Validate signed actor and reviewer identity binding.",
+            environment="test",
+            data_scopes=["synthetic"],
+        )
+
+        with pytest.raises(InsufficientPrivilege), self.store.pool.connection() as conn:
+            with conn.transaction():
+                self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
+                conn.execute(
+                    """
+                    SELECT * FROM public.paca_register_ai_application(
+                        %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                    )
+                    """,
+                    (
+                        self.tenant_id,
+                        "forged-registrant",
+                        uuid4(),
+                        "forged-workload-" + uuid4().hex,
+                        "Forged Registration",
+                        "forged-owner",
+                        None,
+                        "test-provider",
+                        "test-model",
+                        "This registration must not be accepted.",
+                        "test",
+                        Jsonb([]),
+                    ),
+                ).fetchone()
+
+        with pytest.raises(InsufficientPrivilege), self.store.pool.connection() as conn:
+            with conn.transaction():
+                self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
+                conn.execute(
+                    """
+                    SELECT * FROM public.paca_review_ai_application(
+                        %s, %s, %s, %s, %s, %s
+                    )
+                    """,
+                    (
+                        self.tenant_id,
+                        "forged-reviewer",
+                        application["application_id"],
+                        "approved",
+                        "This forged reviewer must not approve the workload.",
+                        Jsonb({}),
+                    ),
+                ).fetchone()
+
+        current = self.store.get_ai_application(
+            self.tenant_id, self.principal_id, application["application_id"]
+        )
+        history = self.store.list_ai_application_reviews(
+            self.tenant_id, self.principal_id, application["application_id"]
+        )
+        assert current is not None and current["status"] == "pending"
+        assert history == []
+
     def test_ai_application_registry_lifecycle_is_persisted_and_reviewed_atomically(self):
         workload_subject = "workload-" + uuid4().hex
         application = self.store.create_ai_application(
