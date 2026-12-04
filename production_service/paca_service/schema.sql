@@ -411,3 +411,123 @@ DROP TRIGGER IF EXISTS audit_events_no_update ON audit_events;
 CREATE TRIGGER audit_events_no_update
     BEFORE UPDATE OR DELETE ON audit_events
     FOR EACH ROW EXECUTE FUNCTION paca_reject_audit_mutation();
+
+
+-- Tenant-scoped AI workload inventory. Registration always starts pending;
+-- the runtime role cannot delete applications or rewrite review history.
+CREATE TABLE IF NOT EXISTS public.ai_applications (
+    tenant_id TEXT NOT NULL,
+    application_id UUID NOT NULL,
+    workload_subject TEXT NOT NULL CHECK (
+        workload_subject <> '' AND length(workload_subject) <= 256
+    ),
+    name TEXT NOT NULL CHECK (name <> '' AND length(name) <= 200),
+    owner_subject TEXT NOT NULL CHECK (
+        owner_subject <> '' AND length(owner_subject) <= 256
+    ),
+    department_id TEXT CHECK (
+        department_id IS NULL OR (department_id <> '' AND length(department_id) <= 128)
+    ),
+    provider TEXT NOT NULL CHECK (provider <> '' AND length(provider) <= 128),
+    model TEXT NOT NULL CHECK (model <> '' AND length(model) <= 200),
+    purpose TEXT NOT NULL CHECK (purpose <> '' AND length(purpose) <= 2000),
+    environment TEXT NOT NULL CHECK (environment <> '' AND length(environment) <= 64),
+    data_scopes JSONB NOT NULL DEFAULT '[]'::jsonb
+        CHECK (jsonb_typeof(data_scopes) = 'array'),
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'approved', 'suspended', 'revoked')),
+    conditions JSONB NOT NULL DEFAULT '{}'::jsonb
+        CHECK (jsonb_typeof(conditions) = 'object'),
+    created_by TEXT NOT NULL CHECK (created_by <> '' AND length(created_by) <= 256),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (tenant_id, application_id),
+    CONSTRAINT ai_applications_tenant_workload_unique UNIQUE (tenant_id, workload_subject)
+);
+
+CREATE INDEX IF NOT EXISTS ai_applications_tenant_status_idx
+    ON public.ai_applications (tenant_id, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS ai_applications_tenant_owner_idx
+    ON public.ai_applications (tenant_id, owner_subject);
+
+ALTER TABLE public.ai_applications ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.ai_applications FORCE ROW LEVEL SECURITY;
+DO $paca_reset_ai_application_policies$
+DECLARE
+    existing_policy record;
+BEGIN
+    FOR existing_policy IN
+        SELECT polname FROM pg_policy
+        WHERE polrelid = 'public.ai_applications'::regclass
+    LOOP
+        EXECUTE format('DROP POLICY %I ON public.ai_applications', existing_policy.polname);
+    END LOOP;
+END
+$paca_reset_ai_application_policies$;
+CREATE POLICY ai_applications_tenant_isolation ON public.ai_applications
+    USING (tenant_id = public.paca_current_tenant_id())
+    WITH CHECK (tenant_id = public.paca_current_tenant_id());
+
+-- Each lifecycle transition is an append-only reviewer record. The transition,
+-- review row and audit event are written in the same PostgreSQL transaction.
+CREATE TABLE IF NOT EXISTS public.ai_application_reviews (
+    review_id BIGSERIAL PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    application_id UUID NOT NULL,
+    reviewer_subject TEXT NOT NULL CHECK (
+        reviewer_subject <> '' AND length(reviewer_subject) <= 256
+    ),
+    previous_status TEXT CHECK (
+        previous_status IS NULL OR previous_status IN ('pending', 'approved', 'suspended', 'revoked')
+    ),
+    new_status TEXT NOT NULL
+        CHECK (new_status IN ('approved', 'suspended', 'revoked')),
+    rationale TEXT NOT NULL CHECK (
+        length(rationale) BETWEEN 12 AND 1000
+    ),
+    conditions JSONB NOT NULL DEFAULT '{}'::jsonb
+        CHECK (jsonb_typeof(conditions) = 'object'),
+    occurred_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    FOREIGN KEY (tenant_id, application_id)
+        REFERENCES public.ai_applications (tenant_id, application_id)
+);
+
+CREATE INDEX IF NOT EXISTS ai_application_reviews_tenant_history_idx
+    ON public.ai_application_reviews (tenant_id, application_id, occurred_at DESC);
+
+ALTER TABLE public.ai_application_reviews ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.ai_application_reviews FORCE ROW LEVEL SECURITY;
+DO $paca_reset_ai_application_review_policies$
+DECLARE
+    existing_policy record;
+BEGIN
+    FOR existing_policy IN
+        SELECT polname FROM pg_policy
+        WHERE polrelid = 'public.ai_application_reviews'::regclass
+    LOOP
+        EXECUTE format(
+            'DROP POLICY %I ON public.ai_application_reviews',
+            existing_policy.polname
+        );
+    END LOOP;
+END
+$paca_reset_ai_application_review_policies$;
+CREATE POLICY ai_application_reviews_tenant_isolation ON public.ai_application_reviews
+    USING (tenant_id = public.paca_current_tenant_id())
+    WITH CHECK (tenant_id = public.paca_current_tenant_id());
+
+CREATE OR REPLACE FUNCTION public.paca_reject_ai_application_review_mutation()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public
+AS $paca_application_review_guard$
+BEGIN
+    RAISE EXCEPTION 'ai_application_reviews is append-only';
+END;
+$paca_application_review_guard$;
+REVOKE ALL ON FUNCTION public.paca_reject_ai_application_review_mutation() FROM PUBLIC;
+DROP TRIGGER IF EXISTS ai_application_reviews_no_mutation
+    ON public.ai_application_reviews;
+CREATE TRIGGER ai_application_reviews_no_mutation
+    BEFORE UPDATE OR DELETE ON public.ai_application_reviews
+    FOR EACH ROW EXECUTE FUNCTION public.paca_reject_ai_application_review_mutation();
