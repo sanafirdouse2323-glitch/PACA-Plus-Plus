@@ -224,8 +224,11 @@ Only after every workload expected to call protected operations is registered
 and approved should the operator set
 `PACA_ENFORCE_AI_APPLICATION_REGISTRY=true` and deploy. With enforcement
 enabled, an unknown, pending, suspended or revoked workload is denied before
-OPA evaluation; the registry is checked again during execution. The PostgreSQL
-execution-claim transaction locks the registry row and checks its current state
+OPA evaluation; the registry is checked again when a permit is created and
+again during execution. Permit creation checks approval under a row lock in the
+same transaction that inserts the permit, so a suspension committed while OPA
+is evaluating cannot leave a newly issued permit. The PostgreSQL execution-claim
+transaction locks the registry row and checks its current state
 before it creates a claim or returns an idempotently replayed result. A suspension
 or revocation that commits before the claim is therefore observed and denied.
 If the claim obtains the row lock first, the operation has crossed the execution
