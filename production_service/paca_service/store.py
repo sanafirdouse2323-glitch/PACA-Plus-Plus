@@ -500,12 +500,14 @@ class PostgresStore:
         with self.pool.connection() as conn, conn.transaction():
                 self._set_tenant_context(conn, tenant_id, principal_id)
                 workload_mismatch = None
+                workload_application_id: UUID | None = None
                 if "workload" in context:
                     workload = context.get("workload")
                     if not isinstance(workload, dict) or not workload.get("application_id"):
                         workload_mismatch = "workload_not_approved"
                     else:
                         application_id = UUID(str(workload["application_id"]))
+                        workload_application_id = application_id
                         application = conn.execute(
                             """
                             SELECT application_id, status
@@ -633,15 +635,15 @@ class PostgresStore:
                     """
                     INSERT INTO authz_executions
                     (execution_id, permit_id, tenant_id, principal_id, workload_subject,
-                     idempotency_key, request_digest, status)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, 'executing')
+                     workload_application_id, idempotency_key, request_digest, status)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'executing')
                     ON CONFLICT DO NOTHING
                     RETURNING execution_id
                     """,
                     (
                         execution_id, permit_uuid, tenant_id, principal_id,
                         (context.get("workload") or {}).get("subject"),
-                        idempotency_key, request_digest,
+                        workload_application_id, idempotency_key, request_digest,
                     ),
                 ).fetchone()
                 if not inserted:
