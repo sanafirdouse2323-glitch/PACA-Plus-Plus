@@ -471,6 +471,29 @@ CREATE TABLE IF NOT EXISTS public.ai_applications (
     CONSTRAINT ai_applications_tenant_workload_unique UNIQUE (tenant_id, workload_subject)
 );
 
+-- Link active and completed executions to the exact registry record whose
+-- workload identity was checked. NULL preserves pre-registry historical rows.
+ALTER TABLE public.authz_executions
+    ADD COLUMN IF NOT EXISTS workload_application_id UUID;
+DO $paca_execution_application_fk$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'public.authz_executions'::regclass
+          AND conname = 'authz_executions_workload_application_fkey'
+    ) THEN
+        ALTER TABLE public.authz_executions
+            ADD CONSTRAINT authz_executions_workload_application_fkey
+            FOREIGN KEY (tenant_id, workload_application_id)
+            REFERENCES public.ai_applications (tenant_id, application_id);
+    END IF;
+END
+$paca_execution_application_fk$;
+
+CREATE INDEX IF NOT EXISTS authz_executions_active_workload_application_idx
+    ON public.authz_executions (tenant_id, workload_application_id)
+    WHERE workload_application_id IS NOT NULL AND status = 'executing';
+
 CREATE INDEX IF NOT EXISTS ai_applications_tenant_status_idx
     ON public.ai_applications (tenant_id, status, created_at DESC);
 CREATE INDEX IF NOT EXISTS ai_applications_tenant_owner_idx
@@ -803,7 +826,24 @@ BEGIN
     IF p_new_status = 'approved'
        AND p_reviewer_subject IN (current_row.owner_subject, current_row.created_by) THEN
         RAISE EXCEPTION 'AI application cannot be approved by its owner or registrant'
-            USING ERRCODE = '42501';
+            USING ERRCODE = '22023';
+    END IF;
+
+    -- A claimed execution is already past the authorization boundary. Do not
+    -- transition the workload while its adapter effect is still running.
+    -- The review serializes on current_row's FOR UPDATE lock with claim's
+    -- FOR SHARE lock, so either the claim wins and this sees an active row,
+    -- or this transition wins and the claim observes a non-approved status.
+    IF p_new_status IN ('suspended', 'revoked')
+       AND EXISTS (
+            SELECT 1
+            FROM public.authz_executions AS execution
+            WHERE execution.tenant_id = p_tenant_id
+              AND execution.workload_application_id = p_application_id
+              AND execution.status = 'executing'
+       ) THEN
+        RAISE EXCEPTION 'AI application has an execution in progress'
+            USING ERRCODE = '55006';
     END IF;
 
     IF NOT (
