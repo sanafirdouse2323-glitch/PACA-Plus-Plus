@@ -27,6 +27,10 @@ class StoreError(RuntimeError):
 class ApplicationTransitionError(ValueError):
     """The requested AI application lifecycle transition is not permitted."""
 
+    def __init__(self, reason_code: str) -> None:
+        self.reason_code = reason_code
+        super().__init__(reason_code)
+
 
 class WorkloadApprovalError(PermissionError):
     """A workload is not currently approved to receive a new execution permit."""
