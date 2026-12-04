@@ -193,23 +193,19 @@ class PostgresStore:
             self._set_tenant_context(conn, tenant_id, actor_subject)
             row = conn.execute(
                 """
-                INSERT INTO public.ai_applications (
-                    tenant_id, application_id, workload_subject, name, owner_subject,
-                    department_id, provider, model, purpose, environment, data_scopes,
-                    status, conditions, created_by
+                SELECT *
+                FROM public.paca_register_ai_application(
+                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                        'pending', '{}'::jsonb, %s)
-                RETURNING application_id, tenant_id, workload_subject, name, owner_subject,
-                          department_id, provider, model, purpose, environment, data_scopes,
-                          status, conditions, created_by, created_at, updated_at
                 """,
                 (
-                    tenant_id, application_id, workload_subject, name, owner_subject,
-                    department_id, provider, model, purpose, environment,
-                    Jsonb(data_scopes), actor_subject,
+                    tenant_id, actor_subject, application_id, workload_subject, name,
+                    owner_subject, department_id, provider, model, purpose, environment,
+                    Jsonb(data_scopes),
                 ),
             ).fetchone()
+            if row is None:
+                raise StoreError("AI application registration returned no row")
             self._audit(
                 conn,
                 request_id=request_id,
