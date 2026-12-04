@@ -125,6 +125,7 @@ class TestPostgresStoreIntegration:
                     has_sequence_privilege(current_user, 'public.audit_events_event_id_seq', 'SELECT') AS can_select_audit_sequence,
                     has_sequence_privilege(current_user, 'public.audit_events_event_id_seq', 'UPDATE') AS can_update_audit_sequence,
                     has_sequence_privilege(current_user, 'public.ai_application_reviews_review_id_seq', 'USAGE') AS can_use_ai_application_review_sequence,
+                    has_function_privilege(current_user, 'public.paca_lock_ai_application_for_execution(text, uuid)', 'EXECUTE') AS can_lock_ai_application_for_execution,
                     has_function_privilege(current_user, 'public.paca_review_ai_application(text, text, uuid, text, text, jsonb)', 'EXECUTE') AS can_review_ai_application,
                     has_function_privilege(current_user, 'public.paca_register_ai_application(text, text, uuid, text, text, text, text, text, text, text, text, jsonb)', 'EXECUTE') AS can_register_ai_application,
                     has_function_privilege(current_user, 'public.paca_guard_ai_application_update()', 'EXECUTE') AS can_call_ai_application_update_guard,
@@ -178,6 +179,7 @@ class TestPostgresStoreIntegration:
         assert privileges["can_delete_ai_application_reviews"] is False
         assert privileges["can_use_ai_application_review_sequence"] is False
         assert privileges["can_call_ai_application_review_trigger_function"] is False
+        assert privileges["can_lock_ai_application_for_execution"] is True
         assert privileges["can_review_ai_application"] is True
         assert privileges["can_register_ai_application"] is True
         assert privileges["can_call_ai_application_update_guard"] is False
@@ -528,6 +530,7 @@ class TestPostgresStoreIntegration:
                 WHERE n.nspname = 'public'
                   AND p.proname IN (
                     'paca_lock_resource_for_execution',
+                    'paca_lock_ai_application_for_execution',
                     'paca_mark_stale_executions_unknown',
                     'paca_context_is_valid',
                     'paca_current_tenant_id',
@@ -540,6 +543,7 @@ class TestPostgresStoreIntegration:
         by_name = {row["proname"]: row for row in functions}
         assert set(by_name) == {
             "paca_lock_resource_for_execution",
+            "paca_lock_ai_application_for_execution",
             "paca_mark_stale_executions_unknown",
             "paca_context_is_valid",
             "paca_current_tenant_id",
