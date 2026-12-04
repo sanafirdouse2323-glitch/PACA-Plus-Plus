@@ -1081,3 +1081,105 @@ class TestPostgresStoreIntegration:
         assert stored is not None and stored["status"] == "pending"
         assert reviews == []
 
+    def test_execution_claim_rechecks_and_locks_registry_status_before_dispatch(self):
+        workload_subject = "claim-workload-" + uuid4().hex
+        application = self.store.create_ai_application(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="claim-registry-create-" + uuid4().hex,
+            workload_subject=workload_subject,
+            name="Execution Claim AI",
+            owner_subject=self.principal_id,
+            department_id=None,
+            provider="test-provider",
+            model="test-model",
+            purpose="Validate approval status at atomic execution claim.",
+            environment="test",
+            data_scopes=["synthetic"],
+        )
+        reviewer = "claim-reviewer-" + uuid4().hex
+        approved = self.store.review_ai_application(
+            tenant_id=self.tenant_id,
+            reviewer_subject=reviewer,
+            request_id="claim-registry-approve-" + uuid4().hex,
+            application_id=application["application_id"],
+            new_status="approved",
+            rationale="Approved for execution-claim serialization test.",
+            conditions={},
+        )
+        assert approved is not None and approved["status"] == "approved"
+
+        workload_context = {
+            "application_id": str(application["application_id"]),
+            "subject": workload_subject,
+            "name": application["name"],
+            "owner_subject": application["owner_subject"],
+            "department_id": None,
+            "provider": application["provider"],
+            "model": application["model"],
+            "purpose": application["purpose"],
+            "environment": application["environment"],
+            "data_scopes": ["synthetic"],
+            "status": "approved",
+        }
+        context = {**self.context, "workload": workload_context}
+        context_digest = canonical_digest(context)
+        permit = self.store.issue_permit(
+            tenant_id=self.tenant_id,
+            principal_id=self.principal_id,
+            action="file.read",
+            resource_id=self.resource_id,
+            arguments_digest=self.arguments_digest,
+            context_digest=context_digest,
+            policy_revision="test-revision",
+            decision_id="test-workload-decision",
+            ttl_seconds=60,
+            request_id="claim-workload-permit-" + uuid4().hex,
+        )
+
+        suspended = self.store.review_ai_application(
+            tenant_id=self.tenant_id,
+            reviewer_subject=reviewer,
+            request_id="claim-registry-suspend-" + uuid4().hex,
+            application_id=application["application_id"],
+            new_status="suspended",
+            rationale="Suspended before the atomic execution claim begins.",
+            conditions={"reason": "test-race-boundary"},
+        )
+        assert suspended is not None and suspended["status"] == "suspended"
+
+        claim = self.store.claim_execution(
+            permit_id=permit.permit_id,
+            tenant_id=self.tenant_id,
+            principal_id=self.principal_id,
+            action="file.read",
+            resource_id=self.resource_id,
+            arguments_digest=self.arguments_digest,
+            context_digest=context_digest,
+            policy_revision="test-revision",
+            idempotency_key="workload-claim-" + uuid4().hex,
+            context=context,
+            request_id="claim-workload-execute-" + uuid4().hex,
+        )
+        assert claim.disposition == "rejected"
+        assert claim.reason == "workload_suspended"
+        stored_permit = self.store.get_permit(
+            permit.permit_id, self.tenant_id, self.principal_id
+        )
+        assert stored_permit is not None and stored_permit.status == "revoked"
+        with self.store.pool.connection() as conn, conn.transaction():
+            self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
+            rejected = conn.execute(
+                """
+                SELECT event_type, reason_code
+                FROM public.audit_events
+                WHERE tenant_id = %s AND permit_id = %s
+                  AND event_type = 'execution_rejected'
+                ORDER BY event_id DESC
+                LIMIT 1
+                """,
+                (self.tenant_id, permit.permit_id),
+            ).fetchone()
+        assert rejected is not None
+        assert rejected["reason_code"] == "workload_suspended"
+
