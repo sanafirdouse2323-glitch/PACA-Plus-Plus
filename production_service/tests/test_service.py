@@ -55,11 +55,16 @@ class FakeOPA:
         self.policy_revision = policy_revision
         self.inputs: list[dict[str, Any]] = []
         self.fail = False
+        self.after_evaluate: Any = None
 
     def evaluate(self, input_document: dict[str, Any]) -> PolicyDecision:
         self.inputs.append(input_document)
         if self.fail:
             raise PolicyEngineUnavailable("opa_unavailable")
+        if self.after_evaluate is not None:
+            callback = self.after_evaluate
+            self.after_evaluate = None
+            callback(input_document)
         return PolicyDecision(
             allowed=self.allowed,
             reason="test_allow" if self.allowed else "test_deny",
@@ -267,6 +272,38 @@ class FakeStore:
             kwargs["permit_id"], kwargs["action"], kwargs["resource_id"],
             kwargs["arguments_digest"], kwargs["context_digest"], kwargs["policy_revision"],
         )
+        workload = kwargs["context"].get("workload")
+        if workload is not None:
+            application = self.ai_applications.get(
+                (kwargs["tenant_id"], str(workload.get("application_id")))
+            )
+            if application is None:
+                reason = "workload_unregistered"
+            elif application.get("status") != "approved":
+                reason = {
+                    "pending": "workload_pending",
+                    "suspended": "workload_suspended",
+                    "revoked": "workload_revoked",
+                }.get(application.get("status"), "workload_not_approved")
+            else:
+                reason = None
+            if reason is not None:
+                permit = self.get_permit(
+                    kwargs["permit_id"], kwargs["tenant_id"], kwargs["principal_id"]
+                )
+                if permit is not None and permit.status == "issued":
+                    self.revoke_permit(
+                        kwargs["permit_id"], kwargs["tenant_id"], kwargs["principal_id"],
+                        reason, kwargs.get("request_id"),
+                    )
+                self.audits.append({
+                    "event_type": "execution_rejected",
+                    "tenant_id": kwargs["tenant_id"],
+                    "principal_id": kwargs["principal_id"],
+                    "reason_code": reason,
+                    "permit_id": kwargs["permit_id"],
+                })
+                return ClaimResult("rejected", reason=reason)
         previous_id = self.idempotency.get(key)
         if previous_id:
             previous = self.executions[previous_id]
