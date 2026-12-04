@@ -579,10 +579,16 @@ DECLARE
     current_row public.ai_applications%ROWTYPE;
     updated_row public.ai_applications%ROWTYPE;
     tenant_context text;
+    tenant_principal text;
 BEGIN
     tenant_context := public.paca_current_tenant_id();
+    tenant_principal := current_setting('paca.ctx_principal_id', true);
     IF tenant_context IS DISTINCT FROM p_tenant_id THEN
         RAISE EXCEPTION 'AI application review tenant context mismatch'
+            USING ERRCODE = '42501';
+    END IF;
+    IF p_reviewer_subject IS DISTINCT FROM tenant_principal THEN
+        RAISE EXCEPTION 'AI application reviewer does not match signed tenant context principal'
             USING ERRCODE = '42501';
     END IF;
     IF p_reviewer_subject IS NULL OR p_reviewer_subject = ''
