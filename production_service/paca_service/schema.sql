@@ -536,6 +536,84 @@ CREATE TRIGGER ai_application_reviews_no_mutation
 -- Direct runtime UPDATEs must not change identity or approval state. Lifecycle
 -- transitions are performed only by the SECURITY DEFINER function below, which
 -- locks the row, validates the signed tenant context, and appends review history.
+CREATE OR REPLACE FUNCTION public.paca_register_ai_application(
+    p_tenant_id text,
+    p_actor_subject text,
+    p_application_id uuid,
+    p_workload_subject text,
+    p_name text,
+    p_owner_subject text,
+    p_department_id text,
+    p_provider text,
+    p_model text,
+    p_purpose text,
+    p_environment text,
+    p_data_scopes jsonb
+)
+RETURNS SETOF public.ai_applications
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $paca_register_ai_application$
+DECLARE
+    tenant_context text;
+    tenant_principal text;
+    created_row public.ai_applications%ROWTYPE;
+BEGIN
+    -- paca_current_tenant_id validates the HMAC signature, backend PID,
+    -- transaction ID, key ID and expiry before the signed principal is read.
+    tenant_context := public.paca_current_tenant_id();
+    tenant_principal := current_setting('paca.ctx_principal_id', true);
+    IF tenant_context IS DISTINCT FROM p_tenant_id
+       OR tenant_principal IS DISTINCT FROM p_actor_subject THEN
+        RAISE EXCEPTION 'AI application registration identity context mismatch'
+            USING ERRCODE = '42501';
+    END IF;
+    IF p_application_id IS NULL
+       OR p_workload_subject IS NULL OR p_workload_subject = '' OR length(p_workload_subject) > 256
+       OR p_name IS NULL OR btrim(p_name) = '' OR length(p_name) > 200
+       OR p_owner_subject IS NULL OR p_owner_subject = '' OR length(p_owner_subject) > 256
+       OR (p_department_id IS NOT NULL AND (p_department_id = '' OR length(p_department_id) > 128))
+       OR p_provider IS NULL OR btrim(p_provider) = '' OR length(p_provider) > 128
+       OR p_model IS NULL OR btrim(p_model) = '' OR length(p_model) > 200
+       OR p_purpose IS NULL OR btrim(p_purpose) = '' OR length(p_purpose) > 2000
+       OR p_environment IS NULL OR btrim(p_environment) = '' OR length(p_environment) > 64 THEN
+        RAISE EXCEPTION 'invalid AI application registration fields'
+            USING ERRCODE = '22023';
+    END IF;
+    IF p_data_scopes IS NULL OR jsonb_typeof(p_data_scopes) <> 'array'
+       OR pg_column_size(p_data_scopes) > 16384
+       OR EXISTS (
+            SELECT 1
+            FROM jsonb_array_elements(p_data_scopes) AS item(value)
+            WHERE jsonb_typeof(item.value) <> 'string'
+               OR length(item.value #>> '{}') < 1
+               OR length(item.value #>> '{}') > 128
+               OR btrim(item.value #>> '{}') = ''
+       ) THEN
+        RAISE EXCEPTION 'AI application data_scopes must be a bounded array of strings'
+            USING ERRCODE = '22023';
+    END IF;
+
+    INSERT INTO public.ai_applications (
+        tenant_id, application_id, workload_subject, name, owner_subject,
+        department_id, provider, model, purpose, environment, data_scopes,
+        status, conditions, created_by
+    ) VALUES (
+        p_tenant_id, p_application_id, p_workload_subject, p_name, p_owner_subject,
+        p_department_id, p_provider, p_model, p_purpose, p_environment,
+        p_data_scopes, 'pending', '{}'::jsonb, p_actor_subject
+    )
+    RETURNING * INTO created_row;
+
+    RETURN NEXT created_row;
+    RETURN;
+END;
+$paca_register_ai_application$;
+REVOKE ALL ON FUNCTION public.paca_register_ai_application(
+    text, text, uuid, text, text, text, text, text, text, text, text, jsonb
+) FROM PUBLIC;
+
 CREATE OR REPLACE FUNCTION public.paca_guard_ai_application_update()
 RETURNS trigger
 LANGUAGE plpgsql
