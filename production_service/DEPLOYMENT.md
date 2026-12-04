@@ -224,9 +224,21 @@ Only after every workload expected to call protected operations is registered
 and approved should the operator set
 `PACA_ENFORCE_AI_APPLICATION_REGISTRY=true` and deploy. With enforcement
 enabled, an unknown, pending, suspended or revoked workload is denied before
-OPA evaluation; the registry is checked again during execution, so an earlier
-permit cannot be used after suspension or revocation. If the registry database
-is unavailable, protected operations fail closed.
+OPA evaluation; the registry is checked again during execution. The PostgreSQL
+execution-claim transaction locks the registry row and checks its current state
+before it creates a claim or returns an idempotently replayed result. A suspension
+or revocation that commits before the claim is therefore observed and denied.
+If the claim obtains the row lock first, the operation has crossed the execution
+claim boundary and is in flight; a later status change cannot reliably cancel
+an arbitrary external effect already dispatched by an adapter.
+
+Execution records retain the workload identity that was authorized for that
+claim. When enforcement is enabled, execution-status lookup requires both a
+currently approved workload and a match with the recorded workload identity.
+This prevents another workload sharing the same human `sub` from reading the
+first workload's execution status. Older execution records without a workload
+identity are not returned through the workload-filtered status route. Registry
+database failures fail closed.
 
 This is a deliberately small approval lifecycle, not a complete workforce IAM,
 credential issuance, risk-management, policy-authoring or incident-management
