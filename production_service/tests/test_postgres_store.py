@@ -1404,7 +1404,7 @@ class TestPostgresStoreIntegration:
                     SET workload_application_id = %s
                     WHERE permit_id = %s
                     """,
-                    (uuid4(), UUID(str(permit.permit_id))),
+                    (uuid4(), permit.permit_id),
                 )
 
         with pytest.raises(psycopg.errors.RaiseException), self.store.pool.connection() as conn:
