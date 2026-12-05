@@ -29,6 +29,8 @@ Keep it disabled on production deployments. Enabling the page does not enable an
 - The page uses per-response CSP nonces, `connect-src 'self'`, `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, and restrictive framing/resource headers.
 - The page does not mint tokens, provision resources, assign roles/scopes, or modify trusted resource metadata.
 - The console does not automatically retry uncertain remote effects. An `unknown` outcome needs reconciliation using the same execution identity; it must not be retried with a new permit/idempotency key.
+- After an execution attempt, the console locks the action/resource/arguments and disables local-session clearing while the outcome is unresolved. It warns before page navigation and allows a refreshed access token for the same principal to be used for retry/status reconciliation.
+- The token, permit, execution ID and idempotency key remain in page memory only. A forced close, refresh or confirmed navigation can still discard them; do not reload an unresolved session. The navigation warning is a usability safeguard, not durable recovery.
 
 ## Requirements before a public demo
 
