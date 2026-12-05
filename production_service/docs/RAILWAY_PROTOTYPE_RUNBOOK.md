@@ -27,13 +27,20 @@ so the policy service cannot accidentally build the API image.
 3. Obtain the Railway PostgreSQL administrator connection details and the
    provider CA certificate. Keep the DSN and certificate out of GitHub, chat,
    logs, and command history.
-4. Take a verified PostgreSQL backup. Apply, as the administrator only,
+4. Take a verified PostgreSQL backup. Stop `paca-api` and every other
+   service or worker using the `paca_runtime` database credentials. Keep them
+   stopped until both migration files and HMAC-key provisioning have
+   completed and been verified. Apply, as the administrator only,
    `paca_service/schema.sql` followed by `paca_service/runtime_grants.sql`.
-   These migrations include tenant-isolated AI application inventory and
-   append-only reviewer history. Provision the tenant-context HMAC key that
-   matches the API's `PACA_TENANT_CONTEXT_HMAC_KEY` and key ID. Never run
-   these files as `paca_runtime` and never put administrator credentials in
-   the API service.
+   The schema transaction removes runtime ownership and access to protected
+   authorization tables, the private signing-key store and security-definer
+   entry points; the grants transaction restores only the reviewed runtime
+   capabilities. If either migration or key provisioning fails, leave runtime
+   services stopped until repaired. These migrations include tenant-isolated
+   AI application inventory and append-only reviewer history. Provision the
+   tenant-context HMAC key that matches the API's
+   `PACA_TENANT_CONTEXT_HMAC_KEY` and key ID. Never run these files as
+   `paca_runtime` and never put administrator credentials in the API service.
 5. Configure `paca-api` with:
    - `PACA_DATABASE_URL` using the restricted runtime role and
      `sslmode=verify-full`;
