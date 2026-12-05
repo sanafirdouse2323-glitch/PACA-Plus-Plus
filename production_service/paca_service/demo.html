@@ -146,7 +146,8 @@
 (() => {
   "use strict";
   const byId = (id) => document.getElementById(id);
-  const state = { permit: null, executionId: null, idempotencyKey: null, operation: null, boundToken: null, busy: false };
+  const state = { permit: null, executionId: null, idempotencyKey: null, operation: null, boundToken: null, busy: false, executionAttempted: false, executionSettled: false };
+  const hasUnresolvedExecution = () => state.executionAttempted && !state.executionSettled;
   const setBadge = (id, text, kind) => {
     const el = byId(id); el.textContent = text; el.className = "status" + (kind ? " " + kind : "");
   };
@@ -173,23 +174,26 @@
   const setBusy = (busy) => {
     state.busy = busy;
     byId("checkButton").disabled = busy;
-    byId("clearButton").disabled = busy;
-    byId("token").disabled = busy || !!state.executionId;
+    byId("clearButton").disabled = busy || hasUnresolvedExecution();
+    byId("token").disabled = busy;
     ["action","resource","arguments"].forEach(id => {
-      byId(id).disabled = busy;
+      byId(id).disabled = busy || hasUnresolvedExecution();
     });
-    byId("authorizeButton").disabled = busy || !token() || !!state.permit;
+    byId("authorizeButton").disabled = busy || !token() || !!state.permit || hasUnresolvedExecution();
     byId("executeButton").disabled = busy || !state.permit || !!state.executionId;
     byId("statusButton").disabled = busy || !state.executionId;
   };
   const clearPermit = () => {
+    if (hasUnresolvedExecution()) return false;
     state.permit = null; state.executionId = null; state.idempotencyKey = null; state.operation = null; state.boundToken = null;
+    state.executionAttempted = false; state.executionSettled = false;
     ["action","resource","arguments"].forEach(id => { byId(id).disabled = false; });
     setBadge("permitState","No permit","");
     setBadge("executionState","Not executed","");
     show("permitOutput","No authorisation request has been submitted.");
     show("executionOutput","Execution is unavailable until a permit has been issued.");
     setBusy(state.busy);
+    return true;
   };
   const currentOperation = () => {
     const parsed = JSON.parse(byId("arguments").value);
@@ -239,7 +243,7 @@
   ["action","resource","arguments"].forEach(id => byId(id).addEventListener("input", invalidateOnEdit));
   byId("action").addEventListener("change", updateActionHint);
   byId("token").addEventListener("input", () => {
-    if (state.permit && token() !== state.boundToken) clearPermit();
+    if (state.permit && !state.executionAttempted && token() !== state.boundToken) clearPermit();
     setBusy(state.busy);
   });
 
@@ -286,15 +290,18 @@
 
   byId("executeButton").addEventListener("click", async () => {
     if (!state.permit || !state.operation) return;
+    state.executionAttempted = true;
+    state.executionSettled = false;
     setBusy(true); setBadge("executionState","Executing","wait");
     const body = Object.assign({}, state.operation, { permit_id: state.permit.permit_id });
     show("executionOutput","Submitting protected execution …");
     try {
       const result = await request("/v1/executions",{
-        method:"POST",auth:true,accessToken:state.boundToken,headers:{"Idempotency-Key":state.idempotencyKey},body
+        method:"POST",auth:true,accessToken:token(),headers:{"Idempotency-Key":state.idempotencyKey},body
       });
       if (result.execution_id) state.executionId = result.execution_id;
       const status = result.status || "completed";
+      state.executionSettled = status === "succeeded" || status === "failed";
       setBadge("executionState",status === "succeeded" ? "Succeeded" : status === "unknown" ? "Outcome unknown" : status,"" + (status === "succeeded" ? "ok" : status === "unknown" ? "wait" : ""));
       show("executionOutput",{result,idempotency_key:state.idempotencyKey});
       show("traceOutput",{step:"Execution",endpoint:"POST /v1/executions",request:body,response:result,idempotency_key:state.idempotencyKey});
@@ -308,6 +315,24 @@
       }
       const inProgress = errorCode === "execution_in_progress";
       const knownFailure = errorCode === "prior_execution_failed" || errorCode === "protected_operation_rejected";
+      const definitelyPreExecution = !state.executionId && (
+        [400, 401, 403, 404, 422].includes(err.status) ||
+        new Set([
+          "operation_mismatch",
+          "arguments_mismatch",
+          "context_changed_reauthorize",
+          "authorization_denied_at_execution",
+          "stale_policy_reauthorize",
+          "permit_expired",
+          "permit_rejected",
+          "permit_not_issued",
+          "no_adapter_for_operation"
+        ]).has(errorCode)
+      );
+      if (definitelyPreExecution) {
+        state.executionAttempted = false;
+        state.executionSettled = true;
+      }
       setBadge(
         "executionState",
         inProgress ? "Execution in progress" : knownFailure ? "Execution failed" : "Execution error",
@@ -337,7 +362,8 @@
     if (!state.executionId) return;
     setBusy(true);
     try {
-      const status = await request("/v1/executions/" + encodeURIComponent(state.executionId),{auth:true,accessToken:state.boundToken});
+      const status = await request("/v1/executions/" + encodeURIComponent(state.executionId),{auth:true,accessToken:token()});
+      state.executionSettled = status.status === "succeeded" || status.status === "failed";
       setBadge("executionState",status.status || "Status retrieved",status.status === "succeeded" ? "ok" : status.status === "unknown" ? "wait" : "");
       show("executionOutput",{execution_status:status,idempotency_key:state.idempotencyKey});
       show("traceOutput",{step:"Status",endpoint:"GET /v1/executions/" + state.executionId,response:status});
@@ -347,12 +373,22 @@
   });
 
   byId("clearButton").addEventListener("click", () => {
+    if (!clearPermit()) {
+      show("healthOutput","The execution outcome is unresolved. Keep this page open, use the same execution ID for status checks, or retry only with the same permit and idempotency key. Do not start a new execution.");
+      return;
+    }
     byId("token").value = "";
-    clearPermit();
     show("healthOutput","Local session cleared. This removes page state only; it does not revoke a server-side permit or the identity-provider token.");
     show("traceOutput","No API response yet.");
     setBadge("connectionState","Not checked","");
     setBusy(false);
+  });
+
+  window.addEventListener("beforeunload", (event) => {
+    if (hasUnresolvedExecution()) {
+      event.preventDefault();
+      event.returnValue = "";
+    }
   });
 
   updateActionHint();
