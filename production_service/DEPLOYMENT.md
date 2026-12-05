@@ -166,9 +166,16 @@ operation JSON, model output or an untrusted profile field.
 The registry tables and restricted grants are part of
 `paca_service/schema.sql` and `paca_service/runtime_grants.sql`. They must
 both be applied by the trusted database migration administrator, in that
-order, before deploying this code to an existing database. Take and verify a
-backup first, follow the existing volume-upgrade procedure, and never run
-these SQL files as `paca_runtime`. The schema migration detects the older text-ID enterprise registry
+order, before deploying this code to an existing database. Stop the existing
+API and every worker using the `paca_runtime` database credentials before
+starting either file, and keep them stopped until both migrations and HMAC-key
+provisioning have completed and been verified. The schema transaction restores
+trusted ownership and removes runtime access to authorization tables, the
+private signing-key store and security-definer entry points; the grants
+transaction restores only the reviewed runtime capabilities. If the grants
+migration or key provisioning fails, leave runtime services stopped until the
+migration is repaired. Take and verify a backup first, follow the existing
+volume-upgrade procedure, and never run these SQL files as `paca_runtime`. The schema migration detects the older text-ID enterprise registry
 layout and preserves it by renaming the existing tables to
 `ai_applications_legacy` and `ai_application_reviews_legacy`. It does not
 cast legacy text IDs to UUIDs or discard legacy review records. Existing
