@@ -1238,3 +1238,158 @@ def test_suspension_during_opa_evaluation_prevents_permit_issuance():
         for event in store.audits
     )
 
+
+
+def test_ai_risk_register_requires_governance_roles_and_is_tenant_scoped():
+    app, store, _, _ = make_client()
+    with TestClient(app) as client:
+        application = register_test_application(client)
+        payload = {
+            "application_id": application["application_id"],
+            "category": "data_exposure",
+            "title": "Unapproved sensitive-data access",
+            "description": "The workload may attempt to access confidential customer records.",
+            "likelihood": 4,
+            "impact": 5,
+            "mitigation_plan": "Restrict access to approved support records and test denial paths.",
+            "owner_subject": "security-owner",
+        }
+        unauthenticated = client.post("/v1/risks", json=payload)
+        ordinary_write = client.post(
+            "/v1/risks", headers=auth_headers(), json=payload
+        )
+        assert unauthenticated.status_code == 401
+        assert ordinary_write.status_code == 403
+
+        created = client.post(
+            "/v1/risks", headers=auth_headers("signed-by-security"), json=payload
+        )
+        assert created.status_code == 201, created.text
+        risk = created.json()
+        assert risk["inherent_score"] == 20
+        assert risk["inherent_severity"] == "critical"
+        assert risk["residual_score"] is None
+        assert risk["version"] == 1
+
+        ordinary_read = client.get(
+            "/v1/risks", headers=auth_headers("signed-by-test-idp")
+        )
+        auditor_read = client.get(
+            "/v1/risks", headers=auth_headers("signed-by-auditor")
+        )
+        assert ordinary_read.status_code == 403
+        assert auditor_read.status_code == 200
+        assert [item["risk_id"] for item in auditor_read.json()["items"]] == [risk["risk_id"]]
+
+        assert any(
+            event["event_type"] == "ai_risk_created"
+            for event in store.audits
+        )
+
+
+def test_ai_risk_update_uses_optimistic_version_and_preserves_history():
+    app, store, _, _ = make_client()
+    with TestClient(app) as client:
+        application = register_test_application(client)
+        payload = {
+            "application_id": application["application_id"],
+            "category": "prompt_injection",
+            "title": "Prompt injection may misuse tools",
+            "description": "Untrusted retrieved content may influence tool selection.",
+            "likelihood": 3,
+            "impact": 4,
+            "mitigation_plan": "Constrain tool capabilities and validate every protected action.",
+            "owner_subject": "security-owner",
+        }
+        created = client.post(
+            "/v1/risks", headers=auth_headers("signed-by-admin"), json=payload
+        )
+        assert created.status_code == 201, created.text
+        risk_id = created.json()["risk_id"]
+
+        update_payload = {
+            **{key: value for key, value in payload.items() if key != "application_id"},
+            "expected_version": 1,
+            "status": "mitigating",
+            "residual_likelihood": None,
+            "residual_impact": None,
+            "rationale": "Mitigation controls have been assigned and are in progress.",
+        }
+        updated = client.patch(
+            f"/v1/risks/{risk_id}",
+            headers=auth_headers("signed-by-security"),
+            json=update_payload,
+        )
+        assert updated.status_code == 200, updated.text
+        assert updated.json()["version"] == 2
+        assert updated.json()["status"] == "mitigating"
+
+        stale = client.patch(
+            f"/v1/risks/{risk_id}",
+            headers=auth_headers("signed-by-security"),
+            json=update_payload,
+        )
+        assert stale.status_code == 409
+        assert stale.json()["detail"]["code"] == "risk_version_conflict"
+
+        accepted_payload = {
+            **{key: value for key, value in payload.items() if key != "application_id"},
+            "expected_version": 2,
+            "status": "accepted",
+            "residual_likelihood": 2,
+            "residual_impact": 2,
+            "rationale": "Residual exposure is accepted with documented safeguards.",
+        }
+        accepted = client.patch(
+            f"/v1/risks/{risk_id}",
+            headers=auth_headers("signed-by-admin"),
+            json=accepted_payload,
+        )
+        assert accepted.status_code == 200, accepted.text
+        assert accepted.json()["version"] == 3
+        assert accepted.json()["residual_score"] == 4
+        assert accepted.json()["residual_severity"] == "low"
+
+        history = client.get(
+            f"/v1/risks/{risk_id}/history",
+            headers=auth_headers("signed-by-auditor"),
+        )
+        assert history.status_code == 200, history.text
+        assert [item["event_type"] for item in reversed(history.json()["items"])] == [
+            "created", "status_changed", "status_changed"
+        ]
+        assert len(store.ai_risk_history[("tenant-1", risk_id)]) == 3
+
+
+def test_ai_risk_update_rejects_invalid_residual_and_status_payloads():
+    app, _, _, _ = make_client()
+    with TestClient(app) as client:
+        application = register_test_application(client)
+        payload = {
+            "application_id": application["application_id"],
+            "category": "excessive_permissions",
+            "title": "Excessive tool permissions",
+            "description": "The AI system has a wider tool set than its purpose requires.",
+            "likelihood": 3,
+            "impact": 3,
+            "mitigation_plan": "Reduce the tool allow-list to the minimum required operations.",
+            "owner_subject": "security-owner",
+        }
+        created = client.post(
+            "/v1/risks", headers=auth_headers("signed-by-admin"), json=payload
+        )
+        risk_id = created.json()["risk_id"]
+        invalid = {
+            **{key: value for key, value in payload.items() if key != "application_id"},
+            "expected_version": 1,
+            "status": "accepted",
+            "residual_likelihood": 2,
+            "residual_impact": None,
+            "rationale": "Residual assessment is incomplete and must be rejected.",
+        }
+        response = client.patch(
+            f"/v1/risks/{risk_id}",
+            headers=auth_headers("signed-by-admin"),
+            json=invalid,
+        )
+        assert response.status_code == 422
