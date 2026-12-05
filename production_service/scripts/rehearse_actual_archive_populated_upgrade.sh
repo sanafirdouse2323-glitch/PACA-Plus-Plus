@@ -380,8 +380,8 @@ SQL
     printf 'Candidate PR head: %s\n' "$PACA_PR_HEAD_SHA"
     printf 'Database: isolated PostgreSQL 18 scratch cluster; Unix socket only\n'
     printf 'Mutation boundary: synthetic rows inserted only into restored scratch copy\n'
-    printf 'Preservation checks: row counts and canonical row digests matched for 10 inherited public tables plus the HMAC-key table; both legacy registry table digests matched after rename\\n'
-    printf 'Tenant-context HMAC primitive: runtime direct EXECUTE revoked; scratch migration owner retains EXECUTE\\n'
+    printf 'Preservation checks: row counts and canonical row digests matched for 10 inherited public tables plus the HMAC-key table; both legacy registry table digests matched after rename\n'
+    printf 'Tenant-context HMAC primitive: runtime direct EXECUTE revoked; scratch migration owner retains EXECUTE\n'
     printf 'RLS: enabled and FORCE retained on six inherited risk/governance tables\n'
     printf 'Live Postgres connection: NOT USED\n'
     printf 'Result: PASS\n'
