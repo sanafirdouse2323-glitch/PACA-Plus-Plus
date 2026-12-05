@@ -1564,7 +1564,19 @@ class TestPostgresStoreIntegration:
             error_code=None,
             request_id="active-execution-finish-" + uuid4().hex,
         )
-        with TestClient(review_app) as review_client:
+        review_api_store_after = PostgresStore(
+            DATABASE_URL,
+            bytes.fromhex(os.environ["PACA_TENANT_CONTEXT_HMAC_KEY"]),
+            os.getenv("PACA_TENANT_CONTEXT_KEY_ID", "v1"),
+        )
+        review_app_after = create_app(
+            review_settings,
+            review_api_store_after,
+            NoopOPA(),
+            StaticReviewAuthenticator(),
+            AdapterRouter([]),
+        )
+        with TestClient(review_app_after) as review_client:
             def review_status_after_finish(status: str):
                 return review_client.post(
                     f"/v1/applications/{application['application_id']}/reviews",
