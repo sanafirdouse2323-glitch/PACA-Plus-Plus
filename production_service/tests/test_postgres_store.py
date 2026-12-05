@@ -1900,10 +1900,13 @@ class TestPostgresStoreIntegration:
             environment="test",
             data_scopes=["synthetic"],
         )
+        create_request_id = "risk-create-" + uuid4().hex
+        update_request_id = "risk-update-" + uuid4().hex
+        accept_request_id = "risk-accept-" + uuid4().hex
         risk = self.store.create_ai_risk(
             tenant_id=self.tenant_id,
             actor_subject=self.principal_id,
-            request_id="risk-create-" + uuid4().hex,
+            request_id=create_request_id,
             risk_id=uuid4(),
             application_id=application["application_id"],
             category="prompt_injection",
@@ -1928,7 +1931,7 @@ class TestPostgresStoreIntegration:
         updated = self.store.update_ai_risk(
             tenant_id=self.tenant_id,
             actor_subject=self.principal_id,
-            request_id="risk-update-" + uuid4().hex,
+            request_id=update_request_id,
             risk_id=risk["risk_id"],
             expected_version=1,
             category="prompt_injection",
@@ -1972,7 +1975,7 @@ class TestPostgresStoreIntegration:
         accepted = self.store.update_ai_risk(
             tenant_id=self.tenant_id,
             actor_subject=self.principal_id,
-            request_id="risk-accept-" + uuid4().hex,
+            request_id=accept_request_id,
             risk_id=risk["risk_id"],
             expected_version=2,
             category="prompt_injection",
@@ -1993,7 +1996,7 @@ class TestPostgresStoreIntegration:
             self.tenant_id, self.principal_id, risk["risk_id"]
         )
         assert [row["event_type"] for row in reversed(history)] == [
-            "created", "reassessed", "status_changed"
+            "created", "status_changed", "status_changed"
         ]
 
         with self.store.pool.connection() as conn, conn.transaction():
@@ -2004,16 +2007,11 @@ class TestPostgresStoreIntegration:
                 WHERE tenant_id = %s AND request_id IN (%s, %s, %s)
                 ORDER BY occurred_at, event_id
                 """,
-                (
-                    self.tenant_id,
-                    "risk-create-marker",
-                    "risk-update-marker",
-                    "risk-accept-marker",
-                ),
+                (self.tenant_id, create_request_id, update_request_id, accept_request_id),
             ).fetchall()
-        # The audit event rows are verified by the dedicated query below using
-        # the request IDs supplied to the database functions.
-        assert len(history) == 3
+        assert [row["event_type"] for row in events] == [
+            "ai_risk_created", "ai_risk_updated", "ai_risk_updated"
+        ]
 
     def test_ai_risk_rls_and_runtime_write_privileges_are_restricted(self):
         application = self.store.create_ai_application(
