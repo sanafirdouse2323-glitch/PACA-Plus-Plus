@@ -172,18 +172,29 @@ admin_psql "$RESTORE_DB" --file production_service/paca_service/runtime_grants.s
 # Verify the old state survived, its FK is still validated, ownership/ACLs were
 # repaired, the signing key remains, and the new active registry is UUID-backed.
 admin_psql "$RESTORE_DB" --set=context_key_id="$PACA_TENANT_CONTEXT_KEY_ID" \
-  --tuples-only --no-align <<'SQL' | grep -qx t
+  --set=context_key="$PACA_TENANT_CONTEXT_HMAC_KEY" --tuples-only --no-align <<'SQL' | grep -qx t
 SELECT
  (SELECT count(*)=1 FROM protected_resources WHERE tenant_id='upgrade-tenant-ci' AND resource_id='upgrade-file-ci')
  AND (SELECT count(*)=1 FROM authz_permits WHERE permit_id='00000000-0000-4000-8000-000000000010' AND status='succeeded')
  AND (SELECT count(*)=1 FROM authz_executions WHERE execution_id='00000000-0000-4000-8000-000000000020' AND status='succeeded' AND result_json='{"preserved":true}'::jsonb)
  AND (SELECT count(*)=1 FROM audit_events WHERE request_id='backup-restore-marker-ci' AND event_type='backup_restore_upgrade_marker')
- AND (SELECT count(*)=1 FROM paca_private.tenant_context_keys WHERE key_id=:'context_key_id' AND enabled AND octet_length(key_material)=32)
+ AND (SELECT count(*)=1 FROM paca_private.tenant_context_keys
+      WHERE key_id=:'context_key_id' AND enabled
+        AND encode(key_material,'hex')=lower(:'context_key'))
  AND (SELECT count(*)=1 FROM ai_applications_legacy WHERE tenant_id='legacy-tenant-ci' AND application_id='legacy-app:not-a-uuid')
  AND (SELECT count(*)=1 FROM ai_application_reviews_legacy WHERE tenant_id='legacy-tenant-ci' AND application_id='legacy-app:not-a-uuid' AND reviewer_id='legacy-reviewer-ci')
  AND (SELECT count(*)=1 FROM pg_constraint WHERE conrelid='public.ai_application_reviews_legacy'::regclass AND confrelid='public.ai_applications_legacy'::regclass AND contype='f' AND convalidated)
+ AND (SELECT relrowsecurity AND relforcerowsecurity FROM pg_class WHERE oid='public.ai_applications_legacy'::regclass)
+ AND (SELECT relrowsecurity AND relforcerowsecurity FROM pg_class WHERE oid='public.ai_application_reviews_legacy'::regclass)
+ AND (SELECT count(*)=1 FROM pg_policies WHERE schemaname='public' AND tablename='ai_applications_legacy' AND policyname='ai_applications_tenant_isolation')
+ AND (SELECT count(*)=1 FROM pg_policies WHERE schemaname='public' AND tablename='ai_application_reviews_legacy' AND policyname='ai_application_reviews_tenant_isolation')
  AND (SELECT count(*)=0 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_roles r ON r.oid=c.relowner
       WHERE n.nspname='public' AND c.relname IN ('ai_applications_legacy','ai_application_reviews_legacy') AND r.rolname='paca_runtime')
+ AND (SELECT pg_get_userbyid(nspowner)<>'paca_runtime' FROM pg_namespace WHERE nspname='public')
+ AND (SELECT pg_get_userbyid(nspowner)<>'paca_runtime' FROM pg_namespace WHERE nspname='paca_private')
+ AND (SELECT count(*)=0 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_roles r ON r.oid=c.relowner
+      WHERE n.nspname='public' AND c.relname IN ('protected_resources','authz_permits','authz_executions','audit_events','audit_events_event_id_seq') AND r.rolname='paca_runtime')
+ AND (SELECT NOT has_schema_privilege('paca_runtime','paca_private','USAGE'))
  AND (SELECT NOT has_table_privilege('paca_runtime','public.ai_applications_legacy','SELECT')
       AND NOT has_table_privilege('paca_runtime','public.ai_applications_legacy','INSERT')
       AND NOT has_table_privilege('paca_runtime','public.ai_applications_legacy','UPDATE')
@@ -199,6 +210,13 @@ SELECT
       AND NOT has_table_privilege('paca_runtime','public.ai_application_reviews_legacy','REFERENCES')
       AND NOT has_table_privilege('paca_runtime','public.ai_application_reviews_legacy','TRIGGER'))
  AND (SELECT data_type='uuid' FROM information_schema.columns WHERE table_schema='public' AND table_name='ai_applications' AND column_name='application_id')
+ AND (SELECT NOT has_table_privilege('paca_runtime','public.ai_applications','INSERT')
+      AND NOT has_table_privilege('paca_runtime','public.ai_applications','UPDATE')
+      AND NOT has_table_privilege('paca_runtime','public.ai_application_reviews','INSERT')
+      AND NOT has_table_privilege('paca_runtime','public.ai_application_reviews','UPDATE'))
+ AND (SELECT has_function_privilege('paca_runtime','public.paca_register_ai_application(text,text,uuid,text,text,text,text,text,text,text,text,jsonb)','EXECUTE')
+      AND has_function_privilege('paca_runtime','public.paca_review_ai_application(text,text,uuid,text,text,jsonb)','EXECUTE')
+      AND has_function_privilege('paca_runtime','public.paca_lock_ai_application_for_execution(text,uuid)','EXECUTE'))
  AND (SELECT NOT rolbypassrls AND NOT rolreplication FROM pg_roles WHERE rolname='paca_runtime');
 SQL
 
