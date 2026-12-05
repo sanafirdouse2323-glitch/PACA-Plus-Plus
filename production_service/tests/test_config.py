@@ -493,3 +493,23 @@ def test_opa_and_api_oauth_resource_indicators_must_be_distinct():
                 PACA_API_OAUTH_RESOURCE="https://shared.example.org/",
             )
         )
+
+
+def test_demo_console_is_disabled_by_default():
+    settings = Settings.from_env(base_env())
+    assert settings.demo_console_enabled is False
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [("true", True), ("TRUE", True), ("false", False), (" False ", False)],
+)
+def test_demo_console_flag_requires_explicit_boolean(value: str, expected: bool):
+    settings = Settings.from_env(base_env(PACA_DEMO_CONSOLE_ENABLED=value))
+    assert settings.demo_console_enabled is expected
+
+
+@pytest.mark.parametrize("value", ["", "yes", "1", "on", "enabled", "falsehood"])
+def test_demo_console_flag_rejects_ambiguous_values(value: str):
+    with pytest.raises(ConfigurationError, match="PACA_DEMO_CONSOLE_ENABLED"):
+        Settings.from_env(base_env(PACA_DEMO_CONSOLE_ENABLED=value))

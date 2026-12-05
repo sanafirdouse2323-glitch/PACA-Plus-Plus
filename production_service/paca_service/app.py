@@ -25,6 +25,7 @@ from .context import (
     ResourceNotFound,
     WorkloadNotApproved,
 )
+from .demo_console import create_demo_console_router
 from .http_boundary import RequestBoundaryMiddleware
 from .opa import OPAClient, PolicyEngineUnavailable
 from .security import InvalidCanonicalValue, canonical_digest
@@ -201,6 +202,7 @@ def create_app(
         lifespan=lifespan,
     )
     app.add_middleware(RequestBoundaryMiddleware)
+    app.include_router(create_demo_console_router(settings.demo_console_enabled))
     bearer = HTTPBearer(auto_error=False)
 
     @app.middleware("http")

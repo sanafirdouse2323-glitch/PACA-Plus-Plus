@@ -62,6 +62,18 @@ def _strict_bool(env: dict[str, str], name: str, default: bool = False) -> bool:
     raise ConfigurationError(f"{name} must be exactly 'true' or 'false'.")
 
 
+def _strict_bool(env: dict[str, str], name: str, default: bool = False) -> bool:
+    raw = env.get(name)
+    if raw is None:
+        return default
+    value = raw.strip().lower()
+    if value == "true":
+        return True
+    if value == "false":
+        return False
+    raise ConfigurationError(f"{name} must be exactly 'true' or 'false'.")
+
+
 def _positive_float(env: dict[str, str], name: str, default: str, maximum: float) -> float:
     try:
         value = float(env.get(name, default))
@@ -218,12 +230,14 @@ class Settings:
     api_oauth_client_secret: str | None = field(default=None, repr=False)
     api_oauth_scope: str | None = None
     api_oauth_resource: str | None = None
+    demo_console_enabled: bool = False
 
     enforce_ai_application_registry: bool = False
 
     @classmethod
     def from_env(cls, environ: dict[str, str] | None = None) -> Settings:
         env = dict(os.environ if environ is None else environ)
+        demo_console_enabled = _strict_bool(env, "PACA_DEMO_CONSOLE_ENABLED", False)
         database_url = _validate_database_url(_required(env, "PACA_DATABASE_URL"))
         enforce_ai_application_registry = _strict_bool(
             env, "PACA_ENFORCE_AI_APPLICATION_REGISTRY", default=False
@@ -461,6 +475,7 @@ class Settings:
             api_oauth_client_secret=api_oauth_client_secret,
             api_oauth_scope=api_oauth_scope,
             api_oauth_resource=api_oauth_resource,
+            demo_console_enabled=demo_console_enabled,
             enforce_ai_application_registry=enforce_ai_application_registry,
         )
 
