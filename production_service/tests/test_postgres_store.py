@@ -1474,6 +1474,27 @@ class TestPostgresStoreIntegration:
         )
         assert suspended is not None and suspended["status"] == "suspended"
 
+        reapproved = self.store.review_ai_application(
+            tenant_id=self.tenant_id,
+            reviewer_subject=reviewer,
+            request_id="active-execution-reapprove-after-finish-" + uuid4().hex,
+            application_id=application["application_id"],
+            new_status="approved",
+            rationale="Re-approve only after the prior execution reached a terminal state.",
+            conditions={"reason": "post-effect-reapproval"},
+        )
+        assert reapproved is not None and reapproved["status"] == "approved"
+        revoked = self.store.review_ai_application(
+            tenant_id=self.tenant_id,
+            reviewer_subject=reviewer,
+            request_id="active-execution-revoke-after-finish-" + uuid4().hex,
+            application_id=application["application_id"],
+            new_status="revoked",
+            rationale="Terminal revocation is permitted after execution finalization.",
+            conditions={"reason": "post-effect-terminal-revocation"},
+        )
+        assert revoked is not None and revoked["status"] == "revoked"
+
     def test_permit_cannot_be_rebound_to_a_different_approved_workload(self):
         reviewer = "binding-reviewer-" + uuid4().hex
 
