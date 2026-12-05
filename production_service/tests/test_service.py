@@ -16,6 +16,8 @@ from paca_service.store import (
     ApplicationTransitionError,
     ClaimResult,
     PermitRecord,
+    RiskUpdateError,
+    RiskVersionConflict,
     WorkloadApprovalError,
 )
 
@@ -104,6 +106,8 @@ class FakeStore:
         self.ai_applications: dict[tuple[str, str], dict[str, Any]] = {}
         self.ai_application_workloads: dict[tuple[str, str], str] = {}
         self.ai_application_reviews: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        self.ai_risks: dict[tuple[str, str], dict[str, Any]] = {}
+        self.ai_risk_history: dict[tuple[str, str], list[dict[str, Any]]] = {}
         self.idempotency: dict[tuple[str, str, str], str] = {}
         self.opened = False
         self.claim_count = 0
@@ -281,6 +285,115 @@ class FakeStore:
         if item and item.status == "issued":
             self.permits[item.permit_id] = replace(item, status="revoked")
             self.audits.append({"event_type": "permit_revoked", "reason_code": reason})
+
+    def create_ai_risk(self, **kwargs: Any) -> dict[str, Any]:
+        application_key = (kwargs["tenant_id"], str(kwargs["application_id"]))
+        if application_key not in self.ai_applications:
+            raise ValueError("application_not_found")
+        risk_id = str(kwargs["risk_id"])
+        key = (kwargs["tenant_id"], risk_id)
+        if key in self.ai_risks:
+            raise ValueError("risk_already_exists")
+        now = datetime.now(UTC)
+        row = {
+            "tenant_id": kwargs["tenant_id"],
+            "risk_id": risk_id,
+            "application_id": str(kwargs["application_id"]),
+            "category": kwargs["category"],
+            "title": kwargs["title"],
+            "description": kwargs["description"],
+            "likelihood": kwargs["likelihood"],
+            "impact": kwargs["impact"],
+            "mitigation_plan": kwargs["mitigation_plan"],
+            "owner_subject": kwargs["owner_subject"],
+            "review_due_at": kwargs["review_due_at"],
+            "status": "open",
+            "residual_likelihood": None,
+            "residual_impact": None,
+            "version": 1,
+            "created_by": kwargs["actor_subject"],
+            "created_at": now,
+            "updated_at": now,
+        }
+        self.ai_risks[key] = row
+        self.ai_risk_history[key] = [{
+            "history_id": 1, "tenant_id": kwargs["tenant_id"], "risk_id": risk_id,
+            "actor_subject": kwargs["actor_subject"], "event_type": "created",
+            "rationale": "Initial risk registration", "previous_state": None,
+            "new_state": dict(row), "occurred_at": now,
+        }]
+        self.audits.append({
+            "event_type": "ai_risk_created", "tenant_id": kwargs["tenant_id"],
+            "principal_id": kwargs["actor_subject"], "request_id": kwargs["request_id"],
+            "details": {"risk_id": risk_id, "application_id": str(kwargs["application_id"])},
+        })
+        return dict(row)
+
+    def list_ai_risks(
+        self, tenant_id: str, principal_id: str, *,
+        application_id: Any = None, status: str | None = None, limit: int = 100,
+    ):
+        rows = [
+            dict(row) for (tenant, _), row in self.ai_risks.items()
+            if tenant == tenant_id
+            and (application_id is None or row["application_id"] == str(application_id))
+            and (status is None or row["status"] == status)
+        ]
+        rows.sort(key=lambda row: row["updated_at"], reverse=True)
+        return rows[:limit]
+
+    def get_ai_risk(self, tenant_id: str, principal_id: str, risk_id: Any):
+        row = self.ai_risks.get((tenant_id, str(risk_id)))
+        return dict(row) if row else None
+
+    def list_ai_risk_history(
+        self, tenant_id: str, principal_id: str, risk_id: Any, *, limit: int = 100
+    ):
+        rows = self.ai_risk_history.get((tenant_id, str(risk_id)), [])
+        return [dict(row) for row in reversed(rows[-limit:])]
+
+    def update_ai_risk(self, **kwargs: Any):
+        key = (kwargs["tenant_id"], str(kwargs["risk_id"]))
+        row = self.ai_risks.get(key)
+        if row is None:
+            return None
+        if row["version"] != kwargs["expected_version"]:
+            raise RiskVersionConflict("risk_version_conflict")
+        if row["status"] == "closed":
+            raise RiskUpdateError("closed_risk_terminal")
+        now = datetime.now(UTC)
+        previous = dict(row)
+        row.update({
+            "category": kwargs["category"], "title": kwargs["title"],
+            "description": kwargs["description"], "likelihood": kwargs["likelihood"],
+            "impact": kwargs["impact"], "mitigation_plan": kwargs["mitigation_plan"],
+            "owner_subject": kwargs["owner_subject"], "review_due_at": kwargs["review_due_at"],
+            "status": kwargs["status"], "residual_likelihood": kwargs["residual_likelihood"],
+            "residual_impact": kwargs["residual_impact"], "version": row["version"] + 1,
+            "updated_at": now,
+        })
+        event_type = (
+            "status_changed" if previous["status"] != row["status"]
+            else "reassessed" if (
+                previous["likelihood"] != row["likelihood"]
+                or previous["impact"] != row["impact"]
+                or previous["residual_likelihood"] != row["residual_likelihood"]
+                or previous["residual_impact"] != row["residual_impact"]
+            ) else "updated"
+        )
+        history = self.ai_risk_history[key]
+        history.append({
+            "history_id": len(history) + 1, "tenant_id": kwargs["tenant_id"],
+            "risk_id": str(kwargs["risk_id"]), "actor_subject": kwargs["actor_subject"],
+            "event_type": event_type, "rationale": kwargs["rationale"],
+            "previous_state": previous, "new_state": dict(row), "occurred_at": now,
+        })
+        self.audits.append({
+            "event_type": "ai_risk_updated", "tenant_id": kwargs["tenant_id"],
+            "principal_id": kwargs["actor_subject"], "request_id": kwargs["request_id"],
+            "details": {"risk_id": str(kwargs["risk_id"]), "version": row["version"]},
+        })
+        return dict(row)
 
     def record_audit(self, **kwargs: Any) -> None:
         self.audits.append(kwargs)
