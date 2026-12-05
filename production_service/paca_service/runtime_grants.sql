@@ -213,4 +213,14 @@ GRANT EXECUTE ON FUNCTION public.paca_lock_ai_application_for_execution(text, uu
 GRANT EXECUTE ON FUNCTION public.paca_review_ai_application(
     text, text, uuid, text, text, jsonb
 ) TO paca_runtime;
+-- AI risk records are tenant-readable but all writes and history append operations
+-- are mediated by signed-context SECURITY DEFINER functions.
+GRANT SELECT ON public.ai_risks, public.ai_risk_history TO paca_runtime;
+GRANT EXECUTE ON FUNCTION public.paca_create_ai_risk(
+    text, text, text, uuid, uuid, text, text, text, integer, integer, text, text, timestamptz
+) TO paca_runtime;
+GRANT EXECUTE ON FUNCTION public.paca_update_ai_risk(
+    text, text, text, uuid, integer, text, text, text, integer, integer, text, text,
+    timestamptz, text, integer, integer, text
+) TO paca_runtime;
 COMMIT;
