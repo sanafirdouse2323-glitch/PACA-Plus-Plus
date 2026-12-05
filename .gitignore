@@ -19,6 +19,7 @@ production_service/.env
 # Editors and operating systems
 .vscode/
 .DS_Store
+
 # Database backup artifacts must remain in private object storage, not Git.
 **/backup/
 **/backups/
