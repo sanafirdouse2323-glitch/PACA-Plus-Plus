@@ -6,6 +6,12 @@ from uuid import uuid4
 
 import psycopg
 import pytest
+from fastapi.testclient import TestClient
+
+from paca_service.adapters import AdapterRouter
+from paca_service.app import create_app
+from paca_service.auth import Principal
+from paca_service.config import Settings
 from psycopg.errors import InsufficientPrivilege
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
@@ -1409,6 +1415,85 @@ class TestPostgresStoreIntegration:
         assert claim.disposition == "claimed"
         assert claim.execution_id is not None
 
+        # Exercise the actual reviewer HTTP route against a second PostgresStore
+        # connected to the same CI database while the linked execution is active.
+        review_api_store = PostgresStore(
+            DATABASE_URL,
+            bytes.fromhex(os.environ["PACA_TENANT_CONTEXT_HMAC_KEY"]),
+            os.getenv("PACA_TENANT_CONTEXT_KEY_ID", "v1"),
+        )
+        review_settings = Settings(
+            database_url=DATABASE_URL,
+            tenant_context_hmac_key=bytes.fromhex(os.environ["PACA_TENANT_CONTEXT_HMAC_KEY"]),
+            tenant_context_key_id=os.getenv("PACA_TENANT_CONTEXT_KEY_ID", "v1"),
+            opa_url="http://127.0.0.1:8181",
+            opa_decision_path="/v1/data/paca/authz/decision",
+            opa_timeout_seconds=1.0,
+            expected_policy_revision="test-revision",
+            jwt_issuer="https://identity.example.org/",
+            jwt_audience="https://paca.example.org/",
+            jwt_jwks_url="https://identity.example.org/.well-known/jwks.json",
+            jwt_timeout_seconds=1.0,
+            permit_ttl_seconds=60,
+            execution_timeout_seconds=10.0,
+            api_base_url=None,
+            api_routes={},
+            api_bearer_token=None,
+            file_root=None,
+        )
+        reviewer_principal = Principal(
+            subject=reviewer,
+            tenant_id=self.tenant_id,
+            roles=("security",),
+            scopes=(),
+            tools=(),
+            token_id="active-execution-reviewer-token",
+        )
+
+        class StaticReviewAuthenticator:
+            def authenticate(self, token):
+                assert token == "integration-reviewer-token"
+                return reviewer_principal
+
+        class NoopOPA:
+            def close(self):
+                pass
+
+        review_app = create_app(
+            review_settings,
+            review_api_store,
+            NoopOPA(),
+            StaticReviewAuthenticator(),
+            AdapterRouter([]),
+        )
+        review_headers = {"Authorization": "Bearer integration-reviewer-token"}
+
+        with TestClient(review_app) as review_client:
+            def review_status(status: str):
+                return review_client.post(
+                    f"/v1/applications/{application['application_id']}/reviews",
+                    headers=review_headers,
+                    json={
+                        "new_status": status,
+                        "rationale": f"Integration reviewer requests {status} after execution boundary check.",
+                        "conditions": {"test": "active-execution-lifecycle"},
+                    },
+                )
+
+            http_suspend_conflict = review_status("suspended")
+            http_revoke_conflict = review_status("revoked")
+            assert http_suspend_conflict.status_code == 409
+            assert http_suspend_conflict.json()["detail"] == {
+                "code": "invalid_application_transition",
+                "reason": "active_execution_in_progress",
+            }
+            assert http_revoke_conflict.status_code == 409
+            assert http_revoke_conflict.json()["detail"] == {
+                "code": "invalid_application_transition",
+                "reason": "active_execution_in_progress",
+            }
+
+
         with (
             pytest.raises(InsufficientPrivilege),
             self.store.pool.connection() as conn,
@@ -1479,37 +1564,27 @@ class TestPostgresStoreIntegration:
             error_code=None,
             request_id="active-execution-finish-" + uuid4().hex,
         )
-        suspended = self.store.review_ai_application(
-            tenant_id=self.tenant_id,
-            reviewer_subject=reviewer,
-            request_id="active-execution-suspend-after-finish-" + uuid4().hex,
-            application_id=application["application_id"],
-            new_status="suspended",
-            rationale="Suspended after the active synthetic effect was finalized.",
-            conditions={"reason": "post-effect-review"},
-        )
-        assert suspended is not None and suspended["status"] == "suspended"
+        with TestClient(review_app) as review_client:
+            def review_status_after_finish(status: str):
+                return review_client.post(
+                    f"/v1/applications/{application['application_id']}/reviews",
+                    headers=review_headers,
+                    json={
+                        "new_status": status,
+                        "rationale": f"Integration reviewer requests {status} after execution finalization.",
+                        "conditions": {"test": "post-terminal-lifecycle"},
+                    },
+                )
 
-        reapproved = self.store.review_ai_application(
-            tenant_id=self.tenant_id,
-            reviewer_subject=reviewer,
-            request_id="active-execution-reapprove-after-finish-" + uuid4().hex,
-            application_id=application["application_id"],
-            new_status="approved",
-            rationale="Re-approve only after the prior execution reached a terminal state.",
-            conditions={"reason": "post-effect-reapproval"},
-        )
-        assert reapproved is not None and reapproved["status"] == "approved"
-        revoked = self.store.review_ai_application(
-            tenant_id=self.tenant_id,
-            reviewer_subject=reviewer,
-            request_id="active-execution-revoke-after-finish-" + uuid4().hex,
-            application_id=application["application_id"],
-            new_status="revoked",
-            rationale="Terminal revocation is permitted after execution finalization.",
-            conditions={"reason": "post-effect-terminal-revocation"},
-        )
-        assert revoked is not None and revoked["status"] == "revoked"
+            suspended_response = review_status_after_finish("suspended")
+            assert suspended_response.status_code == 200, suspended_response.text
+            assert suspended_response.json()["status"] == "suspended"
+            reapproved_response = review_status_after_finish("approved")
+            assert reapproved_response.status_code == 200, reapproved_response.text
+            assert reapproved_response.json()["status"] == "approved"
+            revoked_response = review_status_after_finish("revoked")
+            assert revoked_response.status_code == 200, revoked_response.text
+            assert revoked_response.json()["status"] == "revoked"
 
     def test_permit_cannot_be_rebound_to_a_different_approved_workload(self):
         reviewer = "binding-reviewer-" + uuid4().hex
