@@ -29,13 +29,21 @@ so the policy service cannot accidentally build the API image.
    logs, and command history.
 4. Take a verified PostgreSQL backup. Stop `paca-api` and every other
    service or worker using the `paca_runtime` database credentials. Keep them
-   stopped until both migration files and HMAC-key provisioning have
-   completed and been verified. Apply, as the administrator only,
-   `paca_service/schema.sql` followed by `paca_service/runtime_grants.sql`.
-   The schema transaction removes runtime ownership and access to protected
-   authorization tables, the private signing-key store and security-definer
-   entry points; the grants transaction restores only the reviewed runtime
-   capabilities. If either migration or key provisioning fails, leave runtime
+   stopped throughout role bootstrap, both migrations and HMAC-key provisioning.
+   From a trusted migration host, run
+   `production_service/db-init/000-runtime-role.sh` as the database
+   administrator before either SQL file. Set `PACA_RUNTIME_PASSWORD` to the
+   exact password currently configured in the API's `PACA_DATABASE_URL`;
+   do not rotate it unless the API secret is coordinated before restart. The
+   bootstrap resets the role's elevated attributes, removes its direct role
+   memberships, and removes database-level `CREATE` from `paca_runtime`
+   and `PUBLIC`. Verify the restricted role state before continuing.
+   Then apply, as the administrator only, `paca_service/schema.sql`
+   followed by `paca_service/runtime_grants.sql`. The schema transaction
+   removes runtime ownership and access to protected authorization tables,
+   the private signing-key store and security-definer entry points; the grants
+   transaction restores only the reviewed runtime capabilities. If role
+   bootstrap, either migration or key provisioning fails, leave runtime
    services stopped until repaired. These migrations include tenant-isolated
    AI application inventory and append-only reviewer history. Provision the
    tenant-context HMAC key that matches the API's
