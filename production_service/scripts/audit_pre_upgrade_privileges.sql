@@ -97,6 +97,34 @@ WHERE namespace.nspname = 'public'
   )
 ORDER BY relation.relname, grantee, acl.privilege_type;
 
+\echo '=== Schemas, relations and routines owned by paca_runtime ==='
+SELECT 'schema' AS object_type, namespace.nspname AS object_name,
+       NULL::text AS identity_arguments, pg_get_userbyid(namespace.nspowner) AS object_owner
+FROM pg_namespace AS namespace
+WHERE namespace.nspowner = (SELECT oid FROM pg_roles WHERE rolname = 'paca_runtime')
+  AND namespace.nspname NOT LIKE 'pg_%'
+  AND namespace.nspname <> 'information_schema'
+UNION ALL
+SELECT CASE WHEN relation.relkind = 'S' THEN 'sequence' ELSE 'relation' END,
+       namespace.nspname || '.' || relation.relname,
+       NULL::text,
+       pg_get_userbyid(relation.relowner)
+FROM pg_class AS relation
+JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace
+WHERE relation.relowner = (SELECT oid FROM pg_roles WHERE rolname = 'paca_runtime')
+  AND namespace.nspname NOT LIKE 'pg_%'
+  AND namespace.nspname <> 'information_schema'
+UNION ALL
+SELECT 'routine', namespace.nspname || '.' || procedure.proname,
+       pg_get_function_identity_arguments(procedure.oid),
+       pg_get_userbyid(procedure.proowner)
+FROM pg_proc AS procedure
+JOIN pg_namespace AS namespace ON namespace.oid = procedure.pronamespace
+WHERE procedure.proowner = (SELECT oid FROM pg_roles WHERE rolname = 'paca_runtime')
+  AND namespace.nspname NOT LIKE 'pg_%'
+  AND namespace.nspname <> 'information_schema'
+ORDER BY object_type, object_name, identity_arguments;
+
 \echo '=== Public-schema routine ACL entries and owners (includes extension routines) ==='
 SELECT namespace.nspname,
        procedure.proname,
