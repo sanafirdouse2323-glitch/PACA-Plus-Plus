@@ -78,6 +78,7 @@ jobs:
           # current gateway schema is applied. Keep a non-UUID ID and review row
           # so the migration must preserve rather than cast or discard them.
           psql "$PACA_TEST_ADMIN_DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE ROLE paca_runtime LOGIN PASSWORD 'temporary-test-password' BYPASSRLS REPLICATION;
           CREATE OR REPLACE FUNCTION public.paca_current_tenant_id()
           RETURNS text LANGUAGE sql STABLE
           AS $paca_test_legacy_context$ SELECT nullif(current_setting('paca.ctx_tenant_id', true), '') $paca_test_legacy_context$;
@@ -180,7 +181,6 @@ jobs:
           # existing-role hardening performed by the real bootstrap script.
           psql "$PACA_TEST_ADMIN_DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
           CREATE ROLE paca_test_inherited CREATEDB;
-          CREATE ROLE paca_runtime LOGIN PASSWORD 'temporary-test-password' BYPASSRLS REPLICATION;
           GRANT paca_test_inherited TO paca_runtime;
           SQL
           PGHOST=localhost PGPORT=5432 PGPASSWORD=postgres \
@@ -196,8 +196,20 @@ jobs:
           psql "$PACA_TEST_ADMIN_DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
           GRANT CREATE ON DATABASE paca_test TO paca_runtime;
           GRANT CREATE ON DATABASE paca_test TO PUBLIC;
-          ALTER SCHEMA paca_private OWNER TO paca_runtime;
-          ALTER TABLE paca_private.tenant_context_keys OWNER TO paca_runtime;
+          -- Use a distinct legacy owner so these are explicit ACL grants,
+          -- not merely the privileges implicit in object ownership.
+          CREATE ROLE paca_test_private_owner NOLOGIN;
+          GRANT CREATE ON DATABASE paca_test TO paca_test_private_owner;
+          GRANT CREATE ON SCHEMA paca_private TO paca_test_private_owner;
+          ALTER SCHEMA paca_private OWNER TO paca_test_private_owner;
+          ALTER TABLE paca_private.tenant_context_keys OWNER TO paca_test_private_owner;
+          GRANT USAGE, CREATE ON SCHEMA paca_private TO paca_runtime;
+          GRANT SELECT, INSERT, UPDATE, DELETE
+            ON TABLE paca_private.tenant_context_keys TO paca_runtime;
+          GRANT EXECUTE ON FUNCTION public.paca_context_is_valid() TO paca_runtime;
+          GRANT EXECUTE ON FUNCTION public.paca_current_tenant_id() TO paca_runtime;
+          GRANT EXECUTE ON FUNCTION public.paca_set_tenant_context(text, text, integer, text, bigint, bigint, text, text) TO paca_runtime;
+          REVOKE CREATE ON DATABASE paca_test FROM paca_test_private_owner;
           SQL
           PGHOST=localhost PGPORT=5432 PGPASSWORD=postgres \
             POSTGRES_USER=postgres POSTGRES_DB=paca_test \
@@ -212,6 +224,9 @@ jobs:
             | grep -qx t
           psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
             -c "SELECT r.rolname <> 'paca_runtime' FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_roles r ON r.oid = c.relowner WHERE n.nspname = 'paca_private' AND c.relname = 'tenant_context_keys'" \
+            | grep -qx t
+          psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
+            -c "SELECT NOT has_schema_privilege('paca_runtime','paca_private','USAGE') AND NOT has_schema_privilege('paca_runtime','paca_private','CREATE') AND NOT has_table_privilege('paca_runtime','paca_private.tenant_context_keys','SELECT') AND NOT has_table_privilege('paca_runtime','paca_private.tenant_context_keys','INSERT') AND NOT has_table_privilege('paca_runtime','paca_private.tenant_context_keys','UPDATE') AND NOT has_table_privilege('paca_runtime','paca_private.tenant_context_keys','DELETE') AND NOT has_function_privilege('paca_runtime','public.paca_context_is_valid()','EXECUTE') AND NOT has_function_privilege('paca_runtime','public.paca_current_tenant_id()','EXECUTE') AND NOT has_function_privilege('paca_runtime','public.paca_set_tenant_context(text,text,integer,text,bigint,bigint,text,text)','EXECUTE') AND NOT has_schema_privilege('paca_runtime','public','CREATE') AND NOT has_table_privilege('paca_runtime','public.protected_resources','SELECT') AND NOT has_table_privilege('paca_runtime','public.authz_permits','SELECT') AND NOT has_table_privilege('paca_runtime','public.authz_executions','SELECT') AND NOT has_table_privilege('paca_runtime','public.audit_events','SELECT')" \
             | grep -qx t
           # Simulate a pre-existing database with unsafe direct ACLs and
           # application objects owned by the runtime role.
