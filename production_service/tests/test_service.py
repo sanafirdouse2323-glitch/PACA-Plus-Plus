@@ -12,7 +12,12 @@ from paca_service.app import create_app
 from paca_service.auth import AuthenticationError, Principal
 from paca_service.config import Settings
 from paca_service.opa import PolicyDecision, PolicyEngineUnavailable
-from paca_service.store import ClaimResult, PermitRecord, WorkloadApprovalError
+from paca_service.store import (
+    ApplicationTransitionError,
+    ClaimResult,
+    PermitRecord,
+    WorkloadApprovalError,
+)
 
 
 class FakeAuthenticator:
@@ -855,6 +860,33 @@ def test_ai_application_review_requires_rationale_and_preserves_terminal_revocat
         audit.get("event_type") == "ai_application_status_changed"
         for audit in store.audits
     ) == 4
+
+
+def test_active_execution_review_conflict_is_returned_to_reviewer():
+    app, store, _, _ = make_client()
+    with TestClient(app) as client:
+        application = register_test_application(client)
+        approved = review_test_application(
+            client, application["application_id"], "approved", "signed-by-security"
+        )
+        assert approved.status_code == 200
+
+        def reject_transition_while_effect_is_active(**_kwargs: Any):
+            raise ApplicationTransitionError("active_execution_in_progress")
+
+        # The PostgreSQL integration test exercises the real execution/row-lock
+        # condition; this route test verifies its domain error reaches the reviewer
+        # as a conflict rather than being converted into a generic service failure.
+        store.review_ai_application = reject_transition_while_effect_is_active
+        conflict = review_test_application(
+            client, application["application_id"], "suspended", "signed-by-security"
+        )
+
+    assert conflict.status_code == 409
+    assert conflict.json()["detail"] == {
+        "code": "invalid_application_transition",
+        "reason": "active_execution_in_progress",
+    }
 
 
 def test_registry_enforcement_denies_unregistered_and_pending_workloads_before_opa():
