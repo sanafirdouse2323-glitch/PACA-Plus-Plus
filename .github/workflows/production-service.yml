@@ -299,7 +299,9 @@ jobs:
       - name: Rehearse backup, restore and upgrade from the PR-base database schema
         env:
           PGPASSWORD: postgres
-          PACA_UPGRADE_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          # The legacy-registry fixture must start before the UUID registry was introduced.
+          # Keep this pinned historical upgrade origin; the candidate schema is the PR checkout.
+          PACA_UPGRADE_BASE_SHA: ced137c7e27e7dfef26843a61e2459c01ecc8cf2
         run: bash production_service/scripts/test_backup_restore_upgrade.sh
       - name: Reapply schema, grants and key provisioning to exercise upgrade idempotency
         env:
