@@ -1436,6 +1436,7 @@ class TestPostgresStoreIntegration:
                 conditions={"reason": "active-effect"},
             )
         assert suspension_error.value.reason_code == "active_execution_in_progress"
+        assert getattr(suspension_error.value.__cause__, "sqlstate", None) == "55006"
 
         with pytest.raises(ApplicationTransitionError) as revocation_error:
             self.store.review_ai_application(
@@ -1448,6 +1449,7 @@ class TestPostgresStoreIntegration:
                 conditions={"reason": "active-effect"},
             )
         assert revocation_error.value.reason_code == "active_execution_in_progress"
+        assert getattr(revocation_error.value.__cause__, "sqlstate", None) == "55006"
 
         still_approved = self.store.fetch_ai_application_for_workload(
             self.tenant_id, self.principal_id, workload_subject
