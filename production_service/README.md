@@ -107,7 +107,19 @@ The key ID selects a row in `paca_private.tenant_context_keys`. To rotate withou
 
 The official PostgreSQL image runs `/docker-entrypoint-initdb.d/` scripts only when initializing an **empty** data directory. Editing `.env` and restarting does not create `paca_runtime` or reapply grants to an existing volume.
 
-Before upgrading, take and verify a database backup. Keep the existing data volume. With the old database administrator still available, update `.env` with a strong `PACA_RUNTIME_PASSWORD`, `PACA_TENANT_CONTEXT_HMAC_KEY`, and `PACA_TENANT_CONTEXT_KEY_ID`. Recreate the database container so it receives the new environment, then run these commands from `production_service/`:
+Before upgrading, take and verify a database backup. Keep the existing data volume. Before applying either migration, run the read-only privilege inventory against the actual target database as a trusted administrator and retain its output securely:
+
+```sh
+umask 077
+mkdir -p "$SECURE_AUDIT_DIR"
+psql "$PACA_ADMIN_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
+  -f scripts/audit_pre_upgrade_privileges.sql \
+  > "$SECURE_AUDIT_DIR/pre-upgrade-privileges.txt"
+```
+
+The inventory reports database/schema ACLs, grants and ownership for public-schema relations and routines (including extension routines), and direct memberships granted to `paca_runtime`. It is read-only; it does not revoke privileges or prove that an object has no external consumer. Review every `PUBLIC` or `paca_runtime` grant and every object owned by `paca_runtime` outside the intended PACA++ runtime allowlist. In particular, identify whether legacy application, risk, incident, alert or policy tables/functions are consumed by another service before changing their ACLs. The registry migration explicitly repairs the PACA++ authorization objects and old AI-application registry tables; it is not a blanket ACL reset for arbitrary application objects in a shared database. Do not apply a broad `REVOKE ALL` to unrelated tables or routines until their owners and consumers are understood. Stop the migration if unexpected ownership or grants remain unexplained.
+
+With the old database administrator still available, update `.env` with a strong `PACA_RUNTIME_PASSWORD`, `PACA_TENANT_CONTEXT_HMAC_KEY`, and `PACA_TENANT_CONTEXT_KEY_ID`. Recreate the database container so it receives the new environment, then run these commands from `production_service/`:
 
 ```sh
 docker compose stop api
@@ -118,6 +130,8 @@ docker compose exec -T database psql -U paca -d paca -v ON_ERROR_STOP=1 -f /dock
 docker compose exec database bash -lc 'source /docker-entrypoint-initdb.d/003-tenant-context-key.sh'
 docker compose up --build -d
 ```
+
+The GitHub Actions PostgreSQL integration service now runs PostgreSQL 18 to match the current Railway database major version; the local Compose fixture remains PostgreSQL 17 so its existing named-volume layout is not silently changed. The official PostgreSQL Docker image changed the default volume mount root in version 18 from `/var/lib/postgresql/data` to `/var/lib/postgresql` and uses a version-specific `PGDATA` directory. Do not change the local Compose image to PostgreSQL 18 without a deliberate volume-layout migration and a verified backup; see the [official PostgreSQL Docker image documentation](https://hub.docker.com/_/postgres).
 
 The role-creation script is idempotent so it can be rerun for a controlled upgrade; it removes every direct role membership and resets `BYPASSRLS` and replication privileges on an existing `paca_runtime` role. `NOINHERIT` alone does not prevent `SET ROLE`, and omitting `NOBYPASSRLS` would leave a legacy RLS bypass enabled. The schema transaction now restores trusted ownership of the public schema, authorization tables and security-definer entry points, and revokes runtime access to them and to the private signing-key store before it commits. The grants migration then restores only the API's reviewed least-privilege capabilities. Reapplying the schema also removes all existing RLS policies and non-internal triggers on the four authorization tables, then recreates the canonical tenant-isolation policies and append-only audit trigger. Do not attach custom policies or triggers to these application tables; such customizations are intentionally removed by the controlled upgrade. It explicitly reassigns the `SECURITY DEFINER` functions to the trusted migration administrator because `CREATE OR REPLACE FUNCTION` does not change an existing function's owner. The schema migration replaces the old GUC-only RLS policies with signed-context verification. The grants migration exposes only the verifier/setter functions to the runtime role and explicitly revokes any legacy runtime grant on global recovery; the final command provisions the HMAC key. Do not start the updated API until the key row exists and the runtime grants are applied. If the old database administrator credential is unavailable, stop and recover access before changing roles. **Do not run `docker compose down -v`** to solve a permission error: that deletes persistent volumes.
 
