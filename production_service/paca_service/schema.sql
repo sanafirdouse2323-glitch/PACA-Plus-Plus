@@ -1,3 +1,7 @@
+-- Apply the schema upgrade as one transaction. A failed DDL/data migration must
+-- roll back rather than leave a partially renamed or partially secured registry.
+BEGIN;
+
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
 -- The HMAC key is provisioned by the database administrator. The runtime role
@@ -1038,3 +1042,5 @@ $paca_review_ai_application$;
 REVOKE ALL ON FUNCTION public.paca_review_ai_application(
     text, text, uuid, text, text, jsonb
 ) FROM PUBLIC;
+
+COMMIT;
