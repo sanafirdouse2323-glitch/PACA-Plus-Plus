@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
+import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
@@ -20,6 +21,22 @@ _IDEMPOTENCY_KEY = re.compile(r"^[A-Za-z0-9._~-]{1,128}$")
 
 class StoreError(RuntimeError):
     """Database operation failed; callers must fail closed."""
+
+
+class ApplicationTransitionError(ValueError):
+    """The requested AI application lifecycle transition is not permitted."""
+
+    def __init__(self, reason_code: str) -> None:
+        self.reason_code = reason_code
+        super().__init__(reason_code)
+
+
+class WorkloadApprovalError(PermissionError):
+    """A workload is not currently approved to receive a new execution permit."""
+
+    def __init__(self, reason_code: str) -> None:
+        self.reason_code = reason_code
+        super().__init__(reason_code)
 
 
 @dataclass(frozen=True)
@@ -141,6 +158,213 @@ class PostgresStore:
             ).fetchone()
         return dict(row) if row else None
 
+    def fetch_ai_application_for_workload(
+        self, tenant_id: str, principal_id: str, workload_subject: str
+    ) -> dict[str, Any] | None:
+        """Resolve a token-bound workload within the caller's signed tenant context."""
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            row = conn.execute(
+                """
+                SELECT application_id, tenant_id, workload_subject, name, owner_subject,
+                       department_id, provider, model, purpose, environment, data_scopes,
+                       status, conditions, created_by, created_at, updated_at
+                FROM public.ai_applications
+                WHERE tenant_id = %s AND workload_subject = %s
+                """,
+                (tenant_id, workload_subject),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def create_ai_application(
+        self,
+        *,
+        tenant_id: str,
+        actor_subject: str,
+        request_id: str | None,
+        workload_subject: str,
+        name: str,
+        owner_subject: str,
+        department_id: str | None,
+        provider: str,
+        model: str,
+        purpose: str,
+        environment: str,
+        data_scopes: list[str],
+    ) -> dict[str, Any]:
+        """Register a workload as pending and audit the insertion atomically."""
+        application_id = uuid4()
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, actor_subject)
+            row = conn.execute(
+                """
+                SELECT *
+                FROM public.paca_register_ai_application(
+                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                )
+                """,
+                (
+                    tenant_id, actor_subject, application_id, workload_subject, name,
+                    owner_subject, department_id, provider, model, purpose, environment,
+                    Jsonb(data_scopes),
+                ),
+            ).fetchone()
+            if row is None:
+                raise StoreError("AI application registration returned no row")
+            self._audit(
+                conn,
+                request_id=request_id,
+                tenant_id=tenant_id,
+                principal_id=actor_subject,
+                event_type="ai_application_registered",
+                reason_code="initial_status_pending",
+                details={
+                    "application_id": str(application_id),
+                    "workload_subject": workload_subject,
+                    "owner_subject": owner_subject,
+                },
+            )
+        return dict(row)
+
+    def get_ai_application(
+        self, tenant_id: str, principal_id: str, application_id: UUID | str
+    ) -> dict[str, Any] | None:
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            row = conn.execute(
+                """
+                SELECT application_id, tenant_id, workload_subject, name, owner_subject,
+                       department_id, provider, model, purpose, environment, data_scopes,
+                       status, conditions, created_by, created_at, updated_at
+                FROM public.ai_applications
+                WHERE tenant_id = %s AND application_id = %s
+                """,
+                (tenant_id, UUID(str(application_id))),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def list_ai_applications(
+        self, tenant_id: str, principal_id: str, *, limit: int = 100
+    ) -> list[dict[str, Any]]:
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 250:
+            raise ValueError("application list limit must be between 1 and 250")
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            rows = conn.execute(
+                """
+                SELECT application_id, tenant_id, workload_subject, name, owner_subject,
+                       department_id, provider, model, purpose, environment, data_scopes,
+                       status, conditions, created_by, created_at, updated_at
+                FROM public.ai_applications
+                WHERE tenant_id = %s
+                ORDER BY created_at DESC, application_id
+                LIMIT %s
+                """,
+                (tenant_id, limit),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def list_ai_application_reviews(
+        self,
+        tenant_id: str,
+        principal_id: str,
+        application_id: UUID | str,
+        *,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 250:
+            raise ValueError("application review limit must be between 1 and 250")
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            rows = conn.execute(
+                """
+                SELECT review_id, tenant_id, application_id, reviewer_subject,
+                       previous_status, new_status, rationale, conditions, occurred_at
+                FROM public.ai_application_reviews
+                WHERE tenant_id = %s AND application_id = %s
+                ORDER BY occurred_at DESC, review_id DESC
+                LIMIT %s
+                """,
+                (tenant_id, UUID(str(application_id)), limit),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def review_ai_application(
+        self,
+        *,
+        tenant_id: str,
+        reviewer_subject: str,
+        request_id: str | None,
+        application_id: UUID | str,
+        new_status: str,
+        rationale: str,
+        conditions: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        """Change lifecycle state, append reviewer history and audit in one transaction."""
+        allowed_statuses = {"approved", "suspended", "revoked"}
+        if new_status not in allowed_statuses:
+            raise ApplicationTransitionError("invalid_application_status")
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, reviewer_subject)
+            try:
+                updated = conn.execute(
+                    """
+                    SELECT *
+                    FROM public.paca_review_ai_application(
+                        %s, %s, %s, %s, %s, %s
+                    )
+                    """,
+                    (
+                        tenant_id,
+                        reviewer_subject,
+                        UUID(str(application_id)),
+                        new_status,
+                        rationale,
+                        Jsonb(conditions),
+                    ),
+                ).fetchone()
+            except psycopg.Error as exc:
+                # Lifecycle validity is decided by the locked SECURITY DEFINER
+                # function. Do not pre-read with SELECT FOR UPDATE: the runtime
+                # deliberately has no direct UPDATE privilege on this table.
+                if exc.sqlstate in {"22023", "55006"}:
+                    raise ApplicationTransitionError(
+                        "active_execution_in_progress"
+                        if exc.sqlstate == "55006"
+                        else "invalid_application_transition"
+                    ) from exc
+                raise
+            if updated is None:
+                return None
+            review = conn.execute(
+                """
+                SELECT review_id, previous_status
+                FROM public.ai_application_reviews
+                WHERE tenant_id = %s AND application_id = %s
+                ORDER BY review_id DESC
+                LIMIT 1
+                """,
+                (tenant_id, UUID(str(application_id))),
+            ).fetchone()
+            if review is None:
+                raise StoreError("AI application transition returned no reviewer history")
+            self._audit(
+                conn,
+                request_id=request_id,
+                tenant_id=tenant_id,
+                principal_id=reviewer_subject,
+                event_type="ai_application_status_changed",
+                reason_code="reviewer_decision",
+                details={
+                    "application_id": str(application_id),
+                    "workload_subject": updated["workload_subject"],
+                    "previous_status": review["previous_status"],
+                    "new_status": new_status,
+                    "review_id": review["review_id"],
+                },
+            )
+        return dict(updated)
+
     def issue_permit(
         self,
         *,
@@ -154,21 +378,41 @@ class PostgresStore:
         decision_id: str | None,
         ttl_seconds: int,
         request_id: str | None,
+        workload_application_id: UUID | str | None = None,
     ) -> PermitRecord:
         permit_id = uuid4()
         expires_at = datetime.now(UTC) + timedelta(seconds=ttl_seconds)
         with self.pool.connection() as conn, conn.transaction():
                 self._set_tenant_context(conn, tenant_id, principal_id)
+                if workload_application_id is not None:
+                    application = conn.execute(
+                        """
+                        SELECT application_id, status
+                        FROM public.paca_lock_ai_application_for_execution(%s, %s)
+                        """,
+                        (tenant_id, UUID(str(workload_application_id))),
+                    ).fetchone()
+                    if application is None:
+                        raise WorkloadApprovalError("workload_unregistered")
+                    if application["status"] != "approved":
+                        reason = {
+                            "pending": "workload_pending",
+                            "suspended": "workload_suspended",
+                            "revoked": "workload_revoked",
+                        }.get(application["status"], "workload_not_approved")
+                        raise WorkloadApprovalError(reason)
                 conn.execute(
                     """
                     INSERT INTO authz_permits
                     (permit_id, tenant_id, principal_id, action, resource_id, arguments_digest,
-                     context_digest, policy_revision, decision_id, status, expires_at)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'issued', %s)
+                     context_digest, policy_revision, decision_id, status, expires_at,
+                     workload_application_id)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'issued', %s, %s)
                     """,
                     (
                         permit_id, tenant_id, principal_id, action, resource_id,
                         arguments_digest, context_digest, policy_revision, decision_id, expires_at,
+                        UUID(str(workload_application_id)) if workload_application_id is not None else None,
                     ),
                 )
                 self._audit(
@@ -260,6 +504,31 @@ class PostgresStore:
         })
         with self.pool.connection() as conn, conn.transaction():
                 self._set_tenant_context(conn, tenant_id, principal_id)
+                workload_mismatch = None
+                workload_application_id: UUID | None = None
+                if "workload" in context:
+                    workload = context.get("workload")
+                    if not isinstance(workload, dict) or not workload.get("application_id"):
+                        workload_mismatch = "workload_not_approved"
+                    else:
+                        application_id = UUID(str(workload["application_id"]))
+                        workload_application_id = application_id
+                        application = conn.execute(
+                            """
+                            SELECT application_id, status
+                            FROM public.paca_lock_ai_application_for_execution(%s, %s)
+                            """,
+                            (tenant_id, application_id),
+                        ).fetchone()
+                        if application is None:
+                            workload_mismatch = "workload_unregistered"
+                        elif application["status"] != "approved":
+                            workload_mismatch = {
+                                "pending": "workload_pending",
+                                "suspended": "workload_suspended",
+                                "revoked": "workload_revoked",
+                            }.get(application["status"], "workload_not_approved")
+
                 existing = conn.execute(
                     """
                     SELECT execution_id, request_digest, status, result_json, error_code
@@ -269,7 +538,7 @@ class PostgresStore:
                     """,
                     (tenant_id, principal_id, idempotency_key),
                 ).fetchone()
-                if existing:
+                if existing and not workload_mismatch:
                     return self._existing_claim(existing, request_digest)
 
                 permit = conn.execute(
@@ -288,8 +557,11 @@ class PostgresStore:
                     )
                     return ClaimResult("rejected", reason="invalid_permit")
 
-                mismatch = None
-                if permit["status"] != "issued":
+                mismatch = workload_mismatch
+                permit_application_id = permit.get("workload_application_id")
+                if not mismatch and permit_application_id != workload_application_id:
+                    mismatch = "workload_identity_mismatch"
+                if not mismatch and permit["status"] != "issued":
                     prior_by_permit = conn.execute(
                         """
                         SELECT execution_id, idempotency_key, request_digest, status, result_json, error_code
@@ -300,19 +572,21 @@ class PostgresStore:
                     if prior_by_permit and prior_by_permit["idempotency_key"] == idempotency_key:
                         return self._existing_claim(prior_by_permit, request_digest)
                     mismatch = "permit_not_issued"
-                elif permit["expires_at"] <= datetime.now(UTC):
+                elif not mismatch and permit["expires_at"] <= datetime.now(UTC):
                     conn.execute(
                         "UPDATE authz_permits SET status = 'expired', updated_at = now() WHERE permit_id = %s",
                         (permit_uuid,),
                     )
                     mismatch = "permit_expired"
-                elif permit["action"] != action or permit["resource_id"] != resource_id:
+                elif not mismatch and (
+                    permit["action"] != action or permit["resource_id"] != resource_id
+                ):
                     mismatch = "operation_mismatch"
-                elif permit["arguments_digest"].strip() != arguments_digest:
+                elif not mismatch and permit["arguments_digest"].strip() != arguments_digest:
                     mismatch = "arguments_mismatch"
-                elif permit["policy_revision"] != policy_revision:
+                elif not mismatch and permit["policy_revision"] != policy_revision:
                     mismatch = "stale_policy"
-                elif permit["context_digest"].strip() != context_digest:
+                elif not mismatch and permit["context_digest"].strip() != context_digest:
                     mismatch = "context_changed"
 
                 if not mismatch:
@@ -337,13 +611,23 @@ class PostgresStore:
                                 "status": resource["status"],
                                 "attributes": resource["attributes"] or {},
                             },
+                            **(
+                                {"workload": context["workload"]}
+                                if "workload" in context
+                                else {}
+                            ),
                             "arguments": context.get("arguments"),
                         }
                         if canonical_digest(locked_context) != context_digest:
                             mismatch = "context_changed"
 
                 if mismatch:
-                    if mismatch in {"context_changed", "resource_not_found", "stale_policy"}:
+                    if mismatch in {
+                        "context_changed", "resource_not_found", "stale_policy",
+                        "workload_unregistered", "workload_pending", "workload_suspended",
+                        "workload_revoked", "workload_not_approved",
+                        "workload_identity_mismatch",
+                    }:
                         conn.execute(
                             """
                             UPDATE authz_permits SET status = 'revoked', updated_at = now()
@@ -364,13 +648,17 @@ class PostgresStore:
                 inserted = conn.execute(
                     """
                     INSERT INTO authz_executions
-                    (execution_id, permit_id, tenant_id, principal_id, idempotency_key,
-                     request_digest, status)
-                    VALUES (%s, %s, %s, %s, %s, %s, 'executing')
+                    (execution_id, permit_id, tenant_id, principal_id, workload_subject,
+                     workload_application_id, idempotency_key, request_digest, status)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'executing')
                     ON CONFLICT DO NOTHING
                     RETURNING execution_id
                     """,
-                    (execution_id, permit_uuid, tenant_id, principal_id, idempotency_key, request_digest),
+                    (
+                        execution_id, permit_uuid, tenant_id, principal_id,
+                        (context.get("workload") or {}).get("subject"),
+                        workload_application_id, idempotency_key, request_digest,
+                    ),
                 ).fetchone()
                 if not inserted:
                     conflict = conn.execute(
@@ -441,11 +729,36 @@ class PostgresStore:
 
 
     def get_execution_status(
-        self, execution_id: UUID | str, tenant_id: str, principal_id: str
+        self,
+        execution_id: UUID | str,
+        tenant_id: str,
+        principal_id: str,
+        *,
+        workload_subject: str | None = None,
     ) -> dict[str, Any] | None:
         """Return status metadata only; result data is retrievable only via the authorized idempotent retry."""
         with self.pool.connection() as conn, conn.transaction():
             self._set_tenant_context(conn, tenant_id, principal_id)
+            if workload_subject is not None:
+                registered = conn.execute(
+                    """
+                    SELECT application_id
+                    FROM public.ai_applications
+                    WHERE tenant_id = %s AND workload_subject = %s
+                    """,
+                    (tenant_id, workload_subject),
+                ).fetchone()
+                if registered is None:
+                    return None
+                current_application = conn.execute(
+                    """
+                    SELECT application_id, status
+                    FROM public.paca_lock_ai_application_for_execution(%s, %s)
+                    """,
+                    (tenant_id, registered["application_id"]),
+                ).fetchone()
+                if current_application is None or current_application["status"] != "approved":
+                    return None
             row = conn.execute(
                 """
                 SELECT e.execution_id, e.status, e.error_code, e.created_at, e.started_at,
@@ -455,9 +768,15 @@ class PostgresStore:
                   ON p.permit_id = e.permit_id
                  AND p.tenant_id = e.tenant_id
                  AND p.principal_id = e.principal_id
-                WHERE e.execution_id = %s AND e.tenant_id = %s AND e.principal_id = %s
+                WHERE e.execution_id = %s
+                  AND e.tenant_id = %s
+                  AND e.principal_id = %s
+                  AND (%s::text IS NULL OR e.workload_subject = %s::text)
                 """,
-                (UUID(str(execution_id)), tenant_id, principal_id),
+                (
+                    UUID(str(execution_id)), tenant_id, principal_id,
+                    workload_subject, workload_subject,
+                ),
             ).fetchone()
         if not row:
             return None

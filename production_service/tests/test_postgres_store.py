@@ -6,12 +6,21 @@ from uuid import uuid4
 
 import psycopg
 import pytest
+from fastapi.testclient import TestClient
 from psycopg.errors import InsufficientPrivilege
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+from paca_service.adapters import AdapterRouter
+from paca_service.app import create_app
+from paca_service.auth import Principal
+from paca_service.config import Settings
 from paca_service.security import canonical_digest
-from paca_service.store import PostgresStore
+from paca_service.store import (
+    ApplicationTransitionError,
+    PostgresStore,
+    WorkloadApprovalError,
+)
 
 DATABASE_URL = os.getenv("PACA_TEST_DATABASE_URL")
 ADMIN_DATABASE_URL = os.getenv("PACA_TEST_ADMIN_DATABASE_URL")
@@ -108,6 +117,14 @@ class TestPostgresStoreIntegration:
                     has_table_privilege(current_user, 'authz_permits', 'DELETE') AS can_delete_permits,
                     has_table_privilege(current_user, 'authz_executions', 'DELETE') AS can_delete_executions,
                     has_table_privilege(current_user, 'audit_events', 'SELECT') AS can_read_audit,
+                    has_table_privilege(current_user, 'ai_applications', 'SELECT') AS can_read_ai_applications,
+                    has_table_privilege(current_user, 'ai_applications', 'INSERT') AS can_insert_ai_applications,
+                    has_table_privilege(current_user, 'ai_applications', 'UPDATE') AS can_update_ai_applications,
+                    has_table_privilege(current_user, 'ai_applications', 'DELETE') AS can_delete_ai_applications,
+                    has_table_privilege(current_user, 'ai_application_reviews', 'SELECT') AS can_read_ai_application_reviews,
+                    has_table_privilege(current_user, 'ai_application_reviews', 'INSERT') AS can_insert_ai_application_reviews,
+                    has_table_privilege(current_user, 'ai_application_reviews', 'UPDATE') AS can_update_ai_application_reviews,
+                    has_table_privilege(current_user, 'ai_application_reviews', 'DELETE') AS can_delete_ai_application_reviews,
                     has_table_privilege(current_user, 'audit_events', 'UPDATE') AS can_update_audit,
                     has_table_privilege(current_user, 'audit_events', 'DELETE') AS can_delete_audit,
                     has_table_privilege(current_user, 'audit_events', 'TRUNCATE') AS can_truncate_audit,
@@ -116,8 +133,18 @@ class TestPostgresStoreIntegration:
                     has_sequence_privilege(current_user, 'public.audit_events_event_id_seq', 'USAGE') AS can_use_audit_sequence,
                     has_sequence_privilege(current_user, 'public.audit_events_event_id_seq', 'SELECT') AS can_select_audit_sequence,
                     has_sequence_privilege(current_user, 'public.audit_events_event_id_seq', 'UPDATE') AS can_update_audit_sequence,
+                    has_sequence_privilege(current_user, 'public.ai_application_reviews_review_id_seq', 'USAGE') AS can_use_ai_application_review_sequence,
+                    has_function_privilege(current_user, 'public.paca_lock_ai_application_for_execution(text, uuid)', 'EXECUTE') AS can_lock_ai_application_for_execution,
+                    has_function_privilege(current_user, 'public.paca_review_ai_application(text, text, uuid, text, text, jsonb)', 'EXECUTE') AS can_review_ai_application,
+                    has_function_privilege(current_user, 'public.paca_register_ai_application(text, text, uuid, text, text, text, text, text, text, text, text, jsonb)', 'EXECUTE') AS can_register_ai_application,
+                    has_function_privilege(current_user, 'public.paca_guard_ai_application_update()', 'EXECUTE') AS can_call_ai_application_update_guard,
+                    has_function_privilege(current_user, 'public.paca_guard_ai_application_insert()', 'EXECUTE') AS can_call_ai_application_insert_guard,
                     has_function_privilege(current_user, 'public.paca_constant_time_equal(bytea, bytea)', 'EXECUTE') AS can_call_constant_time_helper,
-                    has_function_privilege(current_user, 'public.paca_reject_audit_mutation()', 'EXECUTE') AS can_call_audit_trigger_function
+                    has_function_privilege(current_user, 'public.paca_reject_audit_mutation()', 'EXECUTE') AS can_call_audit_trigger_function,
+                    has_function_privilege(current_user, 'public.paca_reject_ai_application_review_mutation()', 'EXECUTE') AS can_call_ai_application_review_trigger_function,
+                    has_function_privilege(current_user, 'public.paca_reject_execution_workload_rebind()', 'EXECUTE') AS can_call_execution_workload_binding_trigger,
+                    has_function_privilege(current_user, 'public.paca_reject_permit_workload_rebind()', 'EXECUTE') AS can_call_permit_workload_binding_trigger,
+                    has_function_privilege(current_user, 'public.hmac(bytea,bytea,text)', 'EXECUTE') AS can_call_tenant_hmac_primitive
                 """
             ).fetchone()
             rls_rows = conn.execute(
@@ -130,17 +157,20 @@ class TestPostgresStoreIntegration:
                 WHERE n.nspname = 'public' AND r.rolname = current_user
                   AND c.relname IN (
                     'protected_resources', 'authz_permits',
-                    'authz_executions', 'audit_events'
+                    'authz_executions', 'audit_events',
+                    'ai_applications', 'ai_application_reviews'
                   )
                 """
             ).fetchall()
             ownership = conn.execute(
                 """
                 SELECT (n.nspowner = r.oid) AS runtime_owns_public_schema,
-                       (seq.relowner = r.oid) AS runtime_owns_audit_sequence
+                       (seq.relowner = r.oid) AS runtime_owns_audit_sequence,
+                       (review_seq.relowner = r.oid) AS runtime_owns_ai_review_sequence
                 FROM pg_roles AS r
                 JOIN pg_namespace AS n ON n.nspname = 'public'
                 JOIN pg_class AS seq ON seq.oid = 'public.audit_events_event_id_seq'::regclass
+                 JOIN pg_class AS review_seq ON review_seq.oid = 'public.ai_application_reviews_review_id_seq'::regclass
                 WHERE r.rolname = current_user
                 """
             ).fetchone()
@@ -151,6 +181,24 @@ class TestPostgresStoreIntegration:
         assert role["rolbypassrls"] is False
         assert role["rolreplication"] is False
         assert privileges["can_read_resources"] is True
+        assert privileges["can_read_ai_applications"] is True
+        assert privileges["can_insert_ai_applications"] is False
+        assert privileges["can_update_ai_applications"] is False
+        assert privileges["can_delete_ai_applications"] is False
+        assert privileges["can_read_ai_application_reviews"] is True
+        assert privileges["can_insert_ai_application_reviews"] is False
+        assert privileges["can_update_ai_application_reviews"] is False
+        assert privileges["can_delete_ai_application_reviews"] is False
+        assert privileges["can_use_ai_application_review_sequence"] is False
+        assert privileges["can_call_ai_application_review_trigger_function"] is False
+        assert privileges["can_call_execution_workload_binding_trigger"] is False
+        assert privileges["can_call_permit_workload_binding_trigger"] is False
+        assert privileges["can_call_tenant_hmac_primitive"] is False
+        assert privileges["can_lock_ai_application_for_execution"] is True
+        assert privileges["can_review_ai_application"] is True
+        assert privileges["can_register_ai_application"] is True
+        assert privileges["can_call_ai_application_update_guard"] is False
+        assert privileges["can_call_ai_application_insert_guard"] is False
         assert privileges["can_insert_resources"] is False
         assert privileges["can_update_resources"] is False
         assert privileges["can_delete_resources"] is False
@@ -173,9 +221,11 @@ class TestPostgresStoreIntegration:
         assert ownership is not None
         assert ownership["runtime_owns_public_schema"] is False
         assert ownership["runtime_owns_audit_sequence"] is False
+        assert ownership["runtime_owns_ai_review_sequence"] is False
         rls = {row["relname"]: row for row in rls_rows}
         assert set(rls) == {
-            "protected_resources", "authz_permits", "authz_executions", "audit_events"
+            "protected_resources", "authz_permits", "authz_executions", "audit_events",
+            "ai_applications", "ai_application_reviews"
         }
         for table, details in rls.items():
             assert details["relrowsecurity"] is True, table
@@ -188,8 +238,17 @@ class TestPostgresStoreIntegration:
             ("authz_permits", "authz_permits_tenant_isolation"),
             ("authz_executions", "authz_executions_tenant_isolation"),
             ("audit_events", "audit_events_tenant_isolation"),
+            ("ai_applications", "ai_applications_tenant_isolation"),
+            ("ai_application_reviews", "ai_application_reviews_tenant_isolation"),
         }
-        expected_triggers = {("audit_events", "audit_events_no_update")}
+        expected_triggers = {
+            ("audit_events", "audit_events_no_update"),
+            ("ai_application_reviews", "ai_application_reviews_no_mutation"),
+            ("ai_applications", "ai_applications_no_direct_update"),
+            ("ai_applications", "ai_applications_pending_registration_only"),
+            ("authz_executions", "authz_executions_workload_binding_immutable"),
+            ("authz_permits", "authz_permits_workload_binding_immutable"),
+        }
         with self.store.pool.connection() as conn:
             policies = conn.execute(
                 """
@@ -200,7 +259,8 @@ class TestPostgresStoreIntegration:
                 WHERE ns.nspname = 'public'
                   AND cls.relname IN (
                       'protected_resources', 'authz_permits',
-                      'authz_executions', 'audit_events'
+                      'authz_executions', 'audit_events',
+                      'ai_applications', 'ai_application_reviews'
                   )
                 """
             ).fetchall()
@@ -213,7 +273,8 @@ class TestPostgresStoreIntegration:
                 WHERE ns.nspname = 'public'
                   AND cls.relname IN (
                       'protected_resources', 'authz_permits',
-                      'authz_executions', 'audit_events'
+                      'authz_executions', 'audit_events',
+                       'ai_applications', 'ai_application_reviews'
                   )
                   AND NOT trg.tgisinternal
                 """
@@ -324,7 +385,10 @@ class TestPostgresStoreIntegration:
 
         # Missing tenant context is fail-closed for all tenant-scoped tables.
         with self.store.pool.connection() as conn, conn.transaction():
-            for table in ("protected_resources", "authz_permits", "authz_executions", "audit_events"):
+            for table in (
+                "protected_resources", "authz_permits", "authz_executions",
+                "audit_events", "ai_applications", "ai_application_reviews",
+            ):
                 assert conn.execute(f"SELECT count(*) AS n FROM public.{table}").fetchone()["n"] == 0
 
     def test_resource_lock_function_rejects_tenant_mismatch_with_transaction_context(self):
@@ -483,20 +547,26 @@ class TestPostgresStoreIntegration:
                 WHERE n.nspname = 'public'
                   AND p.proname IN (
                     'paca_lock_resource_for_execution',
+                    'paca_lock_ai_application_for_execution',
                     'paca_mark_stale_executions_unknown',
                     'paca_context_is_valid',
                     'paca_current_tenant_id',
-                    'paca_set_tenant_context'
+                    'paca_set_tenant_context',
+                    'paca_register_ai_application',
+                    'paca_review_ai_application'
                   )
                 """
             ).fetchall()
         by_name = {row["proname"]: row for row in functions}
         assert set(by_name) == {
             "paca_lock_resource_for_execution",
+            "paca_lock_ai_application_for_execution",
             "paca_mark_stale_executions_unknown",
             "paca_context_is_valid",
             "paca_current_tenant_id",
             "paca_set_tenant_context",
+            "paca_register_ai_application",
+            "paca_review_ai_application",
         }
         for name, row in by_name.items():
             assert row["prosecdef"] is True
@@ -521,6 +591,18 @@ class TestPostgresStoreIntegration:
                     "SELECT public.paca_mark_stale_executions_unknown(%s)",
                     (threshold,),
                 )
+
+    def test_runtime_cannot_call_pgcrypto_hmac_directly(self):
+        with pytest.raises(InsufficientPrivilege), self.store.pool.connection() as conn:
+            conn.execute(
+                """
+                SELECT public.hmac(
+                    convert_to('runtime-probe', 'UTF8'),
+                    decode(repeat('00', 32), 'hex'),
+                    'sha256'
+                )
+                """
+            )
 
     def test_compromised_runtime_credential_cannot_forge_tenant_context(self):
         """A runtime DB credential cannot replace the app-held HMAC signature."""
@@ -612,3 +694,1192 @@ class TestPostgresStoreIntegration:
         )
         assert stored is not None
         assert stored.status == "expired"
+
+
+
+
+    def test_registry_security_definer_functions_reject_forged_actor_and_reviewer(self):
+        workload_subject = "signed-identity-" + uuid4().hex
+        application = self.store.create_ai_application(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="signed-identity-create",
+            workload_subject=workload_subject,
+            name="Signed Identity AI",
+            owner_subject="registered-owner",
+            department_id=None,
+            provider="test-provider",
+            model="test-model",
+            purpose="Validate signed actor and reviewer identity binding.",
+            environment="test",
+            data_scopes=["synthetic"],
+        )
+
+        with self.store.pool.connection() as conn, pytest.raises(InsufficientPrivilege), conn.transaction():
+            self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
+            conn.execute(
+                """
+                SELECT * FROM public.paca_register_ai_application(
+                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                )
+                """,
+                (
+                    self.tenant_id,
+                    "forged-registrant",
+                    uuid4(),
+                    "forged-workload-" + uuid4().hex,
+                    "Forged Registration",
+                    "forged-owner",
+                    None,
+                    "test-provider",
+                    "test-model",
+                    "This registration must not be accepted.",
+                    "test",
+                    Jsonb([]),
+                ),
+            ).fetchone()
+
+        with self.store.pool.connection() as conn, pytest.raises(InsufficientPrivilege), conn.transaction():
+            self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
+            conn.execute(
+                """
+                SELECT * FROM public.paca_review_ai_application(
+                    %s, %s, %s, %s, %s, %s
+                )
+                """,
+                (
+                    self.tenant_id,
+                    "forged-reviewer",
+                    application["application_id"],
+                    "approved",
+                    "This forged reviewer must not approve the workload.",
+                    Jsonb({}),
+                ),
+            ).fetchone()
+
+        current = self.store.get_ai_application(
+            self.tenant_id, self.principal_id, application["application_id"]
+        )
+        history = self.store.list_ai_application_reviews(
+            self.tenant_id, self.principal_id, application["application_id"]
+        )
+        assert current is not None and current["status"] == "pending"
+        assert history == []
+
+    def test_ai_application_registry_lifecycle_is_persisted_and_reviewed_atomically(self):
+        workload_subject = "workload-" + uuid4().hex
+        application = self.store.create_ai_application(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="registry-create-" + uuid4().hex,
+            workload_subject=workload_subject,
+            name="Integration Test AI",
+            owner_subject=self.principal_id,
+            department_id="test-department",
+            provider="test-provider",
+            model="test-model",
+            purpose="Validate registry persistence and reviewer lifecycle.",
+            environment="test",
+            data_scopes=["synthetic-test-data"],
+        )
+        application_id = application["application_id"]
+        assert application["status"] == "pending"
+        assert application["created_by"] == self.principal_id
+
+        pending = self.store.fetch_ai_application_for_workload(
+            self.tenant_id, self.principal_id, workload_subject
+        )
+        assert pending is not None
+        assert pending["status"] == "pending"
+
+        with pytest.raises(ApplicationTransitionError):
+            self.store.review_ai_application(
+                tenant_id=self.tenant_id,
+                reviewer_subject=self.principal_id,
+                request_id="registry-self-approve-" + uuid4().hex,
+                application_id=application_id,
+                new_status="approved",
+                rationale="Registrants cannot approve their own applications.",
+                conditions={},
+            )
+
+        reviewer_subject = "reviewer-" + uuid4().hex
+        approved = self.store.review_ai_application(
+            tenant_id=self.tenant_id,
+            reviewer_subject=reviewer_subject,
+            request_id="registry-approve-" + uuid4().hex,
+            application_id=application_id,
+            new_status="approved",
+            rationale="Approved after independent integration-test review.",
+            conditions={"ticket": "TEST-APPROVE"},
+        )
+        assert approved is not None and approved["status"] == "approved"
+
+        suspended = self.store.review_ai_application(
+            tenant_id=self.tenant_id,
+            reviewer_subject=reviewer_subject,
+            request_id="registry-suspend-" + uuid4().hex,
+            application_id=application_id,
+            new_status="suspended",
+            rationale="Suspended for integration-test validation.",
+            conditions={"reason": "test"},
+        )
+        assert suspended is not None and suspended["status"] == "suspended"
+
+        revoked = self.store.review_ai_application(
+            tenant_id=self.tenant_id,
+            reviewer_subject=reviewer_subject,
+            request_id="registry-revoke-" + uuid4().hex,
+            application_id=application_id,
+            new_status="revoked",
+            rationale="Revoked after integration-test lifecycle checks.",
+            conditions={},
+        )
+        assert revoked is not None and revoked["status"] == "revoked"
+
+        with pytest.raises(ApplicationTransitionError):
+            self.store.review_ai_application(
+                tenant_id=self.tenant_id,
+                reviewer_subject=reviewer_subject,
+                request_id="registry-reapprove-" + uuid4().hex,
+                application_id=application_id,
+                new_status="approved",
+                rationale="This transition must not reopen a revoked workload.",
+                conditions={},
+            )
+
+        history = self.store.list_ai_application_reviews(
+            self.tenant_id, self.principal_id, application_id
+        )
+        assert [item["new_status"] for item in reversed(history)] == [
+            "approved", "suspended", "revoked"
+        ]
+        assert history[0]["reviewer_subject"] == reviewer_subject
+        assert history[0]["rationale"]
+
+        with self.store.pool.connection() as conn, conn.transaction():
+            self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
+            events = conn.execute(
+                """
+                SELECT event_type FROM public.audit_events
+                WHERE tenant_id = %s AND details->>'application_id' = %s
+                ORDER BY event_id
+                """,
+                (self.tenant_id, str(application_id)),
+            ).fetchall()
+        event_types = [item["event_type"] for item in events]
+        assert event_types.count("ai_application_registered") == 1
+        assert event_types.count("ai_application_status_changed") == 3
+
+    def test_ai_application_registry_rls_prevents_cross_tenant_reads_and_reassignment(self):
+        other_tenant = "registry-other-" + uuid4().hex
+        other_principal = "registry-admin-" + uuid4().hex
+        current_workload = "current-workload-" + uuid4().hex
+        other_workload = "other-workload-" + uuid4().hex
+
+        current_application = self.store.create_ai_application(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="current-registry-create",
+            workload_subject=current_workload,
+            name="Current Tenant AI",
+            owner_subject=self.principal_id,
+            department_id=None,
+            provider="test-provider",
+            model="test-model",
+            purpose="Validate current tenant registry isolation.",
+            environment="test",
+            data_scopes=[],
+        )
+        other_application = self.store.create_ai_application(
+            tenant_id=other_tenant,
+            actor_subject=other_principal,
+            request_id="other-registry-create",
+            workload_subject=other_workload,
+            name="Other Tenant AI",
+            owner_subject=other_principal,
+            department_id=None,
+            provider="test-provider",
+            model="test-model",
+            purpose="Validate cross-tenant registry isolation.",
+            environment="test",
+            data_scopes=[],
+        )
+        self.store.review_ai_application(
+            tenant_id=other_tenant,
+            reviewer_subject=other_principal + "-reviewer",
+            request_id="other-registry-review",
+            application_id=other_application["application_id"],
+            new_status="approved",
+            rationale="Approved only inside the other tenant test context.",
+            conditions={},
+        )
+
+        with self.store.pool.connection() as conn, conn.transaction():
+            self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
+            assert conn.execute(
+                "SELECT count(*) AS n FROM public.ai_applications"
+            ).fetchone()["n"] == 1
+            assert conn.execute(
+                "SELECT count(*) AS n FROM public.ai_application_reviews"
+            ).fetchone()["n"] == 0
+            assert conn.execute(
+                """
+                SELECT 1 FROM public.ai_applications
+                WHERE application_id = %s
+                """,
+                (other_application["application_id"],),
+            ).fetchone() is None
+            assert conn.execute(
+                """
+                SELECT 1 FROM public.ai_application_reviews
+                WHERE application_id = %s
+                """,
+                (other_application["application_id"],),
+            ).fetchone() is None
+            with pytest.raises(InsufficientPrivilege), conn.transaction():
+                conn.execute(
+                    """
+                    UPDATE public.ai_applications
+                    SET tenant_id = %s
+                    WHERE application_id = %s
+                    """,
+                    (other_tenant, current_application["application_id"]),
+                )
+
+        with self.store.pool.connection() as conn, conn.transaction():
+            assert conn.execute(
+                "SELECT count(*) AS n FROM public.ai_applications"
+            ).fetchone()["n"] == 0
+            assert conn.execute(
+                "SELECT count(*) AS n FROM public.ai_application_reviews"
+            ).fetchone()["n"] == 0
+
+    def test_ai_application_review_history_is_append_only_for_runtime_and_owner(self):
+        application = self.store.create_ai_application(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="append-only-registry-create",
+            workload_subject="append-only-" + uuid4().hex,
+            name="Append-only Review AI",
+            owner_subject=self.principal_id,
+            department_id=None,
+            provider="test-provider",
+            model="test-model",
+            purpose="Validate immutable reviewer history.",
+            environment="test",
+            data_scopes=[],
+        )
+        self.store.review_ai_application(
+            tenant_id=self.tenant_id,
+            reviewer_subject=self.principal_id + "-reviewer",
+            request_id="append-only-registry-review",
+            application_id=application["application_id"],
+            new_status="approved",
+            rationale="Approved for append-only review history test.",
+            conditions={},
+        )
+        with self.store.pool.connection() as conn, conn.transaction():
+            self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
+            review = conn.execute(
+                """
+                SELECT review_id FROM public.ai_application_reviews
+                WHERE tenant_id = %s AND application_id = %s
+                """,
+                (self.tenant_id, application["application_id"]),
+            ).fetchone()
+        assert review is not None
+
+        with self.store.pool.connection() as runtime, pytest.raises(InsufficientPrivilege), runtime.transaction():
+            runtime.execute(
+                "UPDATE public.ai_application_reviews SET rationale = 'tampered' WHERE review_id = %s",
+                (review["review_id"],),
+            )
+        with pytest.raises(InsufficientPrivilege), self.store.pool.connection() as runtime:
+            runtime.execute(
+                "DELETE FROM public.ai_application_reviews WHERE review_id = %s",
+                (review["review_id"],),
+            )
+
+        with pytest.raises(psycopg.errors.RaiseException), psycopg.connect(
+            ADMIN_DATABASE_URL
+        ) as admin:
+            admin.execute(
+                "UPDATE public.ai_application_reviews SET rationale = 'tampered owner' WHERE review_id = %s",
+                (review["review_id"],),
+            )
+        with pytest.raises(psycopg.errors.RaiseException), psycopg.connect(
+            ADMIN_DATABASE_URL
+        ) as admin:
+            admin.execute(
+                "DELETE FROM public.ai_application_reviews WHERE review_id = %s",
+                (review["review_id"],),
+            )
+
+    def test_ai_application_registration_and_review_bind_to_signed_runtime_principal(self):
+        application_id = uuid4()
+        workload_subject = "spoof-check-" + uuid4().hex
+
+        # The registration function is executable by paca_runtime, but a caller
+        # cannot attribute a registration to a different actor than the signed context.
+        with self.store.pool.connection() as conn, conn.transaction():
+            self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
+            with pytest.raises(InsufficientPrivilege), conn.transaction():
+                conn.execute(
+                    """
+                    SELECT * FROM public.paca_register_ai_application(
+                        %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                    )
+                    """,
+                    (
+                        self.tenant_id,
+                        "forged-actor",
+                        application_id,
+                        workload_subject,
+                        "Spoof Test AI",
+                        self.principal_id,
+                        None,
+                        "test-provider",
+                        "test-model",
+                        "Validate signed actor binding.",
+                        "test",
+                        Jsonb(["synthetic"]),
+                    ),
+                )
+
+        application = self.store.create_ai_application(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="signed-registration-" + uuid4().hex,
+            workload_subject=workload_subject,
+            name="Signed Context AI",
+            owner_subject=self.principal_id,
+            department_id=None,
+            provider="test-provider",
+            model="test-model",
+            purpose="Validate signed registration and reviewer context.",
+            environment="test",
+            data_scopes=["synthetic"],
+        )
+        with self.store.pool.connection() as conn, conn.transaction():
+            self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
+            with pytest.raises(InsufficientPrivilege), conn.transaction():
+                conn.execute(
+                    """
+                    SELECT * FROM public.paca_review_ai_application(
+                        %s, %s, %s, 'approved', %s, '{}'::jsonb
+                    )
+                    """,
+                    (
+                        self.tenant_id,
+                        "forged-reviewer",
+                        application["application_id"],
+                        "Attempted reviewer impersonation must fail.",
+                    ),
+                )
+            with pytest.raises(InsufficientPrivilege), conn.transaction():
+                conn.execute(
+                    """
+                    INSERT INTO public.ai_applications (
+                        tenant_id, application_id, workload_subject, name,
+                        owner_subject, provider, model, purpose, environment,
+                        data_scopes, status, conditions, created_by
+                    ) VALUES (
+                        %s, %s, %s, 'Direct Insert AI', %s, 'provider',
+                        'model', 'purpose', 'test', '[]'::jsonb,
+                        'pending', '{}'::jsonb, %s
+                    )
+                    """,
+                    (
+                        self.tenant_id,
+                        uuid4(),
+                        "direct-" + uuid4().hex,
+                        self.principal_id,
+                        self.principal_id,
+                    ),
+                )
+
+        stored = self.store.get_ai_application(
+            self.tenant_id, self.principal_id, application["application_id"]
+        )
+        reviews = self.store.list_ai_application_reviews(
+            self.tenant_id, self.principal_id, application["application_id"]
+        )
+        assert stored is not None and stored["status"] == "pending"
+        assert reviews == []
+
+    def test_execution_claim_rechecks_and_locks_registry_status_before_dispatch(self):
+        workload_subject = "claim-workload-" + uuid4().hex
+        application = self.store.create_ai_application(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="claim-registry-create-" + uuid4().hex,
+            workload_subject=workload_subject,
+            name="Execution Claim AI",
+            owner_subject=self.principal_id,
+            department_id=None,
+            provider="test-provider",
+            model="test-model",
+            purpose="Validate approval status at atomic execution claim.",
+            environment="test",
+            data_scopes=["synthetic"],
+        )
+        reviewer = "claim-reviewer-" + uuid4().hex
+        approved = self.store.review_ai_application(
+            tenant_id=self.tenant_id,
+            reviewer_subject=reviewer,
+            request_id="claim-registry-approve-" + uuid4().hex,
+            application_id=application["application_id"],
+            new_status="approved",
+            rationale="Approved for execution-claim serialization test.",
+            conditions={},
+        )
+        assert approved is not None and approved["status"] == "approved"
+
+        workload_context = {
+            "application_id": str(application["application_id"]),
+            "subject": workload_subject,
+            "name": application["name"],
+            "owner_subject": application["owner_subject"],
+            "department_id": None,
+            "provider": application["provider"],
+            "model": application["model"],
+            "purpose": application["purpose"],
+            "environment": application["environment"],
+            "data_scopes": ["synthetic"],
+            "status": "approved",
+        }
+        context = {**self.context, "workload": workload_context}
+        context_digest = canonical_digest(context)
+        permit = self.store.issue_permit(
+            tenant_id=self.tenant_id,
+            principal_id=self.principal_id,
+            action="file.read",
+            resource_id=self.resource_id,
+            arguments_digest=self.arguments_digest,
+            context_digest=context_digest,
+            policy_revision="test-revision",
+            decision_id="test-workload-decision",
+            ttl_seconds=60,
+            request_id="claim-workload-permit-" + uuid4().hex,
+            workload_application_id=application["application_id"],
+        )
+
+        suspended = self.store.review_ai_application(
+            tenant_id=self.tenant_id,
+            reviewer_subject=reviewer,
+            request_id="claim-registry-suspend-" + uuid4().hex,
+            application_id=application["application_id"],
+            new_status="suspended",
+            rationale="Suspended before the atomic execution claim begins.",
+            conditions={"reason": "test-race-boundary"},
+        )
+        assert suspended is not None and suspended["status"] == "suspended"
+
+        claim = self.store.claim_execution(
+            permit_id=permit.permit_id,
+            tenant_id=self.tenant_id,
+            principal_id=self.principal_id,
+            action="file.read",
+            resource_id=self.resource_id,
+            arguments_digest=self.arguments_digest,
+            context_digest=context_digest,
+            policy_revision="test-revision",
+            idempotency_key="workload-claim-" + uuid4().hex,
+            context=context,
+            request_id="claim-workload-execute-" + uuid4().hex,
+        )
+        assert claim.disposition == "rejected"
+        assert claim.reason == "workload_suspended"
+        stored_permit = self.store.get_permit(
+            permit.permit_id, self.tenant_id, self.principal_id
+        )
+        assert stored_permit is not None and stored_permit.status == "revoked"
+        with self.store.pool.connection() as conn, conn.transaction():
+            self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
+            rejected = conn.execute(
+                """
+                SELECT event_type, reason_code
+                FROM public.audit_events
+                WHERE tenant_id = %s AND permit_id = %s
+                  AND event_type = 'execution_rejected'
+                ORDER BY event_id DESC
+                LIMIT 1
+                """,
+                (self.tenant_id, permit.permit_id),
+            ).fetchone()
+        assert rejected is not None
+        assert rejected["reason_code"] == "workload_suspended"
+
+    def test_suspension_and_revocation_atomically_revoke_outstanding_permits(self):
+        workload_subject = "permit-revoke-" + uuid4().hex
+        application = self.store.create_ai_application(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="permit-revoke-create-" + uuid4().hex,
+            workload_subject=workload_subject,
+            name="Permit Revocation AI",
+            owner_subject=self.principal_id,
+            department_id=None,
+            provider="test-provider",
+            model="test-model",
+            purpose="Verify issued permits are revoked with workload lifecycle changes.",
+            environment="test",
+            data_scopes=["synthetic"],
+        )
+        reviewer = "permit-revoke-reviewer-" + uuid4().hex
+        approved = self.store.review_ai_application(
+            tenant_id=self.tenant_id,
+            reviewer_subject=reviewer,
+            request_id="permit-revoke-approve-" + uuid4().hex,
+            application_id=application["application_id"],
+            new_status="approved",
+            rationale="Approved for permit revocation integration test.",
+            conditions={},
+        )
+        assert approved is not None and approved["status"] == "approved"
+
+        workload = {
+            "application_id": str(application["application_id"]),
+            "subject": workload_subject,
+            "name": application["name"],
+            "owner_subject": application["owner_subject"],
+            "department_id": None,
+            "provider": application["provider"],
+            "model": application["model"],
+            "purpose": application["purpose"],
+            "environment": application["environment"],
+            "data_scopes": ["synthetic"],
+            "status": "approved",
+        }
+        context = {**self.context, "workload": workload}
+        context_digest = canonical_digest(context)
+
+        first = self.store.issue_permit(
+            tenant_id=self.tenant_id,
+            principal_id=self.principal_id,
+            action="file.read",
+            resource_id=self.resource_id,
+            arguments_digest=self.arguments_digest,
+            context_digest=context_digest,
+            policy_revision="test-revision",
+            decision_id="permit-revoke-first",
+            ttl_seconds=60,
+            request_id="permit-revoke-first-" + uuid4().hex,
+            workload_application_id=application["application_id"],
+        )
+        second = self.store.issue_permit(
+            tenant_id=self.tenant_id,
+            principal_id=self.principal_id,
+            action="file.read",
+            resource_id=self.resource_id,
+            arguments_digest=self.arguments_digest,
+            context_digest=context_digest,
+            policy_revision="test-revision",
+            decision_id="permit-revoke-second",
+            ttl_seconds=60,
+            request_id="permit-revoke-second-" + uuid4().hex,
+            workload_application_id=application["application_id"],
+        )
+        assert self.store.get_permit(
+            first.permit_id, self.tenant_id, self.principal_id
+        ).status == "issued"
+        assert self.store.get_permit(
+            second.permit_id, self.tenant_id, self.principal_id
+        ).status == "issued"
+
+        suspended = self.store.review_ai_application(
+            tenant_id=self.tenant_id,
+            reviewer_subject=reviewer,
+            request_id="permit-revoke-suspend-" + uuid4().hex,
+            application_id=application["application_id"],
+            new_status="suspended",
+            rationale="Suspend and invalidate every outstanding workload permit.",
+            conditions={"reason": "permit-revocation-test"},
+        )
+        assert suspended is not None and suspended["status"] == "suspended"
+        assert self.store.get_permit(
+            first.permit_id, self.tenant_id, self.principal_id
+        ).status == "revoked"
+        assert self.store.get_permit(
+            second.permit_id, self.tenant_id, self.principal_id
+        ).status == "revoked"
+
+        reapproved = self.store.review_ai_application(
+            tenant_id=self.tenant_id,
+            reviewer_subject=reviewer,
+            request_id="permit-revoke-reapprove-" + uuid4().hex,
+            application_id=application["application_id"],
+            new_status="approved",
+            rationale="Re-approve after verifying suspension permit revocation.",
+            conditions={},
+        )
+        assert reapproved is not None and reapproved["status"] == "approved"
+        third = self.store.issue_permit(
+            tenant_id=self.tenant_id,
+            principal_id=self.principal_id,
+            action="file.read",
+            resource_id=self.resource_id,
+            arguments_digest=self.arguments_digest,
+            context_digest=context_digest,
+            policy_revision="test-revision",
+            decision_id="permit-revoke-third",
+            ttl_seconds=60,
+            request_id="permit-revoke-third-" + uuid4().hex,
+            workload_application_id=application["application_id"],
+        )
+        revoked = self.store.review_ai_application(
+            tenant_id=self.tenant_id,
+            reviewer_subject=reviewer,
+            request_id="permit-revoke-final-" + uuid4().hex,
+            application_id=application["application_id"],
+            new_status="revoked",
+            rationale="Terminal revocation must invalidate issued permits immediately.",
+            conditions={"reason": "terminal-permit-revocation-test"},
+        )
+        assert revoked is not None and revoked["status"] == "revoked"
+        assert self.store.get_permit(
+            third.permit_id, self.tenant_id, self.principal_id
+        ).status == "revoked"
+
+    def test_active_execution_serializes_with_registry_suspension_and_revocation(self):
+        workload_subject = "active-workload-" + uuid4().hex
+        application = self.store.create_ai_application(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="active-registry-create-" + uuid4().hex,
+            workload_subject=workload_subject,
+            name="Active Execution AI",
+            owner_subject=self.principal_id,
+            department_id=None,
+            provider="test-provider",
+            model="test-model",
+            purpose="Validate that active effects fence workload suspension and revocation.",
+            environment="test",
+            data_scopes=["synthetic"],
+        )
+        reviewer = "active-reviewer-" + uuid4().hex
+        approved = self.store.review_ai_application(
+            tenant_id=self.tenant_id,
+            reviewer_subject=reviewer,
+            request_id="active-registry-approve-" + uuid4().hex,
+            application_id=application["application_id"],
+            new_status="approved",
+            rationale="Approved for active execution lifecycle test.",
+            conditions={},
+        )
+        assert approved is not None and approved["status"] == "approved"
+
+        workload_context = {
+            "application_id": str(application["application_id"]),
+            "subject": workload_subject,
+            "name": application["name"],
+            "owner_subject": application["owner_subject"],
+            "department_id": None,
+            "provider": application["provider"],
+            "model": application["model"],
+            "purpose": application["purpose"],
+            "environment": application["environment"],
+            "data_scopes": ["synthetic"],
+            "status": "approved",
+        }
+        context = {**self.context, "workload": workload_context}
+        context_digest = canonical_digest(context)
+        permit = self.store.issue_permit(
+            tenant_id=self.tenant_id,
+            principal_id=self.principal_id,
+            action="file.read",
+            resource_id=self.resource_id,
+            arguments_digest=self.arguments_digest,
+            context_digest=context_digest,
+            policy_revision="test-revision",
+            decision_id="active-execution-decision",
+            ttl_seconds=60,
+            request_id="active-execution-permit-" + uuid4().hex,
+            workload_application_id=application["application_id"],
+        )
+        claim = self.store.claim_execution(
+            permit_id=permit.permit_id,
+            tenant_id=self.tenant_id,
+            principal_id=self.principal_id,
+            action="file.read",
+            resource_id=self.resource_id,
+            arguments_digest=self.arguments_digest,
+            context_digest=context_digest,
+            policy_revision="test-revision",
+            idempotency_key="active-execution-" + uuid4().hex,
+            context=context,
+            request_id="active-execution-claim-" + uuid4().hex,
+        )
+        assert claim.disposition == "claimed"
+        assert claim.execution_id is not None
+
+        # Exercise the actual reviewer HTTP route against a second PostgresStore
+        # connected to the same CI database while the linked execution is active.
+        review_api_store = PostgresStore(
+            DATABASE_URL,
+            bytes.fromhex(os.environ["PACA_TENANT_CONTEXT_HMAC_KEY"]),
+            os.getenv("PACA_TENANT_CONTEXT_KEY_ID", "v1"),
+        )
+        review_settings = Settings(
+            database_url=DATABASE_URL,
+            tenant_context_hmac_key=bytes.fromhex(os.environ["PACA_TENANT_CONTEXT_HMAC_KEY"]),
+            tenant_context_key_id=os.getenv("PACA_TENANT_CONTEXT_KEY_ID", "v1"),
+            opa_url="http://127.0.0.1:8181",
+            opa_decision_path="/v1/data/paca/authz/decision",
+            opa_timeout_seconds=1.0,
+            expected_policy_revision="test-revision",
+            jwt_issuer="https://identity.example.org/",
+            jwt_audience="https://paca.example.org/",
+            jwt_jwks_url="https://identity.example.org/.well-known/jwks.json",
+            jwt_timeout_seconds=1.0,
+            permit_ttl_seconds=60,
+            execution_timeout_seconds=10.0,
+            api_base_url=None,
+            api_routes={},
+            api_bearer_token=None,
+            file_root=None,
+        )
+        reviewer_principal = Principal(
+            subject=reviewer,
+            tenant_id=self.tenant_id,
+            roles=("security",),
+            scopes=(),
+            tools=(),
+            token_id="active-execution-reviewer-token",
+        )
+
+        class StaticReviewAuthenticator:
+            def authenticate(self, token):
+                assert token == "integration-reviewer-token"
+                return reviewer_principal
+
+        class NoopOPA:
+            def close(self):
+                pass
+
+        review_app = create_app(
+            review_settings,
+            review_api_store,
+            NoopOPA(),
+            StaticReviewAuthenticator(),
+            AdapterRouter([]),
+        )
+        review_headers = {"Authorization": "Bearer integration-reviewer-token"}
+
+        with TestClient(review_app) as review_client:
+            def review_status(status: str):
+                return review_client.post(
+                    f"/v1/applications/{application['application_id']}/reviews",
+                    headers=review_headers,
+                    json={
+                        "new_status": status,
+                        "rationale": f"Integration reviewer requests {status} after execution boundary check.",
+                        "conditions": {"test": "active-execution-lifecycle"},
+                    },
+                )
+
+            http_suspend_conflict = review_status("suspended")
+            http_revoke_conflict = review_status("revoked")
+            assert http_suspend_conflict.status_code == 409
+            assert http_suspend_conflict.json()["detail"] == {
+                "code": "invalid_application_transition",
+                "reason": "active_execution_in_progress",
+            }
+            assert http_revoke_conflict.status_code == 409
+            assert http_revoke_conflict.json()["detail"] == {
+                "code": "invalid_application_transition",
+                "reason": "active_execution_in_progress",
+            }
+
+
+        with (
+            pytest.raises(InsufficientPrivilege),
+            self.store.pool.connection() as conn,
+            conn.transaction(),
+        ):
+            self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
+            conn.execute(
+                    """
+                    UPDATE public.authz_permits
+                    SET workload_application_id = %s
+                    WHERE permit_id = %s
+                    """,
+                    (uuid4(), permit.permit_id),
+                )
+
+        with (
+            pytest.raises(InsufficientPrivilege),
+            self.store.pool.connection() as conn,
+            conn.transaction(),
+        ):
+            self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
+            conn.execute(
+                    """
+                    UPDATE public.authz_executions
+                    SET workload_subject = %s
+                    WHERE execution_id = %s
+                    """,
+                    ("forged-workload-subject", claim.execution_id),
+                )
+
+        with pytest.raises(ApplicationTransitionError) as suspension_error:
+            self.store.review_ai_application(
+                tenant_id=self.tenant_id,
+                reviewer_subject=reviewer,
+                request_id="active-execution-suspend-" + uuid4().hex,
+                application_id=application["application_id"],
+                new_status="suspended",
+                rationale="Suspension must wait for active effect finalization.",
+                conditions={"reason": "active-effect"},
+            )
+        assert suspension_error.value.reason_code == "active_execution_in_progress"
+        assert getattr(suspension_error.value.__cause__, "sqlstate", None) == "55006"
+
+        with pytest.raises(ApplicationTransitionError) as revocation_error:
+            self.store.review_ai_application(
+                tenant_id=self.tenant_id,
+                reviewer_subject=reviewer,
+                request_id="active-execution-revoke-" + uuid4().hex,
+                application_id=application["application_id"],
+                new_status="revoked",
+                rationale="Revocation must wait for active effect finalization.",
+                conditions={"reason": "active-effect"},
+            )
+        assert revocation_error.value.reason_code == "active_execution_in_progress"
+        assert getattr(revocation_error.value.__cause__, "sqlstate", None) == "55006"
+
+        still_approved = self.store.fetch_ai_application_for_workload(
+            self.tenant_id, self.principal_id, workload_subject
+        )
+        assert still_approved is not None and still_approved["status"] == "approved"
+
+        self.store.finish_execution(
+            execution_id=claim.execution_id,
+            tenant_id=self.tenant_id,
+            principal_id=self.principal_id,
+            outcome="succeeded",
+            result={"synthetic": True},
+            error_code=None,
+            request_id="active-execution-finish-" + uuid4().hex,
+        )
+        review_api_store_after = PostgresStore(
+            DATABASE_URL,
+            bytes.fromhex(os.environ["PACA_TENANT_CONTEXT_HMAC_KEY"]),
+            os.getenv("PACA_TENANT_CONTEXT_KEY_ID", "v1"),
+        )
+        review_app_after = create_app(
+            review_settings,
+            review_api_store_after,
+            NoopOPA(),
+            StaticReviewAuthenticator(),
+            AdapterRouter([]),
+        )
+        with TestClient(review_app_after) as review_client:
+            def review_status_after_finish(status: str):
+                return review_client.post(
+                    f"/v1/applications/{application['application_id']}/reviews",
+                    headers=review_headers,
+                    json={
+                        "new_status": status,
+                        "rationale": f"Integration reviewer requests {status} after execution finalization.",
+                        "conditions": {"test": "post-terminal-lifecycle"},
+                    },
+                )
+
+            suspended_response = review_status_after_finish("suspended")
+            assert suspended_response.status_code == 200, suspended_response.text
+            assert suspended_response.json()["status"] == "suspended"
+            reapproved_response = review_status_after_finish("approved")
+            assert reapproved_response.status_code == 200, reapproved_response.text
+            assert reapproved_response.json()["status"] == "approved"
+            revoked_response = review_status_after_finish("revoked")
+            assert revoked_response.status_code == 200, revoked_response.text
+            assert revoked_response.json()["status"] == "revoked"
+
+    def test_permit_cannot_be_rebound_to_a_different_approved_workload(self):
+        reviewer = "binding-reviewer-" + uuid4().hex
+
+        def create_approved_workload(label: str):
+            subject = f"{label}-" + uuid4().hex
+            application = self.store.create_ai_application(
+                tenant_id=self.tenant_id,
+                actor_subject=self.principal_id,
+                request_id=f"{label}-create-" + uuid4().hex,
+                workload_subject=subject,
+                name=f"{label} AI",
+                owner_subject=self.principal_id,
+                department_id=None,
+                provider="test-provider",
+                model="test-model",
+                purpose="Validate permit binding to one exact approved workload.",
+                environment="test",
+                data_scopes=["synthetic"],
+            )
+            approved = self.store.review_ai_application(
+                tenant_id=self.tenant_id,
+                reviewer_subject=reviewer,
+                request_id=f"{label}-approve-" + uuid4().hex,
+                application_id=application["application_id"],
+                new_status="approved",
+                rationale=f"Approved {label} for permit binding integration test.",
+                conditions={},
+            )
+            assert approved is not None and approved["status"] == "approved"
+            return application, subject
+
+        application_a, _subject_a = create_approved_workload("binding-a")
+        application_b, subject_b = create_approved_workload("binding-b")
+        workload_b = {
+            "application_id": str(application_b["application_id"]),
+            "subject": subject_b,
+            "name": application_b["name"],
+            "owner_subject": application_b["owner_subject"],
+            "department_id": None,
+            "provider": application_b["provider"],
+            "model": application_b["model"],
+            "purpose": application_b["purpose"],
+            "environment": application_b["environment"],
+            "data_scopes": ["synthetic"],
+            "status": "approved",
+        }
+        context_b = {**self.context, "workload": workload_b}
+        context_b_digest = canonical_digest(context_b)
+
+        permit_a = self.store.issue_permit(
+            tenant_id=self.tenant_id,
+            principal_id=self.principal_id,
+            action="file.read",
+            resource_id=self.resource_id,
+            arguments_digest=self.arguments_digest,
+            context_digest=context_b_digest,
+            policy_revision="test-revision",
+            decision_id="binding-a-permit",
+            ttl_seconds=60,
+            request_id="binding-a-permit-" + uuid4().hex,
+            workload_application_id=application_a["application_id"],
+        )
+        claim = self.store.claim_execution(
+            permit_id=permit_a.permit_id,
+            tenant_id=self.tenant_id,
+            principal_id=self.principal_id,
+            action="file.read",
+            resource_id=self.resource_id,
+            arguments_digest=self.arguments_digest,
+            context_digest=context_b_digest,
+            policy_revision="test-revision",
+            idempotency_key="binding-cross-app-" + uuid4().hex,
+            context=context_b,
+            request_id="binding-cross-app-" + uuid4().hex,
+        )
+        assert claim.disposition == "rejected"
+        assert claim.reason == "workload_identity_mismatch"
+        stored = self.store.get_permit(
+            permit_a.permit_id, self.tenant_id, self.principal_id
+        )
+        assert stored is not None and stored.status == "revoked"
+
+    def test_suspension_blocks_post_completion_idempotent_result_replay(self):
+        workload_subject = "replay-workload-" + uuid4().hex
+        application = self.store.create_ai_application(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="replay-registry-create-" + uuid4().hex,
+            workload_subject=workload_subject,
+            name="Replay Control AI",
+            owner_subject=self.principal_id,
+            department_id=None,
+            provider="test-provider",
+            model="test-model",
+            purpose="Verify suspension is checked before stored result replay.",
+            environment="test",
+            data_scopes=["synthetic"],
+        )
+        reviewer = "replay-reviewer-" + uuid4().hex
+        approved = self.store.review_ai_application(
+            tenant_id=self.tenant_id,
+            reviewer_subject=reviewer,
+            request_id="replay-registry-approve-" + uuid4().hex,
+            application_id=application["application_id"],
+            new_status="approved",
+            rationale="Approved for post-completion replay integration test.",
+            conditions={},
+        )
+        assert approved is not None and approved["status"] == "approved"
+
+        context = {
+            **self.context,
+            "workload": {
+                "application_id": str(application["application_id"]),
+                "subject": workload_subject,
+                "name": application["name"],
+                "owner_subject": application["owner_subject"],
+                "department_id": None,
+                "provider": application["provider"],
+                "model": application["model"],
+                "purpose": application["purpose"],
+                "environment": application["environment"],
+                "data_scopes": ["synthetic"],
+                "status": "approved",
+            },
+        }
+        context_digest = canonical_digest(context)
+        permit = self.store.issue_permit(
+            tenant_id=self.tenant_id,
+            principal_id=self.principal_id,
+            action="file.read",
+            resource_id=self.resource_id,
+            arguments_digest=self.arguments_digest,
+            context_digest=context_digest,
+            policy_revision="test-revision",
+            decision_id="test-replay-workload-decision",
+            ttl_seconds=60,
+            request_id="replay-workload-permit-" + uuid4().hex,
+            workload_application_id=application["application_id"],
+        )
+        idempotency_key = "replay-workload-" + uuid4().hex
+        first = self.store.claim_execution(
+            permit_id=permit.permit_id,
+            tenant_id=self.tenant_id,
+            principal_id=self.principal_id,
+            action="file.read",
+            resource_id=self.resource_id,
+            arguments_digest=self.arguments_digest,
+            context_digest=context_digest,
+            policy_revision="test-revision",
+            idempotency_key=idempotency_key,
+            context=context,
+            request_id="replay-workload-first-" + uuid4().hex,
+        )
+        assert first.disposition == "claimed"
+        matching_workload_status = self.store.get_execution_status(
+            first.execution_id,
+            self.tenant_id,
+            self.principal_id,
+            workload_subject=workload_subject,
+        )
+        other_workload_status = self.store.get_execution_status(
+            first.execution_id,
+            self.tenant_id,
+            self.principal_id,
+            workload_subject="different-workload-" + uuid4().hex,
+        )
+        assert matching_workload_status is not None
+        assert other_workload_status is None
+        self.store.finish_execution(
+            execution_id=first.execution_id,
+            tenant_id=self.tenant_id,
+            principal_id=self.principal_id,
+            outcome="succeeded",
+            result={"synthetic": True},
+            error_code=None,
+            request_id="replay-workload-finish-" + uuid4().hex,
+        )
+
+        suspended = self.store.review_ai_application(
+            tenant_id=self.tenant_id,
+            reviewer_subject=reviewer,
+            request_id="replay-registry-suspend-" + uuid4().hex,
+            application_id=application["application_id"],
+            new_status="suspended",
+            rationale="Suspended before any subsequent result replay.",
+            conditions={"reason": "replay-test"},
+        )
+        assert suspended is not None and suspended["status"] == "suspended"
+
+        replay = self.store.claim_execution(
+            permit_id=permit.permit_id,
+            tenant_id=self.tenant_id,
+            principal_id=self.principal_id,
+            action="file.read",
+            resource_id=self.resource_id,
+            arguments_digest=self.arguments_digest,
+            context_digest=context_digest,
+            policy_revision="test-revision",
+            idempotency_key=idempotency_key,
+            context=context,
+            request_id="replay-workload-after-suspension-" + uuid4().hex,
+        )
+        assert replay.disposition == "rejected"
+        assert replay.reason == "workload_suspended"
+        denied_status_read = self.store.get_execution_status(
+            first.execution_id,
+            self.tenant_id,
+            self.principal_id,
+            workload_subject=workload_subject,
+        )
+        prior = self.store.get_execution_status(
+            first.execution_id, self.tenant_id, self.principal_id
+        )
+        assert denied_status_read is None
+        assert prior is not None and prior["status"] == "succeeded"
+
+    def test_suspension_between_policy_and_permit_issue_prevents_new_permit(self):
+        workload_subject = "permit-workload-" + uuid4().hex
+        application = self.store.create_ai_application(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="permit-registry-create-" + uuid4().hex,
+            workload_subject=workload_subject,
+            name="Permit Issue Race AI",
+            owner_subject=self.principal_id,
+            department_id=None,
+            provider="test-provider",
+            model="test-model",
+            purpose="Verify approval is rechecked before a new permit is committed.",
+            environment="test",
+            data_scopes=["synthetic"],
+        )
+        reviewer = "permit-reviewer-" + uuid4().hex
+        approved = self.store.review_ai_application(
+            tenant_id=self.tenant_id,
+            reviewer_subject=reviewer,
+            request_id="permit-registry-approve-" + uuid4().hex,
+            application_id=application["application_id"],
+            new_status="approved",
+            rationale="Approved for permit-issuance serialization test.",
+            conditions={},
+        )
+        assert approved is not None and approved["status"] == "approved"
+        suspended = self.store.review_ai_application(
+            tenant_id=self.tenant_id,
+            reviewer_subject=reviewer,
+            request_id="permit-registry-suspend-" + uuid4().hex,
+            application_id=application["application_id"],
+            new_status="suspended",
+            rationale="Suspended before a new permit could be inserted.",
+            conditions={"reason": "permit-issue-race"},
+        )
+        assert suspended is not None and suspended["status"] == "suspended"
+
+        with pytest.raises(WorkloadApprovalError) as error:
+            self.store.issue_permit(
+                tenant_id=self.tenant_id,
+                principal_id=self.principal_id,
+                action="file.read",
+                resource_id=self.resource_id,
+                arguments_digest=self.arguments_digest,
+                context_digest=canonical_digest({**self.context, "workload": {
+                    "application_id": str(application["application_id"]),
+                    "subject": workload_subject,
+                }}),
+                policy_revision="test-revision",
+                decision_id="permit-workload-race",
+                ttl_seconds=60,
+                request_id="permit-workload-race-" + uuid4().hex,
+                workload_application_id=application["application_id"],
+            )
+        assert error.value.reason_code == "workload_suspended"
+
+        with self.store.pool.connection() as conn, conn.transaction():
+            self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
+            issued = conn.execute(
+                """
+                SELECT count(*) AS n FROM public.authz_permits
+                WHERE tenant_id = %s AND principal_id = %s
+                  AND decision_id = 'permit-workload-race'
+                """,
+                (self.tenant_id, self.principal_id),
+            ).fetchone()
+        assert issued["n"] == 0
+

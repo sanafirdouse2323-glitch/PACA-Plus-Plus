@@ -16,8 +16,23 @@ ALTER TABLE public.authz_permits OWNER TO CURRENT_USER;
 ALTER TABLE public.authz_executions OWNER TO CURRENT_USER;
 ALTER TABLE public.audit_events OWNER TO CURRENT_USER;
 ALTER SEQUENCE public.audit_events_event_id_seq OWNER TO CURRENT_USER;
+ALTER TABLE public.ai_applications OWNER TO CURRENT_USER;
+ALTER TABLE public.ai_application_reviews OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_reject_execution_workload_rebind() OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_reject_permit_workload_rebind() OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_register_ai_application(
+    text, text, uuid, text, text, text, text, text, text, text, text, jsonb
+) OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_lock_ai_application_for_execution(text, uuid)
+    OWNER TO CURRENT_USER;
+ALTER SEQUENCE public.ai_application_reviews_review_id_seq OWNER TO CURRENT_USER;
 ALTER FUNCTION public.paca_constant_time_equal(bytea, bytea) OWNER TO CURRENT_USER;
 ALTER FUNCTION public.paca_reject_audit_mutation() OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_reject_ai_application_review_mutation() OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_guard_ai_application_update() OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_guard_ai_application_insert() OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_review_ai_application(text, text, uuid, text, text, jsonb)
+    OWNER TO CURRENT_USER;
 
 -- Runtime can invoke the verifier/setter but cannot read the private HMAC key.
 REVOKE ALL ON SCHEMA paca_private FROM PUBLIC;
@@ -38,7 +53,37 @@ REVOKE CREATE ON SCHEMA public FROM PUBLIC, paca_runtime;
 REVOKE ALL ON TABLE public.protected_resources, public.authz_permits,
     public.authz_executions, public.audit_events FROM PUBLIC, paca_runtime;
 REVOKE ALL ON SEQUENCE public.audit_events_event_id_seq FROM PUBLIC, paca_runtime;
+REVOKE ALL ON TABLE public.ai_applications, public.ai_application_reviews FROM PUBLIC, paca_runtime;
+REVOKE ALL ON SEQUENCE public.ai_application_reviews_review_id_seq FROM PUBLIC, paca_runtime;
+
+-- Older text-ID governance tables are preserved as read-only migration
+-- archives. Reclaim ownership and revoke all former runtime access explicitly.
+DO $paca_secure_legacy_registry$
+BEGIN
+    IF to_regclass('public.ai_applications_legacy') IS NOT NULL THEN
+        ALTER TABLE public.ai_applications_legacy OWNER TO CURRENT_USER;
+        EXECUTE 'REVOKE ALL ON TABLE public.ai_applications_legacy FROM PUBLIC, paca_runtime';
+    END IF;
+    IF to_regclass('public.ai_application_reviews_legacy') IS NOT NULL THEN
+        ALTER TABLE public.ai_application_reviews_legacy OWNER TO CURRENT_USER;
+        EXECUTE 'REVOKE ALL ON TABLE public.ai_application_reviews_legacy FROM PUBLIC, paca_runtime';
+    END IF;
+END
+$paca_secure_legacy_registry$;
 REVOKE ALL ON FUNCTION public.paca_reject_audit_mutation() FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_reject_ai_application_review_mutation() FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_reject_execution_workload_rebind() FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_reject_permit_workload_rebind() FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_guard_ai_application_update() FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_guard_ai_application_insert() FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_review_ai_application(
+    text, text, uuid, text, text, jsonb
+) FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_register_ai_application(
+    text, text, uuid, text, text, text, text, text, text, text, text, jsonb
+) FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_lock_ai_application_for_execution(text, uuid)
+    FROM PUBLIC, paca_runtime;
 
 -- Lock trusted resource rows for the duration of an execution-claim transaction
 -- without granting the API UPDATE privilege on the resource table.
@@ -139,6 +184,13 @@ BEGIN
 END
 $paca_function_owners$;
 
+-- pgcrypto grants extension routines to PUBLIC by default. The tenant-context
+-- verifier is SECURITY DEFINER and runs as this trusted owner, so keep only its
+-- required HMAC primitive available to the migration/function owner. The API
+-- runtime receives EXECUTE only on the verifier/setter entry points above.
+REVOKE ALL ON FUNCTION public.hmac(bytea, bytea, text) FROM PUBLIC, paca_runtime;
+GRANT EXECUTE ON FUNCTION public.hmac(bytea, bytea, text) TO CURRENT_USER;
+
 REVOKE ALL ON FUNCTION public.paca_mark_stale_executions_unknown(integer) FROM PUBLIC, paca_runtime;
 -- Global stale-execution recovery is intentionally owner/admin-only.
 
@@ -150,4 +202,15 @@ GRANT SELECT, INSERT, UPDATE ON authz_permits TO paca_runtime;
 GRANT SELECT, INSERT, UPDATE ON authz_executions TO paca_runtime;
 GRANT SELECT, INSERT ON audit_events TO paca_runtime;
 GRANT USAGE, SELECT ON SEQUENCE audit_events_event_id_seq TO paca_runtime;
+-- Registration is an insert-only operation for the runtime role. The
+-- SECURITY DEFINER transition function owns all lifecycle updates and review inserts.
+GRANT SELECT ON public.ai_applications, public.ai_application_reviews TO paca_runtime;
+GRANT EXECUTE ON FUNCTION public.paca_register_ai_application(
+    text, text, uuid, text, text, text, text, text, text, text, text, jsonb
+) TO paca_runtime;
+GRANT EXECUTE ON FUNCTION public.paca_lock_ai_application_for_execution(text, uuid)
+    TO paca_runtime;
+GRANT EXECUTE ON FUNCTION public.paca_review_ai_application(
+    text, text, uuid, text, text, jsonb
+) TO paca_runtime;
 COMMIT;

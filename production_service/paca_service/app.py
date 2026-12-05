@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import re
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
@@ -20,11 +20,16 @@ from .adapters import (
 )
 from .auth import AuthenticationError, IdentityProviderUnavailable, JWTAuthenticator, Principal
 from .config import Settings
-from .context import AuthorizationContextProvider, ResourceNotFound
+from .context import (
+    AuthorizationContextProvider,
+    ResourceNotFound,
+    WorkloadNotApproved,
+)
 from .demo_console import create_demo_console_router
 from .http_boundary import RequestBoundaryMiddleware
 from .opa import OPAClient, PolicyEngineUnavailable
 from .security import InvalidCanonicalValue, canonical_digest
+from .store import ApplicationTransitionError, WorkloadApprovalError
 
 logger = logging.getLogger("paca_service")
 _ACTION_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.:-]{0,127}$")
@@ -69,6 +74,88 @@ class OperationRequest(BaseModel):
 class ExecuteRequest(OperationRequest):
     permit_id: UUID
 
+
+class AIApplicationRegistrationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    workload_subject: str = Field(min_length=1, max_length=256)
+    name: str = Field(min_length=1, max_length=200)
+    owner_subject: str = Field(min_length=1, max_length=256)
+    department_id: str | None = Field(default=None, max_length=128)
+    provider: str = Field(min_length=1, max_length=128)
+    model: str = Field(min_length=1, max_length=200)
+    purpose: str = Field(min_length=1, max_length=2000)
+    environment: str = Field(min_length=1, max_length=64)
+    data_scopes: list[str] = Field(default_factory=list, max_length=64)
+
+    @field_validator("workload_subject", "name", "owner_subject", "provider", "model", "purpose", "environment")
+    @classmethod
+    def trimmed_nonempty_text(cls, value: str) -> str:
+        if value != value.strip() or not value or chr(0) in value:
+            raise ValueError("must be non-empty trimmed text without NUL")
+        return value
+
+    @field_validator("department_id")
+    @classmethod
+    def valid_department(cls, value: str | None) -> str | None:
+        if value is not None and (value != value.strip() or not value or chr(0) in value):
+            raise ValueError("department_id must be non-empty trimmed text")
+        return value
+
+    @field_validator("data_scopes")
+    @classmethod
+    def valid_data_scopes(cls, value: list[str]) -> list[str]:
+        if any(not isinstance(item, str) or not item or item != item.strip() or len(item) > 128 or chr(0) in item for item in value):
+            raise ValueError("data_scopes must contain non-empty trimmed strings")
+        if len(value) != len(set(value)):
+            raise ValueError("data_scopes must not contain duplicates")
+        return value
+
+
+class AIApplicationReviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    new_status: Literal["approved", "suspended", "revoked"]
+    rationale: str = Field(min_length=12, max_length=1000)
+    conditions: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("rationale")
+    @classmethod
+    def valid_rationale(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 12 or chr(0) in value:
+            raise ValueError("rationale must contain at least 12 non-NUL characters")
+        return value
+
+    @field_validator("conditions")
+    @classmethod
+    def finite_conditions(cls, value: dict[str, Any]) -> dict[str, Any]:
+        try:
+            canonical_digest(value)
+        except InvalidCanonicalValue as exc:
+            raise ValueError("conditions_must_be_finite_json") from exc
+        if len(str(value)) > 32000:
+            raise ValueError("conditions_size_limit_exceeded")
+        return value
+
+
+def _application_payload(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        **row,
+        "application_id": str(row["application_id"]),
+        "created_at": row["created_at"].isoformat(),
+        "updated_at": row["updated_at"].isoformat(),
+    }
+
+
+def _review_payload(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        **row,
+        "application_id": str(row["application_id"]),
+        "occurred_at": row["occurred_at"].isoformat(),
+    }
+
+
 def create_app(
     settings: Settings,
     store: Any,
@@ -77,7 +164,17 @@ def create_app(
     adapter_router: AdapterRouter,
     context_provider: AuthorizationContextProvider | None = None,
 ) -> FastAPI:
-    context_provider = context_provider or AuthorizationContextProvider(store)
+    if context_provider is None:
+        context_provider = AuthorizationContextProvider(
+            store,
+            enforce_ai_application_registry=settings.enforce_ai_application_registry,
+        )
+    elif settings.enforce_ai_application_registry and not getattr(
+        context_provider, "enforce_ai_application_registry", False
+    ):
+        raise ValueError(
+            "AI application registry enforcement cannot be bypassed by a custom context provider"
+        )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -138,6 +235,14 @@ def create_app(
     def request_id(request: Request) -> str:
         return request.state.request_id
 
+    def require_governance_role(principal: Principal, *, write: bool = False) -> None:
+        permitted = {"admin", "security"} if write else {"admin", "security", "auditor"}
+        if not permitted.intersection(principal.roles):
+            raise HTTPException(
+                status_code=403,
+                detail={"code": "governance_role_required"},
+            )
+
     def record_audit_or_503(**kwargs: Any) -> None:
         try:
             store.record_audit(**kwargs)
@@ -146,7 +251,7 @@ def create_app(
             raise HTTPException(status_code=503, detail={"code": "audit_store_unavailable"}) from exc
 
     def build_context_or_respond(
-        principal: Principal, operation: OperationRequest
+        principal: Principal, operation: OperationRequest, request_id_value: str
     ) -> dict[str, Any]:
         try:
             context = context_provider.build(
@@ -154,6 +259,23 @@ def create_app(
             )
             canonical_digest(context)
             return context
+        except WorkloadNotApproved as exc:
+            record_audit_or_503(
+                event_type="workload_authorization_denied",
+                tenant_id=principal.tenant_id,
+                principal_id=principal.subject,
+                request_id=request_id_value,
+                action=operation.action,
+                resource_id=operation.resource_id,
+                reason_code=exc.reason_code,
+                details={
+                    "workload_subject": principal.workload_id or principal.subject,
+                },
+            )
+            raise HTTPException(
+                status_code=403,
+                detail={"code": "workload_not_approved", "reason": exc.reason_code},
+            ) from exc
         except ResourceNotFound as exc:
             raise HTTPException(status_code=404, detail={"code": "resource_not_found"}) from exc
         except InvalidCanonicalValue as exc:
@@ -189,6 +311,150 @@ def create_app(
             raise HTTPException(status_code=503, detail={"status": "not_ready"}) from exc
         return {"status": "ready"}
 
+    @app.post("/v1/applications", status_code=201)
+    def register_ai_application(
+        payload: AIApplicationRegistrationRequest,
+        request: Request,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal, write=True)
+        try:
+            row = store.create_ai_application(
+                tenant_id=principal.tenant_id,
+                actor_subject=principal.subject,
+                request_id=request_id(request),
+                workload_subject=payload.workload_subject,
+                name=payload.name,
+                owner_subject=payload.owner_subject,
+                department_id=payload.department_id,
+                provider=payload.provider,
+                model=payload.model,
+                purpose=payload.purpose,
+                environment=payload.environment,
+                data_scopes=payload.data_scopes,
+            )
+        except Exception as exc:
+            if getattr(exc, "sqlstate", None) == "23505":
+                raise HTTPException(
+                    status_code=409,
+                    detail={"code": "workload_already_registered"},
+                ) from exc
+            logger.exception("AI application registration failed")
+            raise HTTPException(
+                status_code=503,
+                detail={"code": "application_registry_unavailable"},
+            ) from exc
+        return _application_payload(row)
+
+
+    @app.get("/v1/applications")
+    def list_ai_applications(
+        limit: int = 100,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal)
+        if not 1 <= limit <= 250:
+            raise HTTPException(status_code=422, detail={"code": "invalid_application_list_limit"})
+        try:
+            rows = store.list_ai_applications(
+                principal.tenant_id, principal.subject, limit=limit
+            )
+        except Exception as exc:
+            logger.exception("AI application inventory lookup failed")
+            raise HTTPException(
+                status_code=503,
+                detail={"code": "application_registry_unavailable"},
+            ) from exc
+        return {"items": [_application_payload(row) for row in rows], "limit": limit}
+
+
+    @app.get("/v1/applications/{application_id}")
+    def get_ai_application(
+        application_id: UUID,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal)
+        try:
+            row = store.get_ai_application(
+                principal.tenant_id, principal.subject, application_id
+            )
+        except Exception as exc:
+            logger.exception("AI application lookup failed")
+            raise HTTPException(
+                status_code=503,
+                detail={"code": "application_registry_unavailable"},
+            ) from exc
+        if row is None:
+            raise HTTPException(status_code=404, detail={"code": "application_not_found"})
+        return _application_payload(row)
+
+
+    @app.get("/v1/applications/{application_id}/reviews")
+    def list_ai_application_reviews(
+        application_id: UUID,
+        limit: int = 100,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal)
+        if not 1 <= limit <= 250:
+            raise HTTPException(status_code=422, detail={"code": "invalid_review_list_limit"})
+        try:
+            application = store.get_ai_application(
+                principal.tenant_id, principal.subject, application_id
+            )
+            if application is None:
+                raise HTTPException(
+                    status_code=404, detail={"code": "application_not_found"}
+                )
+            reviews = store.list_ai_application_reviews(
+                principal.tenant_id, principal.subject, application_id, limit=limit
+            )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.exception("AI application review history lookup failed")
+            raise HTTPException(
+                status_code=503,
+                detail={"code": "application_registry_unavailable"},
+            ) from exc
+        return {"items": [_review_payload(row) for row in reviews], "limit": limit}
+
+
+    @app.post("/v1/applications/{application_id}/reviews")
+    def review_ai_application(
+        application_id: UUID,
+        payload: AIApplicationReviewRequest,
+        request: Request,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal, write=True)
+        try:
+            row = store.review_ai_application(
+                tenant_id=principal.tenant_id,
+                reviewer_subject=principal.subject,
+                request_id=request_id(request),
+                application_id=application_id,
+                new_status=payload.new_status,
+                rationale=payload.rationale,
+                conditions=payload.conditions,
+            )
+        except ApplicationTransitionError as exc:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "invalid_application_transition",
+                    "reason": exc.reason_code,
+                },
+            ) from exc
+        except Exception as exc:
+            logger.exception("AI application review transaction failed")
+            raise HTTPException(
+                status_code=503,
+                detail={"code": "application_registry_unavailable"},
+            ) from exc
+        if row is None:
+            raise HTTPException(status_code=404, detail={"code": "application_not_found"})
+        return _application_payload(row)
     @app.post("/v1/authorizations", status_code=201)
     def authorize_operation(
         operation: OperationRequest,
@@ -198,7 +464,7 @@ def create_app(
         rid = request_id(request)
         argument_hash = canonical_digest(operation.arguments)
         try:
-            context = build_context_or_respond(principal, operation)
+            context = build_context_or_respond(principal, operation, rid)
         except HTTPException as exc:
             if exc.status_code == 404:
                 record_audit_or_503(
@@ -233,7 +499,27 @@ def create_app(
                 decision_id=decision.decision_id,
                 ttl_seconds=settings.permit_ttl_seconds,
                 request_id=rid,
+                workload_application_id=(context.get("workload") or {}).get("application_id"),
             )
+        except WorkloadApprovalError as exc:
+            record_audit_or_503(
+                event_type="workload_authorization_denied",
+                tenant_id=principal.tenant_id,
+                principal_id=principal.subject,
+                request_id=rid,
+                action=operation.action,
+                resource_id=operation.resource_id,
+                reason_code=exc.reason_code,
+                details={
+                    "workload_subject": (
+                        context.get("workload") or {}
+                    ).get("subject"),
+                },
+            )
+            raise HTTPException(
+                status_code=403,
+                detail={"code": "workload_not_approved", "reason": exc.reason_code},
+            ) from exc
         except Exception as exc:
             logger.exception("permit issuance transaction failed")
             raise HTTPException(status_code=503, detail={"code": "permit_store_unavailable"}) from exc
@@ -291,6 +577,35 @@ def create_app(
                 principal, operation.action, operation.resource_id, operation.arguments
             )
             context_hash = canonical_digest(context)
+        except WorkloadNotApproved as exc:
+            try:
+                store.revoke_permit(
+                    permit_id, principal.tenant_id, principal.subject, exc.reason_code, rid
+                )
+                store.record_audit(
+                    event_type="execution_rejected",
+                    tenant_id=principal.tenant_id,
+                    principal_id=principal.subject,
+                    request_id=rid,
+                    action=operation.action,
+                    resource_id=operation.resource_id,
+                    permit_id=permit_id,
+                    reason_code=exc.reason_code,
+                    arguments_digest=argument_hash,
+                    details={
+                        "workload_subject": principal.workload_id or principal.subject,
+                    },
+                )
+            except Exception as audit_exc:
+                logger.exception("failed to revoke permit after workload status changed")
+                raise HTTPException(
+                    status_code=503,
+                    detail={"code": "audit_store_unavailable"},
+                ) from audit_exc
+            raise HTTPException(
+                status_code=403,
+                detail={"code": "workload_not_approved", "reason": exc.reason_code},
+            ) from exc
         except ResourceNotFound as exc:
             try:
                 store.revoke_permit(
@@ -404,6 +719,18 @@ def create_app(
             )
         if claim.disposition == "conflict":
             raise HTTPException(status_code=409, detail={"code": claim.reason or "idempotency_conflict"})
+        if claim.reason in {
+            "workload_unregistered",
+            "workload_pending",
+            "workload_suspended",
+            "workload_revoked",
+            "workload_not_approved",
+            "workload_identity_mismatch",
+        }:
+            raise HTTPException(
+                status_code=403,
+                detail={"code": "workload_not_approved", "reason": claim.reason},
+            )
         if claim.disposition != "claimed" or not claim.execution_id:
             status_code = 404 if claim.reason == "invalid_permit" else 409
             raise HTTPException(status_code=status_code, detail={"code": claim.reason or "permit_rejected"})
@@ -511,9 +838,51 @@ def create_app(
         request: Request,
         principal: Principal = Depends(current_principal),
     ) -> dict[str, Any]:
+        status_workload_subject = None
+        if settings.enforce_ai_application_registry:
+            workload_subject = principal.workload_id or principal.subject
+            try:
+                application = store.fetch_ai_application_for_workload(
+                    principal.tenant_id, principal.subject, workload_subject
+                )
+            except Exception as exc:
+                logger.exception("AI workload registry lookup failed during execution status read")
+                raise HTTPException(
+                    status_code=503,
+                    detail={"code": "application_registry_unavailable"},
+                ) from exc
+            if application is None:
+                reason_code = "workload_unregistered"
+            else:
+                reason_code = {
+                    "pending": "workload_pending",
+                    "suspended": "workload_suspended",
+                    "revoked": "workload_revoked",
+                }.get(application.get("status"), None)
+                if application.get("status") != "approved" and reason_code is None:
+                    reason_code = "workload_not_approved"
+            if reason_code is not None:
+                record_audit_or_503(
+                    event_type="workload_execution_status_denied",
+                    tenant_id=principal.tenant_id,
+                    principal_id=principal.subject,
+                    request_id=request_id(request),
+                    action="execution.status.read",
+                    resource_id=str(execution_id),
+                    reason_code=reason_code,
+                    details={"workload_subject": workload_subject},
+                )
+                raise HTTPException(
+                    status_code=403,
+                    detail={"code": "workload_not_approved", "reason": reason_code},
+                )
+            status_workload_subject = workload_subject
         try:
             status = store.get_execution_status(
-                execution_id, principal.tenant_id, principal.subject
+                execution_id,
+                principal.tenant_id,
+                principal.subject,
+                workload_subject=status_workload_subject,
             )
         except Exception as exc:
             logger.exception("execution status lookup failed")

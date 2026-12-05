@@ -20,6 +20,7 @@ permissions:
 jobs:
   python-and-postgres:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     env:
       PACA_TEST_ADMIN_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/paca_test
       PACA_TEST_DATABASE_URL: postgresql://paca_runtime:paca_test_runtime_password@localhost:5432/paca_test
@@ -30,7 +31,8 @@ jobs:
       PACA_TENANT_CONTEXT_KEY_ID: v1
     services:
       postgres:
-        image: postgres:17-alpine
+        # Match the Railway PostgreSQL 18 major version for migration integration tests.
+        image: postgres:18-alpine
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -56,6 +58,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e "production_service[dev,audit-export]"
           python -m pip install -r agent/requirements-langgraph.txt
+          python -m pip check
       - name: Test the host-side PACA++ client
         run: python -m pytest agent/tests -q
       - name: Validate the self-contained local demo runner
@@ -73,12 +76,113 @@ jobs:
           PGPASSWORD: postgres
         run: |
           set -euo pipefail
+          # Simulate the older deployed enterprise registry schema before the
+          # current gateway schema is applied. Keep a non-UUID ID and review row
+          # so the migration must preserve rather than cast or discard them.
+          psql "$PACA_TEST_ADMIN_DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE ROLE paca_runtime LOGIN PASSWORD 'temporary-test-password' BYPASSRLS REPLICATION;
+          CREATE OR REPLACE FUNCTION public.paca_current_tenant_id()
+          RETURNS text LANGUAGE sql STABLE
+          AS $paca_test_legacy_context$ SELECT nullif(current_setting('paca.ctx_tenant_id', true), '') $paca_test_legacy_context$;
+          CREATE TABLE public.ai_applications (
+              application_id text NOT NULL,
+              tenant_id text NOT NULL,
+              workload_subject text NOT NULL,
+              name text NOT NULL,
+              owner_id text NOT NULL,
+              department_id text,
+              status text NOT NULL CHECK (status IN ('pending','approved','suspended','revoked')),
+              purpose text,
+              provider text,
+              workload_type text,
+              environment text,
+              credential_status text NOT NULL DEFAULT 'managed_external'
+                  CHECK (credential_status IN ('managed_external','active','suspended','revoked')),
+              approval_expires_at timestamptz,
+              approval_conditions text,
+              created_at timestamptz NOT NULL DEFAULT now(),
+              updated_at timestamptz NOT NULL DEFAULT now(),
+              PRIMARY KEY (tenant_id, application_id),
+              UNIQUE (tenant_id, workload_subject)
+          );
+          CREATE INDEX ai_applications_workload_idx
+              ON public.ai_applications (tenant_id, workload_subject);
+          CREATE TABLE public.ai_application_reviews (
+              review_id uuid PRIMARY KEY,
+              tenant_id text NOT NULL,
+              application_id text NOT NULL,
+              previous_status text NOT NULL,
+              status text NOT NULL,
+              reviewer_id text NOT NULL,
+              rationale text NOT NULL,
+              conditions text,
+              created_at timestamptz NOT NULL DEFAULT now(),
+              FOREIGN KEY (tenant_id, application_id)
+                  REFERENCES public.ai_applications (tenant_id, application_id)
+          );
+          CREATE INDEX ai_application_reviews_tenant_time_idx
+              ON public.ai_application_reviews (tenant_id, created_at DESC);
+          ALTER TABLE public.ai_applications ENABLE ROW LEVEL SECURITY;
+          ALTER TABLE public.ai_applications FORCE ROW LEVEL SECURITY;
+          CREATE POLICY ai_applications_tenant_isolation ON public.ai_applications
+              USING (tenant_id = public.paca_current_tenant_id())
+              WITH CHECK (tenant_id = public.paca_current_tenant_id());
+          ALTER TABLE public.ai_application_reviews ENABLE ROW LEVEL SECURITY;
+          ALTER TABLE public.ai_application_reviews FORCE ROW LEVEL SECURITY;
+          CREATE POLICY ai_application_reviews_tenant_isolation ON public.ai_application_reviews
+              USING (tenant_id = public.paca_current_tenant_id())
+              WITH CHECK (tenant_id = public.paca_current_tenant_id());
+          INSERT INTO public.ai_applications (
+              application_id, tenant_id, workload_subject, name, owner_id,
+              status, purpose, provider, environment
+          ) VALUES (
+              'legacy-app:not-a-uuid', 'legacy-tenant-ci', 'legacy-workload-ci',
+              'Legacy AI', 'legacy-owner-ci', 'approved', 'preserve legacy row',
+              'legacy-provider', 'legacy'
+          );
+          INSERT INTO public.ai_application_reviews (
+              review_id, tenant_id, application_id, previous_status, status,
+              reviewer_id, rationale, conditions
+          ) VALUES (
+              '00000000-0000-4000-8000-000000000001',
+              'legacy-tenant-ci', 'legacy-app:not-a-uuid', 'pending', 'approved',
+              'legacy-reviewer-ci', 'Legacy reviewer history must survive upgrade.',
+              'legacy-condition'
+          );
+          SQL
           psql "$PACA_TEST_ADMIN_DATABASE_URL" -v ON_ERROR_STOP=1 -f production_service/paca_service/schema.sql
+          # The new canonical UUID registry is separate; the legacy rows, FK and
+          # existing tenant RLS boundary remain intact under the archive names.
+          psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
+            -c "SELECT data_type = 'uuid' FROM information_schema.columns WHERE table_schema='public' AND table_name='ai_applications' AND column_name='application_id'" \
+            | grep -qx t
+          psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
+            -c "SELECT data_type = 'text' FROM information_schema.columns WHERE table_schema='public' AND table_name='ai_applications_legacy' AND column_name='application_id'" \
+            | grep -qx t
+          psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
+            -c "SELECT count(*) = 1 FROM public.ai_applications_legacy WHERE tenant_id='legacy-tenant-ci' AND application_id='legacy-app:not-a-uuid' AND workload_subject='legacy-workload-ci'" \
+            | grep -qx t
+          psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
+            -c "SELECT count(*) = 1 FROM public.ai_application_reviews_legacy WHERE tenant_id='legacy-tenant-ci' AND application_id='legacy-app:not-a-uuid' AND reviewer_id='legacy-reviewer-ci'" \
+            | grep -qx t
+          # Renaming the referenced application table must preserve the
+          # legacy review FK target and its validated state, not just both rows.
+          psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
+            -c "SELECT count(*) = 1 FROM pg_constraint WHERE conrelid='public.ai_application_reviews_legacy'::regclass AND confrelid='public.ai_applications_legacy'::regclass AND contype='f' AND convalidated AND pg_get_constraintdef(oid) LIKE 'FOREIGN KEY (tenant_id, application_id) REFERENCES ai_applications_legacy(tenant_id, application_id)%'" \
+            | grep -qx t
+          psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
+            -c "SELECT c.relrowsecurity AND c.relforcerowsecurity FROM pg_class c WHERE c.oid='public.ai_applications_legacy'::regclass" \
+            | grep -qx t
+          psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
+            -c "SELECT count(*) = 1 FROM pg_policies WHERE schemaname='public' AND tablename='ai_applications_legacy' AND policyname='ai_applications_tenant_isolation'" \
+            | grep -qx t
+          psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
+            -c "SELECT to_regclass('public.ai_applications_legacy_pkey') IS NOT NULL AND to_regclass('public.ai_applications_legacy_workload_idx') IS NOT NULL AND to_regclass('public.ai_application_reviews_legacy_pkey') IS NOT NULL AND to_regclass('public.ai_application_reviews_legacy_tenant_time_idx') IS NOT NULL" \
+            | grep -qx t
           # Seed an intentionally over-privileged membership to exercise the
           # existing-role hardening performed by the real bootstrap script.
           psql "$PACA_TEST_ADMIN_DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
           CREATE ROLE paca_test_inherited CREATEDB;
-          CREATE ROLE paca_runtime LOGIN PASSWORD 'temporary-test-password' BYPASSRLS REPLICATION;
           GRANT paca_test_inherited TO paca_runtime;
           SQL
           PGHOST=localhost PGPORT=5432 PGPASSWORD=postgres \
@@ -94,8 +198,20 @@ jobs:
           psql "$PACA_TEST_ADMIN_DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
           GRANT CREATE ON DATABASE paca_test TO paca_runtime;
           GRANT CREATE ON DATABASE paca_test TO PUBLIC;
-          ALTER SCHEMA paca_private OWNER TO paca_runtime;
-          ALTER TABLE paca_private.tenant_context_keys OWNER TO paca_runtime;
+          -- Use a distinct legacy owner so these are explicit ACL grants,
+          -- not merely the privileges implicit in object ownership.
+          CREATE ROLE paca_test_private_owner NOLOGIN;
+          GRANT CREATE ON DATABASE paca_test TO paca_test_private_owner;
+          GRANT CREATE ON SCHEMA paca_private TO paca_test_private_owner;
+          ALTER SCHEMA paca_private OWNER TO paca_test_private_owner;
+          ALTER TABLE paca_private.tenant_context_keys OWNER TO paca_test_private_owner;
+          GRANT USAGE, CREATE ON SCHEMA paca_private TO paca_runtime;
+          GRANT SELECT, INSERT, UPDATE, DELETE
+            ON TABLE paca_private.tenant_context_keys TO paca_runtime;
+          GRANT EXECUTE ON FUNCTION public.paca_context_is_valid() TO paca_runtime;
+          GRANT EXECUTE ON FUNCTION public.paca_current_tenant_id() TO paca_runtime;
+          GRANT EXECUTE ON FUNCTION public.paca_set_tenant_context(text, text, integer, text, bigint, bigint, text, text) TO paca_runtime;
+          REVOKE CREATE ON DATABASE paca_test FROM paca_test_private_owner;
           SQL
           PGHOST=localhost PGPORT=5432 PGPASSWORD=postgres \
             POSTGRES_USER=postgres POSTGRES_DB=paca_test \
@@ -110,6 +226,9 @@ jobs:
             | grep -qx t
           psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
             -c "SELECT r.rolname <> 'paca_runtime' FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_roles r ON r.oid = c.relowner WHERE n.nspname = 'paca_private' AND c.relname = 'tenant_context_keys'" \
+            | grep -qx t
+          psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
+            -c "SELECT NOT has_schema_privilege('paca_runtime','paca_private','USAGE') AND NOT has_schema_privilege('paca_runtime','paca_private','CREATE') AND NOT has_table_privilege('paca_runtime','paca_private.tenant_context_keys','SELECT') AND NOT has_table_privilege('paca_runtime','paca_private.tenant_context_keys','INSERT') AND NOT has_table_privilege('paca_runtime','paca_private.tenant_context_keys','UPDATE') AND NOT has_table_privilege('paca_runtime','paca_private.tenant_context_keys','DELETE') AND NOT has_function_privilege('paca_runtime','public.paca_context_is_valid()','EXECUTE') AND NOT has_function_privilege('paca_runtime','public.paca_current_tenant_id()','EXECUTE') AND NOT has_function_privilege('paca_runtime','public.paca_set_tenant_context(text,text,integer,text,bigint,bigint,text,text)','EXECUTE') AND NOT has_schema_privilege('paca_runtime','public','CREATE') AND NOT has_table_privilege('paca_runtime','public.protected_resources','SELECT') AND NOT has_table_privilege('paca_runtime','public.authz_permits','SELECT') AND NOT has_table_privilege('paca_runtime','public.authz_executions','SELECT') AND NOT has_table_privilege('paca_runtime','public.audit_events','SELECT')" \
             | grep -qx t
           # Simulate a pre-existing database with unsafe direct ACLs and
           # application objects owned by the runtime role.
@@ -138,6 +257,9 @@ jobs:
           REVOKE CREATE ON DATABASE paca_test FROM paca_runtime;
           SQL
           psql "$PACA_TEST_ADMIN_DATABASE_URL" -v ON_ERROR_STOP=1 -f production_service/paca_service/runtime_grants.sql
+          psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
+            -c "SELECT NOT has_table_privilege('paca_runtime','public.ai_applications_legacy','SELECT') AND NOT has_table_privilege('paca_runtime','public.ai_applications_legacy','INSERT') AND NOT has_table_privilege('paca_runtime','public.ai_applications_legacy','UPDATE') AND NOT has_table_privilege('paca_runtime','public.ai_applications_legacy','DELETE') AND NOT has_table_privilege('paca_runtime','public.ai_applications_legacy','TRUNCATE') AND NOT has_table_privilege('paca_runtime','public.ai_applications_legacy','REFERENCES') AND NOT has_table_privilege('paca_runtime','public.ai_applications_legacy','TRIGGER') AND NOT has_table_privilege('paca_runtime','public.ai_application_reviews_legacy','SELECT') AND NOT has_table_privilege('paca_runtime','public.ai_application_reviews_legacy','INSERT') AND NOT has_table_privilege('paca_runtime','public.ai_application_reviews_legacy','UPDATE') AND NOT has_table_privilege('paca_runtime','public.ai_application_reviews_legacy','DELETE') AND NOT has_table_privilege('paca_runtime','public.ai_application_reviews_legacy','TRUNCATE') AND NOT has_table_privilege('paca_runtime','public.ai_application_reviews_legacy','REFERENCES') AND NOT has_table_privilege('paca_runtime','public.ai_application_reviews_legacy','TRIGGER')" \
+            | grep -qx t
           psql "$PACA_TEST_ADMIN_DATABASE_URL" -v ON_ERROR_STOP=1 -f production_service/paca_service/audit_export.sql
           psql "$PACA_TEST_ADMIN_DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
           CREATE ROLE paca_audit_exporter_ci LOGIN PASSWORD 'paca_audit_exporter_ci_password';
@@ -174,6 +296,11 @@ jobs:
           ON CONFLICT (key_id) DO UPDATE
           SET key_material = EXCLUDED.key_material, enabled = TRUE;
           SQL
+      - name: Rehearse backup, restore and upgrade from the PR-base database schema
+        env:
+          PGPASSWORD: postgres
+          PACA_UPGRADE_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: bash production_service/scripts/test_backup_restore_upgrade.sh
       - name: Reapply schema, grants and key provisioning to exercise upgrade idempotency
         env:
           PGPASSWORD: postgres
@@ -192,7 +319,27 @@ jobs:
           psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
             -c "SELECT count(*) = 1 FROM pg_trigger WHERE tgrelid = 'public.audit_events'::regclass AND tgname = 'audit_events_no_update' AND NOT tgisinternal" \
             | grep -qx t
+          # Reintroduce unsafe legacy archive permissions and ownership. The
+          # repeated grants migration must restore the trusted owner and revoke ACLs.
+          psql "$PACA_TEST_ADMIN_DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          GRANT ALL PRIVILEGES ON TABLE
+            public.ai_applications_legacy, public.ai_application_reviews_legacy TO paca_runtime;
+          ALTER TABLE public.ai_applications_legacy OWNER TO paca_runtime;
+          ALTER TABLE public.ai_application_reviews_legacy OWNER TO paca_runtime;
+          SQL
           psql "$PACA_TEST_ADMIN_DATABASE_URL" -v ON_ERROR_STOP=1 -f production_service/paca_service/runtime_grants.sql
+          psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
+            -c "SELECT NOT has_table_privilege('paca_runtime','public.ai_applications_legacy','SELECT') AND NOT has_table_privilege('paca_runtime','public.ai_applications_legacy','INSERT') AND NOT has_table_privilege('paca_runtime','public.ai_applications_legacy','UPDATE') AND NOT has_table_privilege('paca_runtime','public.ai_applications_legacy','DELETE') AND NOT has_table_privilege('paca_runtime','public.ai_applications_legacy','TRUNCATE') AND NOT has_table_privilege('paca_runtime','public.ai_applications_legacy','REFERENCES') AND NOT has_table_privilege('paca_runtime','public.ai_applications_legacy','TRIGGER') AND NOT has_table_privilege('paca_runtime','public.ai_application_reviews_legacy','SELECT') AND NOT has_table_privilege('paca_runtime','public.ai_application_reviews_legacy','INSERT') AND NOT has_table_privilege('paca_runtime','public.ai_application_reviews_legacy','UPDATE') AND NOT has_table_privilege('paca_runtime','public.ai_application_reviews_legacy','DELETE') AND NOT has_table_privilege('paca_runtime','public.ai_application_reviews_legacy','TRUNCATE') AND NOT has_table_privilege('paca_runtime','public.ai_application_reviews_legacy','REFERENCES') AND NOT has_table_privilege('paca_runtime','public.ai_application_reviews_legacy','TRIGGER')" \
+            | grep -qx t
+          psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
+            -c "SELECT count(*) = 0 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_roles r ON r.oid=c.relowner WHERE n.nspname='public' AND c.relname IN ('ai_applications_legacy','ai_application_reviews_legacy') AND r.rolname='paca_runtime'" \
+            | grep -qx t
+          psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
+            -c "SELECT count(*) = 1 FROM public.ai_applications_legacy WHERE tenant_id='legacy-tenant-ci' AND application_id='legacy-app:not-a-uuid'" \
+            | grep -qx t
+          psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
+            -c "SELECT count(*) = 1 FROM public.ai_application_reviews_legacy WHERE tenant_id='legacy-tenant-ci' AND application_id='legacy-app:not-a-uuid'" \
+            | grep -qx t
           psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
             -c "SELECT NOT rolbypassrls AND NOT rolreplication FROM pg_roles WHERE rolname = 'paca_runtime'" \
             | grep -qx t
@@ -474,11 +621,17 @@ jobs:
         if: always()
         run: docker rm -f paca-opa-test || true
       - name: Start and verify the full local Compose stack
+        timeout-minutes: 12
         run: |
           set -euo pipefail
-          docker compose --env-file production_service/.env.example -f production_service/compose.yaml up --build --wait
-          curl --fail --retry 10 --retry-connrefused --retry-delay 2 http://127.0.0.1:8000/healthz
-          curl --fail --retry 10 --retry-connrefused --retry-delay 2 http://127.0.0.1:8000/readyz
+          compose=(docker compose --env-file production_service/.env.example -f production_service/compose.yaml)
+          on_compose_error() {
+            "${compose[@]}" ps --all || true
+          }
+          trap on_compose_error ERR
+          "${compose[@]}" up --build --wait --wait-timeout 300
+          curl --fail --silent --show-error --max-time 5 --retry 10 --retry-connrefused --retry-delay 2 http://127.0.0.1:8000/healthz
+          curl --fail --silent --show-error --max-time 5 --retry 10 --retry-connrefused --retry-delay 2 http://127.0.0.1:8000/readyz
       - name: Tear down local Compose stack without deleting persistent volumes
         if: always()
         run: docker compose --env-file production_service/.env.example -f production_service/compose.yaml down
@@ -486,6 +639,7 @@ jobs:
   # Re-run the same documented local synthetic-identity demo on every PR.
   local-e2e-demo:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     env:
       PACA_BENCHMARK_REPORT_PATH: /tmp/paca-local-oidc-demo-benchmark.json
     steps:
@@ -536,6 +690,7 @@ jobs:
 
   opa-policy:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Check out repository
         uses: actions/checkout@v4

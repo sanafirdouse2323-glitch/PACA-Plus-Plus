@@ -1,9 +1,13 @@
+-- Apply the schema upgrade as one transaction. A failed DDL/data migration must
+-- roll back rather than leave a partially renamed or partially secured registry.
+BEGIN;
+
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
 -- The HMAC key is provisioned by the database administrator. The runtime role
 -- has no schema/table access; SECURITY DEFINER verification functions read it.
 CREATE SCHEMA IF NOT EXISTS paca_private;
-REVOKE ALL ON SCHEMA paca_private FROM PUBLIC;
+REVOKE ALL ON SCHEMA paca_private FROM PUBLIC, paca_runtime;
 CREATE TABLE IF NOT EXISTS paca_private.tenant_context_keys (
     key_id TEXT PRIMARY KEY,
     key_material BYTEA NOT NULL CHECK (octet_length(key_material) = 32),
@@ -16,8 +20,8 @@ CREATE TABLE IF NOT EXISTS paca_private.tenant_context_keys (
 -- legacy runtime owner cannot read, replace, or drop the signing-key store.
 ALTER SCHEMA paca_private OWNER TO CURRENT_USER;
 ALTER TABLE paca_private.tenant_context_keys OWNER TO CURRENT_USER;
-REVOKE ALL ON SCHEMA paca_private FROM PUBLIC;
-REVOKE ALL ON TABLE paca_private.tenant_context_keys FROM PUBLIC;
+REVOKE ALL ON SCHEMA paca_private FROM PUBLIC, paca_runtime;
+REVOKE ALL ON TABLE paca_private.tenant_context_keys FROM PUBLIC, paca_runtime;
 
 CREATE OR REPLACE FUNCTION public.paca_constant_time_equal(
     p_expected BYTEA,
@@ -43,7 +47,7 @@ BEGIN
     RETURN v_difference = 0;
 END;
 $paca_compare$;
-REVOKE ALL ON FUNCTION public.paca_constant_time_equal(bytea, bytea) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.paca_constant_time_equal(bytea, bytea) FROM PUBLIC, paca_runtime;
 
 CREATE OR REPLACE FUNCTION public.paca_context_is_valid()
 RETURNS BOOLEAN
@@ -117,7 +121,7 @@ EXCEPTION
 END;
 $paca_context$;
 
-REVOKE ALL ON FUNCTION public.paca_context_is_valid() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.paca_context_is_valid() FROM PUBLIC, paca_runtime;
 
 CREATE OR REPLACE FUNCTION public.paca_current_tenant_id()
 RETURNS TEXT
@@ -133,7 +137,7 @@ AS $paca_tenant$
     END
 $paca_tenant$;
 
-REVOKE ALL ON FUNCTION public.paca_current_tenant_id() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.paca_current_tenant_id() FROM PUBLIC, paca_runtime;
 
 CREATE OR REPLACE FUNCTION public.paca_set_tenant_context(
     p_tenant_id TEXT,
@@ -165,7 +169,7 @@ BEGIN
 END;
 $paca_set_context$;
 
-REVOKE ALL ON FUNCTION public.paca_set_tenant_context(text, text, integer, text, bigint, bigint, text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.paca_set_tenant_context(text, text, integer, text, bigint, bigint, text, text) FROM PUBLIC, paca_runtime;
 
 CREATE TABLE IF NOT EXISTS protected_resources (
     tenant_id TEXT NOT NULL,
@@ -230,6 +234,7 @@ CREATE TABLE IF NOT EXISTS authz_executions (
     permit_id UUID NOT NULL UNIQUE,
     tenant_id TEXT NOT NULL,
     principal_id TEXT NOT NULL,
+    workload_subject TEXT,
     idempotency_key VARCHAR(128) NOT NULL,
     request_digest CHAR(64) NOT NULL,
     status TEXT NOT NULL CHECK (status IN ('executing', 'succeeded', 'failed', 'unknown')),
@@ -243,6 +248,31 @@ CREATE TABLE IF NOT EXISTS authz_executions (
         FOREIGN KEY (permit_id, tenant_id, principal_id)
         REFERENCES authz_permits (permit_id, tenant_id, principal_id)
 );
+
+-- Bind execution records to the workload identity that was checked by the gateway.
+-- Legacy rows remain NULL and are not disclosed through registry-enforced status reads.
+ALTER TABLE public.authz_executions
+    ADD COLUMN IF NOT EXISTS workload_subject TEXT;
+DO $paca_execution_workload_constraint$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'public.authz_executions'::regclass
+          AND conname = 'authz_executions_workload_subject_valid'
+    ) THEN
+        ALTER TABLE public.authz_executions
+            ADD CONSTRAINT authz_executions_workload_subject_valid
+            CHECK (
+                workload_subject IS NULL
+                OR (workload_subject <> '' AND length(workload_subject) <= 256)
+            );
+    END IF;
+END
+$paca_execution_workload_constraint$;
+
+CREATE INDEX IF NOT EXISTS authz_executions_workload_identity_idx
+    ON public.authz_executions (tenant_id, principal_id, workload_subject, created_at DESC)
+    WHERE workload_subject IS NOT NULL;
 
 -- Upgrade older schemas from a permit_id-only relationship to a tenant/principal-bound one.
 -- The unique permit_id primary key means the composite key cannot collide with another permit.
@@ -411,3 +441,692 @@ DROP TRIGGER IF EXISTS audit_events_no_update ON audit_events;
 CREATE TRIGGER audit_events_no_update
     BEFORE UPDATE OR DELETE ON audit_events
     FOR EACH ROW EXECUTE FUNCTION paca_reject_audit_mutation();
+
+
+-- Preserve the older enterprise inventory schema before creating the new
+-- UUID-backed gateway registry. The legacy schema uses TEXT application IDs
+-- and different review columns; CREATE TABLE IF NOT EXISTS alone would leave
+-- those incompatible tables in place and make the new gateway fail at runtime.
+-- Renaming preserves every legacy row, constraint, index and inbound FK.
+DO $paca_preserve_legacy_ai_registry$
+DECLARE
+    v_application_id_type text;
+    v_review_application_id_type text;
+BEGIN
+    IF to_regclass('public.ai_applications') IS NOT NULL THEN
+        SELECT udt_name INTO v_application_id_type
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'ai_applications'
+          AND column_name = 'application_id';
+
+        IF v_application_id_type = 'text' THEN
+            IF to_regclass('public.ai_applications_legacy') IS NOT NULL THEN
+                RAISE EXCEPTION
+                    'both legacy and active ai_applications tables exist; manual migration review required';
+            END IF;
+            ALTER TABLE public.ai_applications RENAME TO ai_applications_legacy;
+
+            IF EXISTS (
+                SELECT 1 FROM pg_constraint
+                WHERE conrelid = 'public.ai_applications_legacy'::regclass
+                  AND conname = 'ai_applications_pkey'
+            ) THEN
+                ALTER TABLE public.ai_applications_legacy
+                    RENAME CONSTRAINT ai_applications_pkey TO ai_applications_legacy_pkey;
+            END IF;
+            IF EXISTS (
+                SELECT 1 FROM pg_constraint
+                WHERE conrelid = 'public.ai_applications_legacy'::regclass
+                  AND conname = 'ai_applications_tenant_id_workload_subject_key'
+            ) THEN
+                ALTER TABLE public.ai_applications_legacy
+                    RENAME CONSTRAINT ai_applications_tenant_id_workload_subject_key
+                    TO ai_applications_legacy_tenant_workload_key;
+            END IF;
+            IF to_regclass('public.ai_applications_workload_idx') IS NOT NULL THEN
+                ALTER INDEX public.ai_applications_workload_idx
+                    RENAME TO ai_applications_legacy_workload_idx;
+            END IF;
+        END IF;
+    END IF;
+
+    IF to_regclass('public.ai_application_reviews') IS NOT NULL THEN
+        SELECT udt_name INTO v_review_application_id_type
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'ai_application_reviews'
+          AND column_name = 'application_id';
+
+        IF v_review_application_id_type = 'text' OR EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public'
+              AND table_name = 'ai_application_reviews'
+              AND column_name = 'reviewer_id'
+        ) THEN
+            IF to_regclass('public.ai_application_reviews_legacy') IS NOT NULL THEN
+                RAISE EXCEPTION
+                    'both legacy and active ai_application_reviews tables exist; manual migration review required';
+            END IF;
+            ALTER TABLE public.ai_application_reviews
+                RENAME TO ai_application_reviews_legacy;
+
+            IF EXISTS (
+                SELECT 1 FROM pg_constraint
+                WHERE conrelid = 'public.ai_application_reviews_legacy'::regclass
+                  AND conname = 'ai_application_reviews_pkey'
+            ) THEN
+                ALTER TABLE public.ai_application_reviews_legacy
+                    RENAME CONSTRAINT ai_application_reviews_pkey
+                    TO ai_application_reviews_legacy_pkey;
+            END IF;
+            IF to_regclass('public.ai_application_reviews_tenant_time_idx') IS NOT NULL THEN
+                ALTER INDEX public.ai_application_reviews_tenant_time_idx
+                    RENAME TO ai_application_reviews_legacy_tenant_time_idx;
+            END IF;
+        END IF;
+    END IF;
+END
+$paca_preserve_legacy_ai_registry$;
+
+-- Tenant-scoped AI workload inventory. Registration always starts pending;
+-- the runtime role cannot delete applications or rewrite review history.
+CREATE TABLE IF NOT EXISTS public.ai_applications (
+    tenant_id TEXT NOT NULL,
+    application_id UUID NOT NULL,
+    workload_subject TEXT NOT NULL CHECK (
+        workload_subject <> '' AND length(workload_subject) <= 256
+    ),
+    name TEXT NOT NULL CHECK (name <> '' AND length(name) <= 200),
+    owner_subject TEXT NOT NULL CHECK (
+        owner_subject <> '' AND length(owner_subject) <= 256
+    ),
+    department_id TEXT CHECK (
+        department_id IS NULL OR (department_id <> '' AND length(department_id) <= 128)
+    ),
+    provider TEXT NOT NULL CHECK (provider <> '' AND length(provider) <= 128),
+    model TEXT NOT NULL CHECK (model <> '' AND length(model) <= 200),
+    purpose TEXT NOT NULL CHECK (purpose <> '' AND length(purpose) <= 2000),
+    environment TEXT NOT NULL CHECK (environment <> '' AND length(environment) <= 64),
+    data_scopes JSONB NOT NULL DEFAULT '[]'::jsonb
+        CHECK (jsonb_typeof(data_scopes) = 'array'),
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'approved', 'suspended', 'revoked')),
+    conditions JSONB NOT NULL DEFAULT '{}'::jsonb
+        CHECK (jsonb_typeof(conditions) = 'object'),
+    created_by TEXT NOT NULL CHECK (created_by <> '' AND length(created_by) <= 256),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (tenant_id, application_id),
+    CONSTRAINT ai_applications_tenant_workload_unique UNIQUE (tenant_id, workload_subject)
+);
+
+-- Link active and completed executions to the exact registry record whose
+-- workload identity was checked. NULL preserves pre-registry historical rows.
+ALTER TABLE public.authz_executions
+    ADD COLUMN IF NOT EXISTS workload_application_id UUID;
+
+CREATE OR REPLACE FUNCTION public.paca_reject_execution_workload_rebind()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public
+AS $paca_execution_workload_binding$
+BEGIN
+    IF OLD.workload_application_id IS DISTINCT FROM NEW.workload_application_id
+       OR OLD.workload_subject IS DISTINCT FROM NEW.workload_subject THEN
+        RAISE EXCEPTION 'execution workload identity is immutable'
+            USING ERRCODE = '42501';
+    END IF;
+    RETURN NEW;
+END;
+$paca_execution_workload_binding$;
+REVOKE ALL ON FUNCTION public.paca_reject_execution_workload_rebind() FROM PUBLIC, paca_runtime;
+DROP TRIGGER IF EXISTS authz_executions_workload_binding_immutable
+    ON public.authz_executions;
+CREATE TRIGGER authz_executions_workload_binding_immutable
+    BEFORE UPDATE OF workload_application_id, workload_subject
+    ON public.authz_executions
+    FOR EACH ROW EXECUTE FUNCTION public.paca_reject_execution_workload_rebind();
+DO $paca_execution_application_fk$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'public.authz_executions'::regclass
+          AND conname = 'authz_executions_workload_application_fkey'
+    ) THEN
+        ALTER TABLE public.authz_executions
+            ADD CONSTRAINT authz_executions_workload_application_fkey
+            FOREIGN KEY (tenant_id, workload_application_id)
+            REFERENCES public.ai_applications (tenant_id, application_id);
+    END IF;
+END
+$paca_execution_application_fk$;
+
+CREATE INDEX IF NOT EXISTS authz_executions_active_workload_application_idx
+    ON public.authz_executions (tenant_id, workload_application_id)
+    WHERE workload_application_id IS NOT NULL AND status = 'executing';
+
+-- Bind issued permits to the approved workload so suspension/revocation can
+-- invalidate outstanding permits in the same transaction as the review.
+ALTER TABLE public.authz_permits
+    ADD COLUMN IF NOT EXISTS workload_application_id UUID;
+
+CREATE OR REPLACE FUNCTION public.paca_reject_permit_workload_rebind()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public
+AS $paca_permit_workload_binding$
+BEGIN
+    IF OLD.workload_application_id IS DISTINCT FROM NEW.workload_application_id THEN
+        RAISE EXCEPTION 'permit workload application binding is immutable'
+            USING ERRCODE = '42501';
+    END IF;
+    RETURN NEW;
+END;
+$paca_permit_workload_binding$;
+REVOKE ALL ON FUNCTION public.paca_reject_permit_workload_rebind() FROM PUBLIC, paca_runtime;
+DROP TRIGGER IF EXISTS authz_permits_workload_binding_immutable
+    ON public.authz_permits;
+CREATE TRIGGER authz_permits_workload_binding_immutable
+    BEFORE UPDATE OF workload_application_id
+    ON public.authz_permits
+    FOR EACH ROW EXECUTE FUNCTION public.paca_reject_permit_workload_rebind();
+DO $paca_permit_application_fk$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'public.authz_permits'::regclass
+          AND conname = 'authz_permits_workload_application_fkey'
+    ) THEN
+        ALTER TABLE public.authz_permits
+            ADD CONSTRAINT authz_permits_workload_application_fkey
+            FOREIGN KEY (tenant_id, workload_application_id)
+            REFERENCES public.ai_applications (tenant_id, application_id);
+    END IF;
+END
+$paca_permit_application_fk$;
+CREATE INDEX IF NOT EXISTS authz_permits_issued_workload_application_idx
+    ON public.authz_permits (tenant_id, workload_application_id)
+    WHERE workload_application_id IS NOT NULL AND status = 'issued';
+
+CREATE INDEX IF NOT EXISTS ai_applications_tenant_status_idx
+    ON public.ai_applications (tenant_id, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS ai_applications_tenant_owner_idx
+    ON public.ai_applications (tenant_id, owner_subject);
+
+ALTER TABLE public.ai_applications ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.ai_applications FORCE ROW LEVEL SECURITY;
+DO $paca_reset_ai_application_policies$
+DECLARE
+    existing_policy record;
+BEGIN
+    FOR existing_policy IN
+        SELECT polname FROM pg_policy
+        WHERE polrelid = 'public.ai_applications'::regclass
+    LOOP
+        EXECUTE format('DROP POLICY %I ON public.ai_applications', existing_policy.polname);
+    END LOOP;
+END
+$paca_reset_ai_application_policies$;
+CREATE POLICY ai_applications_tenant_isolation ON public.ai_applications
+    USING (tenant_id = public.paca_current_tenant_id())
+    WITH CHECK (tenant_id = public.paca_current_tenant_id());
+
+-- Each lifecycle transition is an append-only reviewer record. The transition,
+-- review row and audit event are written in the same PostgreSQL transaction.
+CREATE TABLE IF NOT EXISTS public.ai_application_reviews (
+    review_id BIGSERIAL PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    application_id UUID NOT NULL,
+    reviewer_subject TEXT NOT NULL CHECK (
+        reviewer_subject <> '' AND length(reviewer_subject) <= 256
+    ),
+    previous_status TEXT CHECK (
+        previous_status IS NULL OR previous_status IN ('pending', 'approved', 'suspended', 'revoked')
+    ),
+    new_status TEXT NOT NULL
+        CHECK (new_status IN ('approved', 'suspended', 'revoked')),
+    rationale TEXT NOT NULL CHECK (
+        length(rationale) BETWEEN 12 AND 1000
+    ),
+    conditions JSONB NOT NULL DEFAULT '{}'::jsonb
+        CHECK (jsonb_typeof(conditions) = 'object'),
+    occurred_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    FOREIGN KEY (tenant_id, application_id)
+        REFERENCES public.ai_applications (tenant_id, application_id)
+);
+
+CREATE INDEX IF NOT EXISTS ai_application_reviews_tenant_history_idx
+    ON public.ai_application_reviews (tenant_id, application_id, occurred_at DESC);
+
+ALTER TABLE public.ai_application_reviews ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.ai_application_reviews FORCE ROW LEVEL SECURITY;
+DO $paca_reset_ai_application_review_policies$
+DECLARE
+    existing_policy record;
+BEGIN
+    FOR existing_policy IN
+        SELECT polname FROM pg_policy
+        WHERE polrelid = 'public.ai_application_reviews'::regclass
+    LOOP
+        EXECUTE format(
+            'DROP POLICY %I ON public.ai_application_reviews',
+            existing_policy.polname
+        );
+    END LOOP;
+END
+$paca_reset_ai_application_review_policies$;
+CREATE POLICY ai_application_reviews_tenant_isolation ON public.ai_application_reviews
+    USING (tenant_id = public.paca_current_tenant_id())
+    WITH CHECK (tenant_id = public.paca_current_tenant_id());
+
+CREATE OR REPLACE FUNCTION public.paca_reject_ai_application_review_mutation()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public
+AS $paca_application_review_guard$
+BEGIN
+    RAISE EXCEPTION 'ai_application_reviews is append-only';
+END;
+$paca_application_review_guard$;
+REVOKE ALL ON FUNCTION public.paca_reject_ai_application_review_mutation() FROM PUBLIC, paca_runtime;
+DROP TRIGGER IF EXISTS ai_application_reviews_no_mutation
+    ON public.ai_application_reviews;
+CREATE TRIGGER ai_application_reviews_no_mutation
+    BEFORE UPDATE OR DELETE ON public.ai_application_reviews
+    FOR EACH ROW EXECUTE FUNCTION public.paca_reject_ai_application_review_mutation();
+
+
+-- Direct runtime UPDATEs must not change identity or approval state. Lifecycle
+-- transitions are performed only by the SECURITY DEFINER function below, which
+-- locks the row, validates the signed tenant context, and appends review history.
+CREATE OR REPLACE FUNCTION public.paca_register_ai_application(
+    p_tenant_id text,
+    p_actor_subject text,
+    p_application_id uuid,
+    p_workload_subject text,
+    p_name text,
+    p_owner_subject text,
+    p_department_id text,
+    p_provider text,
+    p_model text,
+    p_purpose text,
+    p_environment text,
+    p_data_scopes jsonb
+)
+RETURNS SETOF public.ai_applications
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $paca_register_ai_application$
+DECLARE
+    tenant_context text;
+    tenant_principal text;
+    created_row public.ai_applications%ROWTYPE;
+BEGIN
+    -- paca_current_tenant_id validates the HMAC signature, backend PID,
+    -- transaction ID, key ID and expiry before the signed principal is read.
+    tenant_context := public.paca_current_tenant_id();
+    tenant_principal := current_setting('paca.ctx_principal_id', true);
+    IF tenant_context IS DISTINCT FROM p_tenant_id
+       OR tenant_principal IS DISTINCT FROM p_actor_subject THEN
+        RAISE EXCEPTION 'AI application registration identity context mismatch'
+            USING ERRCODE = '42501';
+    END IF;
+    IF p_application_id IS NULL
+       OR p_actor_subject IS NULL OR p_actor_subject = ''
+       OR p_actor_subject <> btrim(p_actor_subject) OR length(p_actor_subject) > 256
+       OR p_workload_subject IS NULL OR p_workload_subject = ''
+       OR p_workload_subject <> btrim(p_workload_subject)
+       OR length(p_workload_subject) > 256
+       OR p_name IS NULL OR p_name <> btrim(p_name) OR length(p_name) < 1
+       OR length(p_name) > 200
+       OR p_owner_subject IS NULL OR p_owner_subject = ''
+       OR p_owner_subject <> btrim(p_owner_subject) OR length(p_owner_subject) > 256
+       OR (p_department_id IS NOT NULL AND (
+            p_department_id = '' OR p_department_id <> btrim(p_department_id)
+            OR length(p_department_id) > 128
+       ))
+       OR p_provider IS NULL OR p_provider <> btrim(p_provider)
+       OR length(p_provider) < 1 OR length(p_provider) > 128
+       OR p_model IS NULL OR p_model <> btrim(p_model)
+       OR length(p_model) < 1 OR length(p_model) > 200
+       OR p_purpose IS NULL OR p_purpose <> btrim(p_purpose)
+       OR length(p_purpose) < 1 OR length(p_purpose) > 2000
+       OR p_environment IS NULL OR p_environment <> btrim(p_environment)
+       OR length(p_environment) < 1 OR length(p_environment) > 64 THEN
+        RAISE EXCEPTION 'invalid AI application registration fields'
+            USING ERRCODE = '22023';
+    END IF;
+    IF p_data_scopes IS NULL OR jsonb_typeof(p_data_scopes) <> 'array' THEN
+        RAISE EXCEPTION 'AI application data_scopes must be a JSON array'
+            USING ERRCODE = '22023';
+    END IF;
+    IF pg_column_size(p_data_scopes) > 16384
+       OR jsonb_array_length(p_data_scopes) > 64
+       OR EXISTS (
+            SELECT 1
+            FROM jsonb_array_elements(p_data_scopes) AS item(value)
+            WHERE jsonb_typeof(item.value) <> 'string'
+               OR length(item.value #>> '{}') < 1
+               OR length(item.value #>> '{}') > 128
+               OR btrim(item.value #>> '{}') = ''
+               OR item.value #>> '{}' <> btrim(item.value #>> '{}')
+       )
+       OR (
+            SELECT count(*)
+            FROM jsonb_array_elements_text(p_data_scopes) AS scope(value)
+       ) <> (
+            SELECT count(DISTINCT scope.value)
+            FROM jsonb_array_elements_text(p_data_scopes) AS scope(value)
+       ) THEN
+        RAISE EXCEPTION 'AI application data_scopes must be a bounded array of unique strings'
+            USING ERRCODE = '22023';
+    END IF;
+
+    INSERT INTO public.ai_applications (
+        tenant_id, application_id, workload_subject, name, owner_subject,
+        department_id, provider, model, purpose, environment, data_scopes,
+        status, conditions, created_by
+    ) VALUES (
+        p_tenant_id, p_application_id, p_workload_subject, p_name, p_owner_subject,
+        p_department_id, p_provider, p_model, p_purpose, p_environment,
+        p_data_scopes, 'pending', '{}'::jsonb, p_actor_subject
+    )
+    RETURNING * INTO created_row;
+
+    RETURN NEXT created_row;
+    RETURN;
+END;
+$paca_register_ai_application$;
+REVOKE ALL ON FUNCTION public.paca_register_ai_application(
+    text, text, uuid, text, text, text, text, text, text, text, text, jsonb
+) FROM PUBLIC, paca_runtime;
+
+-- Serialize an execution claim with concurrent approval/suspension/revocation.
+-- The caller keeps this row lock until the same transaction inserts its claim.
+CREATE OR REPLACE FUNCTION public.paca_lock_ai_application_for_execution(
+    p_tenant_id text,
+    p_application_id uuid
+)
+RETURNS TABLE (application_id uuid, status text)
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $paca_lock_ai_application$
+    SELECT application.application_id, application.status
+    FROM public.ai_applications AS application
+    WHERE p_tenant_id = public.paca_current_tenant_id()
+      AND application.tenant_id = p_tenant_id
+      AND application.application_id = p_application_id
+    FOR SHARE
+$paca_lock_ai_application$;
+REVOKE ALL ON FUNCTION public.paca_lock_ai_application_for_execution(text, uuid)
+    FROM PUBLIC, paca_runtime;
+
+CREATE OR REPLACE FUNCTION public.paca_guard_ai_application_update()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public
+AS $paca_ai_application_update_guard$
+DECLARE
+    trusted_owner text;
+BEGIN
+    SELECT pg_get_userbyid(c.relowner)
+    INTO trusted_owner
+    FROM pg_class AS c
+    WHERE c.oid = 'public.ai_applications'::regclass;
+
+    IF current_user <> trusted_owner THEN
+        RAISE EXCEPTION 'AI application updates must use the reviewer transition function'
+            USING ERRCODE = '42501';
+    END IF;
+    RETURN NEW;
+END;
+$paca_ai_application_update_guard$;
+REVOKE ALL ON FUNCTION public.paca_guard_ai_application_update() FROM PUBLIC, paca_runtime;
+DROP TRIGGER IF EXISTS ai_applications_no_direct_update ON public.ai_applications;
+CREATE TRIGGER ai_applications_no_direct_update
+    BEFORE UPDATE ON public.ai_applications
+    FOR EACH ROW EXECUTE FUNCTION public.paca_guard_ai_application_update();
+
+-- Runtime inserts can register workloads but cannot pre-approve them or
+-- attribute registration to another identity. Bind INSERT to the signed context.
+CREATE OR REPLACE FUNCTION public.paca_guard_ai_application_insert()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public
+AS $paca_ai_application_insert_guard$
+DECLARE
+    tenant_context text;
+    tenant_principal text;
+BEGIN
+    tenant_context := public.paca_current_tenant_id();
+    tenant_principal := current_setting('paca.ctx_principal_id', true);
+    IF tenant_context IS DISTINCT FROM NEW.tenant_id
+       OR tenant_principal IS DISTINCT FROM NEW.created_by THEN
+        RAISE EXCEPTION 'AI application registration does not match signed tenant context'
+            USING ERRCODE = '42501';
+    END IF;
+    IF NEW.status <> 'pending' OR NEW.conditions <> '{}'::jsonb THEN
+        RAISE EXCEPTION 'AI applications must be registered pending without review conditions'
+            USING ERRCODE = '42501';
+    END IF;
+    RETURN NEW;
+END;
+$paca_ai_application_insert_guard$;
+REVOKE ALL ON FUNCTION public.paca_guard_ai_application_insert() FROM PUBLIC, paca_runtime;
+DROP TRIGGER IF EXISTS ai_applications_pending_registration_only ON public.ai_applications;
+CREATE TRIGGER ai_applications_pending_registration_only
+    BEFORE INSERT ON public.ai_applications
+    FOR EACH ROW EXECUTE FUNCTION public.paca_guard_ai_application_insert();
+
+CREATE OR REPLACE FUNCTION public.paca_review_ai_application(
+    p_tenant_id text,
+    p_reviewer_subject text,
+    p_application_id uuid,
+    p_new_status text,
+    p_rationale text,
+    p_conditions jsonb
+)
+RETURNS SETOF public.ai_applications
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $paca_review_ai_application$
+DECLARE
+    current_row public.ai_applications%ROWTYPE;
+    updated_row public.ai_applications%ROWTYPE;
+    tenant_context text;
+    tenant_principal text;
+BEGIN
+    tenant_context := public.paca_current_tenant_id();
+    tenant_principal := current_setting('paca.ctx_principal_id', true);
+    IF tenant_context IS DISTINCT FROM p_tenant_id THEN
+        RAISE EXCEPTION 'AI application review tenant context mismatch'
+            USING ERRCODE = '42501';
+    END IF;
+    IF p_reviewer_subject IS DISTINCT FROM tenant_principal THEN
+        RAISE EXCEPTION 'AI application reviewer does not match signed tenant context principal'
+            USING ERRCODE = '42501';
+    END IF;
+    IF p_reviewer_subject IS NULL OR p_reviewer_subject = ''
+       OR length(p_reviewer_subject) > 256 THEN
+        RAISE EXCEPTION 'invalid reviewer identity' USING ERRCODE = '22023';
+    END IF;
+    IF p_new_status IS NULL OR p_new_status NOT IN ('approved', 'suspended', 'revoked') THEN
+        RAISE EXCEPTION 'invalid AI application target status' USING ERRCODE = '22023';
+    END IF;
+    IF p_rationale IS NULL OR length(btrim(p_rationale)) < 12
+       OR length(p_rationale) > 1000 THEN
+        RAISE EXCEPTION 'review rationale must contain 12 to 1000 characters'
+            USING ERRCODE = '22023';
+    END IF;
+    IF p_conditions IS NULL OR jsonb_typeof(p_conditions) <> 'object'
+       OR pg_column_size(p_conditions) > 32000 THEN
+        RAISE EXCEPTION 'review conditions must be a bounded JSON object'
+            USING ERRCODE = '22023';
+    END IF;
+
+    SELECT *
+    INTO current_row
+    FROM public.ai_applications
+    WHERE tenant_id = p_tenant_id
+      AND application_id = p_application_id
+    FOR UPDATE;
+    IF NOT FOUND THEN
+        RETURN;
+    END IF;
+
+    IF p_new_status = 'approved'
+       AND p_reviewer_subject IN (current_row.owner_subject, current_row.created_by) THEN
+        RAISE EXCEPTION 'AI application cannot be approved by its owner or registrant'
+            USING ERRCODE = '22023';
+    END IF;
+
+    -- A claimed execution is already past the authorization boundary. Do not
+    -- transition the workload while its adapter effect is still running.
+    -- The review serializes on current_row's FOR UPDATE lock with claim's
+    -- FOR SHARE lock, so either the claim wins and this sees an active row,
+    -- or this transition wins and the claim observes a non-approved status.
+    IF p_new_status IN ('suspended', 'revoked')
+       AND EXISTS (
+            SELECT 1
+            FROM public.authz_executions AS execution
+            WHERE execution.tenant_id = p_tenant_id
+              AND execution.workload_application_id = p_application_id
+              AND execution.status = 'executing'
+       ) THEN
+        RAISE EXCEPTION 'AI application has an execution in progress'
+            USING ERRCODE = '55006';
+    END IF;
+
+    IF NOT (
+        (current_row.status = 'pending' AND p_new_status IN ('approved', 'revoked'))
+        OR (current_row.status = 'approved' AND p_new_status IN ('suspended', 'revoked'))
+        OR (current_row.status = 'suspended' AND p_new_status IN ('approved', 'revoked'))
+    ) THEN
+        RAISE EXCEPTION 'AI application transition not permitted: % -> %',
+            current_row.status, p_new_status
+            USING ERRCODE = '22023';
+    END IF;
+
+    UPDATE public.ai_applications
+    SET status = p_new_status,
+        conditions = p_conditions,
+        updated_at = now()
+    WHERE tenant_id = p_tenant_id
+      AND application_id = p_application_id
+    RETURNING * INTO updated_row;
+
+    INSERT INTO public.ai_application_reviews (
+        tenant_id, application_id, reviewer_subject, previous_status,
+        new_status, rationale, conditions
+    ) VALUES (
+        p_tenant_id, p_application_id, p_reviewer_subject, current_row.status,
+        p_new_status, btrim(p_rationale), p_conditions
+    );
+
+    IF p_new_status IN ('suspended', 'revoked') THEN
+        UPDATE public.authz_permits
+        SET status = 'revoked', updated_at = now()
+        WHERE tenant_id = p_tenant_id
+          AND workload_application_id = p_application_id
+          AND status = 'issued';
+    END IF;
+
+    RETURN NEXT updated_row;
+    RETURN;
+END;
+$paca_review_ai_application$;
+REVOKE ALL ON FUNCTION public.paca_review_ai_application(
+    text, text, uuid, text, text, jsonb
+) FROM PUBLIC, paca_runtime;
+
+-- Commit this schema with the application role fenced out. The following
+-- runtime_grants.sql transaction restores only the reviewed least-privilege
+-- access. This closes the interval between the two administrator migrations.
+ALTER SCHEMA public OWNER TO CURRENT_USER;
+ALTER TABLE public.protected_resources OWNER TO CURRENT_USER;
+ALTER TABLE public.authz_permits OWNER TO CURRENT_USER;
+ALTER TABLE public.authz_executions OWNER TO CURRENT_USER;
+ALTER TABLE public.audit_events OWNER TO CURRENT_USER;
+ALTER SEQUENCE public.audit_events_event_id_seq OWNER TO CURRENT_USER;
+ALTER TABLE public.ai_applications OWNER TO CURRENT_USER;
+ALTER TABLE public.ai_application_reviews OWNER TO CURRENT_USER;
+ALTER SEQUENCE public.ai_application_reviews_review_id_seq OWNER TO CURRENT_USER;
+
+REVOKE CREATE ON SCHEMA public FROM PUBLIC, paca_runtime;
+REVOKE ALL ON TABLE
+    public.protected_resources,
+    public.authz_permits,
+    public.authz_executions,
+    public.audit_events,
+    public.ai_applications,
+    public.ai_application_reviews
+FROM PUBLIC, paca_runtime;
+REVOKE ALL ON SEQUENCE
+    public.audit_events_event_id_seq,
+    public.ai_application_reviews_review_id_seq
+FROM PUBLIC, paca_runtime;
+
+-- A legacy text registry is retained for administrators, not for the runtime.
+DO $paca_quarantine_legacy_registry$
+BEGIN
+    IF to_regclass('public.ai_applications_legacy') IS NOT NULL THEN
+        ALTER TABLE public.ai_applications_legacy OWNER TO CURRENT_USER;
+        EXECUTE 'REVOKE ALL ON TABLE public.ai_applications_legacy FROM PUBLIC, paca_runtime';
+    END IF;
+    IF to_regclass('public.ai_application_reviews_legacy') IS NOT NULL THEN
+        ALTER TABLE public.ai_application_reviews_legacy OWNER TO CURRENT_USER;
+        EXECUTE 'REVOKE ALL ON TABLE public.ai_application_reviews_legacy FROM PUBLIC, paca_runtime';
+    END IF;
+END
+$paca_quarantine_legacy_registry$;
+
+-- CREATE OR REPLACE preserves SECURITY DEFINER ownership. Reassign the
+-- authorization entry points in this same transaction; older helper functions
+-- installed by runtime_grants.sql are included when they already exist.
+DO $paca_restore_function_owners$
+DECLARE
+    target_function regprocedure;
+BEGIN
+    FOREACH target_function IN ARRAY ARRAY[
+        'public.paca_constant_time_equal(bytea, bytea)'::regprocedure,
+        'public.paca_context_is_valid()'::regprocedure,
+        'public.paca_current_tenant_id()'::regprocedure,
+        'public.paca_set_tenant_context(text, text, integer, text, bigint, bigint, text, text)'::regprocedure,
+        'public.paca_reject_execution_workload_rebind()'::regprocedure,
+        'public.paca_reject_permit_workload_rebind()'::regprocedure,
+        'public.paca_reject_audit_mutation()'::regprocedure,
+        'public.paca_reject_ai_application_review_mutation()'::regprocedure,
+        'public.paca_register_ai_application(text, text, uuid, text, text, text, text, text, text, text, text, jsonb)'::regprocedure,
+        'public.paca_lock_ai_application_for_execution(text, uuid)'::regprocedure,
+        'public.paca_guard_ai_application_update()'::regprocedure,
+        'public.paca_guard_ai_application_insert()'::regprocedure,
+        'public.paca_review_ai_application(text, text, uuid, text, text, jsonb)'::regprocedure
+    ]
+    LOOP
+        EXECUTE format('ALTER FUNCTION %s OWNER TO %I', target_function, current_user);
+        EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC, paca_runtime', target_function);
+    END LOOP;
+
+    target_function := to_regprocedure('public.paca_lock_resource_for_execution(text, text)');
+    IF target_function IS NOT NULL THEN
+        EXECUTE format('ALTER FUNCTION %s OWNER TO %I', target_function, current_user);
+        EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC, paca_runtime', target_function);
+    END IF;
+
+    target_function := to_regprocedure('public.paca_mark_stale_executions_unknown(integer)');
+    IF target_function IS NOT NULL THEN
+        EXECUTE format('ALTER FUNCTION %s OWNER TO %I', target_function, current_user);
+        EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC, paca_runtime', target_function);
+    END IF;
+END
+$paca_restore_function_owners$;
+
+-- The HMAC primitive is enabled for the trusted verifier owner by the grants
+-- migration only; the runtime never calls it directly.
+REVOKE ALL ON FUNCTION public.hmac(bytea, bytea, text) FROM PUBLIC, paca_runtime;
+
+COMMIT;

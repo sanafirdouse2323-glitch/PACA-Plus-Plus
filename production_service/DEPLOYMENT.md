@@ -144,6 +144,140 @@ The verifier sends a real `file.read` authorization request with the owner token
 
 For a remote API URL, use HTTPS. The command does not mint tokens, configure the identity provider or provision the resource/file for you. It also does not exercise every protected action, every downstream adapter, remote OPA authentication, host-level bypass, backup/restore or operational controls. It is a deployment smoke check for one real file-read route, not a penetration test or production certification. Always use dedicated synthetic identities and data; avoid running it against customer resources. Treat the tokens as secrets and unset them after the check.
 
+## AI application registry and approval enforcement
+
+This revision adds a tenant-scoped AI application registry to the active gateway.
+It is separate from the protected-resource inventory: a registered workload is
+not trusted merely because it can present a valid token.
+
+The registry API requires an administrator-controlled role claim:
+
+- `admin` or `security`: register applications and submit lifecycle reviews;
+- `admin`, `security` or `auditor`: read the application inventory and review history.
+
+The identity provider must issue a verified `workload_id` claim for agent
+workloads. If that claim is absent, the gateway uses the verified token
+`sub` as the workload identity. The registered `workload_subject` must match
+that value exactly. Do not accept a workload identity or approval status from
+operation JSON, model output or an untrusted profile field.
+
+### Database migration and safe enablement
+
+The registry tables and restricted grants are part of
+`paca_service/schema.sql` and `paca_service/runtime_grants.sql`. They must
+both be applied by the trusted database migration administrator, in that
+order, before deploying this code to an existing database. Stop the existing
+API and every worker using the `paca_runtime` database credentials before
+starting role bootstrap or either file, and keep them stopped until role
+hardening, both migrations and HMAC-key provisioning have completed and been
+verified. Before `schema.sql`, run
+`production_service/db-init/000-runtime-role.sh` from a trusted migration
+host as the database administrator. This idempotent bootstrap must use
+`PACA_RUNTIME_PASSWORD` equal to the password currently configured for the
+API's `PACA_DATABASE_URL`; do not unintentionally rotate it, and coordinate
+any deliberate rotation with the API secret before restart. It resets runtime
+role attributes, removes direct role memberships, and revokes database-level
+`CREATE` from `paca_runtime` and `PUBLIC`. The schema expects the
+`paca_runtime` role to exist and then restores trusted ownership and removes
+runtime access to authorization tables, the private signing-key store and
+security-definer entry points; the grants transaction restores only the
+reviewed runtime capabilities. If the grants
+migration or key provisioning fails, leave runtime services stopped until the
+migration is repaired. Take and verify a backup first, follow the existing
+volume-upgrade procedure, and never run these SQL files as `paca_runtime`. The schema migration detects the older text-ID enterprise registry
+layout and preserves it by renaming the existing tables to
+`ai_applications_legacy` and `ai_application_reviews_legacy`. It does not
+cast legacy text IDs to UUIDs or discard legacy review records. Existing
+constraints, indexes, inbound foreign keys and tenant RLS policies remain with
+the renamed archive tables. The new gateway uses fresh UUID-backed
+`ai_applications` and `ai_application_reviews` tables. The runtime grants
+migration reclaims ownership of the legacy tables and removes all
+`paca_runtime` access to them; they remain available to trusted database
+administrators for historical review or a separately planned data migration.
+
+The schema migration resets the canonical policies/triggers for the existing
+authorization tables; do not add operator policies or triggers to those tables.
+
+Keep `PACA_ENFORCE_AI_APPLICATION_REGISTRY=false` during migration and
+onboarding. The registry API itself requires the new tables even when runtime
+enforcement is disabled, so the database migration must precede the API code
+deployment. After the migration, provision each intended workload through the
+registry API. Registration always creates a `pending` record; a separate
+`admin` or `security` reviewer must approve it. The registrant and declared
+owner cannot approve their own application. A revoked application is terminal.
+
+Example registration request (use synthetic values and a short-lived
+administrator access token):
+
+```sh
+curl --fail-with-body -X POST "$PACA_API_URL/v1/applications" \
+  -H "Authorization: Bearer $PACA_ADMIN_ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "workload_subject": "demo-customer-support-agent",
+    "name": "Customer Support AI",
+    "owner_subject": "demo-owner-subject",
+    "department_id": "customer-service",
+    "provider": "demo-provider",
+    "model": "demo-model",
+    "purpose": "Answer synthetic customer support questions",
+    "environment": "demo",
+    "data_scopes": ["support-records"]
+  }'
+```
+
+The response contains the generated `application_id` and starts with
+`status=pending`. A separate reviewer then submits:
+
+```sh
+curl --fail-with-body -X POST \
+  "$PACA_API_URL/v1/applications/$PACA_APPLICATION_ID/reviews" \
+  -H "Authorization: Bearer $PACA_REVIEWER_ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "new_status": "approved",
+    "rationale": "Independent reviewer approved the synthetic workload.",
+    "conditions": {"ticket": "DEMO-001"}
+  }'
+```
+
+Verify the inventory and review history through
+`GET /v1/applications` and
+`GET /v1/applications/{application_id}/reviews`. Confirm that the registered
+workload subject exactly matches the value in a short-lived workload token.
+
+Only after every workload expected to call protected operations is registered
+and approved should the operator set
+`PACA_ENFORCE_AI_APPLICATION_REGISTRY=true` and deploy. With enforcement
+enabled, an unknown, pending, suspended or revoked workload is denied before
+OPA evaluation; the registry is checked again when a permit is created and
+again during execution. Permit creation checks approval under a row lock in the
+same transaction that inserts the permit, so a suspension committed while OPA
+is evaluating cannot leave a newly issued permit. The PostgreSQL execution-claim
+transaction locks the registry row and checks its current state
+before it creates a claim or returns an idempotently replayed result. A suspension
+or revocation that commits before the claim is therefore observed and denied.
+If the execution claim obtains the row lock first, the reviewer waits. While
+the execution remains `executing`, suspension/revocation returns a conflict
+instead of implying that an external effect can be cancelled. Once the adapter
+outcome is finalized (or recovered as `unknown`), the reviewer can proceed.
+Suspension/revocation then invalidates all still-issued permits for the workload
+in the same transaction as the status and review-history update. An arbitrary
+external effect already dispatched by an adapter is not claimed to be cancelled.
+
+Execution records retain the workload identity that was authorized for that
+claim. When enforcement is enabled, execution-status lookup requires both a
+currently approved workload and a match with the recorded workload identity.
+This prevents another workload sharing the same human `sub` from reading the
+first workload's execution status. Older execution records without a workload
+identity are not returned through the workload-filtered status route. Registry
+database failures fail closed.
+
+This is a deliberately small approval lifecycle, not a complete workforce IAM,
+credential issuance, risk-management, policy-authoring or incident-management
+system. Workload data scopes are recorded as inventory metadata in this
+increment; they are not yet a general-purpose data-scope policy engine.
+
 ## Daily operation
 
 Run these commands from `production_service/`:

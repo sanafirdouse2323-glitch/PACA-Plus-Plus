@@ -220,11 +220,16 @@ class Settings:
     api_oauth_resource: str | None = None
     demo_console_enabled: bool = False
 
+    enforce_ai_application_registry: bool = False
+
     @classmethod
     def from_env(cls, environ: dict[str, str] | None = None) -> Settings:
         env = dict(os.environ if environ is None else environ)
         demo_console_enabled = _strict_bool(env, "PACA_DEMO_CONSOLE_ENABLED", False)
         database_url = _validate_database_url(_required(env, "PACA_DATABASE_URL"))
+        enforce_ai_application_registry = _strict_bool(
+            env, "PACA_ENFORCE_AI_APPLICATION_REGISTRY", default=False
+        )
         database_sslrootcert_pem = env.get("PACA_DATABASE_SSLROOTCERT_PEM", "").strip()
         if database_sslrootcert_pem:
             if (
@@ -459,5 +464,6 @@ class Settings:
             api_oauth_scope=api_oauth_scope,
             api_oauth_resource=api_oauth_resource,
             demo_console_enabled=demo_console_enabled,
+            enforce_ai_application_registry=enforce_ai_application_registry,
         )
 

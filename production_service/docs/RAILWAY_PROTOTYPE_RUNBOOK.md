@@ -27,28 +27,79 @@ so the policy service cannot accidentally build the API image.
 3. Obtain the Railway PostgreSQL administrator connection details and the
    provider CA certificate. Keep the DSN and certificate out of GitHub, chat,
    logs, and command history.
-4. Apply, as the administrator only, `paca_service/schema.sql` followed by
-   `paca_service/runtime_grants.sql`. Provision the tenant-context HMAC key
-   that matches the API's `PACA_TENANT_CONTEXT_HMAC_KEY` and key ID. Never run
-   these files as `paca_runtime` and never put administrator credentials in
-   the API service.
+4. Take a verified PostgreSQL backup. Stop `paca-api` and every other
+   service or worker using the `paca_runtime` database credentials. Keep them
+   stopped throughout role bootstrap, both migrations and HMAC-key provisioning.
+   From a trusted migration host, run
+   `production_service/db-init/000-runtime-role.sh` as the database
+   administrator before either SQL file. Set `PACA_RUNTIME_PASSWORD` to the
+   exact password currently configured in the API's `PACA_DATABASE_URL`;
+   do not rotate it unless the API secret is coordinated before restart. The
+   bootstrap resets the role's elevated attributes, removes its direct role
+   memberships, and removes database-level `CREATE` from `paca_runtime`
+   and `PUBLIC`. Verify the restricted role state before continuing.
+   Then apply, as the administrator only, `paca_service/schema.sql`
+   followed by `paca_service/runtime_grants.sql`. The schema transaction
+   removes runtime ownership and access to protected authorization tables,
+   the private signing-key store and security-definer entry points; the grants
+   transaction restores only the reviewed runtime capabilities. If role
+   bootstrap, either migration or key provisioning fails, leave runtime
+   services stopped until repaired. These migrations include tenant-isolated
+   AI application inventory and append-only reviewer history. Provision the
+   tenant-context HMAC key that matches the API's
+   `PACA_TENANT_CONTEXT_HMAC_KEY` and key ID. Never run these files as
+   `paca_runtime` and never put administrator credentials in the API service.
 5. Configure `paca-api` with:
    - `PACA_DATABASE_URL` using the restricted runtime role and
      `sslmode=verify-full`;
    - `PACA_JWT_ISSUER`, `PACA_JWT_AUDIENCE`, and `PACA_JWT_JWKS_URL` from the
      verified discovery document;
    - the already-generated OPA URL, policy revision, tenant-context key, and
-     short permit/execution TTL settings.
+     short permit/execution TTL settings;
+   - `PACA_ENFORCE_AI_APPLICATION_REGISTRY=false` during workload onboarding.
 6. Provision one non-sensitive protected resource with
    `paca_provision.py resources` using the trusted tenant and subject claims.
-7. Run the end-to-end smoke scenario with three short-lived synthetic access
-   tokens: owner, same-tenant non-owner, and different-tenant. Verify allow,
-   deny, tenant isolation, execution persistence, revocation, containment,
-   audit events, and JSON/CSV reports.
+7. Register every synthetic AI workload through `POST /v1/applications`.
+   Registration starts as `pending`. The workload subject must match the
+   verified access-token `workload_id` claim, or `sub` when that claim is
+   absent. Have a different `admin` or `security` reviewer approve it through
+   `POST /v1/applications/{application_id}/reviews`; a registrant or declared
+   owner cannot approve their own application. Verify the inventory and
+   append-only review history.
+8. Only after every workload expected to perform protected operations is
+   registered and approved, set `PACA_ENFORCE_AI_APPLICATION_REGISTRY=true`
+   and deploy. Then run the end-to-end scenario with short-lived synthetic
+   access tokens: approved owner workload, pending/unregistered workload,
+   same-tenant non-owner, and different-tenant caller. Verify allow/deny,
+   tenant isolation, execution persistence, permit revocation after suspension
+   or revocation, and audit events.
 
 The API must not be redeployed as “ready” before steps 4 and 5 are complete.
-An online Railway container without a schema or OIDC configuration is not an
+The registry API must not be deployed against a database until its schema and
+runtime grants have been applied. Never enable registry enforcement until
+intended workloads are onboarded and independently approved. An online
+Railway container without a schema and verified OIDC configuration is not an
 end-to-end PACA deployment.
+
+## Review, suspension and revocation during execution
+
+The registry review procedure serializes workload status changes with linked
+authorization executions. If a linked `authz_executions` row is still
+`executing`, both suspension and revocation are rejected by the database
+review function with SQLSTATE `55006`. `PostgresStore` maps this condition to
+`active_execution_in_progress`; the review endpoint returns HTTP `409` with
+`detail.code = invalid_application_transition` and
+`detail.reason = active_execution_in_progress`. The failed transaction does
+not apply the requested status transition or append a review decision.
+
+The reviewer should retry the status change only after the linked execution
+has reached a terminal database state (`succeeded`, `failed`, or
+`unknown`). An `unknown` execution outcome is not evidence that an external
+effect did not occur. After terminal finalization, suspension or terminal
+revocation can proceed; revocation prevents future permits and execution
+claims. It does **not** cancel, undo, or reliably interrupt an external effect
+that has already been dispatched. Cancellation or compensation requires
+explicit support and separate guarantees from the relevant effect adapter.
 
 ## Railway private OPA trust boundary
 
@@ -81,7 +132,9 @@ Record the following for the prototype demonstration:
 - schema/bootstrap completion output from the administrator session;
 - OIDC discovery URL and provider configuration review (never the secret);
 - smoke-test request IDs, permit IDs, execution IDs, and audit correlation IDs;
-- expected allow/deny/redact/block/revocation/containment results;
+- application registration IDs, reviewer identities, rationale and lifecycle transitions;
+- expected allow/deny results, including denial after suspension/revocation;
+- permit IDs, execution IDs and audit correlation IDs for the tested operations;
 - the repository test command and its unmodified output.
 
 Historical Railway deployment failures may remain visible in the dashboard.
@@ -92,7 +145,10 @@ look cleaner.
 ## Prototype limits
 
 This runbook does not claim workload credential issuance/rotation, full IAM
-administration, signed OPA bundle promotion, SIEM integration, backup/restore
-rehearsal, penetration testing, or production certification. Those are separate
-acceptance gates and require external systems and independent evidence.
+administration, general-purpose data-scope enforcement, automated discovery,
+risk management, policy authoring/rollout, alert analytics, incident management,
+a governance dashboard, signed OPA bundle promotion, SIEM integration,
+backup/restore rehearsal, penetration testing, or production certification.
+Those remain separate prototype capabilities or acceptance gates and require
+additional implementation and evidence.
 
