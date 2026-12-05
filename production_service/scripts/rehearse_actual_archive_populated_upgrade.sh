@@ -209,48 +209,48 @@ snapshot_core() {
         --username=postgres --dbname="$DB" > "$output" <<'SQL'
 WITH snapshots AS (
     SELECT 'protected_resources' AS table_name, count(*) AS row_count,
-           md5(coalesce(string_agg(to_jsonb(t)::text, E'\n' ORDER BY to_jsonb(t)::text), '')) AS row_digest
-    FROM public.protected_resources t
+           md5(coalesce(string_agg(to_jsonb(protected_resources)::text, E'\\n' ORDER BY to_jsonb(protected_resources)::text), '')) AS row_digest
+    FROM public.protected_resources
     UNION ALL
     SELECT 'authz_permits', count(*),
-           md5(coalesce(string_agg((to_jsonb(t) - 'workload_application_id')::text, E'\n' ORDER BY (to_jsonb(t) - 'workload_application_id')::text), ''))
-    FROM public.authz_permits t
+           md5(coalesce(string_agg((to_jsonb(authz_permits) - 'workload_application_id')::text, E'\\n' ORDER BY (to_jsonb(authz_permits) - 'workload_application_id')::text), ''))
+    FROM public.authz_permits
     UNION ALL
     SELECT 'authz_executions', count(*),
-           md5(coalesce(string_agg((to_jsonb(t) - ARRAY['workload_subject','workload_application_id'])::text, E'\n' ORDER BY (to_jsonb(t) - ARRAY['workload_subject','workload_application_id'])::text), ''))
-    FROM public.authz_executions t
+           md5(coalesce(string_agg((to_jsonb(authz_executions) - ARRAY['workload_subject','workload_application_id'])::text, E'\\n' ORDER BY (to_jsonb(authz_executions) - ARRAY['workload_subject','workload_application_id'])::text), ''))
+    FROM public.authz_executions
     UNION ALL
     SELECT 'audit_events', count(*),
-           md5(coalesce(string_agg(to_jsonb(t)::text, E'\n' ORDER BY to_jsonb(t)::text), ''))
-    FROM public.audit_events t
+           md5(coalesce(string_agg(to_jsonb(audit_events)::text, E'\\n' ORDER BY to_jsonb(audit_events)::text), ''))
+    FROM public.audit_events
     UNION ALL
     SELECT 'ai_risks', count(*),
-           md5(coalesce(string_agg(to_jsonb(t)::text, E'\n' ORDER BY to_jsonb(t)::text), ''))
-    FROM public.ai_risks t
+           md5(coalesce(string_agg(to_jsonb(ai_risks)::text, E'\\n' ORDER BY to_jsonb(ai_risks)::text), ''))
+    FROM public.ai_risks
     UNION ALL
     SELECT 'ai_risk_history', count(*),
-           md5(coalesce(string_agg(to_jsonb(t)::text, E'\n' ORDER BY to_jsonb(t)::text), ''))
-    FROM public.ai_risk_history t
+           md5(coalesce(string_agg(to_jsonb(ai_risk_history)::text, E'\\n' ORDER BY to_jsonb(ai_risk_history)::text), ''))
+    FROM public.ai_risk_history
     UNION ALL
     SELECT 'incidents', count(*),
-           md5(coalesce(string_agg(to_jsonb(t)::text, E'\n' ORDER BY to_jsonb(t)::text), ''))
-    FROM public.incidents t
+           md5(coalesce(string_agg(to_jsonb(incidents)::text, E'\\n' ORDER BY to_jsonb(incidents)::text), ''))
+    FROM public.incidents
     UNION ALL
     SELECT 'policy_assignments', count(*),
-           md5(coalesce(string_agg(to_jsonb(t)::text, E'\n' ORDER BY to_jsonb(t)::text), ''))
-    FROM public.policy_assignments t
+           md5(coalesce(string_agg(to_jsonb(policy_assignments)::text, E'\\n' ORDER BY to_jsonb(policy_assignments)::text), ''))
+    FROM public.policy_assignments
     UNION ALL
     SELECT 'policy_versions', count(*),
-           md5(coalesce(string_agg(to_jsonb(t)::text, E'\n' ORDER BY to_jsonb(t)::text), ''))
-    FROM public.policy_versions t
+           md5(coalesce(string_agg(to_jsonb(policy_versions)::text, E'\\n' ORDER BY to_jsonb(policy_versions)::text), ''))
+    FROM public.policy_versions
     UNION ALL
     SELECT 'security_alerts', count(*),
-           md5(coalesce(string_agg(to_jsonb(t)::text, E'\n' ORDER BY to_jsonb(t)::text), ''))
-    FROM public.security_alerts t
+           md5(coalesce(string_agg(to_jsonb(security_alerts)::text, E'\\n' ORDER BY to_jsonb(security_alerts)::text), ''))
+    FROM public.security_alerts
     UNION ALL
     SELECT 'tenant_context_keys', count(*),
-           md5(coalesce(string_agg(to_jsonb(t)::text, E'\n' ORDER BY to_jsonb(t)::text), ''))
-    FROM paca_private.tenant_context_keys t
+           md5(coalesce(string_agg(to_jsonb(paca_private.tenant_context_keys)::text, E'\\n' ORDER BY to_jsonb(paca_private.tenant_context_keys)::text), ''))
+    FROM paca_private.tenant_context_keys
 )
 SELECT table_name, row_count, row_digest
 FROM snapshots
@@ -270,11 +270,11 @@ snapshot_registry() {
         --set=ON_ERROR_STOP=1 --host="$SOCKET_DIR" --port="$PORT" \
         --username=postgres --dbname="$DB" > "$output" <<SQL
 SELECT 'ai_applications', count(*),
-       md5(coalesce(string_agg(to_jsonb(t)::text, E'\\n' ORDER BY to_jsonb(t)::text), ''))
-FROM public.$apps_table t
+       md5(coalesce(string_agg(to_jsonb($apps_table)::text, E'\\\\n' ORDER BY to_jsonb($apps_table)::text), ''))
+FROM public.$apps_table
 UNION ALL
 SELECT 'ai_application_reviews', count(*),
-       md5(coalesce(string_agg(to_jsonb(t)::text, E'\\n' ORDER BY to_jsonb(t)::text), ''));
+       md5(coalesce(string_agg(to_jsonb($reviews_table)::text, E'\\\\n' ORDER BY to_jsonb($reviews_table)::text), ''));
 SQL
 }
 snapshot_core /tmp/paca-populated-before.tsv
