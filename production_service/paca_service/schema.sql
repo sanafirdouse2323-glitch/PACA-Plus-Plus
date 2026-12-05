@@ -1165,8 +1165,8 @@ BEGIN
        OR p_title IS NULL OR p_title <> btrim(p_title)
        OR length(p_title) < 1 OR length(p_title) > 200
        OR p_description IS NULL OR length(p_description) < 1 OR length(p_description) > 4000
-       OR p_likelihood NOT BETWEEN 1 AND 5
-       OR p_impact NOT BETWEEN 1 AND 5
+       OR p_likelihood IS NULL OR p_likelihood NOT BETWEEN 1 AND 5
+       OR p_impact IS NULL OR p_impact NOT BETWEEN 1 AND 5
        OR p_mitigation_plan IS NULL OR length(p_mitigation_plan) < 1 OR length(p_mitigation_plan) > 4000
        OR p_owner_subject IS NULL OR p_owner_subject <> btrim(p_owner_subject)
        OR length(p_owner_subject) < 1 OR length(p_owner_subject) > 256
@@ -1246,18 +1246,18 @@ BEGIN
         RAISE EXCEPTION 'AI risk update identity context mismatch'
             USING ERRCODE = '42501';
     END IF;
-    IF p_risk_id IS NULL OR p_expected_version < 1
+    IF p_risk_id IS NULL OR p_expected_version IS NULL OR p_expected_version < 1
        OR p_category IS NULL OR p_category <> btrim(p_category)
        OR length(p_category) < 1 OR length(p_category) > 64
        OR p_title IS NULL OR p_title <> btrim(p_title)
        OR length(p_title) < 1 OR length(p_title) > 200
        OR p_description IS NULL OR length(p_description) < 1 OR length(p_description) > 4000
-       OR p_likelihood NOT BETWEEN 1 AND 5
-       OR p_impact NOT BETWEEN 1 AND 5
+       OR p_likelihood IS NULL OR p_likelihood NOT BETWEEN 1 AND 5
+       OR p_impact IS NULL OR p_impact NOT BETWEEN 1 AND 5
        OR p_mitigation_plan IS NULL OR length(p_mitigation_plan) < 1 OR length(p_mitigation_plan) > 4000
        OR p_owner_subject IS NULL OR p_owner_subject <> btrim(p_owner_subject)
        OR length(p_owner_subject) < 1 OR length(p_owner_subject) > 256
-       OR p_status NOT IN ('open', 'mitigating', 'accepted', 'closed')
+       OR p_status IS NULL OR p_status NOT IN ('open', 'mitigating', 'accepted', 'closed')
        OR (p_residual_likelihood IS NULL) <> (p_residual_impact IS NULL)
        OR (p_residual_likelihood IS NOT NULL AND p_residual_likelihood NOT BETWEEN 1 AND 5)
        OR (p_residual_impact IS NOT NULL AND p_residual_impact NOT BETWEEN 1 AND 5)
