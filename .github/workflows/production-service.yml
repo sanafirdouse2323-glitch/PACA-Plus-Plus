@@ -162,6 +162,11 @@ jobs:
           psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
             -c "SELECT count(*) = 1 FROM public.ai_application_reviews_legacy WHERE tenant_id='legacy-tenant-ci' AND application_id='legacy-app:not-a-uuid' AND reviewer_id='legacy-reviewer-ci'" \
             | grep -qx t
+          # Renaming the referenced application table must preserve the
+          # legacy review FK target and its validated state, not just both rows.
+          psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
+            -c "SELECT count(*) = 1 FROM pg_constraint WHERE conrelid='public.ai_application_reviews_legacy'::regclass AND confrelid='public.ai_applications_legacy'::regclass AND contype='f' AND convalidated AND pg_get_constraintdef(oid) LIKE 'FOREIGN KEY (tenant_id, application_id) REFERENCES ai_applications_legacy(tenant_id, application_id)%'" \
+            | grep -qx t
           psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
             -c "SELECT c.relrowsecurity AND c.relforcerowsecurity FROM pg_class c WHERE c.oid='public.ai_applications_legacy'::regclass" \
             | grep -qx t
