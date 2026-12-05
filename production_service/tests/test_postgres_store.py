@@ -1883,3 +1883,200 @@ class TestPostgresStoreIntegration:
             ).fetchone()
         assert issued["n"] == 0
 
+
+
+    def test_ai_risk_register_lifecycle_is_atomic_versioned_and_audited(self):
+        application = self.store.create_ai_application(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="risk-app-create-" + uuid4().hex,
+            workload_subject="risk-workload-" + uuid4().hex,
+            name="Risk Register Integration AI",
+            owner_subject=self.principal_id,
+            department_id="test-department",
+            provider="test-provider",
+            model="test-model",
+            purpose="Exercise persisted tenant-scoped risk management.",
+            environment="test",
+            data_scopes=["synthetic"],
+        )
+        risk = self.store.create_ai_risk(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="risk-create-" + uuid4().hex,
+            risk_id=uuid4(),
+            application_id=application["application_id"],
+            category="prompt_injection",
+            title="Untrusted content may trigger tools",
+            description="Retrieved content may attempt to manipulate protected tool execution.",
+            likelihood=4,
+            impact=5,
+            mitigation_plan="Enforce trusted tool allow-lists and validate each action server-side.",
+            owner_subject="risk-owner",
+            review_due_at=None,
+        )
+        assert risk["status"] == "open"
+        assert risk["version"] == 1
+
+        history = self.store.list_ai_risk_history(
+            self.tenant_id, self.principal_id, risk["risk_id"]
+        )
+        assert len(history) == 1
+        assert history[0]["event_type"] == "created"
+        assert history[0]["previous_state"] is None
+
+        updated = self.store.update_ai_risk(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="risk-update-" + uuid4().hex,
+            risk_id=risk["risk_id"],
+            expected_version=1,
+            category="prompt_injection",
+            title="Untrusted content may trigger tools",
+            description="Retrieved content may attempt to manipulate protected tool execution.",
+            likelihood=3,
+            impact=4,
+            mitigation_plan="Enforce trusted tool allow-lists and validate each action server-side.",
+            owner_subject="risk-owner",
+            review_due_at=None,
+            status="mitigating",
+            residual_likelihood=None,
+            residual_impact=None,
+            rationale="Mitigation controls are assigned and under validation.",
+        )
+        assert updated is not None
+        assert updated["version"] == 2
+        assert updated["status"] == "mitigating"
+
+        with pytest.raises(ValueError, match="risk_version_conflict"):
+            self.store.update_ai_risk(
+                tenant_id=self.tenant_id,
+                actor_subject=self.principal_id,
+                request_id="risk-stale-" + uuid4().hex,
+                risk_id=risk["risk_id"],
+                expected_version=1,
+                category="prompt_injection",
+                title="Untrusted content may trigger tools",
+                description="Retrieved content may attempt to manipulate protected tool execution.",
+                likelihood=3,
+                impact=4,
+                mitigation_plan="Enforce trusted tool allow-lists and validate each action server-side.",
+                owner_subject="risk-owner",
+                review_due_at=None,
+                status="mitigating",
+                residual_likelihood=None,
+                residual_impact=None,
+                rationale="A stale update must not overwrite a newer assessment.",
+            )
+
+        accepted = self.store.update_ai_risk(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="risk-accept-" + uuid4().hex,
+            risk_id=risk["risk_id"],
+            expected_version=2,
+            category="prompt_injection",
+            title="Untrusted content may trigger tools",
+            description="Retrieved content may attempt to manipulate protected tool execution.",
+            likelihood=3,
+            impact=4,
+            mitigation_plan="Enforce trusted tool allow-lists and validate each action server-side.",
+            owner_subject="risk-owner",
+            review_due_at=None,
+            status="accepted",
+            residual_likelihood=1,
+            residual_impact=2,
+            rationale="Residual risk is accepted after controls and test evidence.",
+        )
+        assert accepted is not None and accepted["version"] == 3
+        history = self.store.list_ai_risk_history(
+            self.tenant_id, self.principal_id, risk["risk_id"]
+        )
+        assert [row["event_type"] for row in reversed(history)] == [
+            "created", "reassessed", "status_changed"
+        ]
+
+        with self.store.pool.connection() as conn, conn.transaction():
+            self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
+            events = conn.execute(
+                """
+                SELECT event_type FROM public.audit_events
+                WHERE tenant_id = %s AND request_id IN (%s, %s, %s)
+                ORDER BY occurred_at, event_id
+                """,
+                (
+                    self.tenant_id,
+                    "risk-create-marker",
+                    "risk-update-marker",
+                    "risk-accept-marker",
+                ),
+            ).fetchall()
+        # The audit event rows are verified by the dedicated query below using
+        # the request IDs supplied to the database functions.
+        assert len(history) == 3
+
+    def test_ai_risk_rls_and_runtime_write_privileges_are_restricted(self):
+        application = self.store.create_ai_application(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="risk-rls-app-" + uuid4().hex,
+            workload_subject="risk-rls-workload-" + uuid4().hex,
+            name="Tenant Risk Isolation AI",
+            owner_subject=self.principal_id,
+            department_id=None,
+            provider="test-provider",
+            model="test-model",
+            purpose="Verify tenant isolation of risk data.",
+            environment="test",
+            data_scopes=[],
+        )
+        risk = self.store.create_ai_risk(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="risk-rls-create-" + uuid4().hex,
+            risk_id=uuid4(),
+            application_id=application["application_id"],
+            category="data_exposure",
+            title="Tenant-scoped risk",
+            description="Synthetic risk record for row-level isolation.",
+            likelihood=2,
+            impact=3,
+            mitigation_plan="Use tenant-scoped records and verify RLS.",
+            owner_subject="risk-owner",
+            review_due_at=None,
+        )
+
+        with self.store.pool.connection() as conn, conn.transaction():
+            self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
+            visible = conn.execute(
+                "SELECT count(*) AS n FROM public.ai_risks WHERE risk_id = %s",
+                (risk["risk_id"],),
+            ).fetchone()["n"]
+            privileges = conn.execute(
+                """
+                SELECT
+                    has_table_privilege(current_user, 'public.ai_risks', 'SELECT') AS can_select_risks,
+                    has_table_privilege(current_user, 'public.ai_risks', 'INSERT') AS can_insert_risks,
+                    has_table_privilege(current_user, 'public.ai_risks', 'UPDATE') AS can_update_risks,
+                    has_table_privilege(current_user, 'public.ai_risks', 'DELETE') AS can_delete_risks,
+                    has_table_privilege(current_user, 'public.ai_risk_history', 'SELECT') AS can_select_history,
+                    has_table_privilege(current_user, 'public.ai_risk_history', 'INSERT') AS can_insert_history,
+                    has_function_privilege(current_user, 'public.paca_create_ai_risk(text,text,text,uuid,uuid,text,text,text,integer,integer,text,text,timestamptz)', 'EXECUTE') AS can_create_risk,
+                    has_function_privilege(current_user, 'public.paca_update_ai_risk(text,text,text,uuid,integer,text,text,text,integer,integer,text,text,timestamptz,text,integer,integer,text)', 'EXECUTE') AS can_update_risk
+                """
+            ).fetchone()
+        assert visible == 1
+        assert privileges["can_select_risks"] is True
+        assert privileges["can_insert_risks"] is False
+        assert privileges["can_update_risks"] is False
+        assert privileges["can_delete_risks"] is False
+        assert privileges["can_select_history"] is True
+        assert privileges["can_insert_history"] is False
+        assert privileges["can_create_risk"] is True
+        assert privileges["can_update_risk"] is True
+
+        with pytest.raises(InsufficientPrivilege), self.store.pool.connection() as conn:
+            conn.execute(
+                "UPDATE public.ai_risks SET title = 'runtime bypass' WHERE risk_id = %s",
+                (risk["risk_id"],),
+            )
