@@ -162,6 +162,12 @@ ALTER FUNCTION public.paca_reject_audit_mutation() OWNER TO paca_runtime;
 REVOKE CREATE ON DATABASE paca_upgrade_backup_source FROM paca_runtime;
 SQL
 
+# Exercise the read-only pre-upgrade ACL inventory against the populated,
+# intentionally legacy-shaped fixture. This tests the query without mutating it.
+admin_psql "$SOURCE_DB" --file production_service/scripts/audit_pre_upgrade_privileges.sql \
+  > "$WORK_DIR/pre-upgrade-privileges.txt"
+test -s "$WORK_DIR/pre-upgrade-privileges.txt"
+
 # Create and inspect a custom-format backup, then restore to an empty database.
 pg_dump --host "$PGHOST" --port "$PGPORT" --username "$PGUSER" \
   --format=custom --file "$WORK_DIR/pre-upgrade.dump" "$SOURCE_DB"
