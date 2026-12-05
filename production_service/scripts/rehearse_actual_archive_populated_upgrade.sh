@@ -249,7 +249,7 @@ WITH snapshots AS (
     FROM public.security_alerts
     UNION ALL
     SELECT 'tenant_context_keys', count(*),
-           md5(coalesce(string_agg(to_jsonb(key_row)::text, E'\\n' ORDER BY to_jsonb(paca_private.tenant_context_keys)::text), ''))
+           md5(coalesce(string_agg(to_jsonb(key_row)::text, E'\\n' ORDER BY to_jsonb(key_row)::text), ''))
     FROM paca_private.tenant_context_keys AS key_row
 )
 SELECT table_name, row_count, row_digest
