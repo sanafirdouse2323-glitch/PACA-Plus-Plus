@@ -66,7 +66,7 @@ WHERE ns.nspname NOT LIKE 'pg_%'
   )
 ORDER BY ns.nspname, grantee, acl.privilege_type;
 
-\echo '=== Public-schema relation ACL entries and owners ==='
+\echo '=== Non-system relation ACL entries and owners ==='
 SELECT ns.nspname,
        rel.relname,
        rel.relkind,
@@ -86,7 +86,8 @@ CROSS JOIN LATERAL aclexplode(
     )
 ) AS acl
 LEFT JOIN pg_roles AS grantee_role ON grantee_role.oid = acl.grantee
-WHERE ns.nspname = 'public'
+WHERE ns.nspname NOT LIKE 'pg_%'
+  AND ns.nspname <> 'information_schema'
   AND rel.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
   AND (
       acl.grantee = 0
@@ -125,7 +126,7 @@ WHERE proc.proowner = (SELECT oid FROM pg_roles WHERE rolname = 'paca_runtime')
   AND ns.nspname <> 'information_schema'
 ORDER BY object_type, object_name, identity_arguments;
 
-\echo '=== Public-schema routine ACL entries and owners (includes extension routines) ==='
+\echo '=== Non-system routine ACL entries and owners (includes extension routines) ==='
 SELECT ns.nspname,
        proc.proname,
        pg_get_function_identity_arguments(proc.oid) AS identity_arguments,
@@ -140,7 +141,8 @@ CROSS JOIN LATERAL aclexplode(
     COALESCE(proc.proacl, acldefault('f', proc.proowner))
 ) AS acl
 LEFT JOIN pg_roles AS grantee_role ON grantee_role.oid = acl.grantee
-WHERE ns.nspname = 'public'
+WHERE ns.nspname NOT LIKE 'pg_%'
+  AND ns.nspname <> 'information_schema'
   AND (
       acl.grantee = 0
       OR EXISTS (
