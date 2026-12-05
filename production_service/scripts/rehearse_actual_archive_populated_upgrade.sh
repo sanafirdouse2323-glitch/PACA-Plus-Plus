@@ -366,7 +366,11 @@ AND (SELECT count(*) = 1 FROM public.authz_executions
 AND (SELECT count(*) = 1 FROM public.audit_events
      WHERE request_id='preservation-audit-request-2026'
        AND event_type='synthetic_preservation_marker')
-AND (SELECT count(*) = 1 FROM paca_private.tenant_context_keys);
+AND (SELECT count(*) = 1 FROM paca_private.tenant_context_keys)
+AND (SELECT NOT has_function_privilege(
+    'paca_runtime', 'public.hmac(bytea,bytea,text)', 'EXECUTE'))
+AND (SELECT has_function_privilege(
+    current_user, 'public.hmac(bytea,bytea,text)', 'EXECUTE'));
 SQL
 
 {
@@ -376,8 +380,8 @@ SQL
     printf 'Candidate PR head: %s\n' "$PACA_PR_HEAD_SHA"
     printf 'Database: isolated PostgreSQL 18 scratch cluster; Unix socket only\n'
     printf 'Mutation boundary: synthetic rows inserted only into restored scratch copy\n'
-    printf 'Preservation checks: exact row counts and canonical row digests matched for 10 inherited public tables plus the HMAC-key table; both legacy registry tables' row digests matched after rename\n'
-    printf 'Foreign keys: reviewer-to-legacy-application, risk-to-legacy-application, risk-history-to-risk, policy-assignment-to-policy-version validated\n'
+    printf 'Preservation checks: row counts and canonical row digests matched for 10 inherited public tables plus the HMAC-key table; both legacy registry table digests matched after rename\\n'
+    printf 'Tenant-context HMAC primitive: runtime direct EXECUTE revoked; scratch migration owner retains EXECUTE\\n'
     printf 'RLS: enabled and FORCE retained on six inherited risk/governance tables\n'
     printf 'Live Postgres connection: NOT USED\n'
     printf 'Result: PASS\n'
