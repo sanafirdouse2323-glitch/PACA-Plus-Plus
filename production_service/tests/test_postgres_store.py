@@ -2063,6 +2063,45 @@ class TestPostgresStoreIntegration:
                     has_function_privilege(current_user, 'public.paca_update_ai_risk(text,text,text,uuid,integer,text,text,text,integer,integer,text,text,timestamptz,text,integer,integer,text)', 'EXECUTE') AS can_update_risk
                 """
             ).fetchone()
+        other_tenant = self.tenant_id + "-other"
+        other_principal = self.principal_id + "-other"
+        other_application = self.store.create_ai_application(
+            tenant_id=other_tenant,
+            actor_subject=other_principal,
+            request_id="risk-other-app-" + uuid4().hex,
+            workload_subject="risk-other-workload-" + uuid4().hex,
+            name="Other Tenant Risk AI",
+            owner_subject=other_principal,
+            department_id=None,
+            provider="test-provider",
+            model="test-model",
+            purpose="Create an isolated risk record for cross-tenant checks.",
+            environment="test",
+            data_scopes=[],
+        )
+        other_risk = self.store.create_ai_risk(
+            tenant_id=other_tenant,
+            actor_subject=other_principal,
+            request_id="risk-other-create-" + uuid4().hex,
+            risk_id=uuid4(),
+            application_id=other_application["application_id"],
+            category="data_exposure",
+            title="Other tenant private risk",
+            description="This record must not be visible in the current tenant.",
+            likelihood=2,
+            impact=2,
+            mitigation_plan="Keep tenant-scoped records isolated.",
+            owner_subject=other_principal,
+            review_due_at=None,
+        )
+        with self.store.pool.connection() as conn, conn.transaction():
+            self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
+            other_visible = conn.execute(
+                "SELECT count(*) AS n FROM public.ai_risks WHERE risk_id = %s",
+                (other_risk["risk_id"],),
+            ).fetchone()["n"]
+        assert other_visible == 0
+
         assert visible == 1
         assert privileges["can_select_risks"] is True
         assert privileges["can_insert_risks"] is False
@@ -2077,4 +2116,37 @@ class TestPostgresStoreIntegration:
             conn.execute(
                 "UPDATE public.ai_risks SET title = 'runtime bypass' WHERE risk_id = %s",
                 (risk["risk_id"],),
+            )
+
+
+    def test_ai_risk_database_function_binds_actor_to_signed_context(self):
+        application = self.store.create_ai_application(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="risk-forged-app-" + uuid4().hex,
+            workload_subject="risk-forged-workload-" + uuid4().hex,
+            name="Signed Actor Risk AI",
+            owner_subject=self.principal_id,
+            department_id=None,
+            provider="test-provider",
+            model="test-model",
+            purpose="Verify risk writes bind to the signed actor identity.",
+            environment="test",
+            data_scopes=[],
+        )
+        with pytest.raises(InsufficientPrivilege), self.store.pool.connection() as conn, conn.transaction():
+            self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
+            conn.execute(
+                """
+                SELECT * FROM public.paca_create_ai_risk(
+                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                )
+                """,
+                (
+                    self.tenant_id, "forged-actor", "forged-risk-request",
+                    uuid4(), application["application_id"], "prompt_injection",
+                    "Forged actor risk", "The database must reject a mismatched actor.",
+                    2, 3, "Reject forged database actor identities.",
+                    "risk-owner", None,
+                ),
             )
