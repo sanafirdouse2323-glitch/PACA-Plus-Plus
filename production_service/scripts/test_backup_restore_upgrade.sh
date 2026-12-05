@@ -143,6 +143,18 @@ ALTER TABLE public.authz_executions OWNER TO paca_runtime;
 ALTER TABLE public.audit_events OWNER TO paca_runtime;
 ALTER SEQUENCE public.audit_events_event_id_seq OWNER TO paca_runtime;
 ALTER TABLE paca_private.tenant_context_keys OWNER TO paca_runtime;
+ALTER FUNCTION public.paca_context_is_valid() OWNER TO paca_runtime;
+ALTER FUNCTION public.paca_current_tenant_id() OWNER TO paca_runtime;
+ALTER FUNCTION public.paca_set_tenant_context(text, text, integer, text, bigint, bigint, text, text) OWNER TO paca_runtime;
+ALTER FUNCTION public.paca_lock_resource_for_execution(text, text) OWNER TO paca_runtime;
+ALTER FUNCTION public.paca_mark_stale_executions_unknown(integer) OWNER TO paca_runtime;
+GRANT USAGE, CREATE ON SCHEMA paca_private TO paca_runtime;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE paca_private.tenant_context_keys TO paca_runtime;
+GRANT EXECUTE ON FUNCTION public.paca_context_is_valid() TO paca_runtime;
+GRANT EXECUTE ON FUNCTION public.paca_current_tenant_id() TO paca_runtime;
+GRANT EXECUTE ON FUNCTION public.paca_set_tenant_context(text, text, integer, text, bigint, bigint, text, text) TO paca_runtime;
+GRANT EXECUTE ON FUNCTION public.paca_lock_resource_for_execution(text, text) TO paca_runtime;
+GRANT EXECUTE ON FUNCTION public.paca_mark_stale_executions_unknown(integer) TO paca_runtime;
 ALTER TABLE public.ai_applications OWNER TO paca_runtime;
 ALTER TABLE public.ai_application_reviews OWNER TO paca_runtime;
 ALTER FUNCTION public.paca_constant_time_equal(bytea, bytea) OWNER TO paca_runtime;
@@ -167,6 +179,16 @@ admin_psql "$RESTORE_DB" --tuples-only --no-align \
 
 # Apply the candidate migrations to the restored copy as the trusted administrator.
 admin_psql "$RESTORE_DB" --file production_service/paca_service/schema.sql
+
+# The schema transaction must itself remove legacy runtime ownership and
+# access before the separate grants transaction can restore the approved API
+# permissions. A failed second migration therefore leaves the runtime fenced.
+admin_psql "$RESTORE_DB" --tuples-only --no-align \
+  -c "SELECT pg_get_userbyid(nspowner)<>'paca_runtime' FROM pg_namespace WHERE nspname='public'" | grep -qx t
+admin_psql "$RESTORE_DB" --tuples-only --no-align \
+  -c "SELECT count(*)=0 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_roles r ON r.oid=c.relowner WHERE n.nspname='public' AND c.relname IN ('protected_resources','authz_permits','authz_executions','audit_events','audit_events_event_id_seq','ai_applications','ai_application_reviews','ai_application_reviews_review_id_seq','ai_applications_legacy','ai_application_reviews_legacy') AND r.rolname='paca_runtime'" | grep -qx t
+admin_psql "$RESTORE_DB" --tuples-only --no-align \
+  -c "SELECT NOT has_schema_privilege('paca_runtime','public','CREATE') AND NOT has_schema_privilege('paca_runtime','paca_private','USAGE') AND NOT has_table_privilege('paca_runtime','paca_private.tenant_context_keys','SELECT') AND NOT has_function_privilege('paca_runtime','public.paca_context_is_valid()','EXECUTE') AND NOT has_function_privilege('paca_runtime','public.paca_current_tenant_id()','EXECUTE') AND NOT has_function_privilege('paca_runtime','public.paca_set_tenant_context(text,text,integer,text,bigint,bigint,text,text)','EXECUTE') AND NOT has_function_privilege('paca_runtime','public.paca_lock_resource_for_execution(text,text)','EXECUTE') AND NOT has_function_privilege('paca_runtime','public.paca_mark_stale_executions_unknown(integer)','EXECUTE') AND NOT has_table_privilege('paca_runtime','public.protected_resources','SELECT') AND NOT has_table_privilege('paca_runtime','public.authz_permits','SELECT') AND NOT has_table_privilege('paca_runtime','public.authz_executions','SELECT') AND NOT has_table_privilege('paca_runtime','public.audit_events','SELECT') AND NOT has_table_privilege('paca_runtime','public.ai_applications_legacy','SELECT') AND NOT has_table_privilege('paca_runtime','public.ai_application_reviews_legacy','SELECT')" | grep -qx t
 admin_psql "$RESTORE_DB" --file production_service/paca_service/runtime_grants.sql
 
 # Verify the old state survived, its FK is still validated, ownership/ACLs were
