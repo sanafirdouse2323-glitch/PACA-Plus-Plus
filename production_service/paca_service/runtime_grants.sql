@@ -184,6 +184,13 @@ BEGIN
 END
 $paca_function_owners$;
 
+-- pgcrypto grants extension routines to PUBLIC by default. The tenant-context
+-- verifier is SECURITY DEFINER and runs as this trusted owner, so keep only its
+-- required HMAC primitive available to the migration/function owner. The API
+-- runtime receives EXECUTE only on the verifier/setter entry points above.
+REVOKE ALL ON FUNCTION public.hmac(bytea, bytea, text) FROM PUBLIC, paca_runtime;
+GRANT EXECUTE ON FUNCTION public.hmac(bytea, bytea, text) TO CURRENT_USER;
+
 REVOKE ALL ON FUNCTION public.paca_mark_stale_executions_unknown(integer) FROM PUBLIC, paca_runtime;
 -- Global stale-execution recovery is intentionally owner/admin-only.
 
