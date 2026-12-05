@@ -376,7 +376,7 @@ SQL
     printf 'Candidate PR head: %s\n' "$PACA_PR_HEAD_SHA"
     printf 'Database: isolated PostgreSQL 18 scratch cluster; Unix socket only\n'
     printf 'Mutation boundary: synthetic rows inserted only into restored scratch copy\n'
-    printf 'Preservation checks: exact row counts and canonical row digests matched for 11 inherited tables plus HMAC-key table; old registry rows matched after rename\n'
+    printf 'Preservation checks: exact row counts and canonical row digests matched for 10 inherited public tables plus the HMAC-key table; both legacy registry tables' row digests matched after rename\n'
     printf 'Foreign keys: reviewer-to-legacy-application, risk-to-legacy-application, risk-history-to-risk, policy-assignment-to-policy-version validated\n'
     printf 'RLS: enabled and FORCE retained on six inherited risk/governance tables\n'
     printf 'Live Postgres connection: NOT USED\n'
