@@ -18,6 +18,17 @@ ALTER TABLE public.audit_events OWNER TO CURRENT_USER;
 ALTER SEQUENCE public.audit_events_event_id_seq OWNER TO CURRENT_USER;
 ALTER TABLE public.ai_applications OWNER TO CURRENT_USER;
 ALTER TABLE public.ai_application_reviews OWNER TO CURRENT_USER;
+ALTER TABLE public.ai_risks OWNER TO CURRENT_USER;
+ALTER TABLE public.ai_risk_history OWNER TO CURRENT_USER;
+ALTER SEQUENCE public.ai_risk_history_history_id_seq OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_reject_ai_risk_history_mutation() OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_create_ai_risk(
+    text, text, text, uuid, uuid, text, text, text, integer, integer, text, text, timestamptz
+) OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_update_ai_risk(
+    text, text, text, uuid, integer, text, text, text, integer, integer, text, text,
+    timestamptz, text, integer, integer, text
+) OWNER TO CURRENT_USER;
 ALTER FUNCTION public.paca_reject_execution_workload_rebind() OWNER TO CURRENT_USER;
 ALTER FUNCTION public.paca_reject_permit_workload_rebind() OWNER TO CURRENT_USER;
 ALTER FUNCTION public.paca_register_ai_application(
@@ -55,6 +66,16 @@ REVOKE ALL ON TABLE public.protected_resources, public.authz_permits,
 REVOKE ALL ON SEQUENCE public.audit_events_event_id_seq FROM PUBLIC, paca_runtime;
 REVOKE ALL ON TABLE public.ai_applications, public.ai_application_reviews FROM PUBLIC, paca_runtime;
 REVOKE ALL ON SEQUENCE public.ai_application_reviews_review_id_seq FROM PUBLIC, paca_runtime;
+REVOKE ALL ON TABLE public.ai_risks, public.ai_risk_history FROM PUBLIC, paca_runtime;
+REVOKE ALL ON SEQUENCE public.ai_risk_history_history_id_seq FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_reject_ai_risk_history_mutation() FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_create_ai_risk(
+    text, text, text, uuid, uuid, text, text, text, integer, integer, text, text, timestamptz
+) FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_update_ai_risk(
+    text, text, text, uuid, integer, text, text, text, integer, integer, text, text,
+    timestamptz, text, integer, integer, text
+) FROM PUBLIC, paca_runtime;
 
 -- Older text-ID governance tables are preserved as read-only migration
 -- archives. Reclaim ownership and revoke all former runtime access explicitly.
