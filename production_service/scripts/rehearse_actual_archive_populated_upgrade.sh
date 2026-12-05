@@ -249,8 +249,8 @@ WITH snapshots AS (
     FROM public.security_alerts
     UNION ALL
     SELECT 'tenant_context_keys', count(*),
-           md5(coalesce(string_agg(to_jsonb(paca_private.tenant_context_keys)::text, E'\\n' ORDER BY to_jsonb(paca_private.tenant_context_keys)::text), ''))
-    FROM paca_private.tenant_context_keys
+           md5(coalesce(string_agg(to_jsonb(key_row)::text, E'\\n' ORDER BY to_jsonb(paca_private.tenant_context_keys)::text), ''))
+    FROM paca_private.tenant_context_keys AS key_row
 )
 SELECT table_name, row_count, row_digest
 FROM snapshots
@@ -270,11 +270,12 @@ snapshot_registry() {
         --set=ON_ERROR_STOP=1 --host="$SOCKET_DIR" --port="$PORT" \
         --username=postgres --dbname="$DB" > "$output" <<SQL
 SELECT 'ai_applications', count(*),
-       md5(coalesce(string_agg(to_jsonb($apps_table)::text, E'\\\\n' ORDER BY to_jsonb($apps_table)::text), ''))
-FROM public.$apps_table
+       md5(coalesce(string_agg(to_jsonb(apps_row)::text, E'\\\\n' ORDER BY to_jsonb(apps_row)::text), ''))
+FROM public.$apps_table AS apps_row
 UNION ALL
 SELECT 'ai_application_reviews', count(*),
-       md5(coalesce(string_agg(to_jsonb($reviews_table)::text, E'\\\\n' ORDER BY to_jsonb($reviews_table)::text), ''));
+       md5(coalesce(string_agg(to_jsonb(reviews_row)::text, E'\\\\n' ORDER BY to_jsonb(reviews_row)::text), ''))
+FROM public.$reviews_table AS reviews_row;
 SQL
 }
 snapshot_core /tmp/paca-populated-before.tsv
