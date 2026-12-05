@@ -62,18 +62,6 @@ def _strict_bool(env: dict[str, str], name: str, default: bool = False) -> bool:
     raise ConfigurationError(f"{name} must be exactly 'true' or 'false'.")
 
 
-def _strict_bool(env: dict[str, str], name: str, default: bool = False) -> bool:
-    raw = env.get(name)
-    if raw is None:
-        return default
-    value = raw.strip().lower()
-    if value == "true":
-        return True
-    if value == "false":
-        return False
-    raise ConfigurationError(f"{name} must be exactly 'true' or 'false'.")
-
-
 def _positive_float(env: dict[str, str], name: str, default: str, maximum: float) -> float:
     try:
         value = float(env.get(name, default))
