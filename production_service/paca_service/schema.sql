@@ -7,7 +7,7 @@ CREATE EXTENSION IF NOT EXISTS pgcrypto;
 -- The HMAC key is provisioned by the database administrator. The runtime role
 -- has no schema/table access; SECURITY DEFINER verification functions read it.
 CREATE SCHEMA IF NOT EXISTS paca_private;
-REVOKE ALL ON SCHEMA paca_private FROM PUBLIC;
+REVOKE ALL ON SCHEMA paca_private FROM PUBLIC, paca_runtime;
 CREATE TABLE IF NOT EXISTS paca_private.tenant_context_keys (
     key_id TEXT PRIMARY KEY,
     key_material BYTEA NOT NULL CHECK (octet_length(key_material) = 32),
@@ -20,8 +20,8 @@ CREATE TABLE IF NOT EXISTS paca_private.tenant_context_keys (
 -- legacy runtime owner cannot read, replace, or drop the signing-key store.
 ALTER SCHEMA paca_private OWNER TO CURRENT_USER;
 ALTER TABLE paca_private.tenant_context_keys OWNER TO CURRENT_USER;
-REVOKE ALL ON SCHEMA paca_private FROM PUBLIC;
-REVOKE ALL ON TABLE paca_private.tenant_context_keys FROM PUBLIC;
+REVOKE ALL ON SCHEMA paca_private FROM PUBLIC, paca_runtime;
+REVOKE ALL ON TABLE paca_private.tenant_context_keys FROM PUBLIC, paca_runtime;
 
 CREATE OR REPLACE FUNCTION public.paca_constant_time_equal(
     p_expected BYTEA,
@@ -47,7 +47,7 @@ BEGIN
     RETURN v_difference = 0;
 END;
 $paca_compare$;
-REVOKE ALL ON FUNCTION public.paca_constant_time_equal(bytea, bytea) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.paca_constant_time_equal(bytea, bytea) FROM PUBLIC, paca_runtime;
 
 CREATE OR REPLACE FUNCTION public.paca_context_is_valid()
 RETURNS BOOLEAN
@@ -121,7 +121,7 @@ EXCEPTION
 END;
 $paca_context$;
 
-REVOKE ALL ON FUNCTION public.paca_context_is_valid() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.paca_context_is_valid() FROM PUBLIC, paca_runtime;
 
 CREATE OR REPLACE FUNCTION public.paca_current_tenant_id()
 RETURNS TEXT
@@ -137,7 +137,7 @@ AS $paca_tenant$
     END
 $paca_tenant$;
 
-REVOKE ALL ON FUNCTION public.paca_current_tenant_id() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.paca_current_tenant_id() FROM PUBLIC, paca_runtime;
 
 CREATE OR REPLACE FUNCTION public.paca_set_tenant_context(
     p_tenant_id TEXT,
@@ -169,7 +169,7 @@ BEGIN
 END;
 $paca_set_context$;
 
-REVOKE ALL ON FUNCTION public.paca_set_tenant_context(text, text, integer, text, bigint, bigint, text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.paca_set_tenant_context(text, text, integer, text, bigint, bigint, text, text) FROM PUBLIC, paca_runtime;
 
 CREATE TABLE IF NOT EXISTS protected_resources (
     tenant_id TEXT NOT NULL,
@@ -580,7 +580,7 @@ BEGIN
     RETURN NEW;
 END;
 $paca_execution_workload_binding$;
-REVOKE ALL ON FUNCTION public.paca_reject_execution_workload_rebind() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.paca_reject_execution_workload_rebind() FROM PUBLIC, paca_runtime;
 DROP TRIGGER IF EXISTS authz_executions_workload_binding_immutable
     ON public.authz_executions;
 CREATE TRIGGER authz_executions_workload_binding_immutable
@@ -624,7 +624,7 @@ BEGIN
     RETURN NEW;
 END;
 $paca_permit_workload_binding$;
-REVOKE ALL ON FUNCTION public.paca_reject_permit_workload_rebind() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.paca_reject_permit_workload_rebind() FROM PUBLIC, paca_runtime;
 DROP TRIGGER IF EXISTS authz_permits_workload_binding_immutable
     ON public.authz_permits;
 CREATE TRIGGER authz_permits_workload_binding_immutable
@@ -729,7 +729,7 @@ BEGIN
     RAISE EXCEPTION 'ai_application_reviews is append-only';
 END;
 $paca_application_review_guard$;
-REVOKE ALL ON FUNCTION public.paca_reject_ai_application_review_mutation() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.paca_reject_ai_application_review_mutation() FROM PUBLIC, paca_runtime;
 DROP TRIGGER IF EXISTS ai_application_reviews_no_mutation
     ON public.ai_application_reviews;
 CREATE TRIGGER ai_application_reviews_no_mutation
@@ -841,7 +841,7 @@ END;
 $paca_register_ai_application$;
 REVOKE ALL ON FUNCTION public.paca_register_ai_application(
     text, text, uuid, text, text, text, text, text, text, text, text, jsonb
-) FROM PUBLIC;
+) FROM PUBLIC, paca_runtime;
 
 -- Serialize an execution claim with concurrent approval/suspension/revocation.
 -- The caller keeps this row lock until the same transaction inserts its claim.
@@ -862,7 +862,7 @@ AS $paca_lock_ai_application$
     FOR SHARE
 $paca_lock_ai_application$;
 REVOKE ALL ON FUNCTION public.paca_lock_ai_application_for_execution(text, uuid)
-    FROM PUBLIC;
+    FROM PUBLIC, paca_runtime;
 
 CREATE OR REPLACE FUNCTION public.paca_guard_ai_application_update()
 RETURNS trigger
@@ -884,7 +884,7 @@ BEGIN
     RETURN NEW;
 END;
 $paca_ai_application_update_guard$;
-REVOKE ALL ON FUNCTION public.paca_guard_ai_application_update() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.paca_guard_ai_application_update() FROM PUBLIC, paca_runtime;
 DROP TRIGGER IF EXISTS ai_applications_no_direct_update ON public.ai_applications;
 CREATE TRIGGER ai_applications_no_direct_update
     BEFORE UPDATE ON public.ai_applications
@@ -915,7 +915,7 @@ BEGIN
     RETURN NEW;
 END;
 $paca_ai_application_insert_guard$;
-REVOKE ALL ON FUNCTION public.paca_guard_ai_application_insert() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.paca_guard_ai_application_insert() FROM PUBLIC, paca_runtime;
 DROP TRIGGER IF EXISTS ai_applications_pending_registration_only ON public.ai_applications;
 CREATE TRIGGER ai_applications_pending_registration_only
     BEFORE INSERT ON public.ai_applications
@@ -1041,6 +1041,92 @@ END;
 $paca_review_ai_application$;
 REVOKE ALL ON FUNCTION public.paca_review_ai_application(
     text, text, uuid, text, text, jsonb
-) FROM PUBLIC;
+) FROM PUBLIC, paca_runtime;
+
+-- Commit this schema with the application role fenced out. The following
+-- runtime_grants.sql transaction restores only the reviewed least-privilege
+-- access. This closes the interval between the two administrator migrations.
+ALTER SCHEMA public OWNER TO CURRENT_USER;
+ALTER TABLE public.protected_resources OWNER TO CURRENT_USER;
+ALTER TABLE public.authz_permits OWNER TO CURRENT_USER;
+ALTER TABLE public.authz_executions OWNER TO CURRENT_USER;
+ALTER TABLE public.audit_events OWNER TO CURRENT_USER;
+ALTER SEQUENCE public.audit_events_event_id_seq OWNER TO CURRENT_USER;
+ALTER TABLE public.ai_applications OWNER TO CURRENT_USER;
+ALTER TABLE public.ai_application_reviews OWNER TO CURRENT_USER;
+ALTER SEQUENCE public.ai_application_reviews_review_id_seq OWNER TO CURRENT_USER;
+
+REVOKE CREATE ON SCHEMA public FROM PUBLIC, paca_runtime;
+REVOKE ALL ON TABLE
+    public.protected_resources,
+    public.authz_permits,
+    public.authz_executions,
+    public.audit_events,
+    public.ai_applications,
+    public.ai_application_reviews
+FROM PUBLIC, paca_runtime;
+REVOKE ALL ON SEQUENCE
+    public.audit_events_event_id_seq,
+    public.ai_application_reviews_review_id_seq
+FROM PUBLIC, paca_runtime;
+
+-- A legacy text registry is retained for administrators, not for the runtime.
+DO $paca_quarantine_legacy_registry$
+BEGIN
+    IF to_regclass('public.ai_applications_legacy') IS NOT NULL THEN
+        ALTER TABLE public.ai_applications_legacy OWNER TO CURRENT_USER;
+        EXECUTE 'REVOKE ALL ON TABLE public.ai_applications_legacy FROM PUBLIC, paca_runtime';
+    END IF;
+    IF to_regclass('public.ai_application_reviews_legacy') IS NOT NULL THEN
+        ALTER TABLE public.ai_application_reviews_legacy OWNER TO CURRENT_USER;
+        EXECUTE 'REVOKE ALL ON TABLE public.ai_application_reviews_legacy FROM PUBLIC, paca_runtime';
+    END IF;
+END
+$paca_quarantine_legacy_registry$;
+
+-- CREATE OR REPLACE preserves SECURITY DEFINER ownership. Reassign the
+-- authorization entry points in this same transaction; older helper functions
+-- installed by runtime_grants.sql are included when they already exist.
+DO $paca_restore_function_owners$
+DECLARE
+    target_function regprocedure;
+BEGIN
+    FOREACH target_function IN ARRAY ARRAY[
+        'public.paca_constant_time_equal(bytea, bytea)'::regprocedure,
+        'public.paca_context_is_valid()'::regprocedure,
+        'public.paca_current_tenant_id()'::regprocedure,
+        'public.paca_set_tenant_context(text, text, integer, text, bigint, bigint, text, text)'::regprocedure,
+        'public.paca_reject_execution_workload_rebind()'::regprocedure,
+        'public.paca_reject_permit_workload_rebind()'::regprocedure,
+        'public.paca_reject_audit_mutation()'::regprocedure,
+        'public.paca_reject_ai_application_review_mutation()'::regprocedure,
+        'public.paca_register_ai_application(text, text, uuid, text, text, text, text, text, text, text, text, jsonb)'::regprocedure,
+        'public.paca_lock_ai_application_for_execution(text, uuid)'::regprocedure,
+        'public.paca_guard_ai_application_update()'::regprocedure,
+        'public.paca_guard_ai_application_insert()'::regprocedure,
+        'public.paca_review_ai_application(text, text, uuid, text, text, jsonb)'::regprocedure
+    ]
+    LOOP
+        EXECUTE format('ALTER FUNCTION %s OWNER TO %I', target_function, current_user);
+        EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC, paca_runtime', target_function);
+    END LOOP;
+
+    target_function := to_regprocedure('public.paca_lock_resource_for_execution(text, text)');
+    IF target_function IS NOT NULL THEN
+        EXECUTE format('ALTER FUNCTION %s OWNER TO %I', target_function, current_user);
+        EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC, paca_runtime', target_function);
+    END IF;
+
+    target_function := to_regprocedure('public.paca_mark_stale_executions_unknown(integer)');
+    IF target_function IS NOT NULL THEN
+        EXECUTE format('ALTER FUNCTION %s OWNER TO %I', target_function, current_user);
+        EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC, paca_runtime', target_function);
+    END IF;
+END
+$paca_restore_function_owners$;
+
+-- The HMAC primitive is enabled for the trusted verifier owner by the grants
+-- migration only; the runtime never calls it directly.
+REVOKE ALL ON FUNCTION public.hmac(bytea, bytea, text) FROM PUBLIC, paca_runtime;
 
 COMMIT;
