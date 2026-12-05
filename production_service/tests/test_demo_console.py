@@ -56,3 +56,9 @@ def test_demo_console_is_same_origin_no_store_and_nonce_protected():
     assert '"/v1/authorizations"' in html
     assert '"/v1/executions"' in html
     assert "enterprise governance dashboard" in html
+    # An unresolved or uncertain effect must retain the permit/idempotency identity.
+    assert "executionAttempted" in html
+    assert "executionSettled" in html
+    assert "hasUnresolvedExecution" in html
+    assert "beforeunload" in html
+    assert "Do not start a new execution." in html
