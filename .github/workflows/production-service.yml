@@ -30,7 +30,8 @@ jobs:
       PACA_TENANT_CONTEXT_KEY_ID: v1
     services:
       postgres:
-        image: postgres:17-alpine
+        # Match the Railway PostgreSQL 18 major version for migration integration tests.
+        image: postgres:18-alpine
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
