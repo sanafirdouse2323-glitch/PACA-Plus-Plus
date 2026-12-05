@@ -1,0 +1,205 @@
+#!/usr/bin/env bash
+# Build a synthetic database using the exact PR-base schema, seed durable PACA
+# records and the legacy text registry, dump/restore it, then run the new upgrade.
+# This is isolated CI evidence, not a production/customer backup rehearsal.
+set -Eeuo pipefail
+
+test -n "$PACA_UPGRADE_BASE_SHA"
+test -n "$PACA_TENANT_CONTEXT_HMAC_KEY"
+test -n "$PACA_TENANT_CONTEXT_KEY_ID"
+test -n "$PGPASSWORD"
+export PGHOST=localhost
+export PGPORT=5432
+export PGUSER=postgres
+
+SOURCE_DB=paca_upgrade_backup_source
+RESTORE_DB=paca_upgrade_backup_restore
+WORK_DIR="$(mktemp -d)"
+
+cleanup() {
+  local status=$?
+  set +e
+  dropdb --if-exists --host "$PGHOST" --port "$PGPORT" --username "$PGUSER" "$RESTORE_DB"
+  dropdb --if-exists --host "$PGHOST" --port "$PGPORT" --username "$PGUSER" "$SOURCE_DB"
+  rm -rf "$WORK_DIR"
+  exit "$status"
+}
+trap cleanup EXIT
+
+admin_psql() {
+  local database="$1"; shift
+  psql --no-psqlrc --host "$PGHOST" --port "$PGPORT" --username "$PGUSER" \
+    --dbname "$database" --set=ON_ERROR_STOP=1 "$@"
+}
+
+git fetch --no-tags origin "$PACA_UPGRADE_BASE_SHA" --depth=1
+git show "$PACA_UPGRADE_BASE_SHA:production_service/paca_service/schema.sql" > "$WORK_DIR/base-schema.sql"
+git show "$PACA_UPGRADE_BASE_SHA:production_service/paca_service/runtime_grants.sql" > "$WORK_DIR/base-grants.sql"
+
+createdb --host "$PGHOST" --port "$PGPORT" --username "$PGUSER" "$SOURCE_DB"
+createdb --host "$PGHOST" --port "$PGPORT" --username "$PGUSER" "$RESTORE_DB"
+
+# Recreate the actual schema at the PR base commit and its restricted runtime grants.
+admin_psql "$SOURCE_DB" --file "$WORK_DIR/base-schema.sql"
+admin_psql "$SOURCE_DB" --file "$WORK_DIR/base-grants.sql"
+
+# Persist a signing key, protected resource, permit, execution and audit event.
+admin_psql "$SOURCE_DB" --set=context_key_id="$PACA_TENANT_CONTEXT_KEY_ID" \
+  --set=context_key="$PACA_TENANT_CONTEXT_HMAC_KEY" <<'SQL'
+INSERT INTO paca_private.tenant_context_keys (key_id, key_material, enabled)
+VALUES (:'context_key_id', decode(:'context_key', 'hex'), TRUE);
+INSERT INTO public.protected_resources
+  (tenant_id, resource_id, owner_id, kind, status, attributes)
+VALUES
+  ('upgrade-tenant-ci', 'upgrade-file-ci', 'upgrade-owner-ci', 'file', 'active',
+   '{"relative_path":"upgrade-fixture.txt"}'::jsonb);
+INSERT INTO public.authz_permits
+  (permit_id, tenant_id, principal_id, action, resource_id, arguments_digest,
+   context_digest, policy_revision, decision_id, status, expires_at)
+VALUES
+  ('00000000-0000-4000-8000-000000000010', 'upgrade-tenant-ci',
+   'upgrade-principal-ci', 'file.read', 'upgrade-file-ci', repeat('a',64),
+   repeat('b',64), 'base-policy-ci', 'base-decision-ci', 'succeeded',
+   now() + interval '1 day');
+INSERT INTO public.authz_executions
+  (execution_id, permit_id, tenant_id, principal_id, idempotency_key,
+   request_digest, status, result_json, finished_at)
+VALUES
+  ('00000000-0000-4000-8000-000000000020',
+   '00000000-0000-4000-8000-000000000010', 'upgrade-tenant-ci',
+   'upgrade-principal-ci', 'backup-restore-ci', repeat('c',64),
+   'succeeded', '{"preserved":true}'::jsonb, now());
+INSERT INTO public.audit_events
+  (request_id, tenant_id, principal_id, event_type, action, resource_id,
+   permit_id, execution_id, reason_code, policy_revision, arguments_digest,
+   context_digest, details)
+VALUES
+  ('backup-restore-marker-ci', 'upgrade-tenant-ci', 'upgrade-principal-ci',
+   'backup_restore_upgrade_marker', 'file.read', 'upgrade-file-ci',
+   '00000000-0000-4000-8000-000000000010',
+   '00000000-0000-4000-8000-000000000020', 'synthetic_fixture',
+   'base-policy-ci', repeat('a',64), repeat('b',64),
+   '{"fixture":"synthetic"}'::jsonb);
+SQL
+
+# Recreate the old text-ID registry and its review FK before backup.
+admin_psql "$SOURCE_DB" <<'SQL'
+CREATE TABLE public.ai_applications (
+  application_id text NOT NULL, tenant_id text NOT NULL, workload_subject text NOT NULL,
+  name text NOT NULL, owner_id text NOT NULL, department_id text,
+  status text NOT NULL CHECK (status IN ('pending','approved','suspended','revoked')),
+  purpose text, provider text, workload_type text, environment text,
+  credential_status text NOT NULL DEFAULT 'managed_external'
+    CHECK (credential_status IN ('managed_external','active','suspended','revoked')),
+  approval_expires_at timestamptz, approval_conditions text,
+  created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, application_id), UNIQUE (tenant_id, workload_subject)
+);
+CREATE INDEX ai_applications_workload_idx ON public.ai_applications (tenant_id, workload_subject);
+CREATE TABLE public.ai_application_reviews (
+  review_id uuid PRIMARY KEY, tenant_id text NOT NULL, application_id text NOT NULL,
+  previous_status text NOT NULL, status text NOT NULL, reviewer_id text NOT NULL,
+  rationale text NOT NULL, conditions text, created_at timestamptz NOT NULL DEFAULT now(),
+  FOREIGN KEY (tenant_id, application_id)
+    REFERENCES public.ai_applications (tenant_id, application_id)
+);
+CREATE INDEX ai_application_reviews_tenant_time_idx
+  ON public.ai_application_reviews (tenant_id, created_at DESC);
+ALTER TABLE public.ai_applications ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.ai_applications FORCE ROW LEVEL SECURITY;
+CREATE POLICY ai_applications_tenant_isolation ON public.ai_applications
+  USING (tenant_id = public.paca_current_tenant_id())
+  WITH CHECK (tenant_id = public.paca_current_tenant_id());
+ALTER TABLE public.ai_application_reviews ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.ai_application_reviews FORCE ROW LEVEL SECURITY;
+CREATE POLICY ai_application_reviews_tenant_isolation ON public.ai_application_reviews
+  USING (tenant_id = public.paca_current_tenant_id())
+  WITH CHECK (tenant_id = public.paca_current_tenant_id());
+INSERT INTO public.ai_applications
+  (application_id, tenant_id, workload_subject, name, owner_id, status, purpose, provider, environment)
+VALUES
+  ('legacy-app:not-a-uuid', 'legacy-tenant-ci', 'legacy-workload-ci', 'Legacy AI',
+   'legacy-owner-ci', 'approved', 'preserve legacy application', 'legacy-provider', 'legacy');
+INSERT INTO public.ai_application_reviews
+  (review_id, tenant_id, application_id, previous_status, status, reviewer_id, rationale, conditions)
+VALUES
+  ('00000000-0000-4000-8000-000000000001', 'legacy-tenant-ci',
+   'legacy-app:not-a-uuid', 'pending', 'approved', 'legacy-reviewer-ci',
+   'Legacy reviewer history must survive dump and restore.', 'legacy-condition');
+SQL
+
+# Model a previous installation in which the restricted runtime role acquired
+# ownership of sensitive schemas/tables/functions. The new grants migration must
+# reclaim those objects after restore.
+admin_psql "$SOURCE_DB" <<'SQL'
+GRANT CREATE ON DATABASE paca_upgrade_backup_source TO paca_runtime;
+GRANT CREATE ON SCHEMA public TO paca_runtime;
+GRANT CREATE ON SCHEMA paca_private TO paca_runtime;
+ALTER SCHEMA public OWNER TO paca_runtime;
+ALTER SCHEMA paca_private OWNER TO paca_runtime;
+ALTER TABLE public.protected_resources OWNER TO paca_runtime;
+ALTER TABLE public.authz_permits OWNER TO paca_runtime;
+ALTER TABLE public.authz_executions OWNER TO paca_runtime;
+ALTER TABLE public.audit_events OWNER TO paca_runtime;
+ALTER SEQUENCE public.audit_events_event_id_seq OWNER TO paca_runtime;
+ALTER TABLE paca_private.tenant_context_keys OWNER TO paca_runtime;
+ALTER TABLE public.ai_applications OWNER TO paca_runtime;
+ALTER TABLE public.ai_application_reviews OWNER TO paca_runtime;
+ALTER FUNCTION public.paca_constant_time_equal(bytea, bytea) OWNER TO paca_runtime;
+ALTER FUNCTION public.paca_reject_audit_mutation() OWNER TO paca_runtime;
+REVOKE CREATE ON DATABASE paca_upgrade_backup_source FROM paca_runtime;
+SQL
+
+# Create and inspect a custom-format backup, then restore to an empty database.
+pg_dump --host "$PGHOST" --port "$PGPORT" --username "$PGUSER" \
+  --format=custom --file "$WORK_DIR/pre-upgrade.dump" "$SOURCE_DB"
+pg_restore --list "$WORK_DIR/pre-upgrade.dump" > "$WORK_DIR/restore-list.txt"
+admin_psql postgres -c "GRANT CREATE ON DATABASE $RESTORE_DB TO paca_runtime;"
+pg_restore --host "$PGHOST" --port "$PGPORT" --username "$PGUSER" \
+  --dbname "$RESTORE_DB" --exit-on-error "$WORK_DIR/pre-upgrade.dump"
+admin_psql "$RESTORE_DB" -c "REVOKE CREATE ON DATABASE $RESTORE_DB FROM paca_runtime;"
+
+# Check restored records before applying any new schema.
+admin_psql "$RESTORE_DB" --tuples-only --no-align \
+  -c "SELECT count(*)=1 FROM public.authz_executions WHERE execution_id='00000000-0000-4000-8000-000000000020' AND result_json='{\"preserved\":true}'::jsonb" | grep -qx t
+admin_psql "$RESTORE_DB" --tuples-only --no-align \
+  -c "SELECT count(*)=1 FROM public.ai_application_reviews WHERE application_id='legacy-app:not-a-uuid' AND reviewer_id='legacy-reviewer-ci'" | grep -qx t
+
+# Apply the candidate migrations to the restored copy as the trusted administrator.
+admin_psql "$RESTORE_DB" --file production_service/paca_service/schema.sql
+admin_psql "$RESTORE_DB" --file production_service/paca_service/runtime_grants.sql
+
+# Verify the old state survived, its FK is still validated, ownership/ACLs were
+# repaired, the signing key remains, and the new active registry is UUID-backed.
+admin_psql "$RESTORE_DB" --set=context_key_id="$PACA_TENANT_CONTEXT_KEY_ID" \
+  --tuples-only --no-align <<'SQL' | grep -qx t
+SELECT
+ (SELECT count(*)=1 FROM protected_resources WHERE tenant_id='upgrade-tenant-ci' AND resource_id='upgrade-file-ci')
+ AND (SELECT count(*)=1 FROM authz_permits WHERE permit_id='00000000-0000-4000-8000-000000000010' AND status='succeeded')
+ AND (SELECT count(*)=1 FROM authz_executions WHERE execution_id='00000000-0000-4000-8000-000000000020' AND status='succeeded' AND result_json='{"preserved":true}'::jsonb)
+ AND (SELECT count(*)=1 FROM audit_events WHERE request_id='backup-restore-marker-ci' AND event_type='backup_restore_upgrade_marker')
+ AND (SELECT count(*)=1 FROM paca_private.tenant_context_keys WHERE key_id=:'context_key_id' AND enabled AND octet_length(key_material)=32)
+ AND (SELECT count(*)=1 FROM ai_applications_legacy WHERE tenant_id='legacy-tenant-ci' AND application_id='legacy-app:not-a-uuid')
+ AND (SELECT count(*)=1 FROM ai_application_reviews_legacy WHERE tenant_id='legacy-tenant-ci' AND application_id='legacy-app:not-a-uuid' AND reviewer_id='legacy-reviewer-ci')
+ AND (SELECT count(*)=1 FROM pg_constraint WHERE conrelid='public.ai_application_reviews_legacy'::regclass AND confrelid='public.ai_applications_legacy'::regclass AND contype='f' AND convalidated)
+ AND (SELECT count(*)=0 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_roles r ON r.oid=c.relowner
+      WHERE n.nspname='public' AND c.relname IN ('ai_applications_legacy','ai_application_reviews_legacy') AND r.rolname='paca_runtime')
+ AND (SELECT NOT has_table_privilege('paca_runtime','public.ai_applications_legacy','SELECT')
+      AND NOT has_table_privilege('paca_runtime','public.ai_applications_legacy','INSERT')
+      AND NOT has_table_privilege('paca_runtime','public.ai_applications_legacy','UPDATE')
+      AND NOT has_table_privilege('paca_runtime','public.ai_applications_legacy','DELETE')
+      AND NOT has_table_privilege('paca_runtime','public.ai_applications_legacy','TRUNCATE')
+      AND NOT has_table_privilege('paca_runtime','public.ai_applications_legacy','REFERENCES')
+      AND NOT has_table_privilege('paca_runtime','public.ai_applications_legacy','TRIGGER')
+      AND NOT has_table_privilege('paca_runtime','public.ai_application_reviews_legacy','SELECT')
+      AND NOT has_table_privilege('paca_runtime','public.ai_application_reviews_legacy','INSERT')
+      AND NOT has_table_privilege('paca_runtime','public.ai_application_reviews_legacy','UPDATE')
+      AND NOT has_table_privilege('paca_runtime','public.ai_application_reviews_legacy','DELETE')
+      AND NOT has_table_privilege('paca_runtime','public.ai_application_reviews_legacy','TRUNCATE')
+      AND NOT has_table_privilege('paca_runtime','public.ai_application_reviews_legacy','REFERENCES')
+      AND NOT has_table_privilege('paca_runtime','public.ai_application_reviews_legacy','TRIGGER'))
+ AND (SELECT data_type='uuid' FROM information_schema.columns WHERE table_schema='public' AND table_name='ai_applications' AND column_name='application_id')
+ AND (SELECT NOT rolbypassrls AND NOT rolreplication FROM pg_roles WHERE rolname='paca_runtime');
+SQL
+
+echo "PASS: synthetic pre-upgrade PACA++ database backup restored and migrated with seeded data, legacy registry history/FK, and signing key preserved."
