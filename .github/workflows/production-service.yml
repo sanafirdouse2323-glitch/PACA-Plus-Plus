@@ -20,6 +20,7 @@ permissions:
 jobs:
   python-and-postgres:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     env:
       PACA_TEST_ADMIN_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/paca_test
       PACA_TEST_DATABASE_URL: postgresql://paca_runtime:paca_test_runtime_password@localhost:5432/paca_test
@@ -632,6 +633,7 @@ jobs:
   # Re-run the same documented local synthetic-identity demo on every PR.
   local-e2e-demo:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     env:
       PACA_BENCHMARK_REPORT_PATH: /tmp/paca-local-oidc-demo-benchmark.json
     steps:
@@ -682,6 +684,7 @@ jobs:
 
   opa-policy:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
