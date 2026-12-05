@@ -66,6 +66,26 @@ intended workloads are onboarded and independently approved. An online
 Railway container without a schema and verified OIDC configuration is not an
 end-to-end PACA deployment.
 
+## Review, suspension and revocation during execution
+
+The registry review procedure serializes workload status changes with linked
+authorization executions. If a linked `authz_executions` row is still
+`executing`, both suspension and revocation are rejected by the database
+review function with SQLSTATE `55006`. `PostgresStore` maps this condition to
+`active_execution_in_progress`; the review endpoint returns HTTP `409` with
+`detail.code = invalid_application_transition` and
+`detail.reason = active_execution_in_progress`. The failed transaction does
+not apply the requested status transition or append a review decision.
+
+The reviewer should retry the status change only after the linked execution
+has reached a terminal database state (`succeeded`, `failed`, or
+`unknown`). An `unknown` execution outcome is not evidence that an external
+effect did not occur. After terminal finalization, suspension or terminal
+revocation can proceed; revocation prevents future permits and execution
+claims. It does **not** cancel, undo, or reliably interrupt an external effect
+that has already been dispatched. Cancellation or compensation requires
+explicit support and separate guarantees from the relevant effect adapter.
+
 ## Railway private OPA trust boundary
 
 For this Railway prototype profile, the API calls OPA only through
