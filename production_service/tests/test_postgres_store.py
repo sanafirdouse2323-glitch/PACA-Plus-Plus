@@ -7,15 +7,14 @@ from uuid import uuid4
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
+from psycopg.errors import InsufficientPrivilege
+from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 
 from paca_service.adapters import AdapterRouter
 from paca_service.app import create_app
 from paca_service.auth import Principal
 from paca_service.config import Settings
-from psycopg.errors import InsufficientPrivilege
-from psycopg.rows import dict_row
-from psycopg.types.json import Jsonb
-
 from paca_service.security import canonical_digest
 from paca_service.store import (
     ApplicationTransitionError,
