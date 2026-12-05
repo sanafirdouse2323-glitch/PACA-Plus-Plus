@@ -279,6 +279,11 @@ jobs:
           ON CONFLICT (key_id) DO UPDATE
           SET key_material = EXCLUDED.key_material, enabled = TRUE;
           SQL
+      - name: Rehearse backup, restore and upgrade from the PR-base database schema
+        env:
+          PGPASSWORD: postgres
+          PACA_UPGRADE_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: bash production_service/scripts/test_backup_restore_upgrade.sh
       - name: Reapply schema, grants and key provisioning to exercise upgrade idempotency
         env:
           PGPASSWORD: postgres
