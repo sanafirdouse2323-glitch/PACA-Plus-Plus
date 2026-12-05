@@ -138,7 +138,8 @@ class TestPostgresStoreIntegration:
                     has_function_privilege(current_user, 'public.paca_reject_audit_mutation()', 'EXECUTE') AS can_call_audit_trigger_function,
                     has_function_privilege(current_user, 'public.paca_reject_ai_application_review_mutation()', 'EXECUTE') AS can_call_ai_application_review_trigger_function,
                     has_function_privilege(current_user, 'public.paca_reject_execution_workload_rebind()', 'EXECUTE') AS can_call_execution_workload_binding_trigger,
-                    has_function_privilege(current_user, 'public.paca_reject_permit_workload_rebind()', 'EXECUTE') AS can_call_permit_workload_binding_trigger
+                    has_function_privilege(current_user, 'public.paca_reject_permit_workload_rebind()', 'EXECUTE') AS can_call_permit_workload_binding_trigger,
+                    has_function_privilege(current_user, 'public.hmac(bytea,bytea,text)', 'EXECUTE') AS can_call_tenant_hmac_primitive
                 """
             ).fetchone()
             rls_rows = conn.execute(
@@ -187,6 +188,7 @@ class TestPostgresStoreIntegration:
         assert privileges["can_call_ai_application_review_trigger_function"] is False
         assert privileges["can_call_execution_workload_binding_trigger"] is False
         assert privileges["can_call_permit_workload_binding_trigger"] is False
+        assert privileges["can_call_tenant_hmac_primitive"] is False
         assert privileges["can_lock_ai_application_for_execution"] is True
         assert privileges["can_review_ai_application"] is True
         assert privileges["can_register_ai_application"] is True
@@ -584,6 +586,18 @@ class TestPostgresStoreIntegration:
                     "SELECT public.paca_mark_stale_executions_unknown(%s)",
                     (threshold,),
                 )
+
+    def test_runtime_cannot_call_pgcrypto_hmac_directly(self):
+        with pytest.raises(InsufficientPrivilege), self.store.pool.connection() as conn:
+            conn.execute(
+                """
+                SELECT public.hmac(
+                    convert_to('runtime-probe', 'UTF8'),
+                    decode(repeat('00', 32), 'hex'),
+                    'sha256'
+                )
+                """
+            )
 
     def test_compromised_runtime_credential_cannot_forge_tenant_context(self):
         """A runtime DB credential cannot replace the app-held HMAC signature."""
