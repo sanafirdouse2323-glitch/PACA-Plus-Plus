@@ -435,11 +435,20 @@ class PostgresStore:
     def get_ai_risk(
         self, tenant_id: str, principal_id: str, risk_id: UUID | str
     ) -> dict[str, Any] | None:
-        rows = self.list_ai_risks(
-            tenant_id, principal_id, limit=250
-        )
-        target = str(UUID(str(risk_id)))
-        return next((row for row in rows if str(row["risk_id"]) == target), None)
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            row = conn.execute(
+                """
+                SELECT tenant_id, risk_id, application_id, category, title, description,
+                       likelihood, impact, mitigation_plan, owner_subject, review_due_at,
+                       status, residual_likelihood, residual_impact, version, created_by,
+                       created_at, updated_at
+                FROM public.ai_risks
+                WHERE tenant_id = %s AND risk_id = %s
+                """,
+                (tenant_id, UUID(str(risk_id))),
+            ).fetchone()
+        return dict(row) if row else None
 
     def list_ai_risk_history(
         self, tenant_id: str, principal_id: str, risk_id: UUID | str, *, limit: int = 100
