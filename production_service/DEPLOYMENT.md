@@ -168,11 +168,20 @@ The registry tables and restricted grants are part of
 both be applied by the trusted database migration administrator, in that
 order, before deploying this code to an existing database. Stop the existing
 API and every worker using the `paca_runtime` database credentials before
-starting either file, and keep them stopped until both migrations and HMAC-key
-provisioning have completed and been verified. The schema transaction restores
-trusted ownership and removes runtime access to authorization tables, the
-private signing-key store and security-definer entry points; the grants
-transaction restores only the reviewed runtime capabilities. If the grants
+starting role bootstrap or either file, and keep them stopped until role
+hardening, both migrations and HMAC-key provisioning have completed and been
+verified. Before `schema.sql`, run
+`production_service/db-init/000-runtime-role.sh` from a trusted migration
+host as the database administrator. This idempotent bootstrap must use
+`PACA_RUNTIME_PASSWORD` equal to the password currently configured for the
+API's `PACA_DATABASE_URL`; do not unintentionally rotate it, and coordinate
+any deliberate rotation with the API secret before restart. It resets runtime
+role attributes, removes direct role memberships, and revokes database-level
+`CREATE` from `paca_runtime` and `PUBLIC`. The schema expects the
+`paca_runtime` role to exist and then restores trusted ownership and removes
+runtime access to authorization tables, the private signing-key store and
+security-definer entry points; the grants transaction restores only the
+reviewed runtime capabilities. If the grants
 migration or key provisioning fails, leave runtime services stopped until the
 migration is repaired. Take and verify a backup first, follow the existing
 volume-upgrade procedure, and never run these SQL files as `paca_runtime`. The schema migration detects the older text-ID enterprise registry
