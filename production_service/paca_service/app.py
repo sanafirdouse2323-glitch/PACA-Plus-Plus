@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .adapters import (
     AdapterNotFound,
@@ -145,10 +145,9 @@ class AIApplicationReviewRequest(BaseModel):
         return value
 
 
-class AIRiskCreateRequest(BaseModel):
+class AIRiskFields(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    application_id: UUID
     category: str = Field(min_length=1, max_length=64)
     title: str = Field(min_length=1, max_length=200)
     description: str = Field(min_length=1, max_length=4000)
@@ -173,7 +172,11 @@ class AIRiskCreateRequest(BaseModel):
         return value
 
 
-class AIRiskUpdateRequest(AIRiskCreateRequest):
+class AIRiskCreateRequest(AIRiskFields):
+    application_id: UUID
+
+
+class AIRiskUpdateRequest(AIRiskFields):
     expected_version: int = Field(ge=1)
     status: Literal["open", "mitigating", "accepted", "closed"]
     residual_likelihood: int | None = Field(default=None, ge=1, le=5)
@@ -188,20 +191,13 @@ class AIRiskUpdateRequest(AIRiskCreateRequest):
             raise ValueError("rationale must contain at least 12 non-NUL characters")
         return value
 
-    @field_validator("residual_impact")
-    @classmethod
-    def require_residual_pair(cls, value: int | None, info: Any) -> int | None:
-        residual_likelihood = info.data.get("residual_likelihood")
-        if (value is None) != (residual_likelihood is None):
+    @model_validator(mode="after")
+    def validate_residual_state(self) -> "AIRiskUpdateRequest":
+        if (self.residual_likelihood is None) != (self.residual_impact is None):
             raise ValueError("residual likelihood and impact must be supplied together")
-        return value
-
-    @field_validator("status")
-    @classmethod
-    def require_residual_for_acceptance(cls, value: str, info: Any) -> str:
-        if value in {"accepted", "closed"} and info.data.get("residual_likelihood") is None:
+        if self.status in {"accepted", "closed"} and self.residual_likelihood is None:
             raise ValueError("accepted or closed risks require residual likelihood and impact")
-        return value
+        return self
 
 
 def _risk_payload(row: dict[str, Any]) -> dict[str, Any]:
