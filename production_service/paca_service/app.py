@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import csv
+import io
 import logging
 import re
 from contextlib import asynccontextmanager
@@ -7,7 +9,8 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -399,6 +402,89 @@ def _review_payload(row: dict[str, Any]) -> dict[str, Any]:
         "application_id": str(row["application_id"]),
         "occurred_at": row["occurred_at"].isoformat(),
     }
+
+
+def _csv_safe_cell(value: Any) -> Any:
+    if value is None:
+        return ""
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return value
+    text = str(value)
+    if text.lstrip(" \t\r\n").startswith(("=", "+", "-", "@")):
+        return "'" + text
+    return text
+
+
+def _governance_csv(snapshot: dict[str, Any]) -> str:
+    output = io.StringIO(newline="")
+    writer = csv.writer(output, lineterminator="\r\n")
+    writer.writerow([
+        "record_type",
+        "record_id",
+        "status",
+        "severity",
+        "title",
+        "owner_or_principal",
+        "application_id",
+        "category_or_event",
+        "timestamp",
+        "count",
+        "reason_or_action",
+    ])
+
+    def write_row(*values: Any) -> None:
+        writer.writerow([_csv_safe_cell(value) for value in values])
+
+    generated_at = snapshot["generated_at"]
+    for section, metrics in snapshot["summary"].items():
+        for metric, value in metrics.items():
+            if isinstance(value, dict):
+                for key, count in value.items():
+                    write_row(
+                        "summary", f"{section}.{metric}.{key}", "", "", "",
+                        "", "", key, generated_at, count, "",
+                    )
+            else:
+                write_row(
+                    "summary", f"{section}.{metric}", "", "", "",
+                    "", "", metric, generated_at, value, "",
+                )
+
+    items = snapshot["items"]
+    for row in items["applications"]:
+        write_row(
+            "application", row["application_id"], row["status"], "", row["name"],
+            row["owner_subject"], row["application_id"],
+            f"{row['provider']}/{row['model']}/{row['environment']}",
+            row["updated_at"], "", "",
+        )
+    for row in items["risks"]:
+        write_row(
+            "risk", row["risk_id"], row["status"], row["severity"], row["title"],
+            row["owner_subject"], row["application_id"], row["category"],
+            row["review_due_at"] or row["updated_at"],
+            int(row["likelihood"]) * int(row["impact"]), "",
+        )
+    for row in items["alerts"]:
+        write_row(
+            "alert", row["alert_id"], row["status"], row["severity"], row["title"],
+            row["principal_id"], "", row["source_event_type"], row["last_seen_at"],
+            row["event_count"], row["rule_id"],
+        )
+    for row in items["incidents"]:
+        write_row(
+            "incident", row["incident_id"], row["status"], row["severity"], row["title"],
+            row["assigned_to"], row["application_id"], row["containment_action"],
+            row["updated_at"], "", row["alert_id"],
+        )
+    for row in items["events"]:
+        write_row(
+            "event", row["event_id"], "", "", row["event_type"], row["principal_id"],
+            "", row["action"], row["occurred_at"], "", row["reason_code"],
+        )
+    return output.getvalue()
 
 
 def create_app(
@@ -872,6 +958,75 @@ def create_app(
         if row is None:
             raise HTTPException(status_code=404, detail={"code": "incident_not_found"})
         return _security_incident_payload(row)
+
+    @app.get("/v1/governance/dashboard")
+    def get_governance_dashboard(
+        limit: int = 100,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal)
+        if not 1 <= limit <= 250:
+            raise HTTPException(
+                status_code=422, detail={"code": "invalid_governance_snapshot_limit"}
+            )
+        try:
+            snapshot = store.get_governance_snapshot(
+                principal.tenant_id, principal.subject, limit=limit
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=422, detail={"code": "invalid_governance_snapshot"}
+            ) from exc
+        except Exception as exc:
+            logger.exception("governance dashboard snapshot failed")
+            raise HTTPException(
+                status_code=503, detail={"code": "governance_snapshot_unavailable"}
+            ) from exc
+        return jsonable_encoder(snapshot)
+
+    @app.get("/v1/governance/report")
+    def export_governance_report(
+        report_format: Literal["json", "csv"] = Query(default="json", alias="format"),
+        limit: int = 100,
+        principal: Principal = Depends(current_principal),
+    ) -> Response:
+        require_governance_role(principal)
+        if not 1 <= limit <= 250:
+            raise HTTPException(
+                status_code=422, detail={"code": "invalid_governance_snapshot_limit"}
+            )
+        try:
+            snapshot = store.get_governance_snapshot(
+                principal.tenant_id, principal.subject, limit=limit
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=422, detail={"code": "invalid_governance_snapshot"}
+            ) from exc
+        except Exception as exc:
+            logger.exception("governance report snapshot failed")
+            raise HTTPException(
+                status_code=503, detail={"code": "governance_snapshot_unavailable"}
+            ) from exc
+
+        headers = {"Cache-Control": "no-store"}
+        if report_format == "csv":
+            headers["Content-Disposition"] = (
+                'attachment; filename="paca-governance-report.csv"'
+            )
+            return Response(
+                content=_governance_csv(snapshot),
+                media_type="text/csv; charset=utf-8",
+                headers=headers,
+            )
+
+        headers["Content-Disposition"] = (
+            'attachment; filename="paca-governance-report.json"'
+        )
+        return JSONResponse(
+            content=jsonable_encoder(snapshot),
+            headers=headers,
+        )
 
     @app.get("/v1/events")
     def list_audit_events(
