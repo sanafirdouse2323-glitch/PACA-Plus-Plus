@@ -131,6 +131,164 @@ class FakeStore:
     def ping(self) -> None:
         return None
 
+    def get_governance_snapshot(
+        self, tenant_id: str, principal_id: str, *, limit: int = 100
+    ) -> dict[str, Any]:
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 250:
+            raise ValueError("governance snapshot limit must be between 1 and 250")
+
+        now = datetime.now(UTC)
+        applications = [
+            dict(row) for (tenant, _), row in self.ai_applications.items()
+            if tenant == tenant_id
+        ]
+        risks = [
+            dict(row) for (tenant, _), row in self.ai_risks.items()
+            if tenant == tenant_id
+        ]
+        alerts = [
+            dict(row) for (tenant, _), row in self.security_alerts.items()
+            if tenant == tenant_id
+        ]
+        incidents = [
+            dict(row) for (tenant, _), row in self.security_incidents.items()
+            if tenant == tenant_id
+        ]
+        events = [
+            dict(row) for row in self.audit_events
+            if row["tenant_id"] == tenant_id
+        ]
+
+        def bucket(
+            rows: list[dict[str, Any]], field: str, values: tuple[str, ...]
+        ) -> dict[str, int]:
+            result = {value: 0 for value in values}
+            for row in rows:
+                value = row[field]
+                if value in result:
+                    result[value] += 1
+            return result
+
+        application_statuses = ("pending", "approved", "suspended", "revoked")
+        risk_statuses = ("open", "mitigating", "accepted", "closed")
+        alert_statuses = ("open", "acknowledged", "resolved")
+        incident_statuses = ("open", "investigating", "contained", "resolved", "closed")
+        severities = ("low", "medium", "high", "critical")
+        for row in risks:
+            score = int(row["likelihood"]) * int(row["impact"])
+            row["severity"] = (
+                "critical" if score >= 20 else "high" if score >= 12
+                else "medium" if score >= 6 else "low"
+            )
+        active_alerts = [row for row in alerts if row["status"] in {"open", "acknowledged"}]
+        active_incidents = [
+            row for row in incidents if row["status"] not in {"resolved", "closed"}
+        ]
+        since = now - timedelta(hours=24)
+        recent_events = [
+            row for row in events
+            if row["occurred_at"] >= since
+        ]
+        overdue = sum(
+            1 for row in risks
+            if row.get("review_due_at") is not None
+            and row["review_due_at"] <= now
+            and row["status"] not in {"accepted", "closed"}
+        )
+
+        applications.sort(key=lambda row: row["updated_at"], reverse=True)
+        risks.sort(key=lambda row: row["updated_at"], reverse=True)
+        alerts.sort(key=lambda row: row["updated_at"], reverse=True)
+        incidents.sort(key=lambda row: row["updated_at"], reverse=True)
+        events.sort(key=lambda row: row["event_id"], reverse=True)
+
+        return {
+            "generated_at": now,
+            "window": {"audit_events": "last_24_hours"},
+            "summary": {
+                "applications": {
+                    "total": len(applications),
+                    "by_status": bucket(applications, "status", application_statuses),
+                },
+                "risks": {
+                    "total": len(risks),
+                    "by_status": bucket(risks, "status", risk_statuses),
+                    "by_severity": bucket(risks, "severity", severities),
+                    "overdue_reviews": overdue,
+                },
+                "alerts": {
+                    "total": len(alerts),
+                    "by_status": bucket(alerts, "status", alert_statuses),
+                    "active_by_severity": bucket(active_alerts, "severity", severities),
+                },
+                "incidents": {
+                    "total": len(incidents),
+                    "by_status": bucket(incidents, "status", incident_statuses),
+                    "active_by_severity": bucket(active_incidents, "severity", severities),
+                },
+                "events": {
+                    "last_24_hours": len(recent_events),
+                    "by_type": {
+                        event_type: sum(
+                            1 for row in recent_events if row["event_type"] == event_type
+                        )
+                        for event_type in sorted({row["event_type"] for row in recent_events})
+                    },
+                },
+            },
+            "items": {
+                "applications": [
+                    {
+                        key: row[key] for key in (
+                            "application_id", "name", "owner_subject", "provider",
+                            "model", "environment", "status", "created_at", "updated_at",
+                        )
+                    }
+                    for row in applications[:limit]
+                ],
+                "risks": [
+                    {
+                        key: row[key] for key in (
+                            "risk_id", "application_id", "category", "title", "owner_subject",
+                            "likelihood", "impact", "severity", "status", "review_due_at",
+                            "version", "updated_at",
+                        )
+                    }
+                    for row in risks[:limit]
+                ],
+                "alerts": [
+                    {
+                        key: row[key] for key in (
+                            "alert_id", "severity", "status", "title", "principal_id",
+                            "source_event_type", "event_count", "first_seen_at",
+                            "last_seen_at", "rule_id", "version", "updated_at",
+                        )
+                    }
+                    for row in alerts[:limit]
+                ],
+                "incidents": [
+                    {
+                        key: row[key] for key in (
+                            "incident_id", "application_id", "alert_id", "severity", "status",
+                            "title", "assigned_to", "containment_action", "version",
+                            "created_at", "updated_at",
+                        )
+                    }
+                    for row in incidents[:limit]
+                ],
+                "events": [
+                    {
+                        key: row.get(key) for key in (
+                            "event_id", "occurred_at", "principal_id", "event_type",
+                            "action", "resource_id", "reason_code",
+                        )
+                    }
+                    for row in events[:limit]
+                ],
+            },
+            "limit_per_category": limit,
+        }
+
     def fetch_resource(self, tenant_id: str, principal_id: str, resource_id: str) -> dict[str, Any] | None:
         row = self.resources.get((tenant_id, resource_id))
         return dict(row) if row else None
