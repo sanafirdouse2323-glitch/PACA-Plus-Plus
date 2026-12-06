@@ -763,6 +763,12 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                         set(workload_alerts[0]["evidence_event_ids"])
                     )
                     assert triage_result["autonomous_actions_taken"] == []
+                    assert triage_result["classification"] == "excessive_agency"
+                    assert triage_result["ai_workload"]["registered"] is True
+                    assert triage_result["ai_workload"]["application_id"] == application_id
+                    assert triage_result["ai_workload"]["status"] == "approved"
+                    assert triage_result["ai_workload"]["active_policy_version"] == 1
+                    assert triage_result["ai_workload"]["allowed_actions"] == ["file.read"]
 
                 report = benchmark.report()
                 assert report["paca_plus_plus"]["attack_attempts"] == 8
