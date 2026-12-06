@@ -32,7 +32,7 @@ so the policy service cannot accidentally build the API image.
    stopped throughout role bootstrap, all five SQL migrations and HMAC-key provisioning.
    From a trusted migration host, run
    `production_service/db-init/000-runtime-role.sh` as the database
-   administrator before either SQL file. Set `PACA_RUNTIME_PASSWORD` to the
+   administrator before any of the five SQL migration files. Set `PACA_RUNTIME_PASSWORD` to the
    exact password currently configured in the API's `PACA_DATABASE_URL`;
    do not rotate it unless the API secret is coordinated before restart. The
    bootstrap resets the role's elevated attributes, removes its direct role
@@ -79,13 +79,15 @@ so the policy service cannot accidentally build the API image.
    same-tenant non-owner, and different-tenant caller. Verify allow/deny,
    tenant isolation, execution persistence, permit revocation after suspension
    or revocation, and audit events.
-9. For workloads requiring enterprise policy enforcement, create an
-   application policy through `POST /v1/policies`, run allow/redact/block
-   test cases, obtain independent approval, and activate the reviewed version.
-   Only then set `PACA_ENFORCE_ENTERPRISE_POLICY=true` and deploy. Verify that
-   an approved application without an active policy is denied and that input
-   redaction/blocking, output redaction/blocking, stale-permit rejection after
-   policy change, and safe audit metadata work against synthetic data.
+9. Before enabling mandatory enterprise-policy enforcement, create a policy
+   for every registered workload that must remain able to perform protected
+   operations. Use `POST /v1/policies`, run allow/redact/block test cases,
+   obtain independent approval, and activate the reviewed version for each
+   such workload. Only then set `PACA_ENFORCE_ENTERPRISE_POLICY=true` and
+   deploy. The flag denies every approved registered workload that has no
+   active policy; there is no per-workload opt-out while the global flag is
+   enabled. Verify stale-permit rejection after policy changes, input/output
+   redaction and blocking, and safe audit metadata using synthetic data.
 
 The API must not be redeployed as “ready” before steps 4 and 5 are complete.
 The registry API must not be deployed against a database until its schema and
