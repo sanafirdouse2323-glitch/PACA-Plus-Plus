@@ -1,0 +1,61 @@
+from __future__ import annotations
+
+import re
+from importlib.resources import files
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from paca_service.governance_console import create_governance_console_router
+
+
+def test_governance_template_is_included_in_the_installable_package():
+    assert files("paca_service").joinpath("governance.html").is_file()
+
+
+def test_governance_console_is_same_origin_no_store_and_nonce_protected():
+    app = FastAPI()
+    app.include_router(create_governance_console_router())
+
+    with TestClient(app) as client:
+        response = client.get("/governance")
+
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store, max-age=0"
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["x-frame-options"] == "DENY"
+    assert response.headers["referrer-policy"] == "no-referrer"
+    assert response.headers["cross-origin-resource-policy"] == "same-origin"
+    assert response.headers["permissions-policy"] == (
+        "camera=(), microphone=(), geolocation=()"
+    )
+
+    csp = response.headers["content-security-policy"]
+    nonce_match = re.search(r"script-src 'nonce-([^']+)'", csp)
+    assert nonce_match is not None
+    nonce = nonce_match.group(1)
+    assert f"style-src 'nonce-{nonce}'" in csp
+    assert "default-src 'none'" in csp
+    assert "connect-src 'self'" in csp
+    assert "img-src 'none'" in csp
+    assert "font-src 'none'" in csp
+    assert "object-src 'none'" in csp
+    assert "frame-ancestors 'none'" in csp
+    assert "unsafe-inline" not in csp
+    assert "unsafe-eval" not in csp
+
+    html = response.text
+    assert "__PACA_CSP_NONCE__" not in html
+    assert html.count(f'nonce="{nonce}"') == 2
+    assert 'id="token" type="password"' in html
+    assert 'credentials: "same-origin"' in html
+    assert 'fetch("/v1/governance/dashboard?limit=100")' in html
+    assert '"/v1/governance/report?format="' in html
+    assert '"Authorization": "Bearer " + state.token' in html
+    assert "localStorage" not in html
+    assert "sessionStorage" not in html
+    assert "innerHTML" not in html
+    assert "document.write" not in html
+    assert "replaceChildren" in html
+    assert "textContent" in html
+    assert "Not implemented in this interface/repository scope yet" in html
