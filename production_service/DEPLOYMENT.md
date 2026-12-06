@@ -338,7 +338,10 @@ bound into the authorization context and included in permit validation. The
 gateway checks the active policy again at execution; the database execution
 claim takes a shared lock on the active policy rows using a signed-context
 \`SECURITY DEFINER\` function, so activation, rollback and deactivation
-serialize against the final local claim. If the version changes between
+serialize against the final local claim. Policy activation and deactivation are
+also refused while a protected effect for that application remains in the
+`executing` state, keeping the selected version stable through output inspection
+and durable result finalization. If the version changes between
 authorization and claim, the old permit is revoked and no adapter is called.
 
 For input, PACA++ applies allow/redact/block before OPA and before a permit is
