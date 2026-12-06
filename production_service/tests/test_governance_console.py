@@ -58,4 +58,6 @@ def test_governance_console_is_same_origin_no_store_and_nonce_protected():
     assert "document.write" not in html
     assert "replaceChildren" in html
     assert "textContent" in html
+    assert "function clearSnapshotView()" in html
+    assert "if (nextToken !== state.token) clearSnapshotView()" in html
     assert "Not implemented in this interface/repository scope yet" in html
