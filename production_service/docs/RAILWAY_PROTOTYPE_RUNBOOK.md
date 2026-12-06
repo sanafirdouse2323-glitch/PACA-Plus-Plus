@@ -16,6 +16,12 @@ The prototype uses three separate Railway services:
 Do not merge the `railway-opa` branch into `main`; it is intentionally isolated
 so the policy service cannot accidentally build the API image.
 
+## OPA bundle and API revision must match
+
+The API and OPA are deployed from separate sources in this Railway project. The API checks the policy revision returned by OPA against its configured `PACA_EXPECTED_POLICY_REVISION`. Before an API release, run `python paca_deploy.py policy-check` from the exact candidate `production_service/` tree and record the resulting digest. The OPA bundle deployed to Railway must contain the matching `opa/data.json` revision marker and the policies from that same reviewed source state.
+
+Do not update the API source or expected-revision variable by itself. A revision mismatch makes policy decisions fail closed and can make the API unready. Stage and review a matched API/OPA release, verify OPA returns the candidate digest using a synthetic decision, then verify API `/readyz` and the documented synthetic authorization/execution smoke checks. Coordinate the API and OPA cutover with the database migration and maintenance window. Keep a known-good, mutually compatible API/OPA pair available for rollback; do not roll back only one side.
+
 ## Safe bootstrap order
 
 1. Create a development OIDC tenant (Auth0 or a development Keycloak realm)
@@ -29,10 +35,10 @@ so the policy service cannot accidentally build the API image.
    logs, and command history.
 4. Take a verified PostgreSQL backup. Stop `paca-api` and every other
    service or worker using the `paca_runtime` database credentials. Keep them
-   stopped throughout role bootstrap, all four SQL migrations and HMAC-key provisioning.
+   stopped throughout role bootstrap, all five SQL migrations and HMAC-key provisioning.
    From a trusted migration host, run
    `production_service/db-init/000-runtime-role.sh` as the database
-   administrator before either SQL file. Set `PACA_RUNTIME_PASSWORD` to the
+   administrator before any of the five SQL migration files. Set `PACA_RUNTIME_PASSWORD` to the
    exact password currently configured in the API's `PACA_DATABASE_URL`;
    do not rotate it unless the API secret is coordinated before restart. The
    bootstrap resets the role's elevated attributes, removes its direct role
@@ -40,11 +46,12 @@ so the policy service cannot accidentally build the API image.
    and `PUBLIC`. Verify the restricted role state before continuing.
    Then apply, as the same trusted database administrator identity throughout, `paca_service/schema.sql`,
    `paca_service/security_monitoring.sql`,
-   `paca_service/incident_management.sql`, and finally
-   `paca_service/runtime_grants.sql`. The schema, monitoring and incident migrations
-   create tenant-scoped application/risk/alert objects and restore trusted
-   ownership; the grants migration restores only the reviewed runtime
-   capabilities. If role
+   `paca_service/incident_management.sql`,
+   `paca_service/enterprise_policy.sql`, and finally
+   `paca_service/runtime_grants.sql`. The schema, monitoring, incident and
+   enterprise-policy migrations create tenant-scoped application/risk/alert/
+   incident/policy objects and restore trusted ownership; the grants migration
+   restores only the reviewed runtime capabilities. If role
    bootstrap, any migration or key provisioning fails, leave runtime
    services stopped until repaired. These migrations include tenant-isolated
    AI application inventory, append-only reviewer/risk/alert history, and a
@@ -59,7 +66,9 @@ so the policy service cannot accidentally build the API image.
      verified discovery document;
    - the already-generated OPA URL, policy revision, tenant-context key, and
      short permit/execution TTL settings;
-   - `PACA_ENFORCE_AI_APPLICATION_REGISTRY=false` during workload onboarding.
+   - `PACA_ENFORCE_AI_APPLICATION_REGISTRY=false` during workload onboarding;
+   - `PACA_ENFORCE_ENTERPRISE_POLICY=false` until application policies have
+     been tested, independently reviewed and activated.
 6. Provision one non-sensitive protected resource with
    `paca_provision.py resources` using the trusted tenant and subject claims.
 7. Register every synthetic AI workload through `POST /v1/applications`.
@@ -71,11 +80,20 @@ so the policy service cannot accidentally build the API image.
    append-only review history.
 8. Only after every workload expected to perform protected operations is
    registered and approved, set `PACA_ENFORCE_AI_APPLICATION_REGISTRY=true`
-   and deploy. Then run the end-to-end scenario with short-lived synthetic
+   and deploy. Run the authorization scenario with short-lived synthetic
    access tokens: approved owner workload, pending/unregistered workload,
    same-tenant non-owner, and different-tenant caller. Verify allow/deny,
    tenant isolation, execution persistence, permit revocation after suspension
    or revocation, and audit events.
+9. Before enabling mandatory enterprise-policy enforcement, create a policy
+   for every registered workload that must remain able to perform protected
+   operations. Use `POST /v1/policies`, run allow/redact/block test cases,
+   obtain independent approval, and activate the reviewed version for each
+   such workload. Only then set `PACA_ENFORCE_ENTERPRISE_POLICY=true` and
+   deploy. The flag denies every approved registered workload that has no
+   active policy; there is no per-workload opt-out while the global flag is
+   enabled. Verify stale-permit rejection after policy changes, input/output
+   redaction and blocking, and safe audit metadata using synthetic data.
 
 The API must not be redeployed as “ready” before steps 4 and 5 are complete.
 The registry API must not be deployed against a database until its schema and
@@ -147,11 +165,20 @@ look cleaner.
 
 ## Prototype limits
 
-This runbook does not claim workload credential issuance/rotation, full IAM
-administration, general-purpose data-scope enforcement, automated discovery,
-risk management, policy authoring/rollout, alert analytics, incident management,
-a governance dashboard, signed OPA bundle promotion, SIEM integration,
-backup/restore rehearsal, penetration testing, or production certification.
-Those remain separate prototype capabilities or acceptance gates and require
-additional implementation and evidence.
+The repository implements partial tenant-scoped registry and approval, risk
+records, manual alert evaluation, manual incident workflows, transactional
+containment, a read-only governance console, and (on the enterprise-policy
+candidate branch) per-application policy lifecycle APIs plus bounded
+deterministic input/output data-protection actions. These features are limited
+and require the documented schema, grants, configuration, synthetic workload
+onboarding and verification before use.
+
+This is not a complete enterprise governance product. It does not provide
+workload credential issuance/rotation, full IAM/department administration,
+general-purpose data-scope enforcement, automated discovery, continuous alert
+analytics or notification, automated alert-to-incident creation, a policy/DLP
+authoring dashboard, SIEM integration, a complete three-application lifecycle,
+independent security assessment, or production certification. See the
+[enterprise prototype roadmap](../../docs/ENTERPRISE_PROTOTYPE_ROADMAP.md) for
+the 14 acceptance gates and their current partial status.
 

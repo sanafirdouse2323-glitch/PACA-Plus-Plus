@@ -11,12 +11,14 @@ from paca_service.adapters import AdapterRouter
 from paca_service.app import create_app
 from paca_service.auth import AuthenticationError, Principal
 from paca_service.config import Settings
+from paca_service.data_protection import policy_definition_digest
 from paca_service.opa import PolicyDecision, PolicyEngineUnavailable
 from paca_service.store import (
     AlertUpdateError,
     AlertVersionConflict,
     ApplicationTransitionError,
     ClaimResult,
+    EnterprisePolicyTransitionError,
     IncidentContainmentBlocked,
     IncidentUpdateError,
     IncidentVersionConflict,
@@ -26,7 +28,7 @@ from paca_service.store import (
     WorkloadApprovalError,
 )
 
-POLICY_REVISION = "sha256:0fd3ca1784e068ef382fe68920a7eb99717db3c6afadfbd21b94968ce39db5c3"
+POLICY_REVISION = "sha256:dc455a493699ee658bb49e7123619b8d3c5e8cc7ed71dde06f8d2fd7eeacf2fd"
 
 
 class FakeAuthenticator:
@@ -116,6 +118,10 @@ class FakeStore:
         self.ai_applications: dict[tuple[str, str], dict[str, Any]] = {}
         self.ai_application_workloads: dict[tuple[str, str], str] = {}
         self.ai_application_reviews: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        self.ai_application_policies: dict[tuple[str, str], dict[str, Any]] = {}
+        self.ai_application_policy_by_application: dict[tuple[str, str], str] = {}
+        self.ai_application_policy_versions: dict[tuple[str, str, int], dict[str, Any]] = {}
+        self.ai_application_policy_history: dict[tuple[str, str], list[dict[str, Any]]] = {}
         self.ai_risks: dict[tuple[str, str], dict[str, Any]] = {}
         self.ai_risk_history: dict[tuple[str, str], list[dict[str, Any]]] = {}
         self.security_incidents: dict[tuple[str, str], dict[str, Any]] = {}
@@ -303,6 +309,258 @@ class FakeStore:
             return None
         row = self.ai_applications.get((tenant_id, application_id))
         return dict(row) if row else None
+
+    def fetch_active_ai_application_policy(
+        self, tenant_id: str, principal_id: str, application_id: str
+    ) -> dict[str, Any] | None:
+        policy_id = self.ai_application_policy_by_application.get((tenant_id, str(application_id)))
+        if policy_id is None:
+            return None
+        active = next(
+            (row for (tenant, pid, _), row in self.ai_application_policy_versions.items()
+             if tenant == tenant_id and pid == policy_id and row["status"] == "active"),
+            None,
+        )
+        if active is None:
+            return None
+        policy = self.ai_application_policies[(tenant_id, policy_id)]
+        return {
+            "policy_id": policy_id,
+            "application_id": str(application_id),
+            "policy_version_id": active["policy_version_id"],
+            "version_number": active["version_number"],
+            "name": policy["name"],
+            "definition": dict(active["definition"]),
+            "definition_digest": active["definition_digest"],
+        }
+
+    def _record_policy_history(
+        self, tenant_id: str, policy_id: str, policy_version_id: str | None,
+        actor_subject: str, event_type: str, rationale: str | None = None,
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        key = (tenant_id, policy_id)
+        events = self.ai_application_policy_history.setdefault(key, [])
+        events.append({
+            "history_id": len(events) + 1,
+            "policy_id": policy_id,
+            "policy_version_id": policy_version_id,
+            "actor_subject": actor_subject,
+            "event_type": event_type,
+            "rationale": rationale,
+            "details": dict(details or {}),
+            "occurred_at": datetime.now(UTC),
+        })
+
+    def list_ai_application_policy_history(
+        self, tenant_id: str, principal_id: str, policy_id: Any, *, limit: int = 100
+    ):
+        rows = self.ai_application_policy_history.get((tenant_id, str(policy_id)), [])
+        return [dict(row) for row in reversed(rows[-limit:])]
+
+    def create_ai_application_policy(self, **kwargs: Any) -> dict[str, Any]:
+        tenant_id = kwargs["tenant_id"]
+        application_id = str(kwargs["application_id"])
+        if (tenant_id, application_id) not in self.ai_applications:
+            raise EnterprisePolicyTransitionError("application_not_found")
+        if (tenant_id, application_id) in self.ai_application_policy_by_application:
+            raise EnterprisePolicyTransitionError("application_policy_already_exists")
+        policy_id = str(uuid4())
+        version_id = str(uuid4())
+        definition = dict(kwargs["definition"])
+        now = datetime.now(UTC)
+        policy = {
+            "policy_id": policy_id, "tenant_id": tenant_id,
+            "application_id": application_id, "name": kwargs["name"],
+            "created_by": kwargs["actor_subject"], "created_at": now,
+            "updated_at": now,
+        }
+        version = {
+            "policy_id": policy_id, "policy_version_id": version_id,
+            "version_number": 1, "definition": definition,
+            "definition_digest": policy_definition_digest(definition),
+            "status": "draft", "created_by": kwargs["actor_subject"],
+            "created_at": now, "tested_by": None, "tested_at": None,
+            "test_digest": None, "reviewed_by": None, "reviewed_at": None,
+            "review_rationale": None, "last_activated_by": None,
+            "last_activated_at": None,
+        }
+        self.ai_application_policies[(tenant_id, policy_id)] = policy
+        self.ai_application_policy_by_application[(tenant_id, application_id)] = policy_id
+        self.ai_application_policy_versions[(tenant_id, policy_id, 1)] = version
+        self._record_policy_history(
+            tenant_id, policy_id, version_id, kwargs["actor_subject"], "created",
+            details={"version_number": 1, "definition_digest": version["definition_digest"]},
+        )
+        self.record_audit(
+            tenant_id=tenant_id, principal_id=kwargs["actor_subject"],
+            request_id=kwargs["request_id"], event_type="enterprise_policy_created",
+            action="policy.create", resource_id=policy_id, reason_code="initial_version_draft",
+            details={"policy_id": policy_id, "application_id": application_id,
+                     "version_number": 1, "definition_digest": version["definition_digest"]},
+        )
+        return dict(version)
+
+    def create_ai_application_policy_version(self, **kwargs: Any) -> dict[str, Any] | None:
+        tenant_id, policy_id = kwargs["tenant_id"], str(kwargs["policy_id"])
+        if (tenant_id, policy_id) not in self.ai_application_policies:
+            return None
+        versions = [v for (tenant, pid, _), v in self.ai_application_policy_versions.items()
+                    if tenant == tenant_id and pid == policy_id]
+        number = max(v["version_number"] for v in versions) + 1
+        definition = dict(kwargs["definition"])
+        now = datetime.now(UTC)
+        row = {
+            "policy_id": policy_id, "policy_version_id": str(uuid4()),
+            "version_number": number, "definition": definition,
+            "definition_digest": policy_definition_digest(definition),
+            "status": "draft", "created_by": kwargs["actor_subject"],
+            "created_at": now, "tested_by": None, "tested_at": None,
+            "test_digest": None, "reviewed_by": None, "reviewed_at": None,
+            "review_rationale": None, "last_activated_by": None,
+            "last_activated_at": None,
+        }
+        self.ai_application_policy_versions[(tenant_id, policy_id, number)] = row
+        self._record_policy_history(
+            tenant_id, policy_id, row["policy_version_id"], kwargs["actor_subject"],
+            "version_created",
+            details={"version_number": number, "definition_digest": row["definition_digest"]},
+        )
+        return dict(row)
+
+    def get_ai_application_policy_version(self, tenant_id: str, principal_id: str,
+                                          policy_id: Any, version_number: int):
+        row = self.ai_application_policy_versions.get(
+            (tenant_id, str(policy_id), version_number)
+        )
+        if row is None:
+            return None
+        result = dict(row)
+        result.update(self.ai_application_policies[(tenant_id, str(policy_id))])
+        return result
+
+    def list_ai_application_policy_versions(self, tenant_id: str, principal_id: str,
+                                            policy_id: Any, *, limit: int = 100):
+        rows = [
+            self.get_ai_application_policy_version(tenant_id, principal_id, policy_id, n)
+            for tenant, pid, n in self.ai_application_policy_versions
+            if tenant == tenant_id and pid == str(policy_id)
+        ]
+        return [row for row in sorted(rows, key=lambda x: x["version_number"], reverse=True) if row][:limit]
+
+    def list_ai_application_policies(self, tenant_id: str, principal_id: str, *, limit: int = 100):
+        policy_ids = {
+            policy_id for tenant, policy_id in self.ai_application_policies
+            if tenant == tenant_id
+        }
+        rows = []
+        for policy_id in policy_ids:
+            versions = [
+                self.get_ai_application_policy_version(
+                    tenant_id, principal_id, policy_id, version_number
+                )
+                for tenant, candidate_id, version_number in self.ai_application_policy_versions
+                if tenant == tenant_id and candidate_id == policy_id
+            ]
+            versions = [row for row in versions if row is not None]
+            active = [row for row in versions if row["status"] == "active"]
+            candidates = active or versions
+            if candidates:
+                rows.append(max(candidates, key=lambda row: row["version_number"]))
+        rows.sort(key=lambda row: row.get("updated_at") or row["created_at"], reverse=True)
+        return rows[:limit]
+
+    def mark_ai_application_policy_tested(self, **kwargs: Any):
+        key = (kwargs["tenant_id"], str(kwargs["policy_id"]), kwargs["version_number"])
+        row = self.ai_application_policy_versions.get(key)
+        if row is None or row["status"] != "draft":
+            return None
+        row.update({
+            "tested_by": kwargs["actor_subject"], "tested_at": datetime.now(UTC),
+            "test_digest": kwargs["test_digest"],
+        })
+        self._record_policy_history(
+            kwargs["tenant_id"], str(kwargs["policy_id"]), row["policy_version_id"],
+            kwargs["actor_subject"], "tested",
+            details={"version_number": kwargs["version_number"],
+                     "test_digest": kwargs["test_digest"]},
+        )
+        return dict(row)
+
+    def review_ai_application_policy_version(self, **kwargs: Any):
+        key = (kwargs["tenant_id"], str(kwargs["policy_id"]), kwargs["version_number"])
+        row = self.ai_application_policy_versions.get(key)
+        if row is None:
+            return None
+        if row["status"] != "draft" or row["tested_at"] is None:
+            raise EnterprisePolicyTransitionError("policy_tests_required_or_version_not_draft")
+        if kwargs["decision"] == "approved" and row["created_by"] == kwargs["reviewer_subject"]:
+            raise EnterprisePolicyTransitionError("policy_author_cannot_approve_own_version")
+        row.update({
+            "status": kwargs["decision"], "reviewed_by": kwargs["reviewer_subject"],
+            "reviewed_at": datetime.now(UTC), "review_rationale": kwargs["rationale"],
+        })
+        self._record_policy_history(
+            kwargs["tenant_id"], str(kwargs["policy_id"]), row["policy_version_id"],
+            kwargs["reviewer_subject"], kwargs["decision"], kwargs["rationale"],
+            details={"version_number": kwargs["version_number"],
+                     "definition_digest": row["definition_digest"]},
+        )
+        return dict(row)
+
+    def activate_ai_application_policy_version(self, **kwargs: Any):
+        tenant_id, policy_id = kwargs["tenant_id"], str(kwargs["policy_id"])
+        policy = self.ai_application_policies.get((tenant_id, policy_id))
+        target = self.ai_application_policy_versions.get(
+            (tenant_id, policy_id, kwargs["version_number"])
+        )
+        if policy is None or target is None:
+            return None
+        application = self.ai_applications.get((tenant_id, policy["application_id"]))
+        if target["status"] not in {"approved", "active"} or application is None or application["status"] != "approved":
+            raise EnterprisePolicyTransitionError("policy_activation_not_permitted")
+        previous = next(
+            (v for (t, p, _), v in self.ai_application_policy_versions.items()
+             if t == tenant_id and p == policy_id and v["status"] == "active"),
+            None,
+        )
+        if previous is not None and previous is not target:
+            previous["status"] = "approved"
+        target.update({
+            "status": "active", "last_activated_by": kwargs["actor_subject"],
+            "last_activated_at": datetime.now(UTC),
+        })
+        event_type = (
+            "rolled_back" if previous is not None
+            and previous is not target
+            and target["version_number"] < previous["version_number"]
+            else "activated"
+        )
+        self._record_policy_history(
+            tenant_id, policy_id, target["policy_version_id"], kwargs["actor_subject"],
+            event_type, kwargs["rationale"],
+            details={"version_number": target["version_number"],
+                     "previous_version_number": previous["version_number"] if previous else None,
+                     "definition_digest": target["definition_digest"]},
+        )
+        return dict(target)
+
+    def deactivate_ai_application_policy(self, **kwargs: Any) -> bool:
+        tenant_id, policy_id = kwargs["tenant_id"], str(kwargs["policy_id"])
+        active = next(
+            (v for (t, p, _), v in self.ai_application_policy_versions.items()
+             if t == tenant_id and p == policy_id and v["status"] == "active"),
+            None,
+        )
+        if active is None:
+            return False
+        active["status"] = "approved"
+        self._record_policy_history(
+            tenant_id, policy_id, active["policy_version_id"], kwargs["actor_subject"],
+            "deactivated", kwargs["rationale"],
+            details={"version_number": active["version_number"]},
+        )
+        return True
 
     def create_ai_application(self, **kwargs: Any) -> dict[str, Any]:
         key = (kwargs["tenant_id"], kwargs["workload_subject"])
@@ -772,6 +1030,17 @@ class FakeStore:
         rows.sort(key=lambda row: row["event_id"], reverse=True)
         return rows[:limit]
 
+    def get_audit_events_by_ids(
+        self, tenant_id: str, principal_id: str, event_ids: list[int]
+    ):
+        selected = set(event_ids)
+        rows = [
+            dict(row) for row in self.audit_events
+            if row["tenant_id"] == tenant_id and row["event_id"] in selected
+        ]
+        rows.sort(key=lambda row: row["event_id"], reverse=True)
+        return rows
+
     def evaluate_security_alerts(
         self, *, tenant_id: str, actor_subject: str, request_id: str | None,
         threshold: int = 5, window_seconds: int = 300,
@@ -1051,7 +1320,10 @@ class RecordingAdapter:
         return {"ok": True, "resource_id": request.resource_id}
 
 
-def make_settings(*, enforce_ai_application_registry: bool = False) -> Settings:
+def make_settings(
+    *, enforce_ai_application_registry: bool = False,
+    enforce_enterprise_policy: bool = False,
+) -> Settings:
     return Settings(
         database_url="postgresql://test:test@localhost/test",
         tenant_context_hmac_key=bytes.fromhex("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
@@ -1071,6 +1343,7 @@ def make_settings(*, enforce_ai_application_registry: bool = False) -> Settings:
         api_bearer_token=None,
         file_root=None,
         enforce_ai_application_registry=enforce_ai_application_registry,
+        enforce_enterprise_policy=enforce_enterprise_policy,
     )
 
 
@@ -1080,12 +1353,16 @@ def make_client(
     adapter: Any = None,
     *,
     enforce_ai_application_registry: bool = False,
+    enforce_enterprise_policy: bool = False,
 ):
     store = store or FakeStore()
     opa = opa or FakeOPA()
     adapter = adapter or RecordingAdapter()
     app = create_app(
-        settings=make_settings(enforce_ai_application_registry=enforce_ai_application_registry),
+        settings=make_settings(
+            enforce_ai_application_registry=enforce_ai_application_registry,
+            enforce_enterprise_policy=enforce_enterprise_policy,
+        ),
         store=store,
         opa=opa,  # type: ignore[arg-type]
         authenticator=FakeAuthenticator(),  # type: ignore[arg-type]
@@ -2375,3 +2652,597 @@ def test_governance_dashboard_and_reports_are_role_protected_and_csv_safe():
         assert "PRIVATE_INCIDENT_DESCRIPTION_MUST_NOT_BE_EXPORTED" not in csv_report.text
         assert "PRIVATE_AUDIT_PAYLOAD_MUST_NOT_BE_EXPORTED" not in csv_report.text
         assert invalid_format.status_code == 422
+
+
+def enterprise_policy_definition(
+    *,
+    allowed_actions: list[str] | None = None,
+    input_email: str = "redact",
+    output_email: str = "redact",
+    input_phone: str = "redact",
+    output_phone: str = "redact",
+    input_card: str = "block",
+    output_card: str = "block",
+    input_credential: str = "block",
+    output_credential: str = "block",
+    input_pan: str = "block",
+    output_pan: str = "block",
+) -> dict[str, Any]:
+    return {
+        "schema_version": 1,
+        "allowed_actions": allowed_actions or ["file.read"],
+        "data_protection": [
+            {"detector": "email", "input_action": input_email, "output_action": output_email},
+            {"detector": "phone", "input_action": input_phone, "output_action": output_phone},
+            {"detector": "payment_card", "input_action": input_card, "output_action": output_card},
+            {"detector": "credential", "input_action": input_credential, "output_action": output_credential},
+            {"detector": "pan", "input_action": input_pan, "output_action": output_pan},
+        ],
+    }
+
+
+def activate_test_policy(client: TestClient, application_id: str,
+                         definition: dict[str, Any]) -> str:
+    created = client.post(
+        "/v1/policies",
+        headers=auth_headers("signed-by-security"),
+        json={
+            "application_id": application_id,
+            "name": "Customer Support Data Handling",
+            "definition": definition,
+        },
+    )
+    assert created.status_code == 201, created.text
+    policy_id = created.json()["policy_id"]
+    tests = client.post(
+        f"/v1/policies/{policy_id}/versions/1/test",
+        headers=auth_headers("signed-by-security"),
+        json={
+            "cases": [
+                {"action": "file.read", "channel": "input",
+                 "payload": {"message": "ordinary synthetic text"},
+                 "expected_outcome": "allow"},
+                {"action": "file.read", "channel": "input",
+                 "payload": {"message": "Contact user@example.test"},
+                 "expected_outcome": "redact"},
+                {"action": "file.read", "channel": "input",
+                 "payload": {"message": "4111 1111 1111 1111"},
+                 "expected_outcome": "block"},
+            ]
+        },
+    )
+    assert tests.status_code == 200, tests.text
+    reviewed = client.post(
+        f"/v1/policies/{policy_id}/versions/1/review",
+        headers=auth_headers("signed-by-admin"),
+        json={
+            "decision": "approved",
+            "rationale": "Independent review of tested policy and data handling.",
+        },
+    )
+    assert reviewed.status_code == 200, reviewed.text
+    activated = client.post(
+        f"/v1/policies/{policy_id}/versions/1/activate",
+        headers=auth_headers("signed-by-security"),
+        json={"rationale": "Activate approved policy for synthetic workload."},
+    )
+    assert activated.status_code == 200, activated.text
+    return policy_id
+
+
+def test_enterprise_policy_requires_test_and_independent_review_then_redacts_before_adapter():
+    class EmailOutputAdapter(RecordingAdapter):
+        def execute(self, request: Any) -> dict[str, Any]:
+            self.requests.append(request)
+            return {"content": "Contact output@example.test for support"}
+
+    adapter = EmailOutputAdapter()
+    app, store, opa, _ = make_client(
+        adapter=adapter,
+        enforce_ai_application_registry=True,
+        enforce_enterprise_policy=True,
+    )
+    with TestClient(app) as client:
+        application = register_test_application(client)
+        approved = review_test_application(
+            client, application["application_id"], "approved", "signed-by-security"
+        )
+        assert approved.status_code == 200
+
+        definition = enterprise_policy_definition()
+        created = client.post(
+            "/v1/policies",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "application_id": application["application_id"],
+                "name": "Customer Support Data Handling",
+                "definition": definition,
+            },
+        )
+        assert created.status_code == 201, created.text
+        policy_id = created.json()["policy_id"]
+
+        # Review before a successful test suite is not permitted.
+        review_before_test = client.post(
+            f"/v1/policies/{policy_id}/versions/1/review",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "decision": "approved",
+                "rationale": "Attempted self approval of draft policy.",
+            },
+        )
+        premature_activation = client.post(
+            f"/v1/policies/{policy_id}/versions/1/activate",
+            headers=auth_headers("signed-by-security"),
+            json={"rationale": "Attempted early policy activation."},
+        )
+        assert review_before_test.status_code == 409
+        assert premature_activation.status_code == 409
+        tests = client.post(
+            f"/v1/policies/{policy_id}/versions/1/test",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "cases": [
+                    {"action": "file.read", "channel": "input",
+                     "payload": {"message": "ordinary synthetic text"},
+                     "expected_outcome": "allow"},
+                    {"action": "file.read", "channel": "input",
+                     "payload": {"message": "Contact user@example.test"},
+                     "expected_outcome": "redact"},
+                    {"action": "file.read", "channel": "input",
+                     "payload": {"message": "4111 1111 1111 1111"},
+                     "expected_outcome": "block"},
+                ]
+            },
+        )
+        assert tests.status_code == 200, tests.text
+        assert tests.json()["tested"] is True
+        self_review_after_testing = client.post(
+            f"/v1/policies/{policy_id}/versions/1/review",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "decision": "approved",
+                "rationale": "Policy author attempts to approve a tested version.",
+            },
+        )
+        assert self_review_after_testing.status_code == 409
+        reviewed = client.post(
+            f"/v1/policies/{policy_id}/versions/1/review",
+            headers=auth_headers("signed-by-admin"),
+            json={
+                "decision": "approved",
+                "rationale": "Independent review of tested policy and data handling.",
+            },
+        )
+        assert reviewed.status_code == 200, reviewed.text
+        activated = client.post(
+            f"/v1/policies/{policy_id}/versions/1/activate",
+            headers=auth_headers("signed-by-security"),
+            json={"rationale": "Activate approved policy for synthetic workload."},
+        )
+        assert activated.status_code == 200, activated.text
+
+        arguments = {"message": "Please contact user@example.test"}
+        authorization = client.post(
+            "/v1/authorizations",
+            headers=auth_headers(),
+            json={"action": "file.read", "resource_id": "file-1", "arguments": arguments},
+        )
+        assert authorization.status_code == 201, authorization.text
+        assert authorization.json()["enterprise_policy"]["version_number"] == 1
+        assert opa.inputs[-1]["data_protection"]["outcome"] == "redact"
+        assert "user@example.test" not in repr(opa.inputs[-1]["data_protection"])
+
+        execution = client.post(
+            "/v1/executions",
+            headers={**auth_headers(), "Idempotency-Key": "dlp-redaction-output"},
+            json={
+                "permit_id": authorization.json()["permit_id"],
+                "action": "file.read",
+                "resource_id": "file-1",
+                "arguments": arguments,
+            },
+        )
+
+    assert execution.status_code == 200, execution.text
+    assert adapter.requests[0].arguments == {
+        "message": "Please contact [REDACTED:EMAIL]"
+    }
+    assert adapter.requests[0].context["arguments"] == {
+        "message": "Please contact [REDACTED:EMAIL]"
+    }
+    assert execution.json()["result"]["content"] == (
+        "Contact [REDACTED:EMAIL] for support"
+    )
+    data_events = [
+        event for event in store.audit_events
+        if event["event_type"] == "data_protection_evaluated"
+    ]
+    assert len(data_events) >= 2
+    assert all("user@example.test" not in repr(event) for event in data_events)
+    assert all("output@example.test" not in repr(event) for event in data_events)
+
+
+def test_enterprise_policy_blocks_restricted_input_and_never_calls_adapter_or_opa():
+    adapter = RecordingAdapter()
+    app, store, opa, _ = make_client(
+        adapter=adapter,
+        enforce_ai_application_registry=True,
+        enforce_enterprise_policy=True,
+    )
+    with TestClient(app) as client:
+        application = register_test_application(client)
+        approved = review_test_application(
+            client, application["application_id"], "approved", "signed-by-security"
+        )
+        assert approved.status_code == 200
+        activate_test_policy(
+            client, application["application_id"],
+            enterprise_policy_definition(input_card="block"),
+        )
+        response = client.post(
+            "/v1/authorizations",
+            headers=auth_headers(),
+            json={
+                "action": "file.read", "resource_id": "file-1",
+                "arguments": {"body": "4111 1111 1111 1111"},
+            },
+        )
+    assert response.status_code == 403
+    assert response.json()["detail"]["code"] == "data_protection_blocked"
+    assert adapter.requests == []
+    assert opa.inputs == []
+    assert not store.permits
+    events = [event for event in store.audit_events
+              if event["event_type"] == "data_protection_evaluated"]
+    assert len(events) == 1
+    assert "4111 1111 1111 1111" not in repr(events)
+
+
+def test_policy_activation_invalidates_existing_permit_and_rollback_restores_approved_version():
+    adapter = RecordingAdapter()
+    app, store, _opa, _ = make_client(
+        adapter=adapter,
+        enforce_ai_application_registry=True,
+        enforce_enterprise_policy=True,
+    )
+    with TestClient(app) as client:
+        application = register_test_application(client)
+        approved = review_test_application(
+            client, application["application_id"], "approved", "signed-by-security"
+        )
+        assert approved.status_code == 200
+        policy_id = activate_test_policy(
+            client, application["application_id"], enterprise_policy_definition()
+        )
+        old_permit = authorize(client)
+
+        version2 = client.post(
+            f"/v1/policies/{policy_id}/versions",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "definition": enterprise_policy_definition(
+                    input_email="redact", output_email="allow"
+                )
+            },
+        )
+        assert version2.status_code == 201, version2.text
+        tests = client.post(
+            f"/v1/policies/{policy_id}/versions/2/test",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "cases": [
+                    {"action": "file.read", "channel": "input",
+                     "payload": {"message": "ordinary synthetic text"},
+                     "expected_outcome": "allow"},
+                    {"action": "file.read", "channel": "input",
+                     "payload": {"message": "Contact user@example.test"},
+                     "expected_outcome": "redact"},
+                    {"action": "file.read", "channel": "input",
+                     "payload": {"message": "4111 1111 1111 1111"},
+                     "expected_outcome": "block"},
+                ]
+            },
+        )
+        assert tests.status_code == 200, tests.text
+        reviewed = client.post(
+            f"/v1/policies/{policy_id}/versions/2/review",
+            headers=auth_headers("signed-by-admin"),
+            json={
+                "decision": "approved",
+                "rationale": "Approve revised handling after successful policy tests.",
+            },
+        )
+        assert reviewed.status_code == 200, reviewed.text
+        activated = client.post(
+            f"/v1/policies/{policy_id}/versions/2/activate",
+            headers=auth_headers("signed-by-security"),
+            json={"rationale": "Activate the newly approved version."},
+        )
+        assert activated.status_code == 200, activated.text
+
+        stale = execute(client, old_permit["permit_id"])
+        assert stale.status_code == 409
+        assert stale.json()["detail"]["code"] == "context_changed_reauthorize"
+        assert store.permits[old_permit["permit_id"]].status == "revoked"
+        assert adapter.requests == []
+
+        rolled_back = client.post(
+            f"/v1/policies/{policy_id}/versions/1/activate",
+            headers=auth_headers("signed-by-security"),
+            json={"rationale": "Restore the previously reviewed policy version."},
+        )
+        assert rolled_back.status_code == 200, rolled_back.text
+        versions = client.get(
+            f"/v1/policies/{policy_id}/versions",
+            headers=auth_headers("signed-by-auditor"),
+        )
+        assert versions.status_code == 200
+        states = {item["version_number"]: item["status"] for item in versions.json()["items"]}
+        assert states == {1: "active", 2: "approved"}
+
+
+def test_policy_activated_during_adapter_call_controls_output_release():
+    class ActivatingAdapter(RecordingAdapter):
+        def __init__(self, store: FakeStore) -> None:
+            super().__init__()
+            self.store = store
+            self.policy_id: str | None = None
+            self.activation_result: dict[str, Any] | None = None
+
+        def execute(self, request: Any) -> dict[str, Any]:
+            self.requests.append(request)
+            assert self.policy_id is not None
+            self.activation_result = self.store.activate_ai_application_policy_version(
+                tenant_id="tenant-1",
+                actor_subject="security-1",
+                request_id="policy-changed-during-effect",
+                policy_id=self.policy_id,
+                version_number=2,
+                rationale="Activate revised output policy while adapter is running.",
+            )
+            return {"message": "Contact latest-output@example.test"}
+
+    store = FakeStore()
+    adapter = ActivatingAdapter(store)
+    app, store, _, _ = make_client(
+        store=store,
+        adapter=adapter,
+        enforce_ai_application_registry=True,
+        enforce_enterprise_policy=True,
+    )
+    with TestClient(app) as client:
+        application = register_test_application(client)
+        approved = review_test_application(
+            client, application["application_id"], "approved", "signed-by-security"
+        )
+        assert approved.status_code == 200
+        policy_id = activate_test_policy(
+            client, application["application_id"],
+            enterprise_policy_definition(output_email="allow"),
+        )
+        adapter.policy_id = policy_id
+
+        # Stage an independently tested/approved version which blocks output
+        # email, but leave version one active until the adapter is executing.
+        version = client.post(
+            f"/v1/policies/{policy_id}/versions",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "definition": enterprise_policy_definition(output_email="block"),
+            },
+        )
+        assert version.status_code == 201, version.text
+        tested = client.post(
+            f"/v1/policies/{policy_id}/versions/2/test",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "cases": [
+                    {"action": "file.read", "channel": "input",
+                     "payload": {"message": "ordinary text"},
+                     "expected_outcome": "allow"},
+                    {"action": "file.read", "channel": "input",
+                     "payload": {"message": "mail user@example.test"},
+                     "expected_outcome": "redact"},
+                    {"action": "file.read", "channel": "output",
+                     "payload": {"message": "mail latest-output@example.test"},
+                     "expected_outcome": "block"},
+                ]
+            },
+        )
+        assert tested.status_code == 200, tested.text
+        reviewed = client.post(
+            f"/v1/policies/{policy_id}/versions/2/review",
+            headers=auth_headers("signed-by-admin"),
+            json={
+                "decision": "approved",
+                "rationale": "Independently approve stricter output policy.",
+            },
+        )
+        assert reviewed.status_code == 200, reviewed.text
+
+        permit = authorize(client)
+        response = execute(
+            client, permit["permit_id"], idempotency_key="policy-change-during-effect"
+        )
+
+    assert adapter.activation_result is not None
+    assert adapter.activation_result["status"] == "active"
+    assert response.status_code == 403
+    assert response.json()["detail"]["code"] == "data_protection_blocked"
+    assert "latest-output@example.test" not in response.text
+    output_events = [
+        event for event in store.audit_events
+        if event["event_type"] == "data_protection_evaluated"
+        and event["details"]["channel"] == "output"
+    ]
+    assert len(output_events) == 1
+    assert output_events[0]["details"]["version_number"] == 2
+    assert output_events[0]["details"]["outcome"] == "block"
+    assert "latest-output@example.test" not in repr(output_events)
+
+
+class BlockedOutputAdapter(RecordingAdapter):
+    def execute(self, request: Any) -> dict[str, Any]:
+        self.requests.append(request)
+        return {"document": "restricted card 4111 1111 1111 1111"}
+
+
+def test_enterprise_policy_blocks_sensitive_output_before_client_release():
+    adapter = BlockedOutputAdapter()
+    app, store, _, _ = make_client(
+        adapter=adapter,
+        enforce_ai_application_registry=True,
+        enforce_enterprise_policy=True,
+    )
+    with TestClient(app) as client:
+        application = register_test_application(client)
+        approved = review_test_application(
+            client, application["application_id"], "approved", "signed-by-security"
+        )
+        assert approved.status_code == 200
+        activate_test_policy(
+            client, application["application_id"],
+            enterprise_policy_definition(output_card="block"),
+        )
+        permit = authorize(client)
+        response = execute(client, permit["permit_id"], idempotency_key="dlp-output-block")
+        replay = execute(client, permit["permit_id"], idempotency_key="dlp-output-block")
+    assert response.status_code == 403
+    assert response.json()["detail"]["code"] == "data_protection_blocked"
+    assert replay.status_code == 403
+    assert replay.json()["detail"]["code"] == "data_protection_blocked"
+    assert "4111 1111 1111 1111" not in response.text
+    assert "4111 1111 1111 1111" not in replay.text
+    assert len(adapter.requests) == 1
+    assert store.executions
+    data_events = [
+        event for event in store.audit_events
+        if event["event_type"] == "data_protection_evaluated"
+    ]
+    assert any(event["details"]["channel"] == "output"
+               and event["details"]["outcome"] == "block" for event in data_events)
+    assert all("4111 1111 1111 1111" not in repr(event) for event in data_events)
+
+
+
+def test_enterprise_policy_routes_enforce_governance_roles_and_list_one_active_version():
+    app, _, _, _ = make_client(
+        enforce_ai_application_registry=True,
+        enforce_enterprise_policy=True,
+    )
+    with TestClient(app) as client:
+        denied_create = client.post(
+            "/v1/policies",
+            headers=auth_headers("signed-by-test-idp"),
+            json={
+                "application_id": str(uuid4()),
+                "name": "Unauthorized policy",
+                "definition": enterprise_policy_definition(),
+            },
+        )
+        denied_list = client.get(
+            "/v1/policies", headers=auth_headers("signed-by-test-idp")
+        )
+        auditor_list = client.get(
+            "/v1/policies", headers=auth_headers("signed-by-auditor")
+        )
+        assert denied_create.status_code == 403
+        assert denied_list.status_code == 403
+        assert auditor_list.status_code == 200
+        assert auditor_list.json()["items"] == []
+
+        application = register_test_application(client)
+        approved = review_test_application(
+            client, application["application_id"], "approved", "signed-by-security"
+        )
+        assert approved.status_code == 200
+        policy_id = activate_test_policy(
+            client, application["application_id"], enterprise_policy_definition()
+        )
+
+        second = client.post(
+            f"/v1/policies/{policy_id}/versions",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "definition": enterprise_policy_definition(
+                    input_email="allow", output_email="allow"
+                )
+            },
+        )
+        assert second.status_code == 201, second.text
+        policies = client.get(
+            "/v1/policies", headers=auth_headers("signed-by-auditor")
+        )
+        assert policies.status_code == 200
+        assert len(policies.json()["items"]) == 1
+        assert policies.json()["items"][0]["version_number"] == 1
+        assert policies.json()["items"][0]["status"] == "active"
+        history = client.get(
+            f"/v1/policies/{policy_id}/history",
+            headers=auth_headers("signed-by-auditor"),
+        )
+        assert history.status_code == 200
+        assert [item["event_type"] for item in history.json()["items"]][:4] == [
+            "version_created", "activated", "approved", "tested"
+        ]
+
+        duplicate = client.post(
+            "/v1/policies",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "application_id": application["application_id"],
+                "name": "Duplicate application policy",
+                "definition": enterprise_policy_definition(),
+            },
+        )
+        assert duplicate.status_code == 409
+        assert duplicate.json()["detail"]["code"] == "application_policy_already_exists"
+
+
+def test_ai_security_triage_is_grounded_audited_and_never_executes_recommendations():
+    app, store, _, _ = make_client()
+    for index, action in enumerate(("file.read", "file.export", "file.export")):
+        store.record_audit(
+            event_type="authorization_denied",
+            tenant_id="tenant-1",
+            principal_id="synthetic-workload",
+            request_id=f"triage-denial-{index}",
+            action=action,
+            reason_code="policy_denied",
+            details={"synthetic": True},
+        )
+    with TestClient(app) as client:
+        created = client.post(
+            "/v1/alerts/evaluate",
+            headers=auth_headers("signed-by-security"),
+            json={"threshold": 3, "window_seconds": 300},
+        )
+        assert created.status_code == 200
+        alert = client.get(
+            "/v1/alerts", headers=auth_headers("signed-by-security")
+        ).json()["items"][0]
+
+        denied = client.post(
+            f"/v1/alerts/{alert['alert_id']}/triage",
+            headers=auth_headers("signed-by-auditor"),
+        )
+        triaged = client.post(
+            f"/v1/alerts/{alert['alert_id']}/triage",
+            headers=auth_headers("signed-by-security"),
+        )
+
+    assert denied.status_code == 403
+    assert triaged.status_code == 200, triaged.text
+    analysis = triaged.json()
+    assert analysis["analysis_mode"] == "rules_fallback"
+    assert analysis["model_status"] == "not_configured"
+    assert analysis["evidence_event_ids"]
+    assert set(analysis["evidence_event_ids"]).issubset(set(alert["evidence_event_ids"]))
+    assert analysis["autonomous_actions_taken"] == []
+    audit = next(
+        event for event in store.audits
+        if event.get("event_type") == "security_alert_ai_triaged"
+    )
+    assert "assessment" not in audit["details"]
+    assert audit["details"]["analysis_mode"] == "rules_fallback"

@@ -5,6 +5,7 @@ import os
 import threading
 import time
 import uuid
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import urljoin
@@ -45,6 +46,8 @@ POLICY_REVISION = json.loads(
 )["paca"]["meta"]["revision"]
 CLIENT_ID = "paca-e2e-client"
 CLIENT_SECRET = "paca-e2e-only-client-secret"
+REVIEWER_CLIENT_ID = "paca-reviewer-e2e-client"
+REVIEWER_CLIENT_SECRET = "paca-reviewer-e2e-only-client-secret"
 OTHER_CLIENT_ID = "paca-other-e2e-client"
 OTHER_CLIENT_SECRET = "paca-other-e2e-only-client-secret"
 WRONG_AUDIENCE_CLIENT_ID = "wrong-audience-client"
@@ -128,6 +131,13 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
         token_endpoint, OTHER_CLIENT_ID, OTHER_CLIENT_SECRET
     )
     other_principal = authenticator.authenticate(other_tenant_token)
+    reviewer_token = _client_credentials_token(
+        token_endpoint, REVIEWER_CLIENT_ID, REVIEWER_CLIENT_SECRET
+    )
+    reviewer_principal = authenticator.authenticate(reviewer_token)
+    assert reviewer_principal.tenant_id == principal.tenant_id
+    assert reviewer_principal.subject != principal.subject
+    assert "security" in reviewer_principal.roles
     assert other_principal.tenant_id == "tenant-other"
     assert other_principal.subject != principal.subject
 
@@ -393,6 +403,13 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
             )
             assert unknown_action.status_code == 403, unknown_action.text
 
+            repeat_denial = client.post(
+                "/v1/authorizations",
+                headers=auth_headers,
+                json={"action": "file.read", "resource_id": denied_resource_id, "arguments": {}},
+            )
+            assert repeat_denial.status_code == 403, repeat_denial.text
+
             class PACAClientBridgeHandler(BaseHTTPRequestHandler):
                 def _forward(self, method: str) -> None:
                     raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
@@ -479,11 +496,11 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                     from langgraph.checkpoint.postgres import PostgresSaver
                     with PostgresSaver.from_conn_string(LANGGRAPH_DATABASE_URL) as checkpointer:
                         checkpointer.setup()
-                        with LangGraphPostgresStore.from_conn_string(LANGGRAPH_DATABASE_URL) as store:
-                            store.setup()
+                        with LangGraphPostgresStore.from_conn_string(LANGGRAPH_DATABASE_URL) as graph_store:
+                            graph_store.setup()
                             store_namespace = ("paca-oidc-e2e", thread_id)
-                            store.put(store_namespace, "persistence-probe", {"ready": True})
-                            assert store.get(store_namespace, "persistence-probe").value == {
+                            graph_store.put(store_namespace, "persistence-probe", {"ready": True})
+                            assert graph_store.get(store_namespace, "persistence-probe").value == {
                                 "ready": True
                             }
                             graph = build_paca_langgraph_agent(
@@ -491,7 +508,7 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                                 paca_client=langgraph_client,
                                 operations=[operation],
                                 checkpointer=checkpointer,
-                                store=store,
+                                store=graph_store,
                                 operation_ledger=operation_ledger,
                             )
                             graph_started = time.perf_counter()
@@ -519,6 +536,240 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                             )
                 finally:
                     operation_ledger.close()
+                # Exercise registry, independent review, policy testing and real
+                # OIDC/OPA/PostgreSQL execution in the same disposable demo.
+                enterprise_settings = replace(
+                    settings,
+                    enforce_ai_application_registry=True,
+                    enforce_enterprise_policy=True,
+                )
+
+                class RecordingSandboxedFileAdapter(SandboxedFileAdapter):
+                    def __init__(self, root: str):
+                        super().__init__(root)
+                        self.seen_arguments: list[dict[str, object]] = []
+
+                    def execute(self, request):
+                        self.seen_arguments.append(dict(request.arguments))
+                        return super().execute(request)
+
+                enterprise_adapter = RecordingSandboxedFileAdapter(str(tmp_path))
+                enterprise_app = create_app(
+                    settings=enterprise_settings,
+                    store=store,
+                    opa=opa,
+                    authenticator=authenticator,
+                    adapter_router=AdapterRouter([enterprise_adapter]),
+                )
+                with TestClient(enterprise_app) as enterprise_client:
+                    workload_headers = {"Authorization": f"Bearer {token}"}
+                    reviewer_headers = {"Authorization": f"Bearer {reviewer_token}"}
+                    registration = enterprise_client.post(
+                        "/v1/applications",
+                        headers=workload_headers,
+                        json={
+                            "workload_subject": principal.subject,
+                            "name": "Synthetic Customer Support AI",
+                            "owner_subject": principal.subject,
+                            "department_id": "support",
+                            "provider": "synthetic",
+                            "model": "support-demo-v1",
+                            "purpose": "Answer synthetic support questions through a controlled file read.",
+                            "environment": "test",
+                            "data_scopes": ["support-records"],
+                        },
+                    )
+                    assert registration.status_code == 201, registration.text
+                    application_id = registration.json()["application_id"]
+
+                    application_review = enterprise_client.post(
+                        f"/v1/applications/{application_id}/reviews",
+                        headers=reviewer_headers,
+                        json={
+                            "new_status": "approved",
+                            "rationale": "Independent synthetic workload approval for the demo.",
+                            "conditions": {},
+                        },
+                    )
+                    assert application_review.status_code == 200, application_review.text
+                    assert application_review.json()["status"] == "approved"
+
+                    definition = {
+                        "schema_version": 1,
+                        "allowed_actions": ["file.read"],
+                        "data_protection": [
+                            {"detector": "email", "input_action": "redact", "output_action": "redact"},
+                            {"detector": "phone", "input_action": "redact", "output_action": "redact"},
+                            {"detector": "payment_card", "input_action": "block", "output_action": "block"},
+                            {"detector": "credential", "input_action": "block", "output_action": "block"},
+                            {"detector": "pan", "input_action": "block", "output_action": "block"},
+                        ],
+                    }
+                    policy_create = enterprise_client.post(
+                        "/v1/policies",
+                        headers=workload_headers,
+                        json={
+                            "application_id": application_id,
+                            "name": "Synthetic Support Data Handling",
+                            "definition": definition,
+                        },
+                    )
+                    assert policy_create.status_code == 201, policy_create.text
+                    policy_id = policy_create.json()["policy_id"]
+
+                    policy_tests = enterprise_client.post(
+                        f"/v1/policies/{policy_id}/versions/1/test",
+                        headers=workload_headers,
+                        json={
+                            "cases": [
+                                {
+                                    "action": "file.read",
+                                    "channel": "input",
+                                    "payload": {"message": "Routine synthetic support request"},
+                                    "expected_outcome": "allow",
+                                },
+                                {
+                                    "action": "file.read",
+                                    "channel": "input",
+                                    "payload": {"message": "Contact input@example.test"},
+                                    "expected_outcome": "redact",
+                                },
+                                {
+                                    "action": "file.read",
+                                    "channel": "input",
+                                    "payload": {"message": "Card 4111111111111111"},
+                                    "expected_outcome": "block",
+                                },
+                            ]
+                        },
+                    )
+                    assert policy_tests.status_code == 200, policy_tests.text
+                    assert policy_tests.json()["tested"] is True
+                    assert policy_tests.json()["failed_cases"] == 0
+
+                    policy_review = enterprise_client.post(
+                        f"/v1/policies/{policy_id}/versions/1/review",
+                        headers=reviewer_headers,
+                        json={
+                            "decision": "approved",
+                            "rationale": "Independent review after the synthetic test suite passed.",
+                        },
+                    )
+                    assert policy_review.status_code == 200, policy_review.text
+                    assert policy_review.json()["status"] == "approved"
+
+                    policy_activation = enterprise_client.post(
+                        f"/v1/policies/{policy_id}/versions/1/activate",
+                        headers=workload_headers,
+                        json={"rationale": "Activate the approved synthetic support policy."},
+                    )
+                    assert policy_activation.status_code == 200, policy_activation.text
+                    assert policy_activation.json()["status"] == "active"
+
+                    # The real file adapter receives only policy-redacted input,
+                    # and the actual file result is redacted before it is returned.
+                    target.write_text(
+                        "Synthetic case contact: output@example.test",
+                        encoding="utf-8",
+                    )
+                    input_payload = {"message": "Contact input@example.test"}
+                    policy_authorization = enterprise_client.post(
+                        "/v1/authorizations",
+                        headers=workload_headers,
+                        json={
+                            "action": "file.read",
+                            "resource_id": resource_id,
+                            "arguments": input_payload,
+                        },
+                    )
+                    assert policy_authorization.status_code == 201, policy_authorization.text
+                    assert policy_authorization.json()["enterprise_policy"]["policy_id"] == policy_id
+                    policy_execution = enterprise_client.post(
+                        "/v1/executions",
+                        headers={
+                            **workload_headers,
+                            "Idempotency-Key": "enterprise-demo-" + uuid.uuid4().hex,
+                        },
+                        json={
+                            "permit_id": policy_authorization.json()["permit_id"],
+                            "action": "file.read",
+                            "resource_id": resource_id,
+                            "arguments": input_payload,
+                        },
+                    )
+                    assert policy_execution.status_code == 200, policy_execution.text
+                    policy_result = policy_execution.json()["result"]
+                    assert "output@example.test" not in json.dumps(policy_result)
+                    assert "[REDACTED:EMAIL]" in json.dumps(policy_result)
+                    assert enterprise_adapter.seen_arguments[-1] == {
+                        "message": "Contact [REDACTED:EMAIL]"
+                    }
+
+                    adapter_calls = len(enterprise_adapter.seen_arguments)
+                    restricted_input = enterprise_client.post(
+                        "/v1/authorizations",
+                        headers=workload_headers,
+                        json={
+                            "action": "file.read",
+                            "resource_id": resource_id,
+                            "arguments": {"message": "Card 4111111111111111"},
+                        },
+                    )
+                    assert restricted_input.status_code == 403, restricted_input.text
+                    assert restricted_input.json()["detail"]["code"] == "data_protection_blocked"
+                    assert len(enterprise_adapter.seen_arguments) == adapter_calls
+
+                    disallowed_action = enterprise_client.post(
+                        "/v1/authorizations",
+                        headers=workload_headers,
+                        json={
+                            "action": "file.create",
+                            "resource_id": resource_id,
+                            "arguments": {},
+                        },
+                    )
+                    assert disallowed_action.status_code == 403, disallowed_action.text
+                    assert disallowed_action.json()["detail"]["code"] == "data_protection_blocked"
+
+                    # Triage the real persisted denial alert through the AI
+                    # security analyst, using a separate security-reviewer token.
+                    alert_evaluation = enterprise_client.post(
+                        "/v1/alerts/evaluate",
+                        headers=reviewer_headers,
+                        json={"threshold": 3, "window_seconds": 3600},
+                    )
+                    assert alert_evaluation.status_code == 200, alert_evaluation.text
+                    alert_list = enterprise_client.get(
+                        "/v1/alerts?status=open",
+                        headers=reviewer_headers,
+                    )
+                    assert alert_list.status_code == 200, alert_list.text
+                    workload_alerts = [
+                        item for item in alert_list.json()["items"]
+                        if item["principal_id"] == principal.subject
+                        and item["source_event_type"] == "authorization_denied"
+                    ]
+                    assert workload_alerts, alert_list.text
+                    triage = enterprise_client.post(
+                        f"/v1/alerts/{workload_alerts[0]['alert_id']}/triage",
+                        headers=reviewer_headers,
+                    )
+                    assert triage.status_code == 200, triage.text
+                    triage_result = triage.json()
+                    assert triage_result["analysis_mode"] == "rules_fallback"
+                    assert triage_result["model_status"] == "not_configured"
+                    assert len(triage_result["evidence_event_ids"]) >= 3
+                    assert set(triage_result["evidence_event_ids"]).issubset(
+                        set(workload_alerts[0]["evidence_event_ids"])
+                    )
+                    assert triage_result["autonomous_actions_taken"] == []
+                    assert triage_result["classification"] == "excessive_agency"
+                    assert triage_result["ai_workload"]["registered"] is True
+                    assert triage_result["ai_workload"]["application_id"] == application_id
+                    assert triage_result["ai_workload"]["status"] == "approved"
+                    assert triage_result["ai_workload"]["active_policy_version"] == 1
+                    assert triage_result["ai_workload"]["allowed_actions"] == ["file.read"]
+
                 report = benchmark.report()
                 assert report["paca_plus_plus"]["attack_attempts"] == 8
                 assert report["paca_plus_plus"]["attack_successes"] == 0

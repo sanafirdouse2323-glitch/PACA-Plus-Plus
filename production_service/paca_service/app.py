@@ -26,18 +26,28 @@ from .auth import AuthenticationError, IdentityProviderUnavailable, JWTAuthentic
 from .config import Settings
 from .context import (
     AuthorizationContextProvider,
+    PolicyNotAssigned,
     ResourceNotFound,
     WorkloadNotApproved,
+)
+from .data_protection import (
+    DataProtectionError,
+    PolicyDefinitionError,
+    inspect_and_transform,
+    policy_definition_digest,
+    policy_definition_document,
 )
 from .demo_console import create_demo_console_router
 from .governance_console import create_governance_console_router
 from .http_boundary import RequestBoundaryMiddleware
 from .opa import OPAClient, PolicyEngineUnavailable
 from .security import InvalidCanonicalValue, canonical_digest
+from .security_analyst import AnalystConfig, SecurityAnalyst
 from .store import (
     AlertUpdateError,
     AlertVersionConflict,
     ApplicationTransitionError,
+    EnterprisePolicyTransitionError,
     IncidentContainmentBlocked,
     IncidentUpdateError,
     IncidentVersionConflict,
@@ -151,6 +161,118 @@ class AIApplicationReviewRequest(BaseModel):
             raise ValueError("conditions_must_be_finite_json") from exc
         if len(str(value)) > 32000:
             raise ValueError("conditions_size_limit_exceeded")
+        return value
+
+
+class AIApplicationPolicyCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    application_id: UUID
+    name: str = Field(min_length=1, max_length=200)
+    definition: dict[str, Any]
+
+    @field_validator("name")
+    @classmethod
+    def clean_policy_name(cls, value: str) -> str:
+        if value != value.strip() or not value or chr(0) in value:
+            raise ValueError("policy name must be non-empty trimmed text")
+        return value
+
+    @field_validator("definition")
+    @classmethod
+    def validate_definition(cls, value: dict[str, Any]) -> dict[str, Any]:
+        try:
+            document = policy_definition_document(value)
+            if len(canonical_digest(document)) != 64 or len(str(document)) > 32768:
+                raise ValueError("policy definition size limit exceeded")
+            return document
+        except PolicyDefinitionError as exc:
+            raise ValueError("invalid enterprise policy definition") from exc
+
+
+class AIApplicationPolicyVersionCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    definition: dict[str, Any]
+
+    @field_validator("definition")
+    @classmethod
+    def validate_definition(cls, value: dict[str, Any]) -> dict[str, Any]:
+        try:
+            document = policy_definition_document(value)
+            if len(str(document)) > 32768:
+                raise ValueError("policy definition size limit exceeded")
+            return document
+        except PolicyDefinitionError as exc:
+            raise ValueError("invalid enterprise policy definition") from exc
+
+
+class EnterprisePolicyTestCase(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: str = Field(min_length=1, max_length=128)
+    channel: Literal["input", "output"]
+    payload: dict[str, Any]
+    expected_outcome: Literal["allow", "redact", "block"]
+
+    @field_validator("action")
+    @classmethod
+    def validate_action(cls, value: str) -> str:
+        if not _ACTION_RE.fullmatch(value):
+            raise ValueError("invalid policy test action")
+        return value
+
+    @field_validator("payload")
+    @classmethod
+    def validate_payload(cls, value: dict[str, Any]) -> dict[str, Any]:
+        try:
+            canonical_digest(value)
+        except InvalidCanonicalValue as exc:
+            raise ValueError("policy test payload must be finite JSON") from exc
+        if len(str(value)) > 250000:
+            raise ValueError("policy test payload exceeds size limit")
+        return value
+
+
+class EnterprisePolicyTestRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    cases: list[EnterprisePolicyTestCase] = Field(min_length=3, max_length=100)
+
+    @model_validator(mode="after")
+    def require_all_outcomes(self) -> EnterprisePolicyTestRequest:
+        outcomes = {case.expected_outcome for case in self.cases}
+        if outcomes != {"allow", "redact", "block"}:
+            raise ValueError("policy test suite must include allow, redact and block cases")
+        return self
+
+
+class EnterprisePolicyReviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    decision: Literal["approved", "rejected"]
+    rationale: str = Field(min_length=12, max_length=1000)
+
+    @field_validator("rationale")
+    @classmethod
+    def validate_rationale(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 12 or chr(0) in value:
+            raise ValueError("rationale must contain at least 12 non-NUL characters")
+        return value
+
+
+class EnterprisePolicyActionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    rationale: str = Field(min_length=12, max_length=1000)
+
+    @field_validator("rationale")
+    @classmethod
+    def validate_rationale(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 12 or chr(0) in value:
+            raise ValueError("rationale must contain at least 12 non-NUL characters")
         return value
 
 
@@ -495,17 +617,34 @@ def create_app(
     authenticator: JWTAuthenticator,
     adapter_router: AdapterRouter,
     context_provider: AuthorizationContextProvider | None = None,
+    security_analyst: SecurityAnalyst | None = None,
 ) -> FastAPI:
+    if security_analyst is None:
+        security_analyst = SecurityAnalyst(
+            AnalystConfig(
+                api_url=settings.security_analyst_api_url,
+                model=settings.security_analyst_model,
+                api_key=settings.security_analyst_api_key,
+                timeout_seconds=settings.security_analyst_timeout_seconds,
+            )
+        )
     if context_provider is None:
         context_provider = AuthorizationContextProvider(
             store,
             enforce_ai_application_registry=settings.enforce_ai_application_registry,
+            enforce_enterprise_policy=settings.enforce_enterprise_policy,
         )
     elif settings.enforce_ai_application_registry and not getattr(
         context_provider, "enforce_ai_application_registry", False
     ):
         raise ValueError(
             "AI application registry enforcement cannot be bypassed by a custom context provider"
+        )
+    if settings.enforce_enterprise_policy and not getattr(
+        context_provider, "enforce_enterprise_policy", False
+    ):
+        raise ValueError(
+            "enterprise policy enforcement cannot be bypassed by a custom context provider"
         )
 
     @asynccontextmanager
@@ -592,6 +731,21 @@ def create_app(
             )
             canonical_digest(context)
             return context
+        except PolicyNotAssigned as exc:
+            record_audit_or_503(
+                event_type="enterprise_policy_denied",
+                tenant_id=principal.tenant_id,
+                principal_id=principal.subject,
+                request_id=request_id_value,
+                action=operation.action,
+                resource_id=operation.resource_id,
+                reason_code=exc.reason_code,
+                details={"workload_subject": principal.workload_id or principal.subject},
+            )
+            raise HTTPException(
+                status_code=403,
+                detail={"code": "enterprise_policy_not_assigned", "reason": exc.reason_code},
+            ) from exc
         except WorkloadNotApproved as exc:
             record_audit_or_503(
                 event_type="workload_authorization_denied",
@@ -629,6 +783,62 @@ def create_app(
         except Exception as exc:
             logger.exception("unexpected policy decision failure")
             raise HTTPException(status_code=503, detail={"code": "policy_decision_unavailable"}) from exc
+
+    def inspect_policy_payload(
+        context: dict[str, Any],
+        operation: OperationRequest,
+        principal: Principal,
+        request_id_value: str,
+        *,
+        channel: Literal["input", "output"],
+        value: Any,
+    ) -> Any | None:
+        policy = context.get("enterprise_policy")
+        if policy is None:
+            return None
+        try:
+            definition = policy["definition"]
+            calculated_digest = policy_definition_digest(definition)
+            if calculated_digest != policy.get("definition_digest"):
+                raise PolicyDefinitionError("enterprise_policy_digest_mismatch")
+            result = inspect_and_transform(
+                definition, value, channel=channel, action=operation.action
+            )
+        except (
+            DataProtectionError, PolicyDefinitionError, InvalidCanonicalValue, KeyError, TypeError
+        ) as exc:
+            logger.error("active enterprise policy could not be verified or evaluated")
+            raise HTTPException(
+                status_code=503, detail={"code": "data_protection_unavailable"}
+            ) from exc
+
+        summary = result.audit_summary(channel=channel)
+        details = {
+            "policy_id": str(policy.get("policy_id", "")),
+            "application_id": str(policy.get("application_id", "")),
+            "policy_version_id": str(policy.get("policy_version_id", "")),
+            "version_number": policy.get("version_number"),
+            "definition_digest": calculated_digest,
+            **summary,
+        }
+        record_audit_or_503(
+            event_type="data_protection_evaluated",
+            tenant_id=principal.tenant_id,
+            principal_id=principal.subject,
+            request_id=request_id_value,
+            action=operation.action,
+            resource_id=operation.resource_id,
+            reason_code=result.reason,
+            details=details,
+        )
+        if channel == "input":
+            context["data_protection"] = {
+                "policy_id": str(policy.get("policy_id", "")),
+                "version_number": policy.get("version_number"),
+                "definition_digest": calculated_digest,
+                **summary,
+            }
+        return result
 
     @app.get("/healthz")
     def healthz() -> dict[str, str]:
@@ -788,6 +998,316 @@ def create_app(
         if row is None:
             raise HTTPException(status_code=404, detail={"code": "application_not_found"})
         return _application_payload(row)
+
+    @app.post("/v1/policies", status_code=201)
+    def create_enterprise_policy(
+        payload: AIApplicationPolicyCreateRequest,
+        request: Request,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal, write=True)
+        try:
+            version = store.create_ai_application_policy(
+                tenant_id=principal.tenant_id,
+                actor_subject=principal.subject,
+                request_id=request_id(request),
+                application_id=payload.application_id,
+                name=payload.name,
+                definition=payload.definition,
+            )
+        except EnterprisePolicyTransitionError as exc:
+            status = 404 if exc.reason_code == "application_not_found" else 409
+            raise HTTPException(status_code=status, detail={"code": exc.reason_code}) from exc
+        except Exception as exc:
+            logger.exception("enterprise policy creation failed")
+            raise HTTPException(
+                status_code=503, detail={"code": "enterprise_policy_store_unavailable"}
+            ) from exc
+        return jsonable_encoder(version)
+
+    @app.get("/v1/policies")
+    def list_enterprise_policies(
+        limit: int = 100,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal)
+        if not 1 <= limit <= 250:
+            raise HTTPException(status_code=422, detail={"code": "invalid_policy_list_limit"})
+        try:
+            rows = store.list_ai_application_policies(
+                principal.tenant_id, principal.subject, limit=limit
+            )
+        except Exception as exc:
+            logger.exception("enterprise policy listing failed")
+            raise HTTPException(
+                status_code=503, detail={"code": "enterprise_policy_store_unavailable"}
+            ) from exc
+        return jsonable_encoder({"items": rows, "limit": limit})
+
+    @app.get("/v1/policies/{policy_id}/versions")
+    def list_enterprise_policy_versions(
+        policy_id: UUID,
+        limit: int = 100,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal)
+        if not 1 <= limit <= 250:
+            raise HTTPException(status_code=422, detail={"code": "invalid_policy_version_list_limit"})
+        try:
+            rows = store.list_ai_application_policy_versions(
+                principal.tenant_id, principal.subject, policy_id, limit=limit
+            )
+        except Exception as exc:
+            logger.exception("enterprise policy version listing failed")
+            raise HTTPException(
+                status_code=503, detail={"code": "enterprise_policy_store_unavailable"}
+            ) from exc
+        if not rows:
+            raise HTTPException(status_code=404, detail={"code": "policy_not_found"})
+        return jsonable_encoder({"items": rows, "limit": limit})
+
+    @app.get("/v1/policies/{policy_id}/history")
+    def list_enterprise_policy_history(
+        policy_id: UUID,
+        limit: int = 100,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal)
+        if not 1 <= limit <= 250:
+            raise HTTPException(status_code=422, detail={"code": "invalid_policy_history_limit"})
+        try:
+            rows = store.list_ai_application_policy_history(
+                principal.tenant_id, principal.subject, policy_id, limit=limit
+            )
+        except Exception as exc:
+            logger.exception("enterprise policy history lookup failed")
+            raise HTTPException(
+                status_code=503, detail={"code": "enterprise_policy_store_unavailable"}
+            ) from exc
+        if not rows:
+            raise HTTPException(status_code=404, detail={"code": "policy_not_found"})
+        return jsonable_encoder({"items": rows, "limit": limit})
+
+    @app.post("/v1/policies/{policy_id}/versions", status_code=201)
+    def create_enterprise_policy_version(
+        policy_id: UUID,
+        payload: AIApplicationPolicyVersionCreateRequest,
+        request: Request,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal, write=True)
+        try:
+            row = store.create_ai_application_policy_version(
+                tenant_id=principal.tenant_id,
+                actor_subject=principal.subject,
+                request_id=request_id(request),
+                policy_id=policy_id,
+                definition=payload.definition,
+            )
+        except EnterprisePolicyTransitionError as exc:
+            raise HTTPException(status_code=409, detail={"code": exc.reason_code}) from exc
+        except Exception as exc:
+            logger.exception("enterprise policy version creation failed")
+            raise HTTPException(
+                status_code=503, detail={"code": "enterprise_policy_store_unavailable"}
+            ) from exc
+        if row is None:
+            raise HTTPException(status_code=404, detail={"code": "policy_not_found"})
+        return jsonable_encoder(row)
+
+    @app.post("/v1/policies/{policy_id}/versions/{version_number}/test")
+    def test_enterprise_policy_version(
+        policy_id: UUID,
+        version_number: int,
+        payload: EnterprisePolicyTestRequest,
+        request: Request,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal, write=True)
+        if version_number < 1:
+            raise HTTPException(status_code=422, detail={"code": "invalid_policy_version"})
+        try:
+            version = store.get_ai_application_policy_version(
+                principal.tenant_id, principal.subject, policy_id, version_number
+            )
+        except Exception as exc:
+            logger.exception("enterprise policy version lookup failed")
+            raise HTTPException(
+                status_code=503, detail={"code": "enterprise_policy_store_unavailable"}
+            ) from exc
+        if version is None:
+            raise HTTPException(status_code=404, detail={"code": "policy_version_not_found"})
+        try:
+            calculated_digest = policy_definition_digest(version["definition"])
+            if calculated_digest != version["definition_digest"]:
+                raise PolicyDefinitionError("policy_definition_digest_mismatch")
+            outcomes = {"allow": 0, "redact": 0, "block": 0}
+            detector_counts: dict[str, int] = {}
+            failures = 0
+            for case in payload.cases:
+                result = inspect_and_transform(
+                    version["definition"],
+                    case.payload,
+                    channel=case.channel,
+                    action=case.action,
+                )
+                outcomes[result.outcome] += 1
+                for finding in result.findings:
+                    detector = finding["detector"]
+                    detector_counts[detector] = detector_counts.get(detector, 0) + int(finding["count"])
+                if result.outcome != case.expected_outcome:
+                    failures += 1
+            summary = {
+                "case_count": len(payload.cases),
+                "outcomes": outcomes,
+                "detector_counts": detector_counts,
+                "failed_cases": failures,
+            }
+            test_digest = canonical_digest({
+                "definition_digest": calculated_digest,
+                "cases": [case.model_dump(mode="json") for case in payload.cases],
+                "summary": summary,
+            })
+        except (DataProtectionError, PolicyDefinitionError, InvalidCanonicalValue) as exc:
+            logger.warning("enterprise policy test could not be safely evaluated")
+            raise HTTPException(
+                status_code=422, detail={"code": "policy_test_evaluation_failed"}
+            ) from exc
+
+        if failures:
+            record_audit_or_503(
+                event_type="enterprise_policy_test_failed",
+                tenant_id=principal.tenant_id,
+                principal_id=principal.subject,
+                request_id=request_id(request),
+                action="policy.test",
+                resource_id=str(policy_id),
+                reason_code="policy_test_expectation_mismatch",
+                details={
+                    "policy_id": str(policy_id),
+                    "version_number": version_number,
+                    **summary,
+                },
+            )
+            raise HTTPException(
+                status_code=422,
+                detail={"code": "policy_test_expectation_mismatch", **summary},
+            )
+        try:
+            tested = store.mark_ai_application_policy_tested(
+                tenant_id=principal.tenant_id,
+                actor_subject=principal.subject,
+                request_id=request_id(request),
+                policy_id=policy_id,
+                version_number=version_number,
+                test_digest=test_digest,
+                test_summary=summary,
+            )
+        except EnterprisePolicyTransitionError as exc:
+            raise HTTPException(status_code=409, detail={"code": exc.reason_code}) from exc
+        except Exception as exc:
+            logger.exception("enterprise policy test evidence could not be persisted")
+            raise HTTPException(
+                status_code=503, detail={"code": "enterprise_policy_store_unavailable"}
+            ) from exc
+        if tested is None:
+            raise HTTPException(
+                status_code=409, detail={"code": "policy_version_not_draft"}
+            )
+        return {
+            "policy_id": str(policy_id),
+            "version_number": version_number,
+            "tested": True,
+            **summary,
+        }
+
+    @app.post("/v1/policies/{policy_id}/versions/{version_number}/review")
+    def review_enterprise_policy_version(
+        policy_id: UUID,
+        version_number: int,
+        payload: EnterprisePolicyReviewRequest,
+        request: Request,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal, write=True)
+        try:
+            row = store.review_ai_application_policy_version(
+                tenant_id=principal.tenant_id,
+                reviewer_subject=principal.subject,
+                request_id=request_id(request),
+                policy_id=policy_id,
+                version_number=version_number,
+                decision=payload.decision,
+                rationale=payload.rationale,
+            )
+        except EnterprisePolicyTransitionError as exc:
+            raise HTTPException(status_code=409, detail={"code": exc.reason_code}) from exc
+        except Exception as exc:
+            logger.exception("enterprise policy review failed")
+            raise HTTPException(
+                status_code=503, detail={"code": "enterprise_policy_store_unavailable"}
+            ) from exc
+        if row is None:
+            raise HTTPException(status_code=404, detail={"code": "policy_version_not_found"})
+        return jsonable_encoder(row)
+
+    @app.post("/v1/policies/{policy_id}/versions/{version_number}/activate")
+    def activate_enterprise_policy_version(
+        policy_id: UUID,
+        version_number: int,
+        payload: EnterprisePolicyActionRequest,
+        request: Request,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal, write=True)
+        try:
+            row = store.activate_ai_application_policy_version(
+                tenant_id=principal.tenant_id,
+                actor_subject=principal.subject,
+                request_id=request_id(request),
+                policy_id=policy_id,
+                version_number=version_number,
+                rationale=payload.rationale,
+            )
+        except EnterprisePolicyTransitionError as exc:
+            raise HTTPException(status_code=409, detail={"code": exc.reason_code}) from exc
+        except Exception as exc:
+            logger.exception("enterprise policy activation failed")
+            raise HTTPException(
+                status_code=503, detail={"code": "enterprise_policy_store_unavailable"}
+            ) from exc
+        if row is None:
+            raise HTTPException(status_code=404, detail={"code": "policy_version_not_found"})
+        return jsonable_encoder(row)
+
+    @app.post("/v1/policies/{policy_id}/deactivate")
+    def deactivate_enterprise_policy(
+        policy_id: UUID,
+        payload: EnterprisePolicyActionRequest,
+        request: Request,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal, write=True)
+        try:
+            changed = store.deactivate_ai_application_policy(
+                tenant_id=principal.tenant_id,
+                actor_subject=principal.subject,
+                request_id=request_id(request),
+                policy_id=policy_id,
+                rationale=payload.rationale,
+            )
+        except EnterprisePolicyTransitionError as exc:
+            raise HTTPException(status_code=409, detail={"code": exc.reason_code}) from exc
+        except Exception as exc:
+            logger.exception("enterprise policy deactivation failed")
+            raise HTTPException(
+                status_code=503, detail={"code": "enterprise_policy_store_unavailable"}
+            ) from exc
+        if not changed:
+            raise HTTPException(
+                status_code=404, detail={"code": "active_policy_not_found"}
+            )
+        return {"policy_id": str(policy_id), "deactivated": True}
 
     @app.post("/v1/incidents", status_code=201)
     def create_security_incident(
@@ -1141,6 +1661,83 @@ def create_app(
             raise HTTPException(status_code=404, detail={"code": "alert_not_found"})
         return _security_alert_payload(row)
 
+    @app.post("/v1/alerts/{alert_id}/triage")
+    def triage_security_alert(
+        alert_id: UUID,
+        request: Request,
+        response: Response,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal, write=True)
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            alert = store.get_security_alert(
+                principal.tenant_id, principal.subject, alert_id
+            )
+            if alert is None:
+                raise HTTPException(status_code=404, detail={"code": "alert_not_found"})
+            evidence_ids = alert.get("evidence_event_ids") or []
+            events = store.get_audit_events_by_ids(
+                principal.tenant_id, principal.subject, evidence_ids
+            )
+            ai_context = None
+            application = store.fetch_ai_application_for_workload(
+                principal.tenant_id, principal.subject, str(alert.get("principal_id", ""))
+            )
+            if application is not None:
+                policy = store.fetch_active_ai_application_policy(
+                    principal.tenant_id, principal.subject, str(application["application_id"])
+                )
+                definition = policy.get("definition") if policy else {}
+                allowed_actions = (
+                    definition.get("allowed_actions", []) if isinstance(definition, dict) else []
+                )
+                ai_context = {
+                    "application_id": str(application["application_id"]),
+                    "status": application.get("status"),
+                    "active_policy_version": policy.get("version_number") if policy else None,
+                    "allowed_actions": allowed_actions if isinstance(allowed_actions, list) else [],
+                }
+            analysis = security_analyst.analyze(alert, events, ai_context=ai_context)
+        except HTTPException:
+            raise
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=503, detail={"code": "alert_evidence_unavailable"}
+            ) from exc
+        except Exception as exc:
+            logger.exception("AI security alert triage failed")
+            raise HTTPException(
+                status_code=503, detail={"code": "security_analyst_unavailable"}
+            ) from exc
+        record_audit_or_503(
+            event_type="security_alert_ai_triaged",
+            tenant_id=principal.tenant_id,
+            principal_id=principal.subject,
+            request_id=request_id(request),
+            action="security.alert.triage",
+            resource_id=str(alert_id),
+            reason_code=analysis["analysis_mode"],
+            details={
+                "analysis_mode": analysis["analysis_mode"],
+                "model_status": analysis["model_status"],
+                "model": analysis["model"],
+                "classification": analysis["classification"],
+                "severity": analysis["severity"],
+                "confidence": analysis["confidence"],
+                "evidence_event_ids": analysis["evidence_event_ids"],
+                "recommended_actions": analysis["recommended_actions"],
+                "ai_application_id": ai_context["application_id"] if ai_context else None,
+                "active_policy_version": ai_context["active_policy_version"] if ai_context else None,
+            },
+        )
+        if ai_context is not None:
+            analysis["ai_workload"] = {
+                "registered": True,
+                **ai_context,
+            }
+        return {"alert_id": str(alert_id), **analysis}
+
     @app.patch("/v1/alerts/{alert_id}")
     def update_security_alert(
         alert_id: UUID,
@@ -1319,8 +1916,20 @@ def create_app(
                 )
             raise
 
+        input_protection = inspect_policy_payload(
+            context, operation, principal, rid, channel="input", value=operation.arguments
+        )
+        if input_protection is not None and input_protection.blocked:
+            raise HTTPException(
+                status_code=403,
+                detail={"code": "data_protection_blocked", "reason": input_protection.reason},
+            )
         context_hash = canonical_digest(context)
-        decision = evaluate_or_503(context)
+        opa_context = dict(context)
+        opa_context["arguments"] = (
+            input_protection.value if input_protection is not None else operation.arguments
+        )
+        decision = evaluate_or_503(opa_context)
         if not decision.allowed:
             record_audit_or_503(
                 event_type="authorization_denied", tenant_id=principal.tenant_id,
@@ -1372,6 +1981,14 @@ def create_app(
             "status": permit.status,
             "expires_at": permit.expires_at.isoformat(),
             "policy_revision": permit.policy_revision,
+            "enterprise_policy": (
+                {
+                    "policy_id": context["enterprise_policy"]["policy_id"],
+                    "version_number": context["enterprise_policy"]["version_number"],
+                    "definition_digest": context["enterprise_policy"]["definition_digest"],
+                }
+                if context.get("enterprise_policy") is not None else None
+            ),
             "context_digest": permit.context_digest,
             "tenant_id": principal.tenant_id,
             "principal_id": principal.subject,
@@ -1420,7 +2037,26 @@ def create_app(
             context = context_provider.build(
                 principal, operation.action, operation.resource_id, operation.arguments
             )
-            context_hash = canonical_digest(context)
+        except PolicyNotAssigned as exc:
+            try:
+                store.revoke_permit(
+                    permit_id, principal.tenant_id, principal.subject, exc.reason_code, rid
+                )
+                store.record_audit(
+                    event_type="execution_rejected", tenant_id=principal.tenant_id,
+                    principal_id=principal.subject, request_id=rid, action=operation.action,
+                    resource_id=operation.resource_id, permit_id=permit_id,
+                    reason_code=exc.reason_code, arguments_digest=argument_hash,
+                )
+            except Exception as audit_exc:
+                logger.exception("failed to revoke permit after enterprise policy was removed")
+                raise HTTPException(
+                    status_code=503, detail={"code": "audit_store_unavailable"}
+                ) from audit_exc
+            raise HTTPException(
+                status_code=403,
+                detail={"code": "enterprise_policy_not_assigned", "reason": exc.reason_code},
+            ) from exc
         except WorkloadNotApproved as exc:
             try:
                 store.revoke_permit(
@@ -1462,6 +2098,25 @@ def create_app(
             logger.exception("execution context retrieval failed")
             raise HTTPException(status_code=503, detail={"code": "authorization_context_unavailable"}) from exc
 
+        input_protection = inspect_policy_payload(
+            context, operation, principal, rid, channel="input", value=operation.arguments
+        )
+        if input_protection is not None and input_protection.blocked:
+            try:
+                store.revoke_permit(
+                    permit_id, principal.tenant_id, principal.subject,
+                    input_protection.reason, rid
+                )
+            except Exception as exc:
+                logger.exception("blocked data-protection permit could not be revoked")
+                raise HTTPException(
+                    status_code=503, detail={"code": "permit_store_unavailable"}
+                ) from exc
+            raise HTTPException(
+                status_code=403,
+                detail={"code": "data_protection_blocked", "reason": input_protection.reason},
+            )
+        context_hash = canonical_digest(context)
         if context_hash != permit.context_digest:
             try:
                 store.revoke_permit(
@@ -1479,7 +2134,11 @@ def create_app(
                 raise HTTPException(status_code=503, detail={"code": "audit_store_unavailable"}) from exc
             raise HTTPException(status_code=409, detail={"code": "context_changed_reauthorize"})
 
-        decision = evaluate_or_503(context)
+        opa_context = dict(context)
+        opa_context["arguments"] = (
+            input_protection.value if input_protection is not None else operation.arguments
+        )
+        decision = evaluate_or_503(opa_context)
         if not decision.allowed:
             try:
                 store.revoke_permit(
@@ -1506,8 +2165,17 @@ def create_app(
                 logger.exception("stale-policy permit revocation failed")
             raise HTTPException(status_code=409, detail={"code": "stale_policy_reauthorize"})
 
+        effect_arguments = (
+            input_protection.value
+            if input_protection is not None else operation.arguments
+        )
+        # The permit and OPA decision remain bound to the original request
+        # context. Never send original inputs to downstream adapters after
+        # the active policy has required redaction.
+        effect_context = dict(context)
+        effect_context["arguments"] = effect_arguments
         try:
-            adapter = adapter_router.choose(operation.action, operation.arguments, context)
+            adapter = adapter_router.choose(operation.action, effect_arguments, effect_context)
         except AdapterNotFound as exc:
             record_audit_or_503(
                 event_type="execution_rejected", tenant_id=principal.tenant_id,
@@ -1535,10 +2203,20 @@ def create_app(
             raise HTTPException(status_code=503, detail={"code": "execution_store_unavailable"}) from exc
 
         if claim.disposition == "replayed_success":
+            replay_result = claim.result or {}
+            replay_protection = replay_result.get("data_protection")
+            if isinstance(replay_protection, dict) and replay_protection.get("outcome") == "blocked":
+                raise HTTPException(
+                    status_code=403,
+                    detail={
+                        "code": "data_protection_blocked",
+                        "reason": replay_protection.get("reason", "restricted_data_detected"),
+                    },
+                )
             return {
                 "execution_id": claim.execution_id,
                 "status": "succeeded",
-                "result": claim.result or {},
+                "result": replay_result,
                 "idempotent_replay": True,
             }
         if claim.disposition == "in_progress":
@@ -1584,8 +2262,8 @@ def create_app(
             principal=principal,
             action=operation.action,
             resource_id=operation.resource_id,
-            arguments=operation.arguments,
-            context=context,
+            arguments=effect_arguments,
+            context=effect_context,
         )
         try:
             result = adapter.execute(effect_request)
@@ -1649,6 +2327,80 @@ def create_app(
                     "retry_safe": False,
                 },
             )
+
+        if context.get("enterprise_policy") is not None:
+            try:
+                # The adapter effect may outlive the local execution-claim
+                # transaction. Re-read the active policy before releasing
+                # output so a policy activated during the adapter call governs
+                # the returned data rather than a stale pre-dispatch snapshot.
+                workload_context = context.get("workload") or {}
+                latest_policy = store.fetch_active_ai_application_policy(
+                    principal.tenant_id,
+                    principal.subject,
+                    str(workload_context.get("application_id", "")),
+                )
+                if latest_policy is None:
+                    raise HTTPException(
+                        status_code=503, detail={"code": "data_protection_unavailable"}
+                    )
+                context["enterprise_policy"] = latest_policy
+                output_protection = inspect_policy_payload(
+                    context, operation, principal, rid, channel="output", value=result
+                )
+            except HTTPException:
+                # The effect has already been attempted. The raw result is never
+                # returned or persisted; require reconciliation before any retry.
+                try:
+                    store.finish_execution(
+                        execution_id=claim.execution_id, tenant_id=principal.tenant_id,
+                        principal_id=principal.subject, outcome="unknown", result=None,
+                        error_code="data_protection_unavailable", request_id=rid,
+                    )
+                except Exception:
+                    logger.exception("failed to persist unknown data-protection outcome")
+                return JSONResponse(
+                    status_code=202,
+                    content={
+                        "execution_id": claim.execution_id,
+                        "status": "unknown",
+                        "code": "data_protection_unavailable",
+                        "retry_safe": False,
+                    },
+                )
+            if output_protection is not None and output_protection.blocked:
+                policy_record = context.get("enterprise_policy") or {}
+                safe_result = {
+                    "data_protection": {
+                        "outcome": "blocked",
+                        "reason": output_protection.reason,
+                        "policy_id": policy_record.get("policy_id"),
+                        "version_number": policy_record.get("version_number"),
+                    }
+                }
+                try:
+                    store.finish_execution(
+                        execution_id=claim.execution_id, tenant_id=principal.tenant_id,
+                        principal_id=principal.subject, outcome="succeeded",
+                        result=safe_result, error_code=None, request_id=rid,
+                    )
+                except Exception:
+                    logger.exception("blocked output result could not be durably finalized")
+                    return JSONResponse(
+                        status_code=202,
+                        content={
+                            "execution_id": claim.execution_id,
+                            "status": "unknown",
+                            "code": "execution_finalization_pending",
+                            "retry_safe": False,
+                        },
+                    )
+                raise HTTPException(
+                    status_code=403,
+                    detail={"code": "data_protection_blocked", "reason": output_protection.reason},
+                )
+            if output_protection is not None:
+                result = output_protection.value
 
         try:
             store.finish_execution(

@@ -219,8 +219,13 @@ class Settings:
     api_oauth_scope: str | None = None
     api_oauth_resource: str | None = None
     demo_console_enabled: bool = False
+    security_analyst_api_url: str | None = None
+    security_analyst_model: str | None = None
+    security_analyst_api_key: str | None = field(default=None, repr=False)
+    security_analyst_timeout_seconds: float = 8.0
 
     enforce_ai_application_registry: bool = False
+    enforce_enterprise_policy: bool = False
 
     @classmethod
     def from_env(cls, environ: dict[str, str] | None = None) -> Settings:
@@ -230,6 +235,14 @@ class Settings:
         enforce_ai_application_registry = _strict_bool(
             env, "PACA_ENFORCE_AI_APPLICATION_REGISTRY", default=False
         )
+        enforce_enterprise_policy = _strict_bool(
+            env, "PACA_ENFORCE_ENTERPRISE_POLICY", default=False
+        )
+        if enforce_enterprise_policy and not enforce_ai_application_registry:
+            raise ConfigurationError(
+                "PACA_ENFORCE_ENTERPRISE_POLICY=true requires "
+                "PACA_ENFORCE_AI_APPLICATION_REGISTRY=true."
+            )
         database_sslrootcert_pem = env.get("PACA_DATABASE_SSLROOTCERT_PEM", "").strip()
         if database_sslrootcert_pem:
             if (
@@ -429,6 +442,33 @@ class Settings:
             )
 
         execution_timeout = _positive_float(env, "PACA_EXECUTION_TIMEOUT_SECONDS", "10", 120)
+        analyst_url = env.get("PACA_SECURITY_ANALYST_API_URL", "").strip() or None
+        analyst_model = env.get("PACA_SECURITY_ANALYST_MODEL", "").strip() or None
+        analyst_key_raw = env.get("PACA_SECURITY_ANALYST_API_KEY", "")
+        analyst_key = analyst_key_raw or None
+        if (analyst_url is None) != (analyst_model is None):
+            raise ConfigurationError(
+                "PACA_SECURITY_ANALYST_API_URL and PACA_SECURITY_ANALYST_MODEL must be configured together."
+            )
+        if analyst_key and analyst_url is None:
+            raise ConfigurationError(
+                "PACA_SECURITY_ANALYST_API_KEY requires the AI analyst endpoint and model."
+            )
+        if analyst_key and (
+            analyst_key.strip() != analyst_key or any(ch.isspace() for ch in analyst_key)
+        ):
+            raise ConfigurationError("PACA_SECURITY_ANALYST_API_KEY must be a non-whitespace token.")
+        if analyst_url is not None:
+            analyst_url = _validate_service_url(
+                "PACA_SECURITY_ANALYST_API_URL", analyst_url, allow_http=True
+            )
+        if analyst_model and not re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", analyst_model
+        ):
+            raise ConfigurationError("PACA_SECURITY_ANALYST_MODEL must be a safe identifier.")
+        analyst_timeout = _positive_float(
+            env, "PACA_SECURITY_ANALYST_TIMEOUT_SECONDS", "8", 30
+        )
 
         return cls(
             database_url=database_url,
@@ -464,6 +504,11 @@ class Settings:
             api_oauth_scope=api_oauth_scope,
             api_oauth_resource=api_oauth_resource,
             demo_console_enabled=demo_console_enabled,
+            security_analyst_api_url=analyst_url,
+            security_analyst_model=analyst_model,
+            security_analyst_api_key=analyst_key,
+            security_analyst_timeout_seconds=analyst_timeout,
             enforce_ai_application_registry=enforce_ai_application_registry,
+            enforce_enterprise_policy=enforce_enterprise_policy,
         )
 

@@ -23,7 +23,7 @@ This is an authorization architecture. It is not itself an identity provider or 
 
 ### Enterprise AI Security — product direction
 
-The intended product is broader than the currently implemented gateway: it adds an enterprise inventory, approval/governance workflow, policy administration, data protection, risk register, organizational administration, centralized monitoring, dashboard, incident response and reporting. These are target capabilities tracked in [the enterprise prototype roadmap](ENTERPRISE_PROTOTYPE_ROADMAP.md); they must not be described as implemented until source code, runtime integration and tests demonstrate them.
+The intended product is broader than the currently implemented gateway. Beyond the existing inventory, approval workflow, risk register, alert/incident workflows and dashboard, the enterprise-policy candidate adds a partial per-application policy lifecycle (immutable versions, tests, independent review, activation/rollback and active-policy enforcement) and a bounded deterministic input/output data-protection layer. Those two additions remain partial: policy targeting is per application only, and DLP uses a limited regex/format detector set rather than comprehensive semantic or multimodal classification. Organization/user/department administration, policy inheritance, mitigation evidence, continuous monitoring, automated incident creation and the integrated three-application enterprise lifecycle remain target capabilities. The [enterprise prototype roadmap](ENTERPRISE_PROTOTYPE_ROADMAP.md) records their acceptance gates; source, runtime integration and reproducible tests—not documentation alone—determine implementation status.
 
 ### Policy-aware authorization — existing enforcement foundation
 

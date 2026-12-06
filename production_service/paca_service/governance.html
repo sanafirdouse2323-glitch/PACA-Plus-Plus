@@ -30,6 +30,13 @@
     .connection{min-width:min(100%,390px);max-width:470px;display:grid;grid-template-columns:1fr auto;gap:8px}
     .connection label{grid-column:1/-1;color:#d3dced;font-size:12px;font-weight:650}
     .connection input{width:100%;min-width:0;border:1px solid #52627d;border-radius:8px;padding:10px 12px;background:#fff;color:#172033}
+    .analyst-controls{display:flex;gap:10px;align-items:end;flex-wrap:wrap;margin:12px 0}
+    .analyst-controls label{display:grid;gap:5px;min-width:min(100%,320px);color:var(--muted);font-size:12px;font-weight:650}
+    .analyst-controls select{border:1px solid var(--line);border-radius:8px;padding:10px 12px;background:#fff;color:var(--ink);min-width:min(100%,320px)}
+    .analyst-result{border:1px solid var(--line);background:#f9fbff;border-radius:10px;padding:14px;white-space:pre-wrap;overflow-wrap:anywhere}
+    .analyst-result h3{font-size:15px;margin:12px 0 4px}
+    .analyst-result p{margin:5px 0}
+    .analyst-result ul{margin:4px 0 8px;padding-left:22px}
     .connection .actions{grid-column:1/-1;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
     .connection .status{color:#d3dced;font-size:12px}
     .toolbar{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin:0 0 15px}
@@ -177,6 +184,17 @@
       <p class="description">Alert evaluation is currently operator-invoked through the authenticated API; this view does not imply continuous SIEM monitoring.</p>
       <div class="tablewrap"><table><thead><tr><th>Alert</th><th>Severity</th><th>Status</th><th>Principal</th><th>Evidence events</th><th>Last seen</th></tr></thead><tbody id="alertsBody"><tr><td colspan="6" class="empty">Connect to load alerts.</td></tr></tbody></table></div>
     </section>
+    <section class="panel">
+      <h2>AI Security Analyst</h2>
+      <p class="description">Triage a tenant-scoped alert using retrieved audit evidence. A configured model provides grounded analysis; otherwise the service labels its deterministic rules fallback. Recommendations never execute automatically. Security or admin role required.</p>
+      <div class="analyst-controls">
+        <label for="triageAlertSelect">Alert to investigate
+          <select id="triageAlertSelect" disabled><option value="">Connect and load alerts first.</option></select>
+        </label>
+        <button id="triageButton" type="button" disabled>Analyze alert</button>
+      </div>
+      <div id="triageResult" class="analyst-result" role="status" aria-live="polite">No analysis run.</div>
+    </section>
   </section>
 
   <section id="view-incidents" class="view" hidden>
@@ -229,6 +247,7 @@
     $("refreshButton").disabled = value || !hasSnapshot;
     $("jsonButton").disabled = value || !hasSnapshot;
     $("csvButton").disabled = value || !hasSnapshot;
+    $("triageButton").disabled = value || !state.token || !$("triageAlertSelect").value;
   }
   function clearSnapshotView() {
     state.snapshot = null;
@@ -260,6 +279,10 @@
     $("refreshButton").disabled = true;
     $("jsonButton").disabled = true;
     $("csvButton").disabled = true;
+    $("triageAlertSelect").replaceChildren(new Option("Connect and load alerts first.", ""));
+    $("triageAlertSelect").disabled = true;
+    $("triageButton").disabled = true;
+    $("triageResult").textContent = "No analysis run.";
   }
   function formatDate(value) {
     if (!value) return "—";
@@ -341,6 +364,24 @@
     renderCounts("incidentCounts", incidents.by_status);
 
     const items = snapshot.items || {};
+    const triageSelect = $("triageAlertSelect");
+    const previousAlert = triageSelect.value;
+    triageSelect.replaceChildren(new Option("Choose an alert…", ""));
+    for (const alert of (items.alerts || [])) {
+      triageSelect.add(new Option(
+        String(alert.title || "Security alert") + " · " +
+        String(alert.severity || "unknown") + " · " +
+        String(alert.event_count || 0) + " events · " + String(alert.alert_id),
+        String(alert.alert_id)
+      ));
+    }
+    if ([...triageSelect.options].some(option => option.value === previousAlert)) {
+      triageSelect.value = previousAlert;
+    } else if (triageSelect.options.length > 1) {
+      triageSelect.selectedIndex = 1;
+    }
+    triageSelect.disabled = (items.alerts || []).length === 0;
+    $("triageButton").disabled = !state.token || !triageSelect.value;
     renderTable("applicationsBody", items.applications, [
       {key:"name"}, {value:r => String(r.provider || "—") + " / " + String(r.model || "—")},
       {key:"environment"}, {key:"owner_subject"}, {key:"status",pill:true},
@@ -420,6 +461,78 @@
       setBusy(false);
     }
   }
+  function renderTriageResult(result) {
+    const target = $("triageResult");
+    target.replaceChildren();
+    const mode = document.createElement("p");
+    mode.textContent = result.analysis_mode === "ai_model"
+      ? "AI model analysis · " + String(result.model || "configured model")
+      : "Deterministic rules fallback · " + String(result.model_status || "not configured");
+    target.append(mode);
+    const heading = document.createElement("h3");
+    heading.textContent = String(result.severity || "unknown").toUpperCase() +
+      " · " + String(result.classification || "unknown").replaceAll("_", " ");
+    target.append(heading);
+    const assessment = document.createElement("p");
+    assessment.textContent = String(result.assessment || "No assessment returned.");
+    target.append(assessment);
+    const metadata = document.createElement("p");
+    metadata.className = "meta";
+    metadata.textContent = "Confidence estimate (uncalibrated): " +
+      Math.round(Number(result.confidence || 0) * 100) + "% · evidence events: " +
+      String(result.evidence_count || 0) + " · missing evidence: " +
+      String(result.missing_evidence_count || 0);
+    target.append(metadata);
+    const evidence = document.createElement("p");
+    evidence.textContent = "Cited event IDs: " +
+      ((result.evidence_event_ids || []).map(String).join(", ") || "none");
+    target.append(evidence);
+    const actionsHeading = document.createElement("h3");
+    actionsHeading.textContent = "Recommended human review";
+    target.append(actionsHeading);
+    const actions = document.createElement("ul");
+    for (const action of (result.recommended_actions || [])) {
+      const item = document.createElement("li");
+      item.textContent = String(action).replaceAll("_", " ");
+      actions.append(item);
+    }
+    target.append(actions);
+    for (const caveat of (result.caveats || [])) {
+      const item = document.createElement("p");
+      item.className = "meta";
+      item.textContent = "Caveat: " + String(caveat);
+      target.append(item);
+    }
+    const safety = document.createElement("p");
+    safety.className = "meta";
+    safety.textContent = "No response action was performed. Review evidence before creating an incident or containing a workload.";
+    target.append(safety);
+  }
+  async function analyzeSelectedAlert() {
+    const alertId = $("triageAlertSelect").value;
+    if (!state.token || !alertId) return;
+    setBusy(true);
+    clearMessage();
+    $("triageResult").textContent = "Analyzing retrieved security evidence…";
+    try {
+      const result = await requestJson(
+        "/v1/alerts/" + encodeURIComponent(alertId) + "/triage",
+        {method: "POST"}
+      );
+      renderTriageResult(result);
+      message(
+        result.analysis_mode === "ai_model"
+          ? "AI security triage completed and its evidence references were validated."
+          : "Triage completed in deterministic fallback mode; configure a trusted model endpoint for AI analysis.",
+        "success"
+      );
+    } catch (error) {
+      $("triageResult").textContent = "Analysis failed: " + error.message;
+      message(error.message, "error");
+    } finally {
+      setBusy(false);
+    }
+  }
   async function downloadReport(format) {
     if (!state.token) return;
     setBusy(true);
@@ -464,6 +577,10 @@
     loadSnapshot();
   });
   $("refreshButton").addEventListener("click", loadSnapshot);
+  $("triageAlertSelect").addEventListener("change", () => {
+    $("triageButton").disabled = !state.token || !$("triageAlertSelect").value;
+  });
+  $("triageButton").addEventListener("click", analyzeSelectedAlert);
   $("jsonButton").addEventListener("click", () => downloadReport("json"));
   $("csvButton").addEventListener("click", () => downloadReport("csv"));
   $("disconnectButton").addEventListener("click", () => {

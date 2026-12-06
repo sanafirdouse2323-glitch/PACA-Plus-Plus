@@ -8,7 +8,7 @@ import pytest
 
 import paca_deploy
 
-POLICY_REVISION = "sha256:0fd3ca1784e068ef382fe68920a7eb99717db3c6afadfbd21b94968ce39db5c3"
+POLICY_REVISION = "sha256:dc455a493699ee658bb49e7123619b8d3c5e8cc7ed71dde06f8d2fd7eeacf2fd"
 
 
 class FakeResponse:

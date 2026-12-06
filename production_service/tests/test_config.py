@@ -11,7 +11,7 @@ def base_env(**overrides: str) -> dict[str, str]:
         "PACA_TENANT_CONTEXT_HMAC_KEY": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
         "PACA_TENANT_CONTEXT_KEY_ID": "v1",
         "PACA_OPA_URL": "http://opa:8181",
-        "PACA_EXPECTED_POLICY_REVISION": "sha256:0fd3ca1784e068ef382fe68920a7eb99717db3c6afadfbd21b94968ce39db5c3",
+        "PACA_EXPECTED_POLICY_REVISION": "sha256:dc455a493699ee658bb49e7123619b8d3c5e8cc7ed71dde06f8d2fd7eeacf2fd",
         "PACA_JWT_ISSUER": "https://identity.example.org/",
         "PACA_JWT_AUDIENCE": "paca-api",
         "PACA_JWT_JWKS_URL": "https://identity.example.org/.well-known/jwks.json",
@@ -513,3 +513,86 @@ def test_demo_console_flag_requires_explicit_boolean(value: str, expected: bool)
 def test_demo_console_flag_rejects_ambiguous_values(value: str):
     with pytest.raises(ConfigurationError, match="PACA_DEMO_CONSOLE_ENABLED"):
         Settings.from_env(base_env(PACA_DEMO_CONSOLE_ENABLED=value))
+
+
+
+def test_enterprise_policy_enforcement_defaults_to_disabled():
+    settings = Settings.from_env(base_env())
+    assert settings.enforce_ai_application_registry is False
+    assert settings.enforce_enterprise_policy is False
+
+
+@pytest.mark.parametrize("value", ["true", "TRUE"])
+def test_enterprise_policy_enforcement_requires_and_accepts_enabled_registry(value: str):
+    settings = Settings.from_env(
+        base_env(
+            PACA_ENFORCE_AI_APPLICATION_REGISTRY="true",
+            PACA_ENFORCE_ENTERPRISE_POLICY=value,
+        )
+    )
+    assert settings.enforce_ai_application_registry is True
+    assert settings.enforce_enterprise_policy is True
+
+
+@pytest.mark.parametrize("value", ["", "yes", "1", "on", "enabled", "falsehood"])
+def test_enterprise_policy_enforcement_rejects_ambiguous_values(value: str):
+    with pytest.raises(ConfigurationError, match="exactly 'true' or 'false'"):
+        Settings.from_env(
+            base_env(
+                PACA_ENFORCE_AI_APPLICATION_REGISTRY="true",
+                PACA_ENFORCE_ENTERPRISE_POLICY=value,
+            )
+        )
+
+
+def test_enterprise_policy_enforcement_cannot_bypass_registry_requirement():
+    with pytest.raises(ConfigurationError, match="requires PACA_ENFORCE_AI_APPLICATION_REGISTRY=true"):
+        Settings.from_env(
+            base_env(PACA_ENFORCE_ENTERPRISE_POLICY="true")
+        )
+
+
+def test_security_analyst_settings_are_optional_and_secrets_are_hidden_from_repr():
+    settings = Settings.from_env(base_env())
+    assert settings.security_analyst_api_url is None
+    assert settings.security_analyst_model is None
+    assert settings.security_analyst_api_key is None
+
+    configured = Settings.from_env(
+        base_env(
+            PACA_SECURITY_ANALYST_API_URL="https://api.openai.com/v1/chat/completions",
+            PACA_SECURITY_ANALYST_MODEL="gpt-4o-mini",
+            PACA_SECURITY_ANALYST_API_KEY="synthetic-test-secret",
+        )
+    )
+    assert configured.security_analyst_api_url == (
+        "https://api.openai.com/v1/chat/completions"
+    )
+    assert configured.security_analyst_model == "gpt-4o-mini"
+    assert configured.security_analyst_api_key == "synthetic-test-secret"
+    assert "synthetic-test-secret" not in repr(configured)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"PACA_SECURITY_ANALYST_API_URL": "https://model.example.test/v1/chat/completions"},
+        {"PACA_SECURITY_ANALYST_MODEL": "security-model"},
+        {
+            "PACA_SECURITY_ANALYST_API_KEY": "orphaned-secret",
+        },
+        {
+            "PACA_SECURITY_ANALYST_API_URL": "http://model.example.test/v1/chat/completions",
+            "PACA_SECURITY_ANALYST_MODEL": "security-model",
+        },
+        {
+            "PACA_SECURITY_ANALYST_API_URL": "https://model.example.test/v1/chat/completions",
+            "PACA_SECURITY_ANALYST_MODEL": "security-model?key=secret",
+        },
+    ],
+)
+def test_security_analyst_settings_reject_partial_or_insecure_configuration(
+    overrides: dict[str, str],
+):
+    with pytest.raises(ConfigurationError):
+        Settings.from_env(base_env(**overrides))

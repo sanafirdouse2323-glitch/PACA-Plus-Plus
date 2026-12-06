@@ -51,6 +51,10 @@ def test_governance_console_is_same_origin_no_store_and_nonce_protected():
     assert 'credentials: "same-origin"' in html
     assert 'requestJson("/v1/governance/dashboard?limit=100")' in html
     assert '"/v1/governance/report?format="' in html
+    assert 'id="triageAlertSelect"' in html
+    assert 'id="triageButton"' in html
+    assert '"/v1/alerts/" + encodeURIComponent(alertId) + "/triage"' in html
+    assert "No response action was performed." in html
     assert '"Authorization": "Bearer " + state.token' in html
     assert "localStorage" not in html
     assert "sessionStorage" not in html

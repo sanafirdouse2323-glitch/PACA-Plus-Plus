@@ -71,7 +71,7 @@ else:
     raise SystemExit("Keycloak test realm did not become ready.")
 PY
 
-echo "[3/6] Bootstrapping the restricted runtime role, then applying the schema and grants..."
+echo "[3/6] Bootstrapping the restricted runtime role, then applying ordered schema, policy and grants migrations..."
 # schema.sql revokes legacy/direct privileges from paca_runtime inside its
 # own transaction. The role must exist before that migration is applied.
 compose exec -T -e PACA_RUNTIME_PASSWORD="$RUNTIME_PASSWORD" \
@@ -80,6 +80,7 @@ compose exec -T -e PACA_RUNTIME_PASSWORD="$RUNTIME_PASSWORD" \
 compose exec -T postgres psql -U postgres -d paca_test -v ON_ERROR_STOP=1 -f /schema/schema.sql
 compose exec -T postgres psql -U postgres -d paca_test -v ON_ERROR_STOP=1 -f /schema/security_monitoring.sql
 compose exec -T postgres psql -U postgres -d paca_test -v ON_ERROR_STOP=1 -f /schema/incident_management.sql
+compose exec -T postgres psql -U postgres -d paca_test -v ON_ERROR_STOP=1 -f /schema/enterprise_policy.sql
 compose exec -T postgres psql -U postgres -d paca_test -v ON_ERROR_STOP=1 -f /schema/runtime_grants.sql
 compose exec -T postgres psql -U postgres -d paca_test -v ON_ERROR_STOP=1 \
   -v context_key="$TENANT_CONTEXT_KEY" <<'SQL'

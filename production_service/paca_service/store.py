@@ -35,6 +35,14 @@ class RiskVersionConflict(ValueError):
     """The supplied risk version is stale; callers must reload before updating."""
 
 
+class EnterprisePolicyTransitionError(ValueError):
+    """The requested enterprise policy lifecycle transition is invalid."""
+
+    def __init__(self, reason_code: str = "invalid_policy_transition") -> None:
+        self.reason_code = reason_code
+        super().__init__(reason_code)
+
+
 class AlertVersionConflict(ValueError):
     """The supplied alert version is stale; callers must reload before updating."""
 
@@ -393,6 +401,265 @@ class PostgresStore:
             )
         return dict(updated)
 
+    def create_ai_application_policy(self, *, tenant_id: str, actor_subject: str,
+                                      request_id: str | None, application_id: UUID | str,
+                                      name: str, definition: dict[str, Any]) -> dict[str, Any]:
+        policy_id, version_id = uuid4(), uuid4()
+        digest = canonical_digest(definition)
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, actor_subject)
+            try:
+                row = conn.execute(
+                    """SELECT * FROM public.paca_create_ai_application_policy(
+                       %s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                    (tenant_id, actor_subject, request_id, policy_id, version_id,
+                     UUID(str(application_id)), name, Jsonb(definition), digest),
+                ).fetchone()
+            except psycopg.Error as exc:
+                if exc.sqlstate == "23505":
+                    raise EnterprisePolicyTransitionError(
+                        "application_policy_already_exists"
+                    ) from exc
+                if exc.sqlstate in {"22023", "P0002"}:
+                    raise EnterprisePolicyTransitionError(
+                        "application_not_found" if exc.sqlstate == "P0002"
+                        else "invalid_policy_or_application"
+                    ) from exc
+                raise
+            if row is None:
+                raise StoreError("policy creation returned no version")
+        return dict(row)
+
+    def create_ai_application_policy_version(self, *, tenant_id: str, actor_subject: str,
+                                             request_id: str | None, policy_id: UUID | str,
+                                             definition: dict[str, Any]) -> dict[str, Any] | None:
+        version_id = uuid4()
+        digest = canonical_digest(definition)
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, actor_subject)
+            try:
+                row = conn.execute(
+                    """SELECT * FROM public.paca_create_ai_application_policy_version(
+                       %s,%s,%s,%s,%s,%s,%s)""",
+                    (tenant_id, actor_subject, request_id, UUID(str(policy_id)),
+                     version_id, Jsonb(definition), digest),
+                ).fetchone()
+            except psycopg.Error as exc:
+                if exc.sqlstate == "22023":
+                    raise EnterprisePolicyTransitionError("invalid_policy_definition") from exc
+                raise
+        return dict(row) if row else None
+
+    def get_ai_application_policy_version(
+        self,
+        tenant_id: str,
+        principal_id: str,
+        policy_id: UUID | str,
+        version_number: int,
+    ) -> dict[str, Any] | None:
+        if (
+            not isinstance(version_number, int)
+            or isinstance(version_number, bool)
+            or version_number < 1
+        ):
+            raise ValueError("policy version number must be a positive integer")
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            row = conn.execute(
+                """SELECT p.policy_id, p.application_id, p.name,
+                          v.policy_version_id, v.version_number, v.definition,
+                          v.definition_digest, v.status, v.created_by, v.created_at,
+                          v.tested_by, v.tested_at, v.test_digest,
+                          v.reviewed_by, v.reviewed_at, v.review_rationale,
+                          v.last_activated_by, v.last_activated_at
+                   FROM public.ai_application_policies p
+                   JOIN public.ai_application_policy_versions v
+                     ON v.tenant_id = p.tenant_id AND v.policy_id = p.policy_id
+                   WHERE p.tenant_id = %s AND p.policy_id = %s
+                     AND v.version_number = %s""",
+                (tenant_id, UUID(str(policy_id)), version_number),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def list_ai_application_policy_versions(self, tenant_id: str, principal_id: str,
+                                            policy_id: UUID | str, *,
+                                            limit: int = 100) -> list[dict[str, Any]]:
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 250:
+            raise ValueError("policy version list limit must be between 1 and 250")
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            rows = conn.execute(
+                """SELECT p.policy_id, p.application_id, p.name,
+                          v.policy_version_id, v.version_number, v.definition,
+                          v.definition_digest, v.status, v.created_by, v.created_at,
+                          v.tested_by, v.tested_at, v.test_digest,
+                          v.reviewed_by, v.reviewed_at, v.review_rationale,
+                          v.last_activated_by, v.last_activated_at
+                   FROM public.ai_application_policies p
+                   JOIN public.ai_application_policy_versions v
+                     ON v.tenant_id=p.tenant_id AND v.policy_id=p.policy_id
+                   WHERE p.tenant_id=%s AND p.policy_id=%s
+                   ORDER BY v.version_number DESC LIMIT %s""",
+                (tenant_id, UUID(str(policy_id)), limit),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def list_ai_application_policy_history(
+        self,
+        tenant_id: str,
+        principal_id: str,
+        policy_id: UUID | str,
+        *,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 250:
+            raise ValueError("policy history limit must be between 1 and 250")
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            rows = conn.execute(
+                """SELECT history_id, policy_id, policy_version_id, actor_subject,
+                          event_type, rationale, details, occurred_at
+                   FROM public.ai_application_policy_history
+                   WHERE tenant_id = %s AND policy_id = %s
+                   ORDER BY history_id DESC LIMIT %s""",
+                (tenant_id, UUID(str(policy_id)), limit),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def list_ai_application_policies(self, tenant_id: str, principal_id: str, *,
+                                     limit: int = 100) -> list[dict[str, Any]]:
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 250:
+            raise ValueError("policy list limit must be between 1 and 250")
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            rows = conn.execute(
+                """SELECT p.policy_id, p.application_id, p.name, p.created_by,
+                          p.created_at, p.updated_at, v.policy_version_id,
+                          v.version_number, v.definition, v.definition_digest,
+                          v.status, v.created_by AS version_created_by,
+                          v.created_at AS version_created_at, v.tested_by, v.tested_at,
+                          v.reviewed_by, v.reviewed_at, v.last_activated_by, v.last_activated_at
+                   FROM public.ai_application_policies AS p
+                   JOIN LATERAL (
+                       SELECT policy_version_id, version_number, definition,
+                              definition_digest, status, created_by, created_at,
+                              tested_by, tested_at, reviewed_by, reviewed_at,
+                              last_activated_by, last_activated_at
+                       FROM public.ai_application_policy_versions AS version
+                       WHERE version.tenant_id = p.tenant_id
+                         AND version.policy_id = p.policy_id
+                       ORDER BY (version.status = 'active') DESC,
+                                version.version_number DESC
+                       LIMIT 1
+                   ) AS v ON TRUE
+                   WHERE p.tenant_id=%s
+                   ORDER BY p.updated_at DESC, p.policy_id
+                   LIMIT %s""",
+                (tenant_id, limit),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def mark_ai_application_policy_tested(self, *, tenant_id: str, actor_subject: str,
+                                          request_id: str | None, policy_id: UUID | str,
+                                          version_number: int, test_digest: str,
+                                          test_summary: dict[str, Any]) -> dict[str, Any] | None:
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, actor_subject)
+            try:
+                row = conn.execute(
+                    """SELECT * FROM public.paca_mark_ai_application_policy_tested(
+                       %s,%s,%s,%s,%s,%s,%s)""",
+                    (tenant_id, actor_subject, request_id, UUID(str(policy_id)),
+                     version_number, test_digest, Jsonb(test_summary)),
+                ).fetchone()
+            except psycopg.Error as exc:
+                if exc.sqlstate == "22023":
+                    raise EnterprisePolicyTransitionError(
+                        "policy_tests_required_or_version_not_draft"
+                    ) from exc
+                raise
+        return dict(row) if row else None
+
+    def review_ai_application_policy_version(self, *, tenant_id: str,
+                                             reviewer_subject: str, request_id: str | None,
+                                             policy_id: UUID | str, version_number: int,
+                                             decision: str, rationale: str) -> dict[str, Any] | None:
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, reviewer_subject)
+            try:
+                row = conn.execute(
+                    """SELECT * FROM public.paca_review_ai_application_policy_version(
+                       %s,%s,%s,%s,%s,%s,%s)""",
+                    (tenant_id, reviewer_subject, request_id, UUID(str(policy_id)),
+                     version_number, decision, rationale),
+                ).fetchone()
+            except psycopg.Error as exc:
+                if exc.sqlstate == "22023":
+                    raise EnterprisePolicyTransitionError("policy_review_not_permitted") from exc
+                raise
+        return dict(row) if row else None
+
+    def activate_ai_application_policy_version(self, *, tenant_id: str,
+                                               actor_subject: str, request_id: str | None,
+                                               policy_id: UUID | str, version_number: int,
+                                               rationale: str) -> dict[str, Any] | None:
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, actor_subject)
+            try:
+                row = conn.execute(
+                    """SELECT * FROM public.paca_activate_ai_application_policy_version(
+                       %s,%s,%s,%s,%s,%s)""",
+                    (tenant_id, actor_subject, request_id, UUID(str(policy_id)),
+                     version_number, rationale),
+                ).fetchone()
+            except psycopg.Error as exc:
+                if exc.sqlstate == "55006":
+                    raise EnterprisePolicyTransitionError("active_execution_in_progress") from exc
+                if exc.sqlstate == "22023":
+                    raise EnterprisePolicyTransitionError("policy_activation_not_permitted") from exc
+                raise
+        return dict(row) if row else None
+
+    def deactivate_ai_application_policy(self, *, tenant_id: str, actor_subject: str,
+                                         request_id: str | None, policy_id: UUID | str,
+                                         rationale: str) -> bool:
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, actor_subject)
+            try:
+                row = conn.execute(
+                    """SELECT public.paca_deactivate_ai_application_policy(
+                       %s,%s,%s,%s,%s) AS changed""",
+                    (tenant_id, actor_subject, request_id, UUID(str(policy_id)), rationale),
+                ).fetchone()
+            except psycopg.Error as exc:
+                if exc.sqlstate == "55006":
+                    raise EnterprisePolicyTransitionError("active_execution_in_progress") from exc
+                if exc.sqlstate == "22023":
+                    raise EnterprisePolicyTransitionError("policy_deactivation_not_permitted") from exc
+                raise
+        return bool(row["changed"]) if row else False
+
+    def fetch_active_ai_application_policy(self, tenant_id: str, principal_id: str,
+                                           application_id: str) -> dict[str, Any] | None:
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            row = conn.execute(
+                """SELECT p.policy_id, p.application_id, p.name,
+                          v.policy_version_id, v.version_number,
+                          v.definition, v.definition_digest
+                   FROM public.ai_application_policies p
+                   JOIN public.ai_application_policy_versions v
+                     ON v.tenant_id=p.tenant_id AND v.policy_id=p.policy_id
+                   WHERE p.tenant_id=%s AND p.application_id=%s AND v.status='active'""",
+                (tenant_id, UUID(str(application_id))),
+            ).fetchone()
+        if row is None:
+            return None
+        result = dict(row)
+        for key in ("policy_id", "application_id", "policy_version_id"):
+            result[key] = str(result[key])
+        return result
+
     def create_ai_risk(
         self, *, tenant_id: str, actor_subject: str, request_id: str | None,
         risk_id: UUID | str, application_id: UUID | str, category: str, title: str,
@@ -562,6 +829,31 @@ class PostgresStore:
                 LIMIT %s
                 """,
                 params,
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_audit_events_by_ids(
+        self, tenant_id: str, principal_id: str, event_ids: list[int]
+    ) -> list[dict[str, Any]]:
+        if not isinstance(event_ids, list) or len(event_ids) > 100:
+            raise ValueError("audit event evidence must contain at most 100 IDs")
+        if any(
+            not isinstance(event_id, int) or isinstance(event_id, bool) or event_id < 1
+            for event_id in event_ids
+        ):
+            raise ValueError("audit event evidence IDs must be positive integers")
+        ids = list(dict.fromkeys(event_ids))
+        if not ids:
+            return []
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            rows = conn.execute(
+                """SELECT event_id, occurred_at, event_type, action,
+                          reason_code, policy_revision
+                   FROM public.audit_events
+                   WHERE tenant_id = %s AND event_id = ANY(%s::bigint[])
+                   ORDER BY event_id DESC""",
+                (tenant_id, ids),
             ).fetchall()
         return [dict(row) for row in rows]
 
@@ -1242,6 +1534,33 @@ class PostgresStore:
                                 "revoked": "workload_revoked",
                             }.get(application["status"], "workload_not_approved")
 
+                        if workload_mismatch is None:
+                            # Serialize an in-flight protected action against activation,
+                            # rollback and deactivation. A policy transition locks these
+                            # same parent/version rows FOR UPDATE; this shared lock stays
+                            # held until the atomic execution claim commits.
+                            active_policy = conn.execute(
+                                """
+                                SELECT *
+                                FROM public.paca_lock_active_ai_application_policy(
+                                    %s, %s, %s
+                                )
+                                """,
+                                (tenant_id, principal_id, application_id),
+                            ).fetchone()
+                            request_policy = context.get("enterprise_policy")
+                            if active_policy is None:
+                                if request_policy is not None:
+                                    workload_mismatch = "enterprise_policy_changed"
+                            elif not isinstance(request_policy, dict) or any(
+                                str(request_policy.get(key)) != str(active_policy[key])
+                                for key in (
+                                    "policy_id", "policy_version_id",
+                                    "version_number", "definition_digest",
+                                )
+                            ):
+                                workload_mismatch = "enterprise_policy_changed"
+
                 existing = conn.execute(
                     """
                     SELECT execution_id, request_digest, status, result_json, error_code
@@ -1329,6 +1648,16 @@ class PostgresStore:
                                 if "workload" in context
                                 else {}
                             ),
+                            **(
+                                {"enterprise_policy": context["enterprise_policy"]}
+                                if "enterprise_policy" in context
+                                else {}
+                            ),
+                            **(
+                                {"data_protection": context["data_protection"]}
+                                if "data_protection" in context
+                                else {}
+                            ),
                             "arguments": context.get("arguments"),
                         }
                         if canonical_digest(locked_context) != context_digest:
@@ -1339,7 +1668,7 @@ class PostgresStore:
                         "context_changed", "resource_not_found", "stale_policy",
                         "workload_unregistered", "workload_pending", "workload_suspended",
                         "workload_revoked", "workload_not_approved",
-                        "workload_identity_mismatch",
+                        "workload_identity_mismatch", "enterprise_policy_changed",
                     }:
                         conn.execute(
                             """
