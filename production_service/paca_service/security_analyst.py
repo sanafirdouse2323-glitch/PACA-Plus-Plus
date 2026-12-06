@@ -107,8 +107,13 @@ class AnalystConfig:
 class SecurityAnalyst:
     """Evidence-grounded advisory triage; the model is never given response tools."""
 
-    def __init__(self, config: AnalystConfig | None = None) -> None:
+    def __init__(
+        self,
+        config: AnalystConfig | None = None,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
         self.config = config or AnalystConfig()
+        self._transport = transport
 
     def analyze(
         self,
@@ -197,6 +202,7 @@ class SecurityAnalyst:
             timeout=timeout,
             follow_redirects=False,
             trust_env=False,
+            transport=self._transport,
         ) as client:
             with client.stream("POST", self.config.api_url, headers=headers, json=payload) as response:
                 if response.status_code < 200 or response.status_code >= 300:
