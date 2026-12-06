@@ -139,3 +139,36 @@ def test_model_evidence_citations_outside_retrieved_set_are_rejected_to_rules_fa
 def test_analyst_rejects_unsafe_or_partial_configuration(config: dict[str, str]):
     with pytest.raises(ValueError):
         AnalystConfig(**config)
+
+
+def test_active_ai_policy_context_flags_attempts_outside_allowlist():
+    result = SecurityAnalyst().analyze(
+        _alert(),
+        _events(),
+        ai_context={
+            "application_id": "safe-app-id",
+            "status": "approved",
+            "active_policy_version": 2,
+            "allowed_actions": ["file.read"],
+            "owner_subject": "must-not-be-forwarded",
+            "purpose": "must-not-be-forwarded",
+        },
+    )
+
+    assert result["classification"] == "excessive_agency"
+    assert "2 attempted action(s) fell outside" in result["assessment"]
+    evidence = SecurityAnalyst._evidence_pack(_alert(), _events(), {
+        "application_id": "safe-app-id",
+        "status": "approved",
+        "active_policy_version": 2,
+        "allowed_actions": ["file.read"],
+        "purpose": "must-not-be-forwarded",
+    })
+    assert evidence["ai_workload"] == {
+        "registered": True,
+        "application_id": "safe-app-id",
+        "status": "approved",
+        "active_policy_version": 2,
+        "allowed_actions": ["file.read"],
+    }
+    assert "must-not-be-forwarded" not in json.dumps(evidence)
