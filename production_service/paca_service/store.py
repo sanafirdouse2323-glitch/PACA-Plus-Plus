@@ -828,6 +828,256 @@ class PostgresStore:
             raise
         return dict(row) if row else None
 
+    def get_governance_snapshot(
+        self, tenant_id: str, principal_id: str, *, limit: int = 100
+    ) -> dict[str, Any]:
+        """Read one tenant's governance overview from a single repeatable-read snapshot."""
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 250:
+            raise ValueError("governance snapshot limit must be between 1 and 250")
+
+        application_statuses = ("pending", "approved", "suspended", "revoked")
+        risk_statuses = ("open", "mitigating", "accepted", "closed")
+        alert_statuses = ("open", "acknowledged", "resolved")
+        incident_statuses = ("open", "investigating", "contained", "resolved", "closed")
+        severities = ("low", "medium", "high", "critical")
+
+        with self.pool.connection() as conn, conn.transaction():
+            conn.execute(
+                "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
+            )
+            self._set_tenant_context(conn, tenant_id, principal_id)
+
+            application_counts = conn.execute(
+                """
+                SELECT status, count(*)::INTEGER AS total
+                FROM public.ai_applications
+                WHERE tenant_id = %s
+                GROUP BY status
+                """,
+                (tenant_id,),
+            ).fetchall()
+
+            risk_counts = conn.execute(
+                """
+                SELECT status, count(*)::INTEGER AS total
+                FROM public.ai_risks
+                WHERE tenant_id = %s
+                GROUP BY status
+                """,
+                (tenant_id,),
+            ).fetchall()
+            risk_severity_counts = conn.execute(
+                """
+                SELECT
+                    CASE
+                        WHEN likelihood * impact >= 20 THEN 'critical'
+                        WHEN likelihood * impact >= 12 THEN 'high'
+                        WHEN likelihood * impact >= 6 THEN 'medium'
+                        ELSE 'low'
+                    END AS severity,
+                    count(*)::INTEGER AS total
+                FROM public.ai_risks
+                WHERE tenant_id = %s
+                GROUP BY 1
+                """,
+                (tenant_id,),
+            ).fetchall()
+            overdue_risks = conn.execute(
+                """
+                SELECT count(*)::INTEGER AS total
+                FROM public.ai_risks
+                WHERE tenant_id = %s
+                  AND review_due_at IS NOT NULL
+                  AND review_due_at <= now()
+                  AND status NOT IN ('accepted', 'closed')
+                """,
+                (tenant_id,),
+            ).fetchone()
+
+            alert_counts = conn.execute(
+                """
+                SELECT status, count(*)::INTEGER AS total
+                FROM public.security_alerts
+                WHERE tenant_id = %s
+                GROUP BY status
+                """,
+                (tenant_id,),
+            ).fetchall()
+            alert_severity_counts = conn.execute(
+                """
+                SELECT severity, count(*)::INTEGER AS total
+                FROM public.security_alerts
+                WHERE tenant_id = %s
+                  AND status IN ('open', 'acknowledged')
+                GROUP BY severity
+                """,
+                (tenant_id,),
+            ).fetchall()
+
+            incident_counts = conn.execute(
+                """
+                SELECT status, count(*)::INTEGER AS total
+                FROM public.security_incidents
+                WHERE tenant_id = %s
+                GROUP BY status
+                """,
+                (tenant_id,),
+            ).fetchall()
+            incident_severity_counts = conn.execute(
+                """
+                SELECT severity, count(*)::INTEGER AS total
+                FROM public.security_incidents
+                WHERE tenant_id = %s
+                  AND status NOT IN ('resolved', 'closed')
+                GROUP BY severity
+                """,
+                (tenant_id,),
+            ).fetchall()
+
+            event_counts = conn.execute(
+                """
+                SELECT event_type, count(*)::INTEGER AS total
+                FROM public.audit_events
+                WHERE tenant_id = %s
+                  AND occurred_at >= now() - interval '24 hours'
+                GROUP BY event_type
+                ORDER BY event_type
+                """,
+                (tenant_id,),
+            ).fetchall()
+            recent_event_count = conn.execute(
+                """
+                SELECT count(*)::INTEGER AS total
+                FROM public.audit_events
+                WHERE tenant_id = %s
+                  AND occurred_at >= now() - interval '24 hours'
+                """,
+                (tenant_id,),
+            ).fetchone()
+
+            applications = conn.execute(
+                """
+                SELECT application_id, name, owner_subject, provider, model,
+                       environment, status, created_at, updated_at
+                FROM public.ai_applications
+                WHERE tenant_id = %s
+                ORDER BY updated_at DESC, application_id
+                LIMIT %s
+                """,
+                (tenant_id, limit),
+            ).fetchall()
+            risks = conn.execute(
+                """
+                SELECT risk_id, application_id, category, title, owner_subject,
+                       likelihood, impact,
+                       CASE
+                           WHEN likelihood * impact >= 20 THEN 'critical'
+                           WHEN likelihood * impact >= 12 THEN 'high'
+                           WHEN likelihood * impact >= 6 THEN 'medium'
+                           ELSE 'low'
+                       END AS severity,
+                       status, review_due_at, version, updated_at
+                FROM public.ai_risks
+                WHERE tenant_id = %s
+                ORDER BY updated_at DESC, risk_id
+                LIMIT %s
+                """,
+                (tenant_id, limit),
+            ).fetchall()
+            alerts = conn.execute(
+                """
+                SELECT alert_id, rule_id, severity, status, title, principal_id,
+                       source_event_type, event_count, first_seen_at, last_seen_at,
+                       version, updated_at
+                FROM public.security_alerts
+                WHERE tenant_id = %s
+                ORDER BY updated_at DESC, alert_id
+                LIMIT %s
+                """,
+                (tenant_id, limit),
+            ).fetchall()
+            incidents = conn.execute(
+                """
+                SELECT incident_id, application_id, alert_id, severity, status,
+                       title, assigned_to, containment_action, version,
+                       created_at, updated_at
+                FROM public.security_incidents
+                WHERE tenant_id = %s
+                ORDER BY updated_at DESC, incident_id
+                LIMIT %s
+                """,
+                (tenant_id, limit),
+            ).fetchall()
+            events = conn.execute(
+                """
+                SELECT event_id, occurred_at, principal_id, event_type,
+                       action, resource_id, reason_code
+                FROM public.audit_events
+                WHERE tenant_id = %s
+                  AND occurred_at >= now() - interval '24 hours'
+                ORDER BY event_id DESC
+                LIMIT %s
+                """,
+                (tenant_id, limit),
+            ).fetchall()
+
+        def counts(rows: list[dict[str, Any]], field: str, expected: tuple[str, ...]) -> dict[str, int]:
+            result = {value: 0 for value in expected}
+            for row in rows:
+                value = row[field]
+                if value in result:
+                    result[value] = int(row["total"])
+            return result
+
+        app_by_status = counts(application_counts, "status", application_statuses)
+        risk_by_status = counts(risk_counts, "status", risk_statuses)
+        risk_by_severity = counts(risk_severity_counts, "severity", severities)
+        alert_by_status = counts(alert_counts, "status", alert_statuses)
+        alert_by_severity = counts(alert_severity_counts, "severity", severities)
+        incident_by_status = counts(incident_counts, "status", incident_statuses)
+        incident_by_severity = counts(incident_severity_counts, "severity", severities)
+
+        return {
+            "generated_at": datetime.now(UTC),
+            "window": {"audit_events": "last_24_hours"},
+            "summary": {
+                "applications": {
+                    "total": sum(app_by_status.values()),
+                    "by_status": app_by_status,
+                },
+                "risks": {
+                    "total": sum(risk_by_status.values()),
+                    "by_status": risk_by_status,
+                    "by_severity": risk_by_severity,
+                    "overdue_reviews": int(overdue_risks["total"]),
+                },
+                "alerts": {
+                    "total": sum(alert_by_status.values()),
+                    "by_status": alert_by_status,
+                    "active_by_severity": alert_by_severity,
+                },
+                "incidents": {
+                    "total": sum(incident_by_status.values()),
+                    "by_status": incident_by_status,
+                    "active_by_severity": incident_by_severity,
+                },
+                "events": {
+                    "last_24_hours": int(recent_event_count["total"]),
+                    "by_type": {
+                        row["event_type"]: int(row["total"]) for row in event_counts
+                    },
+                },
+            },
+            "items": {
+                "applications": [dict(row) for row in applications],
+                "risks": [dict(row) for row in risks],
+                "alerts": [dict(row) for row in alerts],
+                "incidents": [dict(row) for row in incidents],
+                "events": [dict(row) for row in events],
+            },
+            "limit_per_category": limit,
+        }
+
     def issue_permit(
         self,
         *,
