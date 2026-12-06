@@ -1609,6 +1609,7 @@ BEGIN
             updated_at = now()
         WHERE security_alerts.last_seen_at IS DISTINCT FROM EXCLUDED.last_seen_at
            OR security_alerts.event_count IS DISTINCT FROM EXCLUDED.event_count
+           OR security_alerts.evidence_event_ids IS DISTINCT FROM EXCLUDED.evidence_event_ids
         RETURNING alert_id, (xmax = 0) AS inserted
         INTO alert_result;
 
