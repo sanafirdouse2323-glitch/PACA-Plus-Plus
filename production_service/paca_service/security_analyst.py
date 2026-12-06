@@ -1,13 +1,13 @@
 from __future__ import annotations
 
-import hashlib
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Literal, Mapping
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 
 Classification = Literal[
@@ -137,7 +137,7 @@ class SecurityAnalyst:
                         0, len(alert.get("evidence_event_ids") or []) - len(events)
                     ),
                 )
-            except Exception as exc:
+            except (httpx.HTTPError, _ProviderError, ValidationError, ValueError) as exc:
                 error_code = self._safe_error_code(exc)
                 finding = self._rules_finding(alert, events)
                 return self._result(
@@ -203,8 +203,9 @@ class SecurityAnalyst:
             follow_redirects=False,
             trust_env=False,
             transport=self._transport,
-        ) as client:
-            with client.stream("POST", self.config.api_url, headers=headers, json=payload) as response:
+        ) as client, client.stream(
+            "POST", self.config.api_url, headers=headers, json=payload
+        ) as response:
                 if response.status_code < 200 or response.status_code >= 300:
                     raise _ProviderError("provider_http_error")
                 body = bytearray()
