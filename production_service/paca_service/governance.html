@@ -478,7 +478,7 @@
     target.append(assessment);
     const metadata = document.createElement("p");
     metadata.className = "meta";
-    metadata.textContent = "Confidence: " +
+    metadata.textContent = "Confidence estimate (uncalibrated): " +
       Math.round(Number(result.confidence || 0) * 100) + "% · evidence events: " +
       String(result.evidence_count || 0) + " · missing evidence: " +
       String(result.missing_evidence_count || 0);
