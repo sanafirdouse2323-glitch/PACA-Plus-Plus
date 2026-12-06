@@ -513,3 +513,40 @@ def test_demo_console_flag_requires_explicit_boolean(value: str, expected: bool)
 def test_demo_console_flag_rejects_ambiguous_values(value: str):
     with pytest.raises(ConfigurationError, match="PACA_DEMO_CONSOLE_ENABLED"):
         Settings.from_env(base_env(PACA_DEMO_CONSOLE_ENABLED=value))
+
+
+
+def test_enterprise_policy_enforcement_defaults_to_disabled():
+    settings = Settings.from_env(base_env())
+    assert settings.enforce_ai_application_registry is False
+    assert settings.enforce_enterprise_policy is False
+
+
+@pytest.mark.parametrize("value", ["true", "TRUE"])
+def test_enterprise_policy_enforcement_requires_and_accepts_enabled_registry(value: str):
+    settings = Settings.from_env(
+        base_env(
+            PACA_ENFORCE_AI_APPLICATION_REGISTRY="true",
+            PACA_ENFORCE_ENTERPRISE_POLICY=value,
+        )
+    )
+    assert settings.enforce_ai_application_registry is True
+    assert settings.enforce_enterprise_policy is True
+
+
+@pytest.mark.parametrize("value", ["", "yes", "1", "on", "enabled", "falsehood"])
+def test_enterprise_policy_enforcement_rejects_ambiguous_values(value: str):
+    with pytest.raises(ConfigurationError, match="exactly 'true' or 'false'"):
+        Settings.from_env(
+            base_env(
+                PACA_ENFORCE_AI_APPLICATION_REGISTRY="true",
+                PACA_ENFORCE_ENTERPRISE_POLICY=value,
+            )
+        )
+
+
+def test_enterprise_policy_enforcement_cannot_bypass_registry_requirement():
+    with pytest.raises(ConfigurationError, match="requires PACA_ENFORCE_AI_APPLICATION_REGISTRY=true"):
+        Settings.from_env(
+            base_env(PACA_ENFORCE_ENTERPRISE_POLICY="true")
+        )
