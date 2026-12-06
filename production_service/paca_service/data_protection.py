@@ -312,7 +312,7 @@ def _walk(
                     )
                     all_findings.extend(findings)
                     blocked = blocked or item_blocked
-                    changed += item_changed
+                changed += item_changed
             else:
                 transformed_item, findings, item_changed, item_blocked = _walk(
                     item, rules, channel, depth=depth + 1, budget=budget
