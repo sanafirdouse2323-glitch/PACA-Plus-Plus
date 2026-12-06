@@ -1819,7 +1819,11 @@ def create_app(
                 detail={"code": "data_protection_blocked", "reason": input_protection.reason},
             )
         context_hash = canonical_digest(context)
-        decision = evaluate_or_503(context)
+        opa_context = dict(context)
+        opa_context["arguments"] = (
+            input_protection.value if input_protection is not None else operation.arguments
+        )
+        decision = evaluate_or_503(opa_context)
         if not decision.allowed:
             record_audit_or_503(
                 event_type="authorization_denied", tenant_id=principal.tenant_id,
@@ -2024,7 +2028,11 @@ def create_app(
                 raise HTTPException(status_code=503, detail={"code": "audit_store_unavailable"}) from exc
             raise HTTPException(status_code=409, detail={"code": "context_changed_reauthorize"})
 
-        decision = evaluate_or_503(context)
+        opa_context = dict(context)
+        opa_context["arguments"] = (
+            input_protection.value if input_protection is not None else operation.arguments
+        )
+        decision = evaluate_or_503(opa_context)
         if not decision.allowed:
             try:
                 store.revoke_permit(
@@ -2051,8 +2059,17 @@ def create_app(
                 logger.exception("stale-policy permit revocation failed")
             raise HTTPException(status_code=409, detail={"code": "stale_policy_reauthorize"})
 
+        effect_arguments = (
+            input_protection.value
+            if input_protection is not None else operation.arguments
+        )
+        # The permit and OPA decision remain bound to the original request
+        # context. Never send original inputs to downstream adapters after
+        # the active policy has required redaction.
+        effect_context = dict(context)
+        effect_context["arguments"] = effect_arguments
         try:
-            adapter = adapter_router.choose(operation.action, operation.arguments, context)
+            adapter = adapter_router.choose(operation.action, effect_arguments, effect_context)
         except AdapterNotFound as exc:
             record_audit_or_503(
                 event_type="execution_rejected", tenant_id=principal.tenant_id,
@@ -2124,15 +2141,6 @@ def create_app(
             status_code = 404 if claim.reason == "invalid_permit" else 409
             raise HTTPException(status_code=status_code, detail={"code": claim.reason or "permit_rejected"})
 
-        effect_arguments = (
-            input_protection.value
-            if input_protection is not None else operation.arguments
-        )
-        # The permit and OPA decision remain bound to the original request
-        # context. Never pass those original input values to the adapter after
-        # the reviewed policy has required redaction.
-        effect_context = dict(context)
-        effect_context["arguments"] = effect_arguments
         effect_request = EffectRequest(
             execution_id=claim.execution_id,
             principal=principal,
