@@ -112,6 +112,47 @@ CREATE POLICY ai_application_policy_history_tenant_isolation
     USING (tenant_id = public.paca_current_tenant_id())
     WITH CHECK (tenant_id = public.paca_current_tenant_id());
 
+CREATE OR REPLACE FUNCTION public.paca_lock_active_ai_application_policy(
+    p_tenant_id TEXT,
+    p_actor_subject TEXT,
+    p_application_id UUID
+)
+RETURNS SETOF public.ai_application_policy_versions
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $paca_lock_active_application_policy$
+DECLARE
+    active_version public.ai_application_policy_versions%ROWTYPE;
+BEGIN
+    IF public.paca_current_tenant_id() IS DISTINCT FROM p_tenant_id
+       OR current_setting('paca.ctx_principal_id', true) IS DISTINCT FROM p_actor_subject THEN
+        RAISE EXCEPTION 'active policy lock identity context mismatch'
+            USING ERRCODE = '42501';
+    END IF;
+    IF p_application_id IS NULL THEN
+        RAISE EXCEPTION 'active policy lock requires an application ID'
+            USING ERRCODE = '22023';
+    END IF;
+
+    -- Hold shared locks until the caller's transaction completes. Activation,
+    -- rollback and deactivation take conflicting row locks on these records.
+    SELECT v.* INTO active_version
+    FROM public.ai_application_policies AS p
+    JOIN public.ai_application_policy_versions AS v
+      ON v.tenant_id = p.tenant_id AND v.policy_id = p.policy_id
+    WHERE p.tenant_id = p_tenant_id
+      AND p.application_id = p_application_id
+      AND v.status = 'active'
+    FOR SHARE OF p, v;
+
+    IF FOUND THEN
+        RETURN NEXT active_version;
+    END IF;
+    RETURN;
+END;
+$paca_lock_active_application_policy$;
+
 CREATE OR REPLACE FUNCTION public.paca_reject_ai_application_policy_version_mutation()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -577,6 +618,9 @@ REVOKE ALL ON TABLE public.ai_application_policies,
     public.ai_application_policy_history FROM PUBLIC, paca_runtime;
 REVOKE ALL ON SEQUENCE public.ai_application_policy_history_history_id_seq
     FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_lock_active_ai_application_policy(
+    text, text, uuid
+) FROM PUBLIC, paca_runtime;
 REVOKE ALL ON FUNCTION public.paca_reject_ai_application_policy_version_mutation()
     FROM PUBLIC, paca_runtime;
 REVOKE ALL ON FUNCTION public.paca_reject_ai_application_policy_history_mutation()
