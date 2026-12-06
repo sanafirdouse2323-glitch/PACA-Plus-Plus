@@ -986,7 +986,7 @@ class PostgresStore:
             ).fetchall()
             alerts = conn.execute(
                 """
-                SELECT alert_id, severity, status, title, principal_id,
+                SELECT alert_id, rule_id, severity, status, title, principal_id,
                        source_event_type, event_count, first_seen_at, last_seen_at,
                        version, updated_at
                 FROM public.security_alerts
