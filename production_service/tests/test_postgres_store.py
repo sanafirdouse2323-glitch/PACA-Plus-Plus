@@ -20,8 +20,8 @@ from paca_service.security import canonical_digest
 from paca_service.store import (
     AlertVersionConflict,
     ApplicationTransitionError,
-    IncidentContainmentBlocked,
     EnterprisePolicyTransitionError,
+    IncidentContainmentBlocked,
     IncidentUpdateError,
     PostgresStore,
     WorkloadApprovalError,
