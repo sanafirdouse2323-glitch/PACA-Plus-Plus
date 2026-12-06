@@ -2475,7 +2475,7 @@ class TestPostgresStoreIntegration:
             context=workload_context,
             request_id="incident-active-claim-" + uuid4().hex,
         )
-        assert claim.status == "started"
+        assert claim.status == "claimed"
 
         incident = self.store.create_security_incident(
             tenant_id=self.tenant_id,
