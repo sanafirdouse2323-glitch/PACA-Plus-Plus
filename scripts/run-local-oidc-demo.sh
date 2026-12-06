@@ -79,6 +79,7 @@ compose exec -T -e PACA_RUNTIME_PASSWORD="$RUNTIME_PASSWORD" \
   postgres bash /bootstrap/000-runtime-role.sh
 compose exec -T postgres psql -U postgres -d paca_test -v ON_ERROR_STOP=1 -f /schema/schema.sql
 compose exec -T postgres psql -U postgres -d paca_test -v ON_ERROR_STOP=1 -f /schema/security_monitoring.sql
+compose exec -T postgres psql -U postgres -d paca_test -v ON_ERROR_STOP=1 -f /schema/incident_management.sql
 compose exec -T postgres psql -U postgres -d paca_test -v ON_ERROR_STOP=1 -f /schema/runtime_grants.sql
 compose exec -T postgres psql -U postgres -d paca_test -v ON_ERROR_STOP=1 \
   -v context_key="$TENANT_CONTEXT_KEY" <<'SQL'
