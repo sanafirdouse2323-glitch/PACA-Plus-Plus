@@ -30,6 +30,7 @@ from .context import (
     WorkloadNotApproved,
 )
 from .demo_console import create_demo_console_router
+from .governance_console import create_governance_console_router
 from .http_boundary import RequestBoundaryMiddleware
 from .opa import OPAClient, PolicyEngineUnavailable
 from .security import InvalidCanonicalValue, canonical_digest
@@ -534,6 +535,7 @@ def create_app(
     )
     app.add_middleware(RequestBoundaryMiddleware)
     app.include_router(create_demo_console_router(settings.demo_console_enabled))
+    app.include_router(create_governance_console_router())
     bearer = HTTPBearer(auto_error=False)
 
     @app.middleware("http")

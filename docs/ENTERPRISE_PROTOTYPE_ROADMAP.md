@@ -138,7 +138,7 @@ Maintain a risk register linked to AI-system records. Each risk should include:
 
 Example categories: unauthorized access to confidential information; excessive AI permissions; unapproved external model providers; prompt-injection-related tool misuse; inadequate logging/retention; inappropriate sensitive-data use.
 
-**Current implementation status (6 December 2026): partial.** The production service now persists tenant-scoped risk records linked to registered AI applications, calculates inherent/residual scores, stores accountable owner references and review dates, supports version-checked updates/status changes, and retains append-only before/after assessment history with audit events. Admin/security roles write; admin/security/auditor roles read. The API and PostgreSQL integration tests exercise this path on the exact merged commit. This does **not** implement a complete risk-treatment workflow: task assignment, evidence attachment/verification, automated reminders, ownership validation against an enterprise directory, or dashboard/alert integration remain incomplete.
+**Current implementation status (6 December 2026): partial.** The production service now persists tenant-scoped risk records linked to registered AI applications, calculates inherent/residual scores, stores accountable owner references and review dates, supports version-checked updates/status changes, and retains append-only before/after assessment history with audit events. Admin/security roles write; admin/security/auditor roles read. The API and PostgreSQL integration tests exercise this path on the exact merged commit. Risk records and bounded risk metadata are now included in the governance snapshot and browser console. This does **not** implement a complete risk-treatment workflow: separate mitigation-task assignment, evidence attachment/verification, automated reminders, ownership validation against an enterprise directory, or risk-to-alert correlation remain incomplete.
 
 **Acceptance tests**
 1. Register a high-risk AI application and create a risk record — implemented and covered by API/PostgreSQL integration tests.
@@ -369,7 +369,7 @@ These may be future extensions. Excluding them does not excuse incomplete securi
 
 ## 8. Prototype completion checklist
 
-**Initial status: 0/14 verified complete.** This is a planning tracker, not a live repository status report. Update an item only after implementation is present, connected to runtime paths where required, and supported by reproducible tests.
+**Overall completion: 0/14 acceptance gates fully verified.** This is a conservative completion tracker, not a claim that no components exist. Several work areas are partially implemented; update a gate to complete only after the entire capability is connected to the runtime path and supported by reproducible acceptance evidence.
 
 | # | Work area | Completion evidence required | Status |
 |---:|---|---|---|
@@ -382,7 +382,7 @@ These may be future extensions. Excluding them does not excuse incomplete securi
 | 7 | Identity administration | Administrative RBAC, trusted identity mapping and department boundaries | Not yet verified |
 | 8 | Monitoring | Central audit-event persistence/export, detection rules and configurable alerts | Partially implemented: tenant-scoped event feed and manual repeated-denial alert evaluation/history; no scheduler, SIEM or notifications |
 | 9 | Incident management | Investigation, containment, resolution and closure history | Partially implemented: manual incidents and atomic application suspension/permit revocation; no auto-creation or evidence workflow |
-| 10 | Dashboard | Live database/API-backed inventory, approvals, policies, risks, events and incidents | Partially implemented: tenant-scoped repeatable-read snapshot for applications, risks, alerts, incidents and audit metadata; no policy/DLP/department views |
+| 10 | Dashboard | Live database/API-backed inventory, approvals, policies, risks, events and incidents | Partially implemented: tenant-scoped repeatable-read snapshot and same-origin read-only browser console for applications, risks, alerts, incidents and audit metadata; no policy/DLP/department views or dashboard administration actions |
 | 11 | Reporting | Audit/governance reports and CSV/JSON export | Partially implemented: JSON/CSV metadata export with CSV formula neutralization; no full evidence package or compliance reporting |
 | 12 | Integration | Connected demo applications, protected resources and event pipeline | Partially implemented: gateway, OPA, PostgreSQL and agent-host demos; no integrated three-application enterprise lifecycle |
 | 13 | Security validation | Adversarial, authorization, isolation, failure-mode, migration and regression tests | Partially implemented: CI integration/security tests; independent assessment and broader adversarial evaluation remain outstanding |
@@ -394,6 +394,8 @@ These may be future extensions. Excluding them does not excuse incomplete securi
 
 This is not a complete incident-response system. Incidents are not automatically created from alerts; there is no evidence-attachment/chain-of-custody workflow, external ticketing/SIEM/notification integration, enterprise identity-directory validation for assignees, or permanent-revocation option in the containment endpoint.
 **Current implementation status (6 December 2026): partial.** `GET /v1/governance/dashboard` and `GET /v1/governance/report?format=json|csv` read tenant-scoped application, risk, alert, incident and audit-event metadata from one repeatable-read, read-only PostgreSQL snapshot. Access is restricted to governance read roles (`admin`, `security`, `auditor`); record lists are bounded per category while summary totals cover the full tenant. The export intentionally omits full risk descriptions, mitigation plans, incident descriptions/resolution notes and raw audit payloads. CSV text cells are neutralized against spreadsheet formula injection. API and PostgreSQL tests cover role denial, tenant isolation, snapshot contents, data minimization, export headers and formula neutralization.
+
+A same-origin read-only browser console is served at `/governance`. It consumes only the authenticated snapshot/report APIs, keeps the operator-pasted short-lived access token in page memory, uses a per-response CSP nonce with no third-party script/style dependencies, and renders API values using DOM text nodes. The HTML route itself exposes no tenant data; every data request still passes through backend authentication, governance-role checks and tenant isolation. The console displays the implemented application, risk, alert, incident and event views and supports JSON/CSV export. It does not provide write actions or interactive OIDC login.
 
 This is not a complete governance dashboard or compliance report. It does not include policy administration/assignments, DLP/classification results, department authorization, mitigation evidence, a full incident evidence package or a standards-compliance attestation.
 ## 9. Definition of done
