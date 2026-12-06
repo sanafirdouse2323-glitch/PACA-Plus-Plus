@@ -168,13 +168,20 @@ operation JSON, model output or an untrusted profile field.
 
 ### Database migration and safe enablement
 
-The registry tables and restricted grants are part of
-`paca_service/schema.sql` and `paca_service/runtime_grants.sql`. They must
-both be applied by the trusted database migration administrator, in that
+The application registry, risk, monitoring, incident and enterprise-policy
+tables plus restricted grants are installed by the ordered SQL files:
+
+1. `paca_service/schema.sql`
+2. `paca_service/security_monitoring.sql`
+3. `paca_service/incident_management.sql`
+4. `paca_service/enterprise_policy.sql`
+5. `paca_service/runtime_grants.sql`
+
+Apply every file using the trusted database migration administrator, in that
 order, before deploying this code to an existing database. Stop the existing
 API and every worker using the `paca_runtime` database credentials before
-starting role bootstrap or either file, and keep them stopped until role
-hardening, both migrations and HMAC-key provisioning have completed and been
+starting role bootstrap or any migration, and keep them stopped until role
+hardening, all migrations and HMAC-key provisioning have completed and been
 verified. Before `schema.sql`, run
 `production_service/db-init/000-runtime-role.sh` from a trusted migration
 host as the database administrator. This idempotent bootstrap must use
@@ -203,13 +210,14 @@ administrators for historical review or a separately planned data migration.
 The schema migration resets the canonical policies/triggers for the existing
 authorization tables; do not add operator policies or triggers to those tables.
 
-Keep `PACA_ENFORCE_AI_APPLICATION_REGISTRY=false` during migration and
-onboarding. The registry API itself requires the new tables even when runtime
-enforcement is disabled, so the database migration must precede the API code
-deployment. After the migration, provision each intended workload through the
-registry API. Registration always creates a `pending` record; a separate
-`admin` or `security` reviewer must approve it. The registrant and declared
-owner cannot approve their own application. A revoked application is terminal.
+Keep both `PACA_ENFORCE_AI_APPLICATION_REGISTRY=false` and
+`PACA_ENFORCE_ENTERPRISE_POLICY=false` during migration and onboarding. The
+registry and policy APIs require their tables even when enforcement is
+disabled, so all five SQL files must be applied before deploying this package.
+After migration, provision each intended workload through the registry API.
+Registration always creates a `pending` record; a separate `admin` or
+`security` reviewer must approve it. The registrant and declared owner cannot
+approve their own application. A revoked application is terminal.
 
 Example registration request (use synthetic values and a short-lived
 administrator access token):
@@ -282,6 +290,76 @@ This is a deliberately small approval lifecycle, not a complete workforce IAM,
 credential issuance, risk-management, policy-authoring or incident-management
 system. Workload data scopes are recorded as inventory metadata in this
 increment; they are not yet a general-purpose data-scope policy engine.
+
+## Enterprise policy lifecycle and data protection
+
+The enterprise-policy migration adds one tenant-scoped policy assignment per
+registered AI application. Each policy has immutable, numbered versions and
+append-only history. An initial version starts as \`draft\`; a policy version
+must pass the policy test endpoint, then be reviewed by a different
+\`admin\` or \`security\` subject before it can be activated. The policy author
+cannot approve their own version. Activation replaces the prior active version;
+activating a previously approved version is the rollback operation. Deactivation
+removes the active version and leaves protected calls denied when mandatory
+enterprise-policy enforcement is enabled.
+
+The policy definition is deliberately narrow and validated by the API:
+
+- \`allowed_actions\` contains the exact protected action identifiers allowed
+  for that registered application.
+- \`data_protection\` defines exactly one rule for each supported detector:
+  \`email\`, \`phone\`, \`payment_card\`, \`credential\` and \`pan\`.
+- Each detector has separate \`input_action\` and \`output_action\` values:
+  \`allow\`, \`redact\` or \`block\`.
+
+The deterministic detectors are regular-expression/format heuristics. Payment
+card candidates are checked with Luhn; credentials are found only when a
+supported credential label precedes the value; PAN detection uses a fixed
+format. This is not an exhaustive detector for all personal, financial,
+health, confidential or credential data, and must not be represented as a
+general-purpose DLP engine.
+
+Governance API lifecycle:
+
+1. Create a policy with \`POST /v1/policies\`.
+2. Run representative allow, redact and block cases using
+   \`POST /v1/policies/{policy_id}/versions/{version_number}/test\`.
+3. Obtain independent review using
+   \`POST /v1/policies/{policy_id}/versions/{version_number}/review\`.
+4. Activate using
+   \`POST /v1/policies/{policy_id}/versions/{version_number}/activate\`.
+5. Inspect versions using \`GET /v1/policies\` and
+   \`GET /v1/policies/{policy_id}/versions\`; rollback by activating a prior
+   approved version; deactivate using \`POST /v1/policies/{policy_id}/deactivate\`.
+
+The policy definition and its digest are loaded from tenant-scoped PostgreSQL,
+bound into the authorization context and included in permit validation. The
+gateway checks the active policy again at execution; the database execution
+claim takes a shared lock on the active policy rows using a signed-context
+\`SECURITY DEFINER\` function, so activation, rollback and deactivation
+serialize against the final local claim. If the version changes between
+authorization and claim, the old permit is revoked and no adapter is called.
+
+For input, PACA++ applies allow/redact/block before OPA and before a permit is
+issued. If redaction is required, only the redacted arguments are sent to OPA
+and the adapter; the original request digest remains bound to the permit.
+For adapter output, PACA++ applies the policy before persisting/releasing the
+result. Redacted data is replaced with deterministic placeholders; blocked
+output is not returned and only a safe block marker is retained for idempotent
+replay. Audit events record policy/version/digest, direction, outcome, reason,
+detector, classification, action and count; they do not record matched values.
+If output inspection or its durable audit fails after the external effect, the
+execution is classified as unknown and the raw result is not released.
+
+\`PACA_ENFORCE_ENTERPRISE_POLICY=true\` requires
+\`PACA_ENFORCE_AI_APPLICATION_REGISTRY=true\`. Set it only after the five
+migrations and runtime grants have been applied, every intended workload is
+registered and approved, and each workload that needs protected operations
+has an independently reviewed active policy. With the setting enabled, an
+approved workload without an active policy is denied before OPA/permit issue.
+Both settings default to false for compatibility. Do not set either flag on a
+live environment until its database migration, backup/restore plan, identity
+claims and approved workload inventory have been independently checked.
 
 ## Daily operation
 
