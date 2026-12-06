@@ -560,6 +560,8 @@ class PostgresStore:
                      version_number, rationale),
                 ).fetchone()
             except psycopg.Error as exc:
+                if exc.sqlstate == "55006":
+                    raise EnterprisePolicyTransitionError("active_execution_in_progress") from exc
                 if exc.sqlstate == "22023":
                     raise EnterprisePolicyTransitionError("policy_activation_not_permitted") from exc
                 raise
@@ -577,6 +579,8 @@ class PostgresStore:
                     (tenant_id, actor_subject, request_id, UUID(str(policy_id)), rationale),
                 ).fetchone()
             except psycopg.Error as exc:
+                if exc.sqlstate == "55006":
+                    raise EnterprisePolicyTransitionError("active_execution_in_progress") from exc
                 if exc.sqlstate == "22023":
                     raise EnterprisePolicyTransitionError("policy_deactivation_not_permitted") from exc
                 raise
