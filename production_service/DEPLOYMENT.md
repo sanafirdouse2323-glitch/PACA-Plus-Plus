@@ -328,8 +328,9 @@ Governance API lifecycle:
    \`POST /v1/policies/{policy_id}/versions/{version_number}/review\`.
 4. Activate using
    \`POST /v1/policies/{policy_id}/versions/{version_number}/activate\`.
-5. Inspect versions using \`GET /v1/policies\` and
-   \`GET /v1/policies/{policy_id}/versions\`; rollback by activating a prior
+5. Inspect current policy versions using \`GET /v1/policies\` and
+   \`GET /v1/policies/{policy_id}/versions\`; inspect append-only lifecycle events
+   using \`GET /v1/policies/{policy_id}/history\`; rollback by activating a prior
    approved version; deactivate using \`POST /v1/policies/{policy_id}/deactivate\`.
 
 The policy definition and its digest are loaded from tenant-scoped PostgreSQL,
