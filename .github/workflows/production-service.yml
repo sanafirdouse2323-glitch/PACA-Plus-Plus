@@ -425,7 +425,10 @@ jobs:
           from pathlib import Path
           from paca_service.opa import OPAClient
 
-          revision = json.loads(Path("production_service/opa/data.json").read_text(encoding="utf-8"))["paca"]["meta"]["revision"]
+          policy_data = json.loads(
+              Path("production_service/opa/data.json").read_text(encoding="utf-8")
+          )
+          revision = policy_data["paca"]["meta"]["revision"]
           client = OPAClient(
               "http://127.0.0.1:8181",
               "/v1/data/paca/authz/decision",
