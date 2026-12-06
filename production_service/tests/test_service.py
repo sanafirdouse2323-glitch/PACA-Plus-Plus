@@ -314,8 +314,6 @@ class FakeStore:
             return None
         if row["version"] != kwargs["expected_version"]:
             raise IncidentVersionConflict("incident_version_conflict")
-        if row["status"] == "closed":
-            raise IncidentUpdateError("closed_incident_terminal")
         new_status = kwargs["new_status"]
         allowed = {
             "open": {"investigating"},
@@ -1963,6 +1961,20 @@ def test_security_incident_lifecycle_atomically_contains_application():
         )
         assert closed.status_code == 200, closed.text
         assert closed.json()["status"] == "closed"
+
+        closed_reassignment = client.patch(
+            f"/v1/incidents/{incident_id}",
+            headers=auth_headers("signed-by-admin"),
+            json={
+                "expected_version": 5,
+                "new_status": "closed",
+                "assigned_to": "replacement-responder",
+                "resolution_summary": "The incident remains closed after closure approval.",
+                "rationale": "A closed incident must remain immutable.",
+            },
+        )
+        assert closed_reassignment.status_code == 422
+        assert closed_reassignment.json()["detail"]["code"] == "invalid_incident_update"
 
         history = client.get(
             f"/v1/incidents/{incident_id}/history",
