@@ -83,11 +83,26 @@ allowed if {
   registered_tool_allowed; enterprise_policy_allows
 }
 
-reason := "document_read_allowed" if document_read_allowed
-reason := "document_update_allowed" if document_update_allowed
-reason := "file_read_allowed" if file_read_allowed
-reason := "file_create_allowed" if file_create_allowed
-reason := "registered_tool_allowed" if registered_tool_allowed
+reason := "document_read_allowed" if {
+  document_read_allowed
+  enterprise_policy_allows
+}
+reason := "document_update_allowed" if {
+  document_update_allowed
+  enterprise_policy_allows
+}
+reason := "file_read_allowed" if {
+  file_read_allowed
+  enterprise_policy_allows
+}
+reason := "file_create_allowed" if {
+  file_create_allowed
+  enterprise_policy_allows
+}
+reason := "registered_tool_allowed" if {
+  registered_tool_allowed
+  enterprise_policy_allows
+}
 reason := "enterprise_policy_action_denied" if {
   enterprise_policy != null
   not enterprise_policy_allows
