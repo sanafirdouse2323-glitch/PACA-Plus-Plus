@@ -127,6 +127,7 @@ docker compose up -d --force-recreate database
 docker compose exec database bash -lc 'source /docker-entrypoint-initdb.d/000-runtime-role.sh'
 docker compose exec -T database psql -U paca -d paca -v ON_ERROR_STOP=1 -f /docker-entrypoint-initdb.d/001-schema.sql
 docker compose exec -T database psql -U paca -d paca -v ON_ERROR_STOP=1 -f /docker-entrypoint-initdb.d/0015-security-monitoring.sql
+docker compose exec -T database psql -U paca -d paca -v ON_ERROR_STOP=1 -f /docker-entrypoint-initdb.d/0016-incident-management.sql
 docker compose exec -T database psql -U paca -d paca -v ON_ERROR_STOP=1 -f /docker-entrypoint-initdb.d/002-runtime-grants.sql
 docker compose exec database bash -lc 'source /docker-entrypoint-initdb.d/003-tenant-context-key.sh'
 docker compose up --build -d
