@@ -314,6 +314,8 @@ class FakeStore:
             return None
         if row["version"] != kwargs["expected_version"]:
             raise IncidentVersionConflict("incident_version_conflict")
+        if row["status"] == "closed":
+            raise IncidentUpdateError("closed_incident_terminal")
         new_status = kwargs["new_status"]
         allowed = {
             "open": {"investigating"},
