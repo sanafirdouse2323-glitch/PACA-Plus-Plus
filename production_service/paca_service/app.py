@@ -1808,6 +1808,14 @@ def create_app(
                 )
             raise
 
+        input_protection = inspect_policy_payload(
+            context, operation, principal, rid, channel="input", value=operation.arguments
+        )
+        if input_protection is not None and input_protection.blocked:
+            raise HTTPException(
+                status_code=403,
+                detail={"code": "data_protection_blocked", "reason": input_protection.reason},
+            )
         context_hash = canonical_digest(context)
         decision = evaluate_or_503(context)
         if not decision.allowed:
@@ -1861,6 +1869,14 @@ def create_app(
             "status": permit.status,
             "expires_at": permit.expires_at.isoformat(),
             "policy_revision": permit.policy_revision,
+            "enterprise_policy": (
+                {
+                    "policy_id": context["enterprise_policy"]["policy_id"],
+                    "version_number": context["enterprise_policy"]["version_number"],
+                    "definition_digest": context["enterprise_policy"]["definition_digest"],
+                }
+                if context.get("enterprise_policy") is not None else None
+            ),
             "context_digest": permit.context_digest,
             "tenant_id": principal.tenant_id,
             "principal_id": principal.subject,
@@ -1909,7 +1925,26 @@ def create_app(
             context = context_provider.build(
                 principal, operation.action, operation.resource_id, operation.arguments
             )
-            context_hash = canonical_digest(context)
+        except PolicyNotAssigned as exc:
+            try:
+                store.revoke_permit(
+                    permit_id, principal.tenant_id, principal.subject, exc.reason_code, rid
+                )
+                store.record_audit(
+                    event_type="execution_rejected", tenant_id=principal.tenant_id,
+                    principal_id=principal.subject, request_id=rid, action=operation.action,
+                    resource_id=operation.resource_id, permit_id=permit_id,
+                    reason_code=exc.reason_code, arguments_digest=argument_hash,
+                )
+            except Exception as audit_exc:
+                logger.exception("failed to revoke permit after enterprise policy was removed")
+                raise HTTPException(
+                    status_code=503, detail={"code": "audit_store_unavailable"}
+                ) from audit_exc
+            raise HTTPException(
+                status_code=403,
+                detail={"code": "enterprise_policy_not_assigned", "reason": exc.reason_code},
+            ) from exc
         except WorkloadNotApproved as exc:
             try:
                 store.revoke_permit(
@@ -1951,6 +1986,25 @@ def create_app(
             logger.exception("execution context retrieval failed")
             raise HTTPException(status_code=503, detail={"code": "authorization_context_unavailable"}) from exc
 
+        input_protection = inspect_policy_payload(
+            context, operation, principal, rid, channel="input", value=operation.arguments
+        )
+        if input_protection is not None and input_protection.blocked:
+            try:
+                store.revoke_permit(
+                    permit_id, principal.tenant_id, principal.subject,
+                    input_protection.reason, rid
+                )
+            except Exception as exc:
+                logger.exception("blocked data-protection permit could not be revoked")
+                raise HTTPException(
+                    status_code=503, detail={"code": "permit_store_unavailable"}
+                ) from exc
+            raise HTTPException(
+                status_code=403,
+                detail={"code": "data_protection_blocked", "reason": input_protection.reason},
+            )
+        context_hash = canonical_digest(context)
         if context_hash != permit.context_digest:
             try:
                 store.revoke_permit(
@@ -2073,7 +2127,10 @@ def create_app(
             principal=principal,
             action=operation.action,
             resource_id=operation.resource_id,
-            arguments=operation.arguments,
+            arguments=(
+                input_protection.value
+                if input_protection is not None else operation.arguments
+            ),
             context=context,
         )
         try:
@@ -2138,6 +2195,62 @@ def create_app(
                     "retry_safe": False,
                 },
             )
+
+        if context.get("enterprise_policy") is not None:
+            try:
+                output_protection = inspect_policy_payload(
+                    context, operation, principal, rid, channel="output", value=result
+                )
+            except HTTPException:
+                # The effect has already been attempted. The raw result is never
+                # returned or persisted; require reconciliation before any retry.
+                try:
+                    store.finish_execution(
+                        execution_id=claim.execution_id, tenant_id=principal.tenant_id,
+                        principal_id=principal.subject, outcome="unknown", result=None,
+                        error_code="data_protection_unavailable", request_id=rid,
+                    )
+                except Exception:
+                    logger.exception("failed to persist unknown data-protection outcome")
+                return JSONResponse(
+                    status_code=202,
+                    content={
+                        "execution_id": claim.execution_id,
+                        "status": "unknown",
+                        "code": "data_protection_unavailable",
+                        "retry_safe": False,
+                    },
+                )
+            if output_protection is not None and output_protection.blocked:
+                safe_result = {
+                    "data_protection": {
+                        "outcome": "blocked",
+                        "reason": output_protection.reason,
+                    }
+                }
+                try:
+                    store.finish_execution(
+                        execution_id=claim.execution_id, tenant_id=principal.tenant_id,
+                        principal_id=principal.subject, outcome="succeeded",
+                        result=safe_result, error_code=None, request_id=rid,
+                    )
+                except Exception:
+                    logger.exception("blocked output result could not be durably finalized")
+                    return JSONResponse(
+                        status_code=202,
+                        content={
+                            "execution_id": claim.execution_id,
+                            "status": "unknown",
+                            "code": "execution_finalization_pending",
+                            "retry_safe": False,
+                        },
+                    )
+                raise HTTPException(
+                    status_code=403,
+                    detail={"code": "data_protection_blocked", "reason": output_protection.reason},
+                )
+            if output_protection is not None:
+                result = output_protection.value
 
         try:
             store.finish_execution(
