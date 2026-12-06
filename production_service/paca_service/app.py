@@ -1008,10 +1008,6 @@ def create_app(
             status = 404 if exc.reason_code == "application_not_found" else 409
             raise HTTPException(status_code=status, detail={"code": exc.reason_code}) from exc
         except Exception as exc:
-            if getattr(exc, "sqlstate", None) == "23505":
-                raise HTTPException(
-                    status_code=409, detail={"code": "application_policy_already_exists"}
-                ) from exc
             logger.exception("enterprise policy creation failed")
             raise HTTPException(
                 status_code=503, detail={"code": "enterprise_policy_store_unavailable"}
