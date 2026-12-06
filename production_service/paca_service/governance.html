@@ -224,9 +224,10 @@
   function setBusy(value) {
     state.busy = value;
     $("connectButton").disabled = value;
-    $("refreshButton").disabled = value || !state.token;
-    $("jsonButton").disabled = value || !state.token;
-    $("csvButton").disabled = value || !state.token;
+    const hasSnapshot = state.snapshot !== null;
+    $("refreshButton").disabled = value || !hasSnapshot;
+    $("jsonButton").disabled = value || !hasSnapshot;
+    $("csvButton").disabled = value || !hasSnapshot;
   }
   function formatDate(value) {
     if (!value) return "—";
@@ -411,7 +412,7 @@
       document.body.append(link);
       link.click();
       link.remove();
-      URL.revokeObjectURL(objectUrl);
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
       message(format.toUpperCase() + " report exported from the authenticated governance API.", "success");
     } catch (error) {
       message(error.message, "error");
