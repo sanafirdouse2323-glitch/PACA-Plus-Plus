@@ -406,6 +406,22 @@ BEGIN
 END;
 $paca_contain_security_incident$;
 
+-- The containment function calls the existing SECURITY DEFINER reviewer transition.
+-- Require the same migration owner so the nested call retains owner privileges.
+DO $incident_owner_guard$
+DECLARE
+    reviewer_owner NAME;
+BEGIN
+    SELECT pg_get_userbyid(proowner)
+      INTO reviewer_owner
+    FROM pg_proc
+    WHERE oid = 'public.paca_review_ai_application(text,text,uuid,text,text,jsonb)'::regprocedure;
+    IF reviewer_owner IS DISTINCT FROM current_user THEN
+        RAISE EXCEPTION 'incident migration must run as the paca_review_ai_application owner';
+    END IF;
+END;
+$incident_owner_guard$;
+
 -- Trusted migration administrator owns the tables, sequence and SECURITY DEFINER functions.
 ALTER TABLE public.security_incidents OWNER TO CURRENT_USER;
 ALTER TABLE public.security_incident_history OWNER TO CURRENT_USER;
