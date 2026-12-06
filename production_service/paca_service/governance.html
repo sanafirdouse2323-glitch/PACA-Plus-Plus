@@ -1,0 +1,457 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>PACA++ Enterprise AI Security</title>
+  <style nonce="__PACA_CSP_NONCE__">
+    :root {
+      color-scheme: light;
+      --ink:#172033; --muted:#637086; --line:#dce3ec; --paper:#f4f6fa;
+      --panel:#fff; --navy:#10213d; --blue:#2455a4; --blue-soft:#edf3ff;
+      --green:#176c4b; --green-soft:#e8f6ef; --red:#a63030; --red-soft:#fff0ef;
+      --amber:#805b12; --amber-soft:#fff7e5; --shadow:0 5px 18px rgba(26,45,78,.045);
+    }
+    *{box-sizing:border-box}
+    body{margin:0;background:var(--paper);color:var(--ink);font:14px/1.5 Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
+    button,input{font:inherit}
+    button{border:1px solid transparent;border-radius:9px;padding:9px 13px;cursor:pointer;font-weight:650;background:var(--blue);color:#fff}
+    button:disabled{opacity:.45;cursor:not-allowed}
+    button.secondary{background:#eaf0f7;color:#22324c;border-color:#dce3ec}
+    button.ghost{background:transparent;color:#29466f;border-color:var(--line)}
+    button:focus-visible,input:focus-visible{outline:3px solid #9bbcff;outline-offset:2px}
+    header{background:var(--navy);color:#fff;padding:24px max(20px,calc((100vw - 1320px)/2))}
+    .headrow{display:flex;justify-content:space-between;align-items:flex-start;gap:24px;flex-wrap:wrap}
+    .eyebrow{font-size:11px;letter-spacing:.13em;text-transform:uppercase;color:#a8c4ff;font-weight:750}
+    h1{font-size:clamp(24px,3vw,34px);line-height:1.15;margin:7px 0}
+    .subtitle{color:#d3dced;margin:0;max-width:730px}
+    main{max-width:1320px;margin:22px auto;padding:0 18px 42px}
+    .connection{min-width:min(100%,390px);max-width:470px;display:grid;grid-template-columns:1fr auto;gap:8px}
+    .connection label{grid-column:1/-1;color:#d3dced;font-size:12px;font-weight:650}
+    .connection input{width:100%;min-width:0;border:1px solid #52627d;border-radius:8px;padding:10px 12px;background:#fff;color:#172033}
+    .connection .actions{grid-column:1/-1;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+    .connection .status{color:#d3dced;font-size:12px}
+    .toolbar{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin:0 0 15px}
+    .toolbar .actions{display:flex;gap:8px;flex-wrap:wrap}
+    .meta{font-size:12px;color:var(--muted)}
+    .notice{border:1px solid #e8d7a8;background:var(--amber-soft);color:#59400d;border-radius:11px;padding:12px 14px;margin:0 0 16px}
+    .message{display:none;border:1px solid var(--line);background:#fff;border-radius:10px;padding:11px 13px;margin:0 0 15px;white-space:pre-wrap;overflow-wrap:anywhere}
+    .message.visible{display:block}
+    .message.error{border-color:#e5bcbc;background:var(--red-soft);color:#842b2b}
+    .message.success{border-color:#c4e5d4;background:var(--green-soft);color:#155b40}
+    .nav{display:flex;gap:6px;flex-wrap:wrap;border-bottom:1px solid var(--line);margin:0 0 17px;padding-bottom:10px}
+    .nav button{background:transparent;color:#48566d;border-color:transparent}
+    .nav button[aria-current="page"]{background:var(--blue-soft);color:#1e4b91;border-color:#d7e4ff}
+    .panel{background:var(--panel);border:1px solid var(--line);border-radius:13px;padding:18px;box-shadow:var(--shadow);margin-bottom:16px}
+    .panel h2{font-size:17px;margin:0 0 4px}
+    .panel .description{color:var(--muted);font-size:12px;margin:0 0 14px}
+    .metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:16px}
+    .metric{background:#fff;border:1px solid var(--line);border-radius:12px;padding:15px;box-shadow:var(--shadow);min-width:0}
+    .metric .label{font-size:12px;color:var(--muted);font-weight:650}
+    .metric .value{font-size:29px;font-weight:760;letter-spacing:-.04em;margin-top:2px;font-variant-numeric:tabular-nums}
+    .metric .hint{font-size:11px;color:var(--muted)}
+    .grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+    .countlist{display:grid;gap:8px}
+    .countrow{display:flex;justify-content:space-between;gap:12px;border-bottom:1px solid #edf0f4;padding:5px 0}
+    .countrow:last-child{border-bottom:0}
+    .countrow strong{font-variant-numeric:tabular-nums}
+    .tablewrap{width:100%;overflow-x:auto;border:1px solid var(--line);border-radius:9px}
+    table{width:100%;border-collapse:collapse;min-width:720px;text-align:left;font-size:12px}
+    th,td{padding:10px 11px;border-bottom:1px solid #edf0f4;vertical-align:top}
+    th{background:#f7f9fc;color:#526078;font-size:11px;letter-spacing:.04em;text-transform:uppercase;white-space:nowrap}
+    tbody tr:last-child td{border-bottom:0}
+    td{overflow-wrap:anywhere}
+    .pill{display:inline-block;border-radius:999px;padding:3px 8px;background:#edf1f6;color:#536174;font-size:11px;font-weight:700;white-space:nowrap}
+    .pill.approved,.pill.resolved,.pill.closed{background:var(--green-soft);color:var(--green)}
+    .pill.pending,.pill.open,.pill.investigating,.pill.acknowledged,.pill.mitigating{background:var(--amber-soft);color:var(--amber)}
+    .pill.suspended,.pill.revoked,.pill.critical{background:var(--red-soft);color:var(--red)}
+    .pill.high{background:#fff0e7;color:#8b4316}
+    .empty{color:#8792a3;text-align:center;padding:22px}
+    .boundary{border:1px dashed #cbd4e1;border-radius:10px;background:#fafbfd;padding:13px;color:#536174;font-size:12px}
+    .boundary strong{color:#29364d}
+    [hidden]{display:none!important}
+    footer{font-size:11px;color:var(--muted);padding:3px 2px}
+    @media(max-width:980px){.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
+    @media(max-width:650px){.headrow{display:block}.connection{margin-top:18px}.grid2{grid-template-columns:1fr}.metrics{gap:8px}.metric{padding:12px}.metric .value{font-size:24px}main{padding:0 12px 28px}}
+  </style>
+</head>
+<body>
+<header>
+  <div class="headrow">
+    <div>
+      <div class="eyebrow">Enterprise AI Security · Governance</div>
+      <h1>PACA++</h1>
+      <p class="subtitle">A tenant-scoped operational view of registered AI applications, risk records, security alerts, incidents and audit metadata.</p>
+    </div>
+    <section class="connection" aria-label="API connection">
+      <label for="token">Short-lived OIDC access token</label>
+      <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="Paste an access token for this API">
+      <button id="connectButton" type="button">Connect</button>
+      <div class="actions">
+        <button id="disconnectButton" class="secondary" type="button">Clear token</button>
+        <span id="connectionStatus" class="status" role="status">Not connected</span>
+      </div>
+    </section>
+  </div>
+</header>
+<main>
+  <div class="notice"><strong>Access and data note:</strong> This page is a same-origin client, not an identity provider. It does not sign users in or create privileges. Paste a short-lived access token issued for the configured PACA API. The token stays in this page's memory and is not written to browser storage. The backend enforces tenant isolation and governance roles on every API request.</div>
+  <div id="message" class="message" role="status" aria-live="polite"></div>
+  <div class="toolbar">
+    <div>
+      <strong id="snapshotLabel">Governance snapshot</strong>
+      <div id="snapshotMeta" class="meta">Connect with an authorised governance account to load persisted data.</div>
+    </div>
+    <div class="actions">
+      <button id="refreshButton" class="secondary" type="button" disabled>Refresh data</button>
+      <button id="jsonButton" class="ghost" type="button" disabled>Export JSON</button>
+      <button id="csvButton" class="ghost" type="button" disabled>Export CSV</button>
+    </div>
+  </div>
+  <nav class="nav" aria-label="Governance sections">
+    <button type="button" data-view="overview" aria-current="page">Overview</button>
+    <button type="button" data-view="applications">AI inventory</button>
+    <button type="button" data-view="risks">Risk register</button>
+    <button type="button" data-view="alerts">Security alerts</button>
+    <button type="button" data-view="incidents">Incidents</button>
+    <button type="button" data-view="events">Audit events</button>
+  </nav>
+
+  <section id="view-overview" class="view">
+    <div class="metrics">
+      <article class="metric"><div class="label">Registered AI systems</div><div id="metricApplications" class="value">—</div><div class="hint">All lifecycle states in this tenant</div></article>
+      <article class="metric"><div class="label">Approved AI systems</div><div id="metricApproved" class="value">—</div><div class="hint">Currently marked approved</div></article>
+      <article class="metric"><div class="label">Open / mitigating risks</div><div id="metricRisks" class="value">—</div><div class="hint">Risk items not accepted or closed</div></article>
+      <article class="metric"><div class="label">Active incidents</div><div id="metricIncidents" class="value">—</div><div class="hint">Not resolved or closed</div></article>
+    </div>
+    <div class="metrics">
+      <article class="metric"><div class="label">Active alerts</div><div id="metricAlerts" class="value">—</div><div class="hint">Open or acknowledged</div></article>
+      <article class="metric"><div class="label">Critical risks</div><div id="metricCritical" class="value">—</div><div class="hint">Inherent score band</div></article>
+      <article class="metric"><div class="label">Overdue risk reviews</div><div id="metricOverdue" class="value">—</div><div class="hint">Open review dates in the past</div></article>
+      <article class="metric"><div class="label">Audit events · 24 hours</div><div id="metricEvents" class="value">—</div><div class="hint">Tenant-scoped event count</div></article>
+    </div>
+    <div class="grid2">
+      <section class="panel">
+        <h2>AI application lifecycle</h2>
+        <p class="description">Counts are computed from persisted tenant records, not from the visible row limit.</p>
+        <div id="applicationCounts" class="countlist"><div class="empty">No data loaded.</div></div>
+      </section>
+      <section class="panel">
+        <h2>Risk severity</h2>
+        <p class="description">Severity is calculated from the inherent likelihood × impact score.</p>
+        <div id="riskCounts" class="countlist"><div class="empty">No data loaded.</div></div>
+      </section>
+      <section class="panel">
+        <h2>Alert lifecycle</h2>
+        <p class="description">Open and acknowledged alerts are considered active.</p>
+        <div id="alertCounts" class="countlist"><div class="empty">No data loaded.</div></div>
+      </section>
+      <section class="panel">
+        <h2>Incident lifecycle</h2>
+        <p class="description">Contained incidents remain active until resolved or closed.</p>
+        <div id="incidentCounts" class="countlist"><div class="empty">No data loaded.</div></div>
+      </section>
+    </div>
+  </section>
+
+  <section id="view-applications" class="view" hidden>
+    <section class="panel">
+      <h2>AI application inventory</h2>
+      <p class="description">The table is limited to the most recently updated records returned by the tenant-scoped snapshot.</p>
+      <div class="tablewrap"><table><thead><tr><th>Application</th><th>Provider / model</th><th>Environment</th><th>Owner</th><th>Status</th><th>Updated</th></tr></thead><tbody id="applicationsBody"><tr><td colspan="6" class="empty">Connect to load applications.</td></tr></tbody></table></div>
+    </section>
+  </section>
+
+  <section id="view-risks" class="view" hidden>
+    <section class="panel">
+      <h2>AI risk register</h2>
+      <p class="description">The dashboard returns a bounded risk summary. Full descriptions and mitigation plans are intentionally excluded from this overview.</p>
+      <div class="tablewrap"><table><thead><tr><th>Risk</th><th>Category</th><th>Inherent score</th><th>Severity</th><th>Owner reference</th><th>Review due</th><th>Status</th></tr></thead><tbody id="risksBody"><tr><td colspan="7" class="empty">Connect to load risks.</td></tr></tbody></table></div>
+    </section>
+  </section>
+
+  <section id="view-alerts" class="view" hidden>
+    <section class="panel">
+      <h2>Security alerts</h2>
+      <p class="description">Alert evaluation is currently operator-invoked through the authenticated API; this view does not imply continuous SIEM monitoring.</p>
+      <div class="tablewrap"><table><thead><tr><th>Alert</th><th>Severity</th><th>Status</th><th>Principal</th><th>Evidence events</th><th>Last seen</th></tr></thead><tbody id="alertsBody"><tr><td colspan="6" class="empty">Connect to load alerts.</td></tr></tbody></table></div>
+    </section>
+  </section>
+
+  <section id="view-incidents" class="view" hidden>
+    <section class="panel">
+      <h2>Incident response</h2>
+      <p class="description">This view shows the persisted incident workflow and containment state. Incidents are currently created manually by authorised operators.</p>
+      <div class="tablewrap"><table><thead><tr><th>Incident</th><th>Severity</th><th>Status</th><th>Assigned to</th><th>Application ID</th><th>Updated</th></tr></thead><tbody id="incidentsBody"><tr><td colspan="6" class="empty">Connect to load incidents.</td></tr></tbody></table></div>
+    </section>
+  </section>
+
+  <section id="view-events" class="view" hidden>
+    <section class="panel">
+      <h2>Audit event feed</h2>
+      <p class="description">Recent event metadata for the last 24 hours. Raw payload details and sensitive descriptions are not returned by this dashboard API.</p>
+      <div class="tablewrap"><table><thead><tr><th>Time</th><th>Event</th><th>Principal</th><th>Action</th><th>Resource</th><th>Reason</th></tr></thead><tbody id="eventsBody"><tr><td colspan="6" class="empty">Connect to load audit events.</td></tr></tbody></table></div>
+    </section>
+  </section>
+
+  <section class="panel">
+    <h2>Prototype capability boundaries</h2>
+    <p class="description">This interface exposes only capabilities backed by the current production-service APIs.</p>
+    <div class="boundary"><strong>Not implemented in this interface/repository scope yet:</strong> enterprise policy authoring and lifecycle administration, policy assignment by department/environment, general-purpose data classification and loss prevention, enterprise user/department administration, mitigation task/evidence workflow, automatic incident creation from alerts, continuous scheduled alerting, and a full compliance evidence package. Do not infer these features from the inventory, audit or dashboard records.</div>
+  </section>
+  <footer id="footer">PACA++ prototype · Use synthetic test identities and data. A successful dashboard response is not a security certification or production-readiness assessment.</footer>
+</main>
+
+<script nonce="__PACA_CSP_NONCE__">
+(() => {
+  "use strict";
+
+  const state = { token: "", snapshot: null, busy: false };
+  const $ = (id) => document.getElementById(id);
+  const setText = (id, value) => { $(id).textContent = value === null || value === undefined || value === "" ? "—" : String(value); };
+
+  function message(text, kind) {
+    const el = $("message");
+    el.textContent = text;
+    el.className = "message visible" + (kind ? " " + kind : "");
+  }
+  function clearMessage() {
+    const el = $("message");
+    el.textContent = "";
+    el.className = "message";
+  }
+  function setBusy(value) {
+    state.busy = value;
+    $("connectButton").disabled = value;
+    $("refreshButton").disabled = value || !state.token;
+    $("jsonButton").disabled = value || !state.token;
+    $("csvButton").disabled = value || !state.token;
+  }
+  function formatDate(value) {
+    if (!value) return "—";
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString();
+  }
+  function pill(value) {
+    const span = document.createElement("span");
+    const safe = String(value || "unknown").toLowerCase().replace(/[^a-z0-9_-]/g, "");
+    span.className = "pill " + safe;
+    span.textContent = value || "unknown";
+    return span;
+  }
+  function renderTable(bodyId, rows, columns) {
+    const body = $(bodyId);
+    body.replaceChildren();
+    if (!Array.isArray(rows) || rows.length === 0) {
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = columns.length;
+      td.className = "empty";
+      td.textContent = "No records in the returned snapshot.";
+      tr.append(td);
+      body.append(tr);
+      return;
+    }
+    for (const row of rows) {
+      const tr = document.createElement("tr");
+      for (const column of columns) {
+        const td = document.createElement("td");
+        const value = typeof column.value === "function" ? column.value(row) : row[column.key];
+        if (column.pill) td.append(pill(value));
+        else td.textContent = value === null || value === undefined || value === "" ? "—" : String(value);
+        tr.append(td);
+      }
+      body.append(tr);
+    }
+  }
+  function renderCounts(id, values) {
+    const el = $(id);
+    el.replaceChildren();
+    for (const [label, value] of Object.entries(values || {})) {
+      const row = document.createElement("div");
+      row.className = "countrow";
+      const name = document.createElement("span");
+      const count = document.createElement("strong");
+      name.textContent = label.replaceAll("_", " ");
+      count.textContent = String(value);
+      row.append(name, count);
+      el.append(row);
+    }
+    if (!el.childNodes.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty";
+      empty.textContent = "No data.";
+      el.append(empty);
+    }
+  }
+  function render(snapshot) {
+    const summary = snapshot.summary || {};
+    const apps = summary.applications || {};
+    const risks = summary.risks || {};
+    const alerts = summary.alerts || {};
+    const incidents = summary.incidents || {};
+    const events = summary.events || {};
+
+    setText("metricApplications", apps.total || 0);
+    setText("metricApproved", (apps.by_status || {}).approved || 0);
+    setText("metricRisks", ((risks.by_status || {}).open || 0) + ((risks.by_status || {}).mitigating || 0));
+    setText("metricIncidents", ((incidents.by_status || {}).open || 0) + ((incidents.by_status || {}).investigating || 0) + ((incidents.by_status || {}).contained || 0));
+    setText("metricAlerts", ((alerts.by_status || {}).open || 0) + ((alerts.by_status || {}).acknowledged || 0));
+    setText("metricCritical", (risks.by_severity || {}).critical || 0);
+    setText("metricOverdue", risks.overdue_reviews || 0);
+    setText("metricEvents", events.last_24_hours || 0);
+
+    renderCounts("applicationCounts", apps.by_status);
+    renderCounts("riskCounts", risks.by_severity);
+    renderCounts("alertCounts", alerts.by_status);
+    renderCounts("incidentCounts", incidents.by_status);
+
+    const items = snapshot.items || {};
+    renderTable("applicationsBody", items.applications, [
+      {key:"name"}, {value:r => String(r.provider || "—") + " / " + String(r.model || "—")},
+      {key:"environment"}, {key:"owner_subject"}, {key:"status",pill:true},
+      {value:r => formatDate(r.updated_at)}
+    ]);
+    renderTable("risksBody", items.risks, [
+      {key:"title"}, {key:"category"}, {value:r => Number(r.likelihood) * Number(r.impact)},
+      {key:"severity",pill:true}, {key:"owner_subject"},
+      {value:r => formatDate(r.review_due_at)}, {key:"status",pill:true}
+    ]);
+    renderTable("alertsBody", items.alerts, [
+      {key:"title"}, {key:"severity",pill:true}, {key:"status",pill:true},
+      {key:"principal_id"}, {key:"event_count"}, {value:r => formatDate(r.last_seen_at)}
+    ]);
+    renderTable("incidentsBody", items.incidents, [
+      {key:"title"}, {key:"severity",pill:true}, {key:"status",pill:true},
+      {key:"assigned_to"}, {key:"application_id"}, {value:r => formatDate(r.updated_at)}
+    ]);
+    renderTable("eventsBody", items.events, [
+      {value:r => formatDate(r.occurred_at)}, {key:"event_type"}, {key:"principal_id"},
+      {key:"action"}, {key:"resource_id"}, {key:"reason_code"}
+    ]);
+    setText("snapshotMeta", "Generated " + formatDate(snapshot.generated_at) +
+      " · audit window: " + ((snapshot.window || {}).audit_events || "not specified") +
+      " · showing at most " + String(snapshot.limit_per_category || "—") + " items per category");
+    $("connectionStatus").textContent = "Connected · governance read access confirmed";
+  }
+  async function requestJson(path, options) {
+    const headers = new Headers((options && options.headers) || {});
+    headers.set("Accept", "application/json");
+    headers.set("Authorization", "Bearer " + state.token);
+    if (options && options.body !== undefined) headers.set("Content-Type", "application/json");
+    const response = await fetch(path, {
+      method: (options && options.method) || "GET",
+      headers,
+      body: options && options.body,
+      credentials: "same-origin",
+      cache: "no-store",
+      redirect: "error"
+    });
+    if (!response.ok) {
+      let code = "request_failed";
+      try {
+        const payload = await response.json();
+        code = payload && payload.detail && payload.detail.code ? payload.detail.code : code;
+      } catch (_) {}
+      const error = new Error("API returned HTTP " + response.status + " (" + code + ").");
+      error.status = response.status;
+      throw error;
+    }
+    return response.json();
+  }
+  async function loadSnapshot() {
+    if (!state.token) throw new Error("Paste an access token before connecting.");
+    setBusy(true);
+    clearMessage();
+    try {
+      const snapshot = await requestJson("/v1/governance/dashboard?limit=100");
+      state.snapshot = snapshot;
+      render(snapshot);
+      $("refreshButton").disabled = false;
+      $("jsonButton").disabled = false;
+      $("csvButton").disabled = false;
+      message("Governance data loaded from the authenticated tenant-scoped API.", "success");
+    } catch (error) {
+      state.snapshot = null;
+      $("connectionStatus").textContent = error.status === 403 ? "Token accepted · governance role denied" : "Connection failed";
+      message(error.message + (error.status === 401 ? " Check that this is a current access token for the configured API, not an ID token." : error.status === 403 ? " The API requires an admin, security or auditor governance role for reads." : ""), "error");
+      $("refreshButton").disabled = true;
+      $("jsonButton").disabled = true;
+      $("csvButton").disabled = true;
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function downloadReport(format) {
+    if (!state.token) return;
+    setBusy(true);
+    clearMessage();
+    try {
+      const response = await fetch("/v1/governance/report?format=" + encodeURIComponent(format) + "&limit=100", {
+        method: "GET",
+        headers: { "Authorization": "Bearer " + state.token, "Accept": format === "csv" ? "text/csv" : "application/json" },
+        credentials: "same-origin",
+        cache: "no-store",
+        redirect: "error"
+      });
+      if (!response.ok) {
+        let code = "report_export_failed";
+        try {
+          const payload = await response.json();
+          code = payload && payload.detail && payload.detail.code ? payload.detail.code : code;
+        } catch (_) {}
+        throw new Error("Report export returned HTTP " + response.status + " (" + code + ").");
+      }
+      const blob = await response.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = objectUrl;
+      link.download = format === "csv" ? "paca-governance-report.csv" : "paca-governance-report.json";
+      document.body.append(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(objectUrl);
+      message(format.toUpperCase() + " report exported from the authenticated governance API.", "success");
+    } catch (error) {
+      message(error.message, "error");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  $("connectButton").addEventListener("click", () => {
+    state.token = $("token").value.trim();
+    loadSnapshot();
+  });
+  $("refreshButton").addEventListener("click", loadSnapshot);
+  $("jsonButton").addEventListener("click", () => downloadReport("json"));
+  $("csvButton").addEventListener("click", () => downloadReport("csv"));
+  $("disconnectButton").addEventListener("click", () => {
+    state.token = "";
+    state.snapshot = null;
+    $("token").value = "";
+    $("connectionStatus").textContent = "Not connected";
+    $("snapshotMeta").textContent = "Connect with an authorised governance account to load persisted data.";
+    for (const id of ["metricApplications","metricApproved","metricRisks","metricIncidents","metricAlerts","metricCritical","metricOverdue","metricEvents"]) setText(id, "—");
+    for (const id of ["applicationCounts","riskCounts","alertCounts","incidentCounts"]) $(id).replaceChildren();
+    for (const id of ["applicationsBody","risksBody","alertsBody","incidentsBody","eventsBody"]) $(id).replaceChildren();
+    $("refreshButton").disabled = true;
+    $("jsonButton").disabled = true;
+    $("csvButton").disabled = true;
+    clearMessage();
+  });
+  for (const button of document.querySelectorAll("[data-view]")) {
+    button.addEventListener("click", () => {
+      const view = button.dataset.view;
+      for (const section of document.querySelectorAll(".view")) section.hidden = section.id !== "view-" + view;
+      for (const navButton of document.querySelectorAll("[data-view]")) {
+        if (navButton === button) navButton.setAttribute("aria-current", "page");
+        else navButton.removeAttribute("aria-current");
+      }
+    });
+  }
+})();
+</script>
+</body>
+</html>
