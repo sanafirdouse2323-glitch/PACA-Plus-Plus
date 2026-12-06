@@ -119,3 +119,44 @@ def test_no_sensitive_values_are_returned_in_findings():
     )
     assert raw_email not in repr(result.findings)
     assert raw_email not in repr(result.audit_summary(channel="input"))
+
+
+
+def test_sensitive_values_in_credential_named_json_fields_are_blocked_or_redacted():
+    blocked_secret = "very-private-access-token-value"
+    blocked = inspect_and_transform(
+        policy(), {"access_token": blocked_secret},
+        channel="input", action="file.read"
+    )
+    assert blocked.outcome == "block"
+    assert blocked.value is None
+    assert any(item["detector"] == "credential" and item["action"] == "block"
+               for item in blocked.findings)
+    assert blocked_secret not in repr(blocked.audit_summary(channel="input"))
+
+    redacted_secret = "another-private-client-secret"
+    redacted = inspect_and_transform(
+        policy(credential="redact"), {"client_secret": redacted_secret},
+        channel="input", action="file.read"
+    )
+    assert redacted.outcome == "redact"
+    assert redacted.value == {"client_secret": "[REDACTED:CREDENTIAL]"}
+    assert redacted_secret not in repr(redacted.audit_summary(channel="input"))
+
+
+def test_sensitive_identifiers_in_json_object_keys_are_redacted_or_blocked():
+    redacted = inspect_and_transform(
+        policy(), {"person@example.test": "ordinary value"},
+        channel="input", action="file.read"
+    )
+    assert redacted.outcome == "redact"
+    assert redacted.value == {"[REDACTED:EMAIL]": "ordinary value"}
+    assert "person@example.test" not in repr(redacted.audit_summary(channel="input"))
+
+    blocked = inspect_and_transform(
+        policy(payment_card="allow", pan="block"),
+        {"ABCDE1234F": "ordinary value"},
+        channel="input", action="file.read"
+    )
+    assert blocked.outcome == "block"
+    assert blocked.value is None
