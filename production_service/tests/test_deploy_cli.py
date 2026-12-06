@@ -42,8 +42,6 @@ def test_environment_generation_uses_independent_secrets_and_repository_policy(m
     assert values["PACA_EXPECTED_POLICY_REVISION"] == paca_deploy.verify_policy_revision()
 
 
-
-
 def test_policy_revision_is_content_addressed_and_revision_field_is_excluded(tmp_path):
     copied_opa = tmp_path / "opa"
     shutil.copytree(paca_deploy.POLICY_DATA.parent, copied_opa)
