@@ -2918,9 +2918,14 @@ def test_enterprise_policy_blocks_sensitive_output_before_client_release():
         )
         permit = authorize(client)
         response = execute(client, permit["permit_id"], idempotency_key="dlp-output-block")
+        replay = execute(client, permit["permit_id"], idempotency_key="dlp-output-block")
     assert response.status_code == 403
     assert response.json()["detail"]["code"] == "data_protection_blocked"
+    assert replay.status_code == 403
+    assert replay.json()["detail"]["code"] == "data_protection_blocked"
     assert "4111 1111 1111 1111" not in response.text
+    assert "4111 1111 1111 1111" not in replay.text
+    assert len(adapter.requests) == 1
     assert store.executions
     data_events = [
         event for event in store.audit_events
