@@ -221,6 +221,7 @@ class Settings:
     demo_console_enabled: bool = False
 
     enforce_ai_application_registry: bool = False
+    enforce_application_policies: bool = False
 
     @classmethod
     def from_env(cls, environ: dict[str, str] | None = None) -> Settings:
@@ -230,6 +231,13 @@ class Settings:
         enforce_ai_application_registry = _strict_bool(
             env, "PACA_ENFORCE_AI_APPLICATION_REGISTRY", default=False
         )
+        enforce_application_policies = _strict_bool(
+            env, "PACA_ENFORCE_APPLICATION_POLICIES", default=False
+        )
+        if enforce_application_policies and not enforce_ai_application_registry:
+            raise ConfigurationError(
+                "PACA_ENFORCE_APPLICATION_POLICIES requires PACA_ENFORCE_AI_APPLICATION_REGISTRY=true."
+            )
         database_sslrootcert_pem = env.get("PACA_DATABASE_SSLROOTCERT_PEM", "").strip()
         if database_sslrootcert_pem:
             if (
@@ -465,5 +473,6 @@ class Settings:
             api_oauth_resource=api_oauth_resource,
             demo_console_enabled=demo_console_enabled,
             enforce_ai_application_registry=enforce_ai_application_registry,
+            enforce_application_policies=enforce_application_policies,
         )
 
