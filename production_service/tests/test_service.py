@@ -26,7 +26,7 @@ from paca_service.store import (
     WorkloadApprovalError,
 )
 
-POLICY_REVISION = "sha256:0fd3ca1784e068ef382fe68920a7eb99717db3c6afadfbd21b94968ce39db5c3"
+POLICY_REVISION = "sha256:e87a2815b8647af9b30d83330c5cec5122474bdae8a89ac1f4ddb04ed133ce4e"
 
 
 class FakeAuthenticator:
