@@ -793,7 +793,9 @@ def create_app(
             result = inspect_and_transform(
                 definition, value, channel=channel, action=operation.action
             )
-        except (DataProtectionError, PolicyDefinitionError, KeyError, TypeError) as exc:
+        except (
+            DataProtectionError, PolicyDefinitionError, InvalidCanonicalValue, KeyError, TypeError
+        ) as exc:
             logger.error("active enterprise policy could not be verified or evaluated")
             raise HTTPException(
                 status_code=503, detail={"code": "data_protection_unavailable"}
@@ -2122,16 +2124,22 @@ def create_app(
             status_code = 404 if claim.reason == "invalid_permit" else 409
             raise HTTPException(status_code=status_code, detail={"code": claim.reason or "permit_rejected"})
 
+        effect_arguments = (
+            input_protection.value
+            if input_protection is not None else operation.arguments
+        )
+        # The permit and OPA decision remain bound to the original request
+        # context. Never pass those original input values to the adapter after
+        # the reviewed policy has required redaction.
+        effect_context = dict(context)
+        effect_context["arguments"] = effect_arguments
         effect_request = EffectRequest(
             execution_id=claim.execution_id,
             principal=principal,
             action=operation.action,
             resource_id=operation.resource_id,
-            arguments=(
-                input_protection.value
-                if input_protection is not None else operation.arguments
-            ),
-            context=context,
+            arguments=effect_arguments,
+            context=effect_context,
         )
         try:
             result = adapter.execute(effect_request)
