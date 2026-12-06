@@ -1680,7 +1680,25 @@ def create_app(
             events = store.get_audit_events_by_ids(
                 principal.tenant_id, principal.subject, evidence_ids
             )
-            analysis = security_analyst.analyze(alert, events)
+            ai_context = None
+            application = store.fetch_ai_application_for_workload(
+                principal.tenant_id, principal.subject, str(alert.get("principal_id", ""))
+            )
+            if application is not None:
+                policy = store.fetch_active_ai_application_policy(
+                    principal.tenant_id, principal.subject, str(application["application_id"])
+                )
+                definition = policy.get("definition") if policy else {}
+                allowed_actions = (
+                    definition.get("allowed_actions", []) if isinstance(definition, dict) else []
+                )
+                ai_context = {
+                    "application_id": str(application["application_id"]),
+                    "status": application.get("status"),
+                    "active_policy_version": policy.get("version_number") if policy else None,
+                    "allowed_actions": allowed_actions if isinstance(allowed_actions, list) else [],
+                }
+            analysis = security_analyst.analyze(alert, events, ai_context=ai_context)
         except HTTPException:
             raise
         except ValueError as exc:
@@ -1709,8 +1727,15 @@ def create_app(
                 "confidence": analysis["confidence"],
                 "evidence_event_ids": analysis["evidence_event_ids"],
                 "recommended_actions": analysis["recommended_actions"],
+                "ai_application_id": ai_context["application_id"] if ai_context else None,
+                "active_policy_version": ai_context["active_policy_version"] if ai_context else None,
             },
         )
+        if ai_context is not None:
+            analysis["ai_workload"] = {
+                "registered": True,
+                **ai_context,
+            }
         return {"alert_id": str(alert_id), **analysis}
 
     @app.patch("/v1/alerts/{alert_id}")
