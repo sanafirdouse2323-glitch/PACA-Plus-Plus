@@ -22,16 +22,23 @@ class ResourceStore(Protocol):
     def fetch_ai_application_for_workload(
         self, tenant_id: str, principal_id: str, workload_subject: str
     ) -> dict[str, Any] | None: ...
+    def fetch_ai_application_policy(
+        self, tenant_id: str, principal_id: str, application_id: str
+    ) -> dict[str, Any] | None: ...
 
 
 class AuthorizationContextProvider:
     """Construct OPA input using identity and resource facts from trusted sources."""
 
     def __init__(
-        self, store: ResourceStore, *, enforce_ai_application_registry: bool = False
+        self, store: ResourceStore, *, enforce_ai_application_registry: bool = False,
+        enforce_application_policies: bool = False,
     ) -> None:
+        if enforce_application_policies and not enforce_ai_application_registry:
+            raise ValueError("application policy enforcement requires the AI application registry")
         self.store = store
         self.enforce_ai_application_registry = enforce_ai_application_registry
+        self.enforce_application_policies = enforce_application_policies
 
     def build(
         self,
@@ -71,6 +78,31 @@ class AuthorizationContextProvider:
                 "data_scopes": application["data_scopes"],
                 "status": "approved",
             }
+            if self.enforce_application_policies:
+                policy = self.store.fetch_ai_application_policy(
+                    principal.tenant_id, principal.subject, str(application["application_id"])
+                )
+                if policy is None:
+                    raise WorkloadNotApproved("workload_policy_unassigned")
+                if policy.get("status") != "approved":
+                    raise WorkloadNotApproved("workload_policy_not_approved")
+                rules = policy.get("rules")
+                rules_sha256 = policy.get("rules_sha256")
+                if (
+                    not isinstance(rules, dict)
+                    or not isinstance(rules_sha256, str)
+                    or len(rules_sha256) != 64
+                    or any(ch not in "0123456789abcdef" for ch in rules_sha256)
+                ):
+                    raise WorkloadNotApproved("workload_policy_invalid")
+                workload_context["policy_enforced"] = True
+                workload_context["application_policy"] = {
+                    "policy_id": str(policy["policy_id"]),
+                    "version": int(policy["policy_version"]),
+                    "assignment_version": int(policy["assignment_version"]),
+                    "rules_sha256": rules_sha256,
+                    "rules": rules,
+                }
         # Do not disclose whether a protected resource exists to an unregistered
         # or non-approved workload. Establish workload eligibility first.
         row = self.store.fetch_resource(principal.tenant_id, principal.subject, resource_id)
