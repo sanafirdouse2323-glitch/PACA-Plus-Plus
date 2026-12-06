@@ -2290,6 +2290,7 @@ def test_governance_dashboard_and_reports_are_role_protected_and_csv_safe():
             description="PRIVATE_INCIDENT_DESCRIPTION_MUST_NOT_BE_EXPORTED",
             assigned_to="incident-responder",
         )
+        assert incident["status"] == "open"
 
         store.record_audit(
             event_type="authorization_denied",
@@ -2330,7 +2331,7 @@ def test_governance_dashboard_and_reports_are_role_protected_and_csv_safe():
         assert data["summary"]["alerts"]["active_by_severity"]["medium"] == 1
         assert data["summary"]["incidents"]["total"] == 1
         assert data["summary"]["events"]["last_24_hours"] == 4
-        assert len(data["items"]["events"]) == 1
+        assert len(data["items"]["events"]) == 4
         assert data["items"]["events"][0]["principal_id"] == "alice"
         assert "details" not in data["items"]["events"][0]
         assert "description" not in data["items"]["risks"][0]
@@ -2356,7 +2357,7 @@ def test_governance_dashboard_and_reports_are_role_protected_and_csv_safe():
         )
         assert json_report.json()["summary"]["risks"]["total"] == 1
         assert csv_report.status_code == 200
-        assert "\\nalert," in csv_report.text or "alert," in csv_report.text
+        assert "alert," in csv_report.text
         assert "incident," in csv_report.text
         assert csv_report.headers["content-type"].startswith("text/csv")
         assert csv_report.headers["content-disposition"].endswith(
