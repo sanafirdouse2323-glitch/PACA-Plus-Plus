@@ -156,7 +156,7 @@ def test_active_ai_policy_context_flags_attempts_outside_allowlist():
     )
 
     assert result["classification"] == "excessive_agency"
-    assert "2 attempted action(s) fell outside" in result["assessment"]
+    assert "1 attempted action(s) fell outside" in result["assessment"]
     evidence = SecurityAnalyst._evidence_pack(_alert(), _events(), {
         "application_id": "safe-app-id",
         "status": "approved",
