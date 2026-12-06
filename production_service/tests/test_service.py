@@ -1030,6 +1030,17 @@ class FakeStore:
         rows.sort(key=lambda row: row["event_id"], reverse=True)
         return rows[:limit]
 
+    def get_audit_events_by_ids(
+        self, tenant_id: str, principal_id: str, event_ids: list[int]
+    ):
+        selected = set(event_ids)
+        rows = [
+            dict(row) for row in self.audit_events
+            if row["tenant_id"] == tenant_id and row["event_id"] in selected
+        ]
+        rows.sort(key=lambda row: row["event_id"], reverse=True)
+        return rows
+
     def evaluate_security_alerts(
         self, *, tenant_id: str, actor_subject: str, request_id: str | None,
         threshold: int = 5, window_seconds: int = 300,
@@ -3187,3 +3198,51 @@ def test_enterprise_policy_routes_enforce_governance_roles_and_list_one_active_v
         )
         assert duplicate.status_code == 409
         assert duplicate.json()["detail"]["code"] == "application_policy_already_exists"
+
+
+def test_ai_security_triage_is_grounded_audited_and_never_executes_recommendations():
+    app, store, _, _ = make_client()
+    for index, action in enumerate(("file.read", "file.export", "file.export")):
+        store.record_audit(
+            event_type="authorization_denied",
+            tenant_id="tenant-1",
+            principal_id="synthetic-workload",
+            request_id=f"triage-denial-{index}",
+            action=action,
+            reason_code="policy_denied",
+            details={"synthetic": True},
+        )
+    with TestClient(app) as client:
+        created = client.post(
+            "/v1/alerts/evaluate",
+            headers=auth_headers("signed-by-security"),
+            json={"threshold": 3, "window_seconds": 300},
+        )
+        assert created.status_code == 200
+        alert = client.get(
+            "/v1/alerts", headers=auth_headers("signed-by-security")
+        ).json()["items"][0]
+
+        denied = client.post(
+            f"/v1/alerts/{alert['alert_id']}/triage",
+            headers=auth_headers("signed-by-auditor"),
+        )
+        triaged = client.post(
+            f"/v1/alerts/{alert['alert_id']}/triage",
+            headers=auth_headers("signed-by-security"),
+        )
+
+    assert denied.status_code == 403
+    assert triaged.status_code == 200, triaged.text
+    analysis = triaged.json()
+    assert analysis["analysis_mode"] == "rules_fallback"
+    assert analysis["model_status"] == "not_configured"
+    assert analysis["evidence_event_ids"]
+    assert set(analysis["evidence_event_ids"]).issubset(set(alert["evidence_event_ids"]))
+    assert analysis["autonomous_actions_taken"] == []
+    audit = next(
+        event for event in store.audits
+        if event.get("event_type") == "security_alert_ai_triaged"
+    )
+    assert "assessment" not in audit["details"]
+    assert audit["details"]["analysis_mode"] == "rules_fallback"
