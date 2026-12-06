@@ -20,8 +20,8 @@ from paca_service.store import (
     ClaimResult,
     IncidentContainmentBlocked,
     IncidentUpdateError,
-    IncidentVersionConflict,
     EnterprisePolicyTransitionError,
+    IncidentVersionConflict,
     PermitRecord,
     RiskUpdateError,
     RiskVersionConflict,
@@ -3116,7 +3116,7 @@ def test_enterprise_policy_blocks_sensitive_output_before_client_release():
 
 
 def test_enterprise_policy_routes_enforce_governance_roles_and_list_one_active_version():
-    app, store, _, _ = make_client(
+    app, _, _, _ = make_client(
         enforce_ai_application_registry=True,
         enforce_enterprise_policy=True,
     )
