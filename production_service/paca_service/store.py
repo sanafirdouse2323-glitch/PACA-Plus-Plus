@@ -832,6 +832,31 @@ class PostgresStore:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    def get_audit_events_by_ids(
+        self, tenant_id: str, principal_id: str, event_ids: list[int]
+    ) -> list[dict[str, Any]]:
+        if not isinstance(event_ids, list) or len(event_ids) > 100:
+            raise ValueError("audit event evidence must contain at most 100 IDs")
+        if any(
+            not isinstance(event_id, int) or isinstance(event_id, bool) or event_id < 1
+            for event_id in event_ids
+        ):
+            raise ValueError("audit event evidence IDs must be positive integers")
+        ids = list(dict.fromkeys(event_ids))
+        if not ids:
+            return []
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            rows = conn.execute(
+                """SELECT event_id, occurred_at, event_type, action,
+                          reason_code, policy_revision
+                   FROM public.audit_events
+                   WHERE tenant_id = %s AND event_id = ANY(%s::bigint[])
+                   ORDER BY event_id DESC""",
+                (tenant_id, ids),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def evaluate_security_alerts(
         self, *, tenant_id: str, actor_subject: str, request_id: str | None,
         threshold: int = 5, window_seconds: int = 300,
