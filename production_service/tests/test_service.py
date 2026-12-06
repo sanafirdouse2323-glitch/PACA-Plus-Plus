@@ -3167,6 +3167,14 @@ def test_enterprise_policy_routes_enforce_governance_roles_and_list_one_active_v
         assert len(policies.json()["items"]) == 1
         assert policies.json()["items"][0]["version_number"] == 1
         assert policies.json()["items"][0]["status"] == "active"
+        history = client.get(
+            f"/v1/policies/{policy_id}/history",
+            headers=auth_headers("signed-by-auditor"),
+        )
+        assert history.status_code == 200
+        assert [item["event_type"] for item in history.json()["items"]][:4] == [
+            "version_created", "activated", "reviewed", "tested"
+        ]
 
         duplicate = client.post(
             "/v1/policies",
