@@ -22,6 +22,7 @@ from paca_service.store import (
     ApplicationTransitionError,
     IncidentContainmentBlocked,
     IncidentUpdateError,
+    EnterprisePolicyTransitionError,
     PostgresStore,
     WorkloadApprovalError,
 )
@@ -2328,6 +2329,443 @@ class TestPostgresStoreIntegration:
                 (alert_id,),
             )
 
+
+    def test_enterprise_policy_versioning_review_activation_rollback_and_deactivation(self):
+        workload_subject = "policy-workload-" + uuid4().hex
+        application = self.store.create_ai_application(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="policy-app-create-" + uuid4().hex,
+            workload_subject=workload_subject,
+            name="Synthetic Policy Application",
+            owner_subject="policy-owner",
+            department_id="support",
+            provider="synthetic",
+            model="synthetic-v1",
+            purpose="Synthetic enterprise policy lifecycle integration test.",
+            environment="test",
+            data_scopes=["support-records"],
+        )
+        application_id = str(application["application_id"])
+        approved = self.store.review_ai_application(
+            tenant_id=self.tenant_id,
+            reviewer_subject="independent-app-reviewer",
+            request_id="policy-app-approve-" + uuid4().hex,
+            application_id=application_id,
+            new_status="approved",
+            rationale="Independent approval for the policy integration test.",
+            conditions={},
+        )
+        assert approved is not None and approved["status"] == "approved"
+
+        definition_v1 = {
+            "schema_version": 1,
+            "allowed_actions": ["file.read"],
+            "data_protection": [
+                {"detector": "email", "input_action": "redact", "output_action": "redact"},
+                {"detector": "phone", "input_action": "redact", "output_action": "redact"},
+                {"detector": "payment_card", "input_action": "block", "output_action": "block"},
+                {"detector": "credential", "input_action": "block", "output_action": "block"},
+                {"detector": "pan", "input_action": "block", "output_action": "block"},
+            ],
+        }
+        version1 = self.store.create_ai_application_policy(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="policy-create-" + uuid4().hex,
+            application_id=application_id,
+            name="Synthetic workload policy",
+            definition=definition_v1,
+        )
+        policy_id = str(version1["policy_id"])
+        assert version1["version_number"] == 1
+        assert version1["status"] == "draft"
+
+        test_summary = {
+            "case_count": 3,
+            "outcomes": {"allow": 1, "redact": 1, "block": 1},
+            "detector_counts": {"email": 1, "payment_card": 1},
+            "failed_cases": 0,
+        }
+        self.store.mark_ai_application_policy_tested(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="policy-v1-tested-" + uuid4().hex,
+            policy_id=policy_id,
+            version_number=1,
+            test_digest=canonical_digest({"fixture": "policy-v1-tests-passed"}),
+            test_summary=test_summary,
+        )
+        with pytest.raises(EnterprisePolicyTransitionError):
+            self.store.review_ai_application_policy_version(
+                tenant_id=self.tenant_id,
+                reviewer_subject=self.principal_id,
+                request_id="policy-self-review-" + uuid4().hex,
+                policy_id=policy_id,
+                version_number=1,
+                decision="approved",
+                rationale="The policy author must not approve their own policy.",
+            )
+        approved_v1 = self.store.review_ai_application_policy_version(
+            tenant_id=self.tenant_id,
+            reviewer_subject="independent-policy-reviewer",
+            request_id="policy-v1-review-" + uuid4().hex,
+            policy_id=policy_id,
+            version_number=1,
+            decision="approved",
+            rationale="Independent approval after all policy tests passed.",
+        )
+        assert approved_v1 is not None and approved_v1["status"] == "approved"
+
+        active_v1 = self.store.activate_ai_application_policy_version(
+            tenant_id=self.tenant_id,
+            actor_subject="policy-operator",
+            request_id="policy-v1-activate-" + uuid4().hex,
+            policy_id=policy_id,
+            version_number=1,
+            rationale="Activate the independently approved version one policy.",
+        )
+        assert active_v1 is not None and active_v1["status"] == "active"
+        active = self.store.fetch_active_ai_application_policy(
+            self.tenant_id, self.principal_id, application_id
+        )
+        assert active is not None
+        assert active["version_number"] == 1
+        assert active["definition_digest"] == canonical_digest(definition_v1)
+
+        definition_v2 = {
+            **definition_v1,
+            "allowed_actions": ["file.read", "document.read"],
+        }
+        version2 = self.store.create_ai_application_policy_version(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="policy-v2-create-" + uuid4().hex,
+            policy_id=policy_id,
+            definition=definition_v2,
+        )
+        assert version2 is not None and version2["version_number"] == 2
+        self.store.mark_ai_application_policy_tested(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="policy-v2-tested-" + uuid4().hex,
+            policy_id=policy_id,
+            version_number=2,
+            test_digest=canonical_digest({"fixture": "policy-v2-tests-passed"}),
+            test_summary=test_summary,
+        )
+        approved_v2 = self.store.review_ai_application_policy_version(
+            tenant_id=self.tenant_id,
+            reviewer_subject="independent-policy-reviewer",
+            request_id="policy-v2-review-" + uuid4().hex,
+            policy_id=policy_id,
+            version_number=2,
+            decision="approved",
+            rationale="Independent approval of the second tested policy version.",
+        )
+        assert approved_v2 is not None and approved_v2["status"] == "approved"
+        active_v2 = self.store.activate_ai_application_policy_version(
+            tenant_id=self.tenant_id,
+            actor_subject="policy-operator",
+            request_id="policy-v2-activate-" + uuid4().hex,
+            policy_id=policy_id,
+            version_number=2,
+            rationale="Activate the approved second policy version.",
+        )
+        assert active_v2 is not None and active_v2["status"] == "active"
+        current = self.store.fetch_active_ai_application_policy(
+            self.tenant_id, self.principal_id, application_id
+        )
+        assert current is not None and current["version_number"] == 2
+
+        rolled_back = self.store.activate_ai_application_policy_version(
+            tenant_id=self.tenant_id,
+            actor_subject="policy-operator",
+            request_id="policy-rollback-" + uuid4().hex,
+            policy_id=policy_id,
+            version_number=1,
+            rationale="Roll back to the prior independently approved policy version.",
+        )
+        assert rolled_back is not None and rolled_back["status"] == "active"
+        versions = self.store.list_ai_application_policy_versions(
+            self.tenant_id, self.principal_id, policy_id
+        )
+        assert {row["version_number"]: row["status"] for row in versions} == {
+            1: "active", 2: "approved"
+        }
+
+        # A tenant-scoped query in a different signed tenant context cannot
+        # resolve this policy even when it knows the UUID.
+        assert self.store.fetch_active_ai_application_policy(
+            "different-tenant", "other-principal", application_id
+        ) is None
+        assert self.store.deactivate_ai_application_policy(
+            tenant_id=self.tenant_id,
+            actor_subject="policy-operator",
+            request_id="policy-deactivate-" + uuid4().hex,
+            policy_id=policy_id,
+            rationale="Deactivate the policy after the lifecycle regression test.",
+        )
+        assert self.store.fetch_active_ai_application_policy(
+            self.tenant_id, self.principal_id, application_id
+        ) is None
+
+    def test_enterprise_policy_change_is_serialized_with_atomic_execution_claim(self):
+        workload_subject = "policy-claim-workload-" + uuid4().hex
+        application = self.store.create_ai_application(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="policy-claim-app-create-" + uuid4().hex,
+            workload_subject=workload_subject,
+            name="Policy Claim Application",
+            owner_subject="policy-owner",
+            department_id="support",
+            provider="synthetic",
+            model="synthetic-v1",
+            purpose="Test policy binding to database execution claims.",
+            environment="test",
+            data_scopes=["support-records"],
+        )
+        application_id = str(application["application_id"])
+        self.store.review_ai_application(
+            tenant_id=self.tenant_id,
+            reviewer_subject="app-reviewer",
+            request_id="policy-claim-app-approve-" + uuid4().hex,
+            application_id=application_id,
+            new_status="approved",
+            rationale="Approve workload for database policy claim test.",
+            conditions={},
+        )
+        definition = {
+            "schema_version": 1,
+            "allowed_actions": ["file.read"],
+            "data_protection": [
+                {"detector": "email", "input_action": "redact", "output_action": "redact"},
+                {"detector": "phone", "input_action": "redact", "output_action": "redact"},
+                {"detector": "payment_card", "input_action": "block", "output_action": "block"},
+                {"detector": "credential", "input_action": "block", "output_action": "block"},
+                {"detector": "pan", "input_action": "block", "output_action": "block"},
+            ],
+        }
+        first = self.store.create_ai_application_policy(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="policy-claim-create-" + uuid4().hex,
+            application_id=application_id,
+            name="Policy Claim Test",
+            definition=definition,
+        )
+        policy_id = str(first["policy_id"])
+        test_summary = {
+            "case_count": 3,
+            "outcomes": {"allow": 1, "redact": 1, "block": 1},
+            "failed_cases": 0,
+        }
+        self.store.mark_ai_application_policy_tested(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="policy-claim-tested-" + uuid4().hex,
+            policy_id=policy_id,
+            version_number=1,
+            test_digest=canonical_digest({"tests": "passed"}),
+            test_summary=test_summary,
+        )
+        self.store.review_ai_application_policy_version(
+            tenant_id=self.tenant_id,
+            reviewer_subject="independent-policy-reviewer",
+            request_id="policy-claim-reviewed-" + uuid4().hex,
+            policy_id=policy_id,
+            version_number=1,
+            decision="approved",
+            rationale="Independent policy review for database claim test.",
+        )
+        self.store.activate_ai_application_policy_version(
+            tenant_id=self.tenant_id,
+            actor_subject="policy-operator",
+            request_id="policy-claim-activated-" + uuid4().hex,
+            policy_id=policy_id,
+            version_number=1,
+            rationale="Activate approved policy for atomic execution claim test.",
+        )
+        active = self.store.fetch_active_ai_application_policy(
+            self.tenant_id, self.principal_id, application_id
+        )
+        assert active is not None
+
+        # The policy and DLP decision are included in the context digest rebuilt
+        # by the PostgreSQL claim function. A matching active policy may claim.
+        context = {
+            **self.context,
+            "workload": {
+                "application_id": application_id,
+                "subject": workload_subject,
+                "status": "approved",
+            },
+            "enterprise_policy": active,
+            "data_protection": {
+                "channel": "input", "outcome": "allow",
+                "policy_id": active["policy_id"],
+                "version_number": active["version_number"],
+                "definition_digest": active["definition_digest"],
+                "findings": [], "changed_values": 0,
+                "reason": "no_blocking_data_detected",
+            },
+        }
+        context_digest = canonical_digest(context)
+        arguments_digest = canonical_digest({})
+        permit = self.store.issue_permit(
+            tenant_id=self.tenant_id,
+            principal_id=self.principal_id,
+            action="file.read",
+            resource_id=self.resource_id,
+            arguments_digest=arguments_digest,
+            context_digest=context_digest,
+            policy_revision="test-revision",
+            decision_id="policy-claim",
+            ttl_seconds=60,
+            request_id="policy-claim-permit-" + uuid4().hex,
+            workload_application_id=application_id,
+        )
+        claim = self.store.claim_execution(
+            permit_id=permit.permit_id,
+            tenant_id=self.tenant_id,
+            principal_id=self.principal_id,
+            action="file.read",
+            resource_id=self.resource_id,
+            arguments_digest=arguments_digest,
+            context_digest=context_digest,
+            policy_revision="test-revision",
+            idempotency_key="policy-claim-" + uuid4().hex,
+            context=context,
+            request_id="policy-claim-execute-" + uuid4().hex,
+        )
+        assert claim.disposition == "claimed"
+
+        # Finish the effect before changing policy. A second permit created under
+        # the old policy must be rejected after version two becomes active.
+        self.store.finish_execution(
+            execution_id=claim.execution_id,
+            tenant_id=self.tenant_id,
+            principal_id=self.principal_id,
+            outcome="succeeded",
+            result={"ok": True},
+            error_code=None,
+            request_id=None,
+        )
+        version2 = self.store.create_ai_application_policy_version(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="policy-claim-v2-" + uuid4().hex,
+            policy_id=policy_id,
+            definition={**definition, "allowed_actions": ["file.read"]},
+        )
+        assert version2 is not None and version2["version_number"] == 2
+        self.store.mark_ai_application_policy_tested(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="policy-claim-v2-test-" + uuid4().hex,
+            policy_id=policy_id,
+            version_number=2,
+            test_digest=canonical_digest({"tests": "v2-passed"}),
+            test_summary=test_summary,
+        )
+        self.store.review_ai_application_policy_version(
+            tenant_id=self.tenant_id,
+            reviewer_subject="independent-policy-reviewer",
+            request_id="policy-claim-v2-review-" + uuid4().hex,
+            policy_id=policy_id,
+            version_number=2,
+            decision="approved",
+            rationale="Independently approve the revised policy version.",
+        )
+        self.store.activate_ai_application_policy_version(
+            tenant_id=self.tenant_id,
+            actor_subject="policy-operator",
+            request_id="policy-claim-v2-activate-" + uuid4().hex,
+            policy_id=policy_id,
+            version_number=2,
+            rationale="Activate revised policy before stale claim test.",
+        )
+        old_policy_permit = self.store.issue_permit(
+            tenant_id=self.tenant_id,
+            principal_id=self.principal_id,
+            action="file.read",
+            resource_id=self.resource_id,
+            arguments_digest=arguments_digest,
+            context_digest=context_digest,
+            policy_revision="test-revision",
+            decision_id="policy-claim-stale",
+            ttl_seconds=60,
+            request_id="policy-claim-stale-permit-" + uuid4().hex,
+            workload_application_id=application_id,
+        )
+        stale_claim = self.store.claim_execution(
+            permit_id=old_policy_permit.permit_id,
+            tenant_id=self.tenant_id,
+            principal_id=self.principal_id,
+            action="file.read",
+            resource_id=self.resource_id,
+            arguments_digest=arguments_digest,
+            context_digest=context_digest,
+            policy_revision="test-revision",
+            idempotency_key="policy-claim-stale-" + uuid4().hex,
+            context=context,
+            request_id="policy-claim-stale-execute-" + uuid4().hex,
+        )
+        assert stale_claim.disposition == "rejected"
+        assert stale_claim.reason == "enterprise_policy_changed"
+        assert self.store.get_permit(
+            old_policy_permit.permit_id, self.tenant_id, self.principal_id
+        ).status == "revoked"
+
+    def test_enterprise_policy_tables_are_tenant_rls_and_runtime_write_fenced(self):
+        with self.store.pool.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity,
+                       (c.relowner <> r.oid) AS not_runtime_owned
+                FROM pg_class AS c
+                JOIN pg_namespace AS n ON n.oid = c.relnamespace
+                CROSS JOIN pg_roles AS r
+                WHERE n.nspname = 'public'
+                  AND r.rolname = current_user
+                  AND c.relname IN (
+                      'ai_application_policies',
+                      'ai_application_policy_versions',
+                      'ai_application_policy_history'
+                  )
+                """
+            ).fetchall()
+            privileges = conn.execute(
+                """
+                SELECT
+                    has_table_privilege(current_user, 'public.ai_application_policies', 'SELECT') AS can_read_policies,
+                    has_table_privilege(current_user, 'public.ai_application_policies', 'INSERT') AS can_insert_policies,
+                    has_table_privilege(current_user, 'public.ai_application_policies', 'UPDATE') AS can_update_policies,
+                    has_table_privilege(current_user, 'public.ai_application_policy_versions', 'INSERT') AS can_insert_versions,
+                    has_table_privilege(current_user, 'public.ai_application_policy_versions', 'UPDATE') AS can_update_versions,
+                    has_table_privilege(current_user, 'public.ai_application_policy_history', 'INSERT') AS can_insert_history,
+                    has_sequence_privilege(current_user, 'public.ai_application_policy_history_history_id_seq', 'USAGE') AS can_use_history_sequence,
+                    has_function_privilege(current_user, 'public.paca_create_ai_application_policy(text,text,text,uuid,uuid,uuid,text,jsonb,text)', 'EXECUTE') AS can_create_policy,
+                    has_function_privilege(current_user, 'public.paca_reject_ai_application_policy_history_mutation()', 'EXECUTE') AS can_call_history_trigger
+                """
+            ).fetchone()
+        assert {row["relname"] for row in rows} == {
+            "ai_application_policies",
+            "ai_application_policy_versions",
+            "ai_application_policy_history",
+        }
+        assert all(row["relrowsecurity"] and row["relforcerowsecurity"] for row in rows)
+        assert all(row["not_runtime_owned"] for row in rows)
+        assert privileges["can_read_policies"] is True
+        assert privileges["can_insert_policies"] is False
+        assert privileges["can_update_policies"] is False
+        assert privileges["can_insert_versions"] is False
+        assert privileges["can_update_versions"] is False
+        assert privileges["can_insert_history"] is False
+        assert privileges["can_use_history_sequence"] is False
+        assert privileges["can_create_policy"] is True
+        assert privileges["can_call_history_trigger"] is False
 
     def _create_approved_incident_workload(self):
         application = self.store.create_ai_application(
