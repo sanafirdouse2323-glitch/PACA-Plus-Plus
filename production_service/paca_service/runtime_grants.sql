@@ -63,6 +63,9 @@ ALTER FUNCTION public.paca_contain_security_incident(
     text, text, text, uuid, integer, text
 ) OWNER TO CURRENT_USER;
 ALTER FUNCTION public.paca_reject_ai_risk_history_mutation() OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_lock_active_ai_application_policy(
+    text, text, uuid
+) OWNER TO CURRENT_USER;
 ALTER FUNCTION public.paca_reject_ai_application_policy_version_mutation() OWNER TO CURRENT_USER;
 ALTER FUNCTION public.paca_reject_ai_application_policy_history_mutation() OWNER TO CURRENT_USER;
 ALTER FUNCTION public.paca_create_ai_application_policy(
@@ -154,6 +157,9 @@ REVOKE ALL ON FUNCTION public.paca_contain_security_incident(
     text, text, text, uuid, integer, text
 ) FROM PUBLIC, paca_runtime;
 REVOKE ALL ON FUNCTION public.paca_reject_ai_risk_history_mutation() FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_lock_active_ai_application_policy(
+    text, text, uuid
+) FROM PUBLIC, paca_runtime;
 REVOKE ALL ON FUNCTION public.paca_reject_ai_application_policy_version_mutation()
     FROM PUBLIC, paca_runtime;
 REVOKE ALL ON FUNCTION public.paca_reject_ai_application_policy_history_mutation()
@@ -366,6 +372,9 @@ GRANT SELECT ON public.security_incidents, public.security_incident_history TO p
 GRANT SELECT ON public.ai_application_policies,
     public.ai_application_policy_versions,
     public.ai_application_policy_history TO paca_runtime;
+GRANT EXECUTE ON FUNCTION public.paca_lock_active_ai_application_policy(
+    text, text, uuid
+) TO paca_runtime;
 GRANT EXECUTE ON FUNCTION public.paca_create_ai_application_policy(
     text, text, text, uuid, uuid, uuid, text, jsonb, text
 ) TO paca_runtime;
