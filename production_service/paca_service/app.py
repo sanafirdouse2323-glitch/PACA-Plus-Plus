@@ -34,6 +34,9 @@ from .store import (
     AlertUpdateError,
     AlertVersionConflict,
     ApplicationTransitionError,
+    IncidentContainmentBlocked,
+    IncidentUpdateError,
+    IncidentVersionConflict,
     RiskUpdateError,
     RiskVersionConflict,
     WorkloadApprovalError,
@@ -145,6 +148,92 @@ class AIApplicationReviewRequest(BaseModel):
         if len(str(value)) > 32000:
             raise ValueError("conditions_size_limit_exceeded")
         return value
+
+
+class SecurityIncidentCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    application_id: UUID
+    alert_id: UUID | None = None
+    severity: Literal["low", "medium", "high", "critical"]
+    title: str = Field(min_length=1, max_length=200)
+    description: str = Field(min_length=1, max_length=4000)
+    assigned_to: str | None = Field(default=None, min_length=1, max_length=256)
+
+    @field_validator("title", "description")
+    @classmethod
+    def clean_incident_text(cls, value: str) -> str:
+        if value != value.strip() or not value or chr(0) in value:
+            raise ValueError("incident text must be non-empty trimmed text without NUL")
+        return value
+
+    @field_validator("assigned_to")
+    @classmethod
+    def clean_assigned_to(cls, value: str | None) -> str | None:
+        if value is not None and (value != value.strip() or not value or chr(0) in value):
+            raise ValueError("assigned_to must be a non-empty trimmed identity reference")
+        return value
+
+
+class SecurityIncidentUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_version: int = Field(ge=1)
+    new_status: Literal["investigating", "resolved", "closed"]
+    assigned_to: str | None = Field(default=None, min_length=1, max_length=256)
+    resolution_summary: str | None = Field(default=None, min_length=12, max_length=2000)
+    rationale: str = Field(min_length=12, max_length=1000)
+
+    @field_validator("assigned_to", "resolution_summary", "rationale")
+    @classmethod
+    def clean_incident_update_text(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value or chr(0) in value:
+            raise ValueError("incident update text must be non-empty and contain no NUL")
+        return value
+
+    @model_validator(mode="after")
+    def require_resolution_summary(self) -> "SecurityIncidentUpdateRequest":
+        if self.new_status in {"resolved", "closed"} and self.resolution_summary is None:
+            raise ValueError("resolved and closed incidents require a resolution summary")
+        return self
+
+
+class SecurityIncidentContainRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_version: int = Field(ge=1)
+    rationale: str = Field(min_length=12, max_length=1000)
+
+    @field_validator("rationale")
+    @classmethod
+    def clean_containment_rationale(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 12 or chr(0) in value:
+            raise ValueError("containment rationale must contain at least 12 non-NUL characters")
+        return value
+
+
+def _security_incident_payload(row: dict[str, Any]) -> dict[str, Any]:
+    payload = dict(row)
+    for field in ("incident_id", "application_id", "alert_id"):
+        if payload.get(field) is not None:
+            payload[field] = str(payload[field])
+    for field in ("created_at", "updated_at"):
+        if payload.get(field) is not None:
+            payload[field] = payload[field].isoformat()
+    return payload
+
+
+def _security_incident_history_payload(row: dict[str, Any]) -> dict[str, Any]:
+    payload = dict(row)
+    if "incident_id" in payload:
+        payload["incident_id"] = str(payload["incident_id"])
+    if payload.get("occurred_at") is not None:
+        payload["occurred_at"] = payload["occurred_at"].isoformat()
+    return payload
 
 
 class AlertEvaluationRequest(BaseModel):
@@ -611,6 +700,178 @@ def create_app(
         if row is None:
             raise HTTPException(status_code=404, detail={"code": "application_not_found"})
         return _application_payload(row)
+    @app.post("/v1/incidents", status_code=201)
+    def create_security_incident(
+        payload: SecurityIncidentCreateRequest,
+        request: Request,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal, write=True)
+        try:
+            row = store.create_security_incident(
+                tenant_id=principal.tenant_id,
+                actor_subject=principal.subject,
+                request_id=request_id(request),
+                incident_id=uuid4(),
+                application_id=payload.application_id,
+                alert_id=payload.alert_id,
+                severity=payload.severity,
+                title=payload.title,
+                description=payload.description,
+                assigned_to=payload.assigned_to,
+            )
+        except Exception as exc:
+            if getattr(exc, "sqlstate", None) == "23503":
+                raise HTTPException(status_code=404, detail={"code": "incident_reference_not_found"}) from exc
+            if getattr(exc, "sqlstate", None) == "23505":
+                raise HTTPException(status_code=409, detail={"code": "incident_already_exists"}) from exc
+            logger.exception("security incident registration failed")
+            raise HTTPException(status_code=503, detail={"code": "incident_store_unavailable"}) from exc
+        return _security_incident_payload(row)
+
+    @app.get("/v1/incidents")
+    def list_security_incidents(
+        status: Literal["open", "investigating", "contained", "resolved", "closed"] | None = None,
+        application_id: UUID | None = None,
+        alert_id: UUID | None = None,
+        limit: int = 100,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal)
+        if not 1 <= limit <= 250:
+            raise HTTPException(status_code=422, detail={"code": "invalid_incident_list_limit"})
+        try:
+            rows = store.list_security_incidents(
+                principal.tenant_id, principal.subject,
+                status=status, application_id=application_id, alert_id=alert_id, limit=limit,
+            )
+        except Exception as exc:
+            logger.exception("security incident inventory lookup failed")
+            raise HTTPException(status_code=503, detail={"code": "incident_store_unavailable"}) from exc
+        return {"items": [_security_incident_payload(row) for row in rows], "limit": limit}
+
+    @app.get("/v1/incidents/{incident_id}/history")
+    def list_security_incident_history(
+        incident_id: UUID,
+        limit: int = 100,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal)
+        if not 1 <= limit <= 250:
+            raise HTTPException(status_code=422, detail={"code": "invalid_incident_history_limit"})
+        try:
+            incident = store.get_security_incident(
+                principal.tenant_id, principal.subject, incident_id
+            )
+            if incident is None:
+                raise HTTPException(status_code=404, detail={"code": "incident_not_found"})
+            rows = store.list_security_incident_history(
+                principal.tenant_id, principal.subject, incident_id, limit=limit
+            )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.exception("security incident history lookup failed")
+            raise HTTPException(status_code=503, detail={"code": "incident_store_unavailable"}) from exc
+        return {"items": [_security_incident_history_payload(row) for row in rows], "limit": limit}
+
+    @app.get("/v1/incidents/{incident_id}")
+    def get_security_incident(
+        incident_id: UUID,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal)
+        try:
+            row = store.get_security_incident(
+                principal.tenant_id, principal.subject, incident_id
+            )
+        except Exception as exc:
+            logger.exception("security incident lookup failed")
+            raise HTTPException(status_code=503, detail={"code": "incident_store_unavailable"}) from exc
+        if row is None:
+            raise HTTPException(status_code=404, detail={"code": "incident_not_found"})
+        return _security_incident_payload(row)
+
+    @app.patch("/v1/incidents/{incident_id}")
+    def update_security_incident(
+        incident_id: UUID,
+        payload: SecurityIncidentUpdateRequest,
+        request: Request,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal, write=True)
+        try:
+            current = store.get_security_incident(
+                principal.tenant_id, principal.subject, incident_id
+            )
+            if current is None:
+                raise HTTPException(status_code=404, detail={"code": "incident_not_found"})
+            assigned_to = (
+                payload.assigned_to
+                if "assigned_to" in payload.model_fields_set
+                else current["assigned_to"]
+            )
+            resolution_summary = (
+                payload.resolution_summary
+                if "resolution_summary" in payload.model_fields_set
+                else current["resolution_summary"]
+            )
+            row = store.update_security_incident(
+                tenant_id=principal.tenant_id,
+                actor_subject=principal.subject,
+                request_id=request_id(request),
+                incident_id=incident_id,
+                expected_version=payload.expected_version,
+                new_status=payload.new_status,
+                assigned_to=assigned_to,
+                resolution_summary=resolution_summary,
+                rationale=payload.rationale,
+            )
+        except IncidentVersionConflict as exc:
+            raise HTTPException(status_code=409, detail={"code": "incident_version_conflict"}) from exc
+        except IncidentUpdateError as exc:
+            raise HTTPException(status_code=422, detail={"code": "invalid_incident_update"}) from exc
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.exception("security incident update failed")
+            raise HTTPException(status_code=503, detail={"code": "incident_store_unavailable"}) from exc
+        if row is None:
+            raise HTTPException(status_code=404, detail={"code": "incident_not_found"})
+        return _security_incident_payload(row)
+
+    @app.post("/v1/incidents/{incident_id}/contain")
+    def contain_security_incident(
+        incident_id: UUID,
+        payload: SecurityIncidentContainRequest,
+        request: Request,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal, write=True)
+        try:
+            row = store.contain_security_incident(
+                tenant_id=principal.tenant_id,
+                actor_subject=principal.subject,
+                request_id=request_id(request),
+                incident_id=incident_id,
+                expected_version=payload.expected_version,
+                rationale=payload.rationale,
+            )
+        except IncidentContainmentBlocked as exc:
+            raise HTTPException(
+                status_code=409, detail={"code": "active_execution_in_progress"}
+            ) from exc
+        except IncidentVersionConflict as exc:
+            raise HTTPException(status_code=409, detail={"code": "incident_version_conflict"}) from exc
+        except IncidentUpdateError as exc:
+            raise HTTPException(status_code=409, detail={"code": "incident_not_eligible_for_containment"}) from exc
+        except Exception as exc:
+            logger.exception("security incident containment failed")
+            raise HTTPException(status_code=503, detail={"code": "incident_containment_unavailable"}) from exc
+        if row is None:
+            raise HTTPException(status_code=404, detail={"code": "incident_not_found"})
+        return _security_incident_payload(row)
+
     @app.get("/v1/events")
     def list_audit_events(
         event_type: str | None = None,
