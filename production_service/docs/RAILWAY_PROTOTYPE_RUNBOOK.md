@@ -29,7 +29,7 @@ so the policy service cannot accidentally build the API image.
    logs, and command history.
 4. Take a verified PostgreSQL backup. Stop `paca-api` and every other
    service or worker using the `paca_runtime` database credentials. Keep them
-   stopped throughout role bootstrap, all four SQL migrations and HMAC-key provisioning.
+   stopped throughout role bootstrap, all five SQL migrations and HMAC-key provisioning.
    From a trusted migration host, run
    `production_service/db-init/000-runtime-role.sh` as the database
    administrator before either SQL file. Set `PACA_RUNTIME_PASSWORD` to the
@@ -40,11 +40,12 @@ so the policy service cannot accidentally build the API image.
    and `PUBLIC`. Verify the restricted role state before continuing.
    Then apply, as the same trusted database administrator identity throughout, `paca_service/schema.sql`,
    `paca_service/security_monitoring.sql`,
-   `paca_service/incident_management.sql`, and finally
-   `paca_service/runtime_grants.sql`. The schema, monitoring and incident migrations
-   create tenant-scoped application/risk/alert objects and restore trusted
-   ownership; the grants migration restores only the reviewed runtime
-   capabilities. If role
+   `paca_service/incident_management.sql`,
+   `paca_service/enterprise_policy.sql`, and finally
+   `paca_service/runtime_grants.sql`. The schema, monitoring, incident and
+   enterprise-policy migrations create tenant-scoped application/risk/alert/
+   incident/policy objects and restore trusted ownership; the grants migration
+   restores only the reviewed runtime capabilities. If role
    bootstrap, any migration or key provisioning fails, leave runtime
    services stopped until repaired. These migrations include tenant-isolated
    AI application inventory, append-only reviewer/risk/alert history, and a
@@ -59,7 +60,9 @@ so the policy service cannot accidentally build the API image.
      verified discovery document;
    - the already-generated OPA URL, policy revision, tenant-context key, and
      short permit/execution TTL settings;
-   - `PACA_ENFORCE_AI_APPLICATION_REGISTRY=false` during workload onboarding.
+   - `PACA_ENFORCE_AI_APPLICATION_REGISTRY=false` during workload onboarding;
+   - `PACA_ENFORCE_ENTERPRISE_POLICY=false` until application policies have
+     been tested, independently reviewed and activated.
 6. Provision one non-sensitive protected resource with
    `paca_provision.py resources` using the trusted tenant and subject claims.
 7. Register every synthetic AI workload through `POST /v1/applications`.
@@ -71,11 +74,18 @@ so the policy service cannot accidentally build the API image.
    append-only review history.
 8. Only after every workload expected to perform protected operations is
    registered and approved, set `PACA_ENFORCE_AI_APPLICATION_REGISTRY=true`
-   and deploy. Then run the end-to-end scenario with short-lived synthetic
+   and deploy. Run the authorization scenario with short-lived synthetic
    access tokens: approved owner workload, pending/unregistered workload,
    same-tenant non-owner, and different-tenant caller. Verify allow/deny,
    tenant isolation, execution persistence, permit revocation after suspension
    or revocation, and audit events.
+9. For workloads requiring enterprise policy enforcement, create an
+   application policy through `POST /v1/policies`, run allow/redact/block
+   test cases, obtain independent approval, and activate the reviewed version.
+   Only then set `PACA_ENFORCE_ENTERPRISE_POLICY=true` and deploy. Verify that
+   an approved application without an active policy is denied and that input
+   redaction/blocking, output redaction/blocking, stale-permit rejection after
+   policy change, and safe audit metadata work against synthetic data.
 
 The API must not be redeployed as “ready” before steps 4 and 5 are complete.
 The registry API must not be deployed against a database until its schema and
