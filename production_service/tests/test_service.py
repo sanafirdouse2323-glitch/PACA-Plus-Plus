@@ -2952,7 +2952,7 @@ def test_policy_activation_invalidates_existing_permit_and_rollback_restores_app
 
         stale = execute(client, old_permit["permit_id"])
         assert stale.status_code == 409
-        assert stale.json()["detail"]["code"] == "context_changed"
+        assert stale.json()["detail"]["code"] == "context_changed_reauthorize"
         assert store.permits[old_permit["permit_id"]].status == "revoked"
         assert adapter.requests == []
 
