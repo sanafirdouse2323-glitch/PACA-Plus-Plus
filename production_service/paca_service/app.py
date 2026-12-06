@@ -1055,6 +1055,28 @@ def create_app(
             raise HTTPException(status_code=404, detail={"code": "policy_not_found"})
         return jsonable_encoder({"items": rows, "limit": limit})
 
+    @app.get("/v1/policies/{policy_id}/history")
+    def list_enterprise_policy_history(
+        policy_id: UUID,
+        limit: int = 100,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal)
+        if not 1 <= limit <= 250:
+            raise HTTPException(status_code=422, detail={"code": "invalid_policy_history_limit"})
+        try:
+            rows = store.list_ai_application_policy_history(
+                principal.tenant_id, principal.subject, policy_id, limit=limit
+            )
+        except Exception as exc:
+            logger.exception("enterprise policy history lookup failed")
+            raise HTTPException(
+                status_code=503, detail={"code": "enterprise_policy_store_unavailable"}
+            ) from exc
+        if not rows:
+            raise HTTPException(status_code=404, detail={"code": "policy_not_found"})
+        return jsonable_encoder({"items": rows, "limit": limit})
+
     @app.post("/v1/policies/{policy_id}/versions", status_code=201)
     def create_enterprise_policy_version(
         policy_id: UUID,
