@@ -1334,6 +1334,409 @@ REVOKE ALL ON FUNCTION public.paca_update_ai_risk(
 ) FROM PUBLIC, paca_runtime;
 
 
+
+-- Centralized tenant-scoped alert records derived from existing authorization
+-- audit events. Evaluation is explicit and bounded; it does not claim to be a
+-- continuously running SIEM or an automatic external notification service.
+CREATE TABLE IF NOT EXISTS public.security_alerts (
+    tenant_id TEXT NOT NULL,
+    alert_id UUID NOT NULL,
+    rule_id TEXT NOT NULL CHECK (rule_id = 'repeated_authorization_denials_v1'),
+    fingerprint CHAR(64) NOT NULL CHECK (fingerprint ~ '^[0-9a-f]{64} The following
+-- runtime_grants.sql transaction restores only the reviewed least-privilege
+-- access. This closes the interval between the two administrator migrations.
+ALTER SCHEMA public OWNER TO CURRENT_USER;
+ALTER TABLE public.protected_resources OWNER TO CURRENT_USER;
+ALTER TABLE public.authz_permits OWNER TO CURRENT_USER;
+ALTER TABLE public.authz_executions OWNER TO CURRENT_USER;
+ALTER TABLE public.audit_events OWNER TO CURRENT_USER;
+ALTER SEQUENCE public.audit_events_event_id_seq OWNER TO CURRENT_USER;
+ALTER TABLE public.ai_applications OWNER TO CURRENT_USER;
+ALTER TABLE public.ai_application_reviews OWNER TO CURRENT_USER;
+ALTER TABLE public.ai_risks OWNER TO CURRENT_USER;
+ALTER TABLE public.ai_risk_history OWNER TO CURRENT_USER;
+ALTER TABLE public.security_alerts OWNER TO CURRENT_USER;
+ALTER TABLE public.security_alert_history OWNER TO CURRENT_USER;
+ALTER SEQUENCE public.security_alert_history_history_id_seq OWNER TO CURRENT_USER;
+ALTER SEQUENCE public.ai_risk_history_history_id_seq OWNER TO CURRENT_USER;
+ALTER SEQUENCE public.ai_application_reviews_review_id_seq OWNER TO CURRENT_USER;
+
+REVOKE CREATE ON SCHEMA public FROM PUBLIC, paca_runtime;
+REVOKE ALL ON TABLE
+    public.protected_resources,
+    public.authz_permits,
+    public.authz_executions,
+    public.audit_events,
+    public.ai_applications,
+    public.ai_application_reviews
+FROM PUBLIC, paca_runtime;
+REVOKE ALL ON SEQUENCE
+    public.audit_events_event_id_seq,
+    public.ai_application_reviews_review_id_seq
+FROM PUBLIC, paca_runtime;
+
+-- A legacy text registry is retained for administrators, not for the runtime.
+DO $paca_quarantine_legacy_registry$
+BEGIN
+    IF to_regclass('public.ai_applications_legacy') IS NOT NULL THEN
+        ALTER TABLE public.ai_applications_legacy OWNER TO CURRENT_USER;
+        EXECUTE 'REVOKE ALL ON TABLE public.ai_applications_legacy FROM PUBLIC, paca_runtime';
+    END IF;
+    IF to_regclass('public.ai_application_reviews_legacy') IS NOT NULL THEN
+        ALTER TABLE public.ai_application_reviews_legacy OWNER TO CURRENT_USER;
+        EXECUTE 'REVOKE ALL ON TABLE public.ai_application_reviews_legacy FROM PUBLIC, paca_runtime';
+    END IF;
+END
+$paca_quarantine_legacy_registry$;
+
+-- CREATE OR REPLACE preserves SECURITY DEFINER ownership. Reassign the
+-- authorization entry points in this same transaction; older helper functions
+-- installed by runtime_grants.sql are included when they already exist.
+DO $paca_restore_function_owners$
+DECLARE
+    target_function regprocedure;
+BEGIN
+    FOREACH target_function IN ARRAY ARRAY[
+        'public.paca_constant_time_equal(bytea, bytea)'::regprocedure,
+        'public.paca_context_is_valid()'::regprocedure,
+        'public.paca_current_tenant_id()'::regprocedure,
+        'public.paca_set_tenant_context(text, text, integer, text, bigint, bigint, text, text)'::regprocedure,
+        'public.paca_reject_execution_workload_rebind()'::regprocedure,
+        'public.paca_reject_permit_workload_rebind()'::regprocedure,
+        'public.paca_reject_audit_mutation()'::regprocedure,
+        'public.paca_reject_ai_application_review_mutation()'::regprocedure,
+        'public.paca_register_ai_application(text, text, uuid, text, text, text, text, text, text, text, text, jsonb)'::regprocedure,
+        'public.paca_lock_ai_application_for_execution(text, uuid)'::regprocedure,
+        'public.paca_guard_ai_application_update()'::regprocedure,
+        'public.paca_guard_ai_application_insert()'::regprocedure,
+        'public.paca_review_ai_application(text, text, uuid, text, text, jsonb)'::regprocedure,
+        'public.paca_reject_ai_risk_history_mutation()'::regprocedure,
+        'public.paca_create_ai_risk(text, text, text, uuid, uuid, text, text, text, integer, integer, text, text, timestamp with time zone)'::regprocedure,
+        'public.paca_update_ai_risk(text, text, text, uuid, integer, text, text, text, integer, integer, text, text, timestamp with time zone, text, integer, integer, text)'::regprocedure,
+        'public.paca_reject_security_alert_history_mutation()'::regprocedure,
+        'public.paca_evaluate_security_alerts(text, text, text, integer, integer)'::regprocedure,
+        'public.paca_update_security_alert(text, text, text, uuid, integer, text, text)'::regprocedure
+    ]
+    LOOP
+        EXECUTE format('ALTER FUNCTION %s OWNER TO %I', target_function, current_user);
+        EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC, paca_runtime', target_function);
+    END LOOP;
+
+    target_function := to_regprocedure('public.paca_lock_resource_for_execution(text, text)');
+    IF target_function IS NOT NULL THEN
+        EXECUTE format('ALTER FUNCTION %s OWNER TO %I', target_function, current_user);
+        EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC, paca_runtime', target_function);
+    END IF;
+
+    target_function := to_regprocedure('public.paca_mark_stale_executions_unknown(integer)');
+    IF target_function IS NOT NULL THEN
+        EXECUTE format('ALTER FUNCTION %s OWNER TO %I', target_function, current_user);
+        EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC, paca_runtime', target_function);
+    END IF;
+END
+$paca_restore_function_owners$;
+
+-- The HMAC primitive is enabled for the trusted verifier owner by the grants
+-- migration only; the runtime never calls it directly.
+REVOKE ALL ON FUNCTION public.hmac(bytea, bytea, text) FROM PUBLIC, paca_runtime;
+
+COMMIT;
+),
+    severity TEXT NOT NULL CHECK (severity IN ('medium', 'high', 'critical')),
+    status TEXT NOT NULL DEFAULT 'open'
+        CHECK (status IN ('open', 'acknowledged', 'resolved')),
+    title TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 200),
+    description TEXT NOT NULL CHECK (length(description) BETWEEN 1 AND 1000),
+    principal_id TEXT NOT NULL CHECK (length(principal_id) BETWEEN 1 AND 256),
+    source_event_type TEXT NOT NULL
+        CHECK (source_event_type IN ('authorization_denied', 'workload_authorization_denied')),
+    first_seen_at TIMESTAMPTZ NOT NULL,
+    last_seen_at TIMESTAMPTZ NOT NULL,
+    event_count INTEGER NOT NULL CHECK (event_count >= 3),
+    evidence_event_ids BIGINT[] NOT NULL CHECK (cardinality(evidence_event_ids) BETWEEN 1 AND 100),
+    acknowledged_by TEXT,
+    resolved_by TEXT,
+    version INTEGER NOT NULL DEFAULT 1 CHECK (version > 0),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (tenant_id, alert_id),
+    CHECK (first_seen_at <= last_seen_at),
+    CHECK ((status = 'open' AND acknowledged_by IS NULL AND resolved_by IS NULL)
+        OR (status = 'acknowledged' AND acknowledged_by IS NOT NULL AND resolved_by IS NULL)
+        OR (status = 'resolved' AND resolved_by IS NOT NULL))
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS security_alerts_active_fingerprint_idx
+    ON public.security_alerts (tenant_id, fingerprint)
+    WHERE status IN ('open', 'acknowledged');
+CREATE INDEX IF NOT EXISTS security_alerts_tenant_status_idx
+    ON public.security_alerts (tenant_id, status, updated_at DESC);
+
+ALTER TABLE public.security_alerts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.security_alerts FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS security_alerts_tenant_isolation ON public.security_alerts;
+CREATE POLICY security_alerts_tenant_isolation ON public.security_alerts
+    USING (tenant_id = public.paca_current_tenant_id())
+    WITH CHECK (tenant_id = public.paca_current_tenant_id());
+
+CREATE TABLE IF NOT EXISTS public.security_alert_history (
+    history_id BIGSERIAL PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    alert_id UUID NOT NULL,
+    actor_subject TEXT NOT NULL CHECK (length(actor_subject) BETWEEN 1 AND 256),
+    event_type TEXT NOT NULL CHECK (event_type IN ('created', 'refreshed', 'acknowledged', 'resolved')),
+    rationale TEXT NOT NULL CHECK (length(rationale) BETWEEN 1 AND 1000),
+    snapshot JSONB NOT NULL CHECK (jsonb_typeof(snapshot) = 'object'),
+    occurred_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    FOREIGN KEY (tenant_id, alert_id)
+        REFERENCES public.security_alerts (tenant_id, alert_id)
+);
+CREATE INDEX IF NOT EXISTS security_alert_history_tenant_alert_idx
+    ON public.security_alert_history (tenant_id, alert_id, occurred_at DESC, history_id DESC);
+ALTER TABLE public.security_alert_history ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.security_alert_history FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS security_alert_history_tenant_isolation ON public.security_alert_history;
+CREATE POLICY security_alert_history_tenant_isolation ON public.security_alert_history
+    USING (tenant_id = public.paca_current_tenant_id())
+    WITH CHECK (tenant_id = public.paca_current_tenant_id());
+
+CREATE OR REPLACE FUNCTION public.paca_reject_security_alert_history_mutation()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public
+AS $paca_security_alert_history_guard$
+BEGIN
+    RAISE EXCEPTION 'security_alert_history is append-only';
+END;
+$paca_security_alert_history_guard$;
+REVOKE ALL ON FUNCTION public.paca_reject_security_alert_history_mutation() FROM PUBLIC, paca_runtime;
+DROP TRIGGER IF EXISTS security_alert_history_no_mutation ON public.security_alert_history;
+CREATE TRIGGER security_alert_history_no_mutation
+    BEFORE UPDATE OR DELETE ON public.security_alert_history
+    FOR EACH ROW EXECUTE FUNCTION public.paca_reject_security_alert_history_mutation();
+
+CREATE OR REPLACE FUNCTION public.paca_evaluate_security_alerts(
+    p_tenant_id TEXT,
+    p_actor_subject TEXT,
+    p_request_id TEXT,
+    p_threshold INTEGER,
+    p_window_seconds INTEGER
+)
+RETURNS INTEGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $paca_evaluate_security_alerts$
+DECLARE
+    tenant_context TEXT;
+    tenant_principal TEXT;
+    detection RECORD;
+    alert_result RECORD;
+    alert_snapshot JSONB;
+    alert_severity TEXT;
+    fingerprint_value TEXT;
+    changed_count INTEGER := 0;
+BEGIN
+    tenant_context := public.paca_current_tenant_id();
+    tenant_principal := current_setting('paca.ctx_principal_id', true);
+    IF tenant_context IS DISTINCT FROM p_tenant_id
+       OR tenant_principal IS DISTINCT FROM p_actor_subject THEN
+        RAISE EXCEPTION 'security alert evaluation identity context mismatch'
+            USING ERRCODE = '42501';
+    END IF;
+    IF p_threshold IS NULL OR p_threshold < 3 OR p_threshold > 100
+       OR p_window_seconds IS NULL OR p_window_seconds < 60 OR p_window_seconds > 3600 THEN
+        RAISE EXCEPTION 'alert threshold/window outside permitted bounds'
+            USING ERRCODE = '22023';
+    END IF;
+
+    FOR detection IN
+        SELECT
+            event.principal_id,
+            event.event_type,
+            min(event.occurred_at) AS first_seen_at,
+            max(event.occurred_at) AS last_seen_at,
+            count(*)::INTEGER AS event_count,
+            (array_agg(event.event_id ORDER BY event.occurred_at DESC, event.event_id DESC))[1:100]
+                AS evidence_event_ids
+        FROM public.audit_events AS event
+        WHERE event.tenant_id = p_tenant_id
+          AND event.principal_id IS NOT NULL
+          AND event.event_type IN ('authorization_denied', 'workload_authorization_denied')
+          AND event.occurred_at >= now() - make_interval(secs => p_window_seconds)
+        GROUP BY event.principal_id, event.event_type
+        HAVING count(*) >= p_threshold
+    LOOP
+        fingerprint_value := encode(
+            digest(convert_to(
+                p_tenant_id || ':' || detection.principal_id || ':' || detection.event_type,
+                'UTF8'
+            ), 'sha256'),
+            'hex'
+        );
+        alert_severity := CASE
+            WHEN detection.event_count >= 20 THEN 'critical'
+            WHEN detection.event_count >= 10 THEN 'high'
+            ELSE 'medium'
+        END;
+
+        INSERT INTO public.security_alerts (
+            tenant_id, alert_id, rule_id, fingerprint, severity, status, title,
+            description, principal_id, source_event_type, first_seen_at, last_seen_at,
+            event_count, evidence_event_ids
+        ) VALUES (
+            p_tenant_id, gen_random_uuid(), 'repeated_authorization_denials_v1',
+            fingerprint_value, alert_severity, 'open',
+            'Repeated authorization denials',
+            'Repeated authorization denials exceeded the configured event threshold.',
+            detection.principal_id, detection.event_type, detection.first_seen_at,
+            detection.last_seen_at, detection.event_count, detection.evidence_event_ids
+        )
+        ON CONFLICT (tenant_id, fingerprint)
+            WHERE status IN ('open', 'acknowledged')
+        DO UPDATE SET
+            severity = EXCLUDED.severity,
+            first_seen_at = LEAST(security_alerts.first_seen_at, EXCLUDED.first_seen_at),
+            last_seen_at = EXCLUDED.last_seen_at,
+            event_count = EXCLUDED.event_count,
+            evidence_event_ids = EXCLUDED.evidence_event_ids,
+            version = security_alerts.version + 1,
+            updated_at = now()
+        WHERE security_alerts.last_seen_at IS DISTINCT FROM EXCLUDED.last_seen_at
+           OR security_alerts.event_count IS DISTINCT FROM EXCLUDED.event_count
+        RETURNING alert_id, (xmax = 0) AS inserted
+        INTO alert_result;
+
+        IF FOUND THEN
+            SELECT to_jsonb(alert_row) INTO alert_snapshot
+            FROM public.security_alerts AS alert_row
+            WHERE alert_row.tenant_id = p_tenant_id
+              AND alert_row.alert_id = alert_result.alert_id;
+
+            INSERT INTO public.security_alert_history (
+                tenant_id, alert_id, actor_subject, event_type, rationale, snapshot
+            ) VALUES (
+                p_tenant_id, alert_result.alert_id, p_actor_subject,
+                CASE WHEN alert_result.inserted THEN 'created' ELSE 'refreshed' END,
+                'Repeated-denial detection rule evaluated against recent audit events.',
+                alert_snapshot
+            );
+
+            INSERT INTO public.audit_events (
+                request_id, tenant_id, principal_id, event_type, action, resource_id,
+                reason_code, details
+            ) VALUES (
+                p_request_id, p_tenant_id, p_actor_subject,
+                CASE WHEN alert_result.inserted THEN 'security_alert_created'
+                     ELSE 'security_alert_refreshed' END,
+                'security_alert.evaluate', alert_result.alert_id::text,
+                'repeated_authorization_denials',
+                jsonb_build_object(
+                    'alert_id', alert_result.alert_id,
+                    'source_event_type', detection.event_type,
+                    'event_count', detection.event_count,
+                    'threshold', p_threshold,
+                    'window_seconds', p_window_seconds,
+                    'severity', alert_severity
+                )
+            );
+            changed_count := changed_count + 1;
+        END IF;
+    END LOOP;
+    RETURN changed_count;
+END;
+$paca_evaluate_security_alerts$;
+REVOKE ALL ON FUNCTION public.paca_evaluate_security_alerts(text, text, text, integer, integer)
+    FROM PUBLIC, paca_runtime;
+
+CREATE OR REPLACE FUNCTION public.paca_update_security_alert(
+    p_tenant_id TEXT,
+    p_actor_subject TEXT,
+    p_request_id TEXT,
+    p_alert_id UUID,
+    p_expected_version INTEGER,
+    p_new_status TEXT,
+    p_rationale TEXT
+)
+RETURNS SETOF public.security_alerts
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $paca_update_security_alert$
+DECLARE
+    tenant_context TEXT;
+    tenant_principal TEXT;
+    current_row public.security_alerts%ROWTYPE;
+    updated_row public.security_alerts%ROWTYPE;
+BEGIN
+    tenant_context := public.paca_current_tenant_id();
+    tenant_principal := current_setting('paca.ctx_principal_id', true);
+    IF tenant_context IS DISTINCT FROM p_tenant_id
+       OR tenant_principal IS DISTINCT FROM p_actor_subject THEN
+        RAISE EXCEPTION 'security alert update identity context mismatch'
+            USING ERRCODE = '42501';
+    END IF;
+    IF p_alert_id IS NULL OR p_expected_version IS NULL OR p_expected_version < 1
+       OR p_new_status IS NULL OR p_new_status NOT IN ('acknowledged', 'resolved')
+       OR p_rationale IS NULL OR length(btrim(p_rationale)) < 12
+       OR length(p_rationale) > 1000 THEN
+        RAISE EXCEPTION 'invalid security alert update fields' USING ERRCODE = '22023';
+    END IF;
+
+    SELECT * INTO current_row
+    FROM public.security_alerts
+    WHERE tenant_id = p_tenant_id AND alert_id = p_alert_id
+    FOR UPDATE;
+    IF NOT FOUND THEN
+        RETURN;
+    END IF;
+    IF current_row.version <> p_expected_version THEN
+        RAISE EXCEPTION 'security alert version conflict' USING ERRCODE = '40001';
+    END IF;
+    IF NOT (
+        (current_row.status = 'open' AND p_new_status IN ('acknowledged', 'resolved'))
+        OR (current_row.status = 'acknowledged' AND p_new_status = 'resolved')
+    ) THEN
+        RAISE EXCEPTION 'security alert transition not permitted' USING ERRCODE = '22023';
+    END IF;
+
+    UPDATE public.security_alerts
+    SET status = p_new_status,
+        acknowledged_by = CASE WHEN p_new_status = 'acknowledged'
+            THEN p_actor_subject ELSE acknowledged_by END,
+        resolved_by = CASE WHEN p_new_status = 'resolved'
+            THEN p_actor_subject ELSE NULL END,
+        version = version + 1,
+        updated_at = now()
+    WHERE tenant_id = p_tenant_id AND alert_id = p_alert_id
+    RETURNING * INTO updated_row;
+
+    INSERT INTO public.security_alert_history (
+        tenant_id, alert_id, actor_subject, event_type, rationale, snapshot
+    ) VALUES (
+        p_tenant_id, p_alert_id, p_actor_subject, p_new_status,
+        btrim(p_rationale), to_jsonb(updated_row)
+    );
+
+    INSERT INTO public.audit_events (
+        request_id, tenant_id, principal_id, event_type, action, resource_id,
+        reason_code, details
+    ) VALUES (
+        p_request_id, p_tenant_id, p_actor_subject, 'security_alert_status_changed',
+        'security_alert.update', p_alert_id::text, p_new_status,
+        jsonb_build_object('alert_id', p_alert_id, 'status', p_new_status,
+                           'version', updated_row.version)
+    );
+
+    RETURN NEXT updated_row;
+    RETURN;
+END;
+$paca_update_security_alert$;
+REVOKE ALL ON FUNCTION public.paca_update_security_alert(
+    TEXT, TEXT, TEXT, UUID, INTEGER, TEXT, TEXT
+) FROM PUBLIC, paca_runtime;
+
+
 -- Commit this schema with the application role fenced out. The following
 -- runtime_grants.sql transaction restores only the reviewed least-privilege
 -- access. This closes the interval between the two administrator migrations.
