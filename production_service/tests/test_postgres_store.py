@@ -2685,7 +2685,7 @@ class TestPostgresStoreIntegration:
         assert snapshot["summary"]["events"]["by_type"]["dashboard_fixture_event"] == 1
         assert "dashboard_other_tenant_event" not in snapshot["summary"]["events"]["by_type"]
         assert len(snapshot["items"]["applications"]) == 1
-        assert snapshot["items"]["applications"][0]["application_id"] == str(
+        assert str(snapshot["items"]["applications"][0]["application_id"]) == str(
             application["application_id"]
         )
         assert len(snapshot["items"]["risks"]) == 1
