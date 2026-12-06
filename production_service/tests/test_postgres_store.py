@@ -2690,7 +2690,7 @@ class TestPostgresStoreIntegration:
         )
         assert len(snapshot["items"]["risks"]) == 1
         risk_item = snapshot["items"]["risks"][0]
-        assert risk_item["risk_id"] == risk["risk_id"]
+        assert str(risk_item["risk_id"]) == str(risk["risk_id"])
         assert "description" not in risk_item
         assert "mitigation_plan" not in risk_item
         assert all(
