@@ -3173,7 +3173,7 @@ def test_enterprise_policy_routes_enforce_governance_roles_and_list_one_active_v
         )
         assert history.status_code == 200
         assert [item["event_type"] for item in history.json()["items"]][:4] == [
-            "version_created", "activated", "reviewed", "tested"
+            "activated", "approved", "tested", "created"
         ]
 
         duplicate = client.post(
