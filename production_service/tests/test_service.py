@@ -2673,9 +2673,8 @@ def test_enterprise_policy_requires_test_and_independent_review_then_redacts_bef
         assert created.status_code == 201, created.text
         policy_id = created.json()["policy_id"]
 
-        # A creator cannot approve their own draft, and activation before tests
-        # and independent review is rejected by the persisted lifecycle.
-        self_review = client.post(
+        # Review before a successful test suite is not permitted.
+        review_before_test = client.post(
             f"/v1/policies/{policy_id}/versions/1/review",
             headers=auth_headers("signed-by-security"),
             json={
@@ -2688,12 +2687,8 @@ def test_enterprise_policy_requires_test_and_independent_review_then_redacts_bef
             headers=auth_headers("signed-by-security"),
             json={"rationale": "Attempted early policy activation."},
         )
-        assert self_review.status_code == 409
+        assert review_before_test.status_code == 409
         assert premature_activation.status_code == 409
-
-        policy_id = activate_test_policy(
-            client, application["application_id"], definition
-        ) if False else policy_id
         tests = client.post(
             f"/v1/policies/{policy_id}/versions/1/test",
             headers=auth_headers("signed-by-security"),
@@ -2713,6 +2708,15 @@ def test_enterprise_policy_requires_test_and_independent_review_then_redacts_bef
         )
         assert tests.status_code == 200, tests.text
         assert tests.json()["tested"] is True
+        self_review_after_testing = client.post(
+            f"/v1/policies/{policy_id}/versions/1/review",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "decision": "approved",
+                "rationale": "Policy author attempts to approve a tested version.",
+            },
+        )
+        assert self_review_after_testing.status_code == 409
         reviewed = client.post(
             f"/v1/policies/{policy_id}/versions/1/review",
             headers=auth_headers("signed-by-admin"),
