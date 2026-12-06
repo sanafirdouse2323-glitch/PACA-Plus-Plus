@@ -1438,6 +1438,40 @@ class PostgresStore:
                                 "revoked": "workload_revoked",
                             }.get(application["status"], "workload_not_approved")
 
+                        if workload_mismatch is None:
+                            # Serialize an in-flight protected action against activation,
+                            # rollback and deactivation. A policy transition locks these
+                            # same parent/version rows FOR UPDATE; this shared lock stays
+                            # held until the atomic execution claim commits.
+                            active_policy = conn.execute(
+                                """
+                                SELECT p.policy_id, p.application_id,
+                                       v.policy_version_id, v.version_number,
+                                       v.definition_digest
+                                FROM public.ai_application_policies AS p
+                                JOIN public.ai_application_policy_versions AS v
+                                  ON v.tenant_id = p.tenant_id
+                                 AND v.policy_id = p.policy_id
+                                WHERE p.tenant_id = %s
+                                  AND p.application_id = %s
+                                  AND v.status = 'active'
+                                FOR SHARE OF p, v
+                                """,
+                                (tenant_id, application_id),
+                            ).fetchone()
+                            request_policy = context.get("enterprise_policy")
+                            if active_policy is None:
+                                if request_policy is not None:
+                                    workload_mismatch = "enterprise_policy_changed"
+                            elif not isinstance(request_policy, dict) or any(
+                                str(request_policy.get(key)) != str(active_policy[key])
+                                for key in (
+                                    "policy_id", "application_id", "policy_version_id",
+                                    "version_number", "definition_digest",
+                                )
+                            ):
+                                workload_mismatch = "enterprise_policy_changed"
+
                 existing = conn.execute(
                     """
                     SELECT execution_id, request_digest, status, result_json, error_code
@@ -1545,7 +1579,7 @@ class PostgresStore:
                         "context_changed", "resource_not_found", "stale_policy",
                         "workload_unregistered", "workload_pending", "workload_suspended",
                         "workload_revoked", "workload_not_approved",
-                        "workload_identity_mismatch",
+                        "workload_identity_mismatch", "enterprise_policy_changed",
                     }:
                         conn.execute(
                             """
