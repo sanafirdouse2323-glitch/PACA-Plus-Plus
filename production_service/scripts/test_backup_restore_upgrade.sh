@@ -187,6 +187,7 @@ admin_psql "$RESTORE_DB" --tuples-only --no-align \
 admin_psql "$RESTORE_DB" --file production_service/paca_service/schema.sql
 admin_psql "$RESTORE_DB" --file production_service/paca_service/security_monitoring.sql
 admin_psql "$RESTORE_DB" --file production_service/paca_service/incident_management.sql
+admin_psql "$RESTORE_DB" --file production_service/paca_service/enterprise_policy.sql
 
 # The schema transaction must itself remove legacy runtime ownership and
 # access before the separate grants transaction can restore the approved API
@@ -197,6 +198,10 @@ admin_psql "$RESTORE_DB" --tuples-only --no-align \
   -c "SELECT count(*)=0 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_roles r ON r.oid=c.relowner WHERE n.nspname='public' AND c.relname IN ('protected_resources','authz_permits','authz_executions','audit_events','audit_events_event_id_seq','ai_applications','ai_application_reviews','ai_application_reviews_review_id_seq','ai_applications_legacy','ai_application_reviews_legacy') AND r.rolname='paca_runtime'" | grep -qx t
 admin_psql "$RESTORE_DB" --tuples-only --no-align \
   -c "SELECT NOT has_schema_privilege('paca_runtime','public','CREATE') AND NOT has_schema_privilege('paca_runtime','paca_private','USAGE') AND NOT has_table_privilege('paca_runtime','paca_private.tenant_context_keys','SELECT') AND NOT has_function_privilege('paca_runtime','public.paca_context_is_valid()','EXECUTE') AND NOT has_function_privilege('paca_runtime','public.paca_current_tenant_id()','EXECUTE') AND NOT has_function_privilege('paca_runtime','public.paca_set_tenant_context(text,text,integer,text,bigint,bigint,text,text)','EXECUTE') AND NOT has_function_privilege('paca_runtime','public.paca_lock_resource_for_execution(text,text)','EXECUTE') AND NOT has_function_privilege('paca_runtime','public.paca_mark_stale_executions_unknown(integer)','EXECUTE') AND NOT has_table_privilege('paca_runtime','public.protected_resources','SELECT') AND NOT has_table_privilege('paca_runtime','public.authz_permits','SELECT') AND NOT has_table_privilege('paca_runtime','public.authz_executions','SELECT') AND NOT has_table_privilege('paca_runtime','public.audit_events','SELECT') AND NOT has_table_privilege('paca_runtime','public.ai_applications_legacy','SELECT') AND NOT has_table_privilege('paca_runtime','public.ai_application_reviews_legacy','SELECT')" | grep -qx t
+admin_psql "$RESTORE_DB" --tuples-only --no-align \
+  -c "SELECT count(*)=3 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relname IN ('ai_application_policies','ai_application_policy_versions','ai_application_policy_history') AND c.relrowsecurity AND c.relforcerowsecurity AND NOT has_table_privilege('paca_runtime',c.oid,'SELECT') AND NOT has_table_privilege('paca_runtime',c.oid,'INSERT') AND NOT has_table_privilege('paca_runtime',c.oid,'UPDATE') AND NOT has_table_privilege('paca_runtime',c.oid,'DELETE')" | grep -qx t
+admin_psql "$RESTORE_DB" --tuples-only --no-align \
+  -c "SELECT NOT has_function_privilege('paca_runtime','public.paca_lock_active_ai_application_policy(text,text,uuid)','EXECUTE') AND NOT has_function_privilege('paca_runtime','public.paca_create_ai_application_policy(text,text,text,uuid,uuid,uuid,text,jsonb,text)','EXECUTE')" | grep -qx t
 admin_psql "$RESTORE_DB" --file production_service/paca_service/runtime_grants.sql
 
 # Verify the old state survived, its FK is still validated, ownership/ACLs were
@@ -247,6 +252,19 @@ SELECT
  AND (SELECT has_function_privilege('paca_runtime','public.paca_register_ai_application(text,text,uuid,text,text,text,text,text,text,text,text,jsonb)','EXECUTE')
       AND has_function_privilege('paca_runtime','public.paca_review_ai_application(text,text,uuid,text,text,jsonb)','EXECUTE')
       AND has_function_privilege('paca_runtime','public.paca_lock_ai_application_for_execution(text,uuid)','EXECUTE'))
+ AND (SELECT count(*)=3 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+      WHERE n.nspname='public' AND c.relname IN ('ai_application_policies','ai_application_policy_versions','ai_application_policy_history')
+        AND c.relrowsecurity AND c.relforcerowsecurity
+        AND NOT has_table_privilege('paca_runtime',c.oid,'INSERT')
+        AND NOT has_table_privilege('paca_runtime',c.oid,'UPDATE')
+        AND NOT has_table_privilege('paca_runtime',c.oid,'DELETE'))
+ AND (SELECT has_table_privilege('paca_runtime','public.ai_application_policies','SELECT')
+      AND has_table_privilege('paca_runtime','public.ai_application_policy_versions','SELECT')
+      AND has_table_privilege('paca_runtime','public.ai_application_policy_history','SELECT')
+      AND NOT has_sequence_privilege('paca_runtime','public.ai_application_policy_history_history_id_seq','USAGE')
+      AND has_function_privilege('paca_runtime','public.paca_lock_active_ai_application_policy(text,text,uuid)','EXECUTE')
+      AND has_function_privilege('paca_runtime','public.paca_create_ai_application_policy(text,text,text,uuid,uuid,uuid,text,jsonb,text)','EXECUTE')
+      AND NOT has_function_privilege('paca_runtime','public.paca_reject_ai_application_policy_history_mutation()','EXECUTE'))
  AND (SELECT NOT rolbypassrls AND NOT rolreplication FROM pg_roles WHERE rolname='paca_runtime');
 SQL
 
