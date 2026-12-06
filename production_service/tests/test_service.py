@@ -62,7 +62,7 @@ class FakeAuthenticator:
 
 class FakeOPA:
     def __init__(
-        self, allowed: bool = True, policy_revision: str = "paca-dev-2026-10-23"
+        self, allowed: bool = True, policy_revision: str = "sha256:0fd3ca1784e068ef382fe68920a7eb99717db3c6afadfbd21b94968ce39db5c3"
     ) -> None:
         self.allowed = allowed
         self.policy_revision = policy_revision
@@ -1029,7 +1029,7 @@ class FakeStore:
             "error_code": item.get("error_code"),
             "action": item["action"],
             "resource_id": item["resource_id"],
-            "policy_revision": "paca-dev-2026-10-23",
+            "policy_revision": "sha256:0fd3ca1784e068ef382fe68920a7eb99717db3c6afadfbd21b94968ce39db5c3",
             "created_at": datetime.now(UTC).isoformat(),
             "started_at": datetime.now(UTC).isoformat(),
             "finished_at": datetime.now(UTC).isoformat() if item["status"] != "executing" else None,
@@ -1057,7 +1057,7 @@ def make_settings(*, enforce_ai_application_registry: bool = False) -> Settings:
         opa_url="http://opa:8181",
         opa_decision_path="/v1/data/paca/authz/decision",
         opa_timeout_seconds=2,
-        expected_policy_revision="paca-dev-2026-10-23",
+        expected_policy_revision="sha256:0fd3ca1784e068ef382fe68920a7eb99717db3c6afadfbd21b94968ce39db5c3",
         jwt_issuer="https://identity.example.org/",
         jwt_audience="paca-api",
         jwt_jwks_url="https://identity.example.org/.well-known/jwks.json",
@@ -1158,7 +1158,7 @@ def test_authorization_response_returns_verified_identity_and_context_binding():
     assert authorization["principal_id"] == "alice"
     assert len(authorization["context_digest"]) == 64
     assert all(ch in "0123456789abcdef" for ch in authorization["context_digest"])
-    assert authorization["policy_revision"] == "paca-dev-2026-10-23"
+    assert authorization["policy_revision"] == "sha256:0fd3ca1784e068ef382fe68920a7eb99717db3c6afadfbd21b94968ce39db5c3"
 
 
 def test_successful_operation_replays_result_without_calling_adapter_twice():
