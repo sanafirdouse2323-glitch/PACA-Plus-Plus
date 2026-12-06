@@ -2331,6 +2331,10 @@ def test_governance_dashboard_and_reports_are_role_protected_and_csv_safe():
         assert data["summary"]["alerts"]["active_by_severity"]["medium"] == 1
         assert data["summary"]["incidents"]["total"] == 1
         assert data["summary"]["events"]["last_24_hours"] == 4
+        assert len(data["items"]["alerts"]) == 1
+        assert data["items"]["alerts"][0]["rule_id"] == "repeated_authorization_denials_v1"
+        assert len(data["items"]["incidents"]) == 1
+        assert data["items"]["incidents"][0]["alert_id"] is not None
         assert len(data["items"]["events"]) == 4
         assert data["items"]["events"][0]["principal_id"] == "alice"
         assert "details" not in data["items"]["events"][0]
