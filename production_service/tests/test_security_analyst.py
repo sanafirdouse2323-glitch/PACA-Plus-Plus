@@ -88,6 +88,7 @@ def test_model_analysis_is_schema_checked_and_only_receives_minimized_evidence()
     assert result["evidence_event_ids"] == [101, 102]
     assert result["autonomous_actions_taken"] == []
     assert captured["authorization"] == "Bearer synthetic-test-key"
+    assert "synthetic-test-key" not in repr(analyst.config)
     user_content = json.dumps(captured["user_content"])
     assert "private-user@example.test" not in user_content
     assert "private@example.test" not in user_content
