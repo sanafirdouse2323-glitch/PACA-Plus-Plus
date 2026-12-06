@@ -177,6 +177,17 @@
       <p class="description">Alert evaluation is currently operator-invoked through the authenticated API; this view does not imply continuous SIEM monitoring.</p>
       <div class="tablewrap"><table><thead><tr><th>Alert</th><th>Severity</th><th>Status</th><th>Principal</th><th>Evidence events</th><th>Last seen</th></tr></thead><tbody id="alertsBody"><tr><td colspan="6" class="empty">Connect to load alerts.</td></tr></tbody></table></div>
     </section>
+    <section class="panel">
+      <h2>AI Security Analyst</h2>
+      <p class="description">Triage a tenant-scoped alert using retrieved audit evidence. A configured model provides grounded analysis; otherwise the service labels its deterministic rules fallback. Recommendations never execute automatically. Security or admin role required.</p>
+      <div class="analyst-controls">
+        <label for="triageAlertSelect">Alert to investigate
+          <select id="triageAlertSelect" disabled><option value="">Connect and load alerts first.</option></select>
+        </label>
+        <button id="triageButton" type="button" disabled>Analyze alert</button>
+      </div>
+      <div id="triageResult" class="analyst-result" role="status" aria-live="polite">No analysis run.</div>
+    </section>
   </section>
 
   <section id="view-incidents" class="view" hidden>
