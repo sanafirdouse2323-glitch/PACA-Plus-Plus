@@ -121,6 +121,7 @@ class FakeStore:
         self.ai_application_policies: dict[tuple[str, str], dict[str, Any]] = {}
         self.ai_application_policy_by_application: dict[tuple[str, str], str] = {}
         self.ai_application_policy_versions: dict[tuple[str, str, int], dict[str, Any]] = {}
+        self.ai_application_policy_history: dict[tuple[str, str], list[dict[str, Any]]] = {}
         self.ai_risks: dict[tuple[str, str], dict[str, Any]] = {}
         self.ai_risk_history: dict[tuple[str, str], list[dict[str, Any]]] = {}
         self.security_incidents: dict[tuple[str, str], dict[str, Any]] = {}
@@ -333,6 +334,30 @@ class FakeStore:
             "definition_digest": active["definition_digest"],
         }
 
+    def _record_policy_history(
+        self, tenant_id: str, policy_id: str, policy_version_id: str | None,
+        actor_subject: str, event_type: str, rationale: str | None = None,
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        key = (tenant_id, policy_id)
+        events = self.ai_application_policy_history.setdefault(key, [])
+        events.append({
+            "history_id": len(events) + 1,
+            "policy_id": policy_id,
+            "policy_version_id": policy_version_id,
+            "actor_subject": actor_subject,
+            "event_type": event_type,
+            "rationale": rationale,
+            "details": dict(details or {}),
+            "occurred_at": datetime.now(UTC),
+        })
+
+    def list_ai_application_policy_history(
+        self, tenant_id: str, principal_id: str, policy_id: Any, *, limit: int = 100
+    ):
+        rows = self.ai_application_policy_history.get((tenant_id, str(policy_id)), [])
+        return [dict(row) for row in reversed(rows[-limit:])]
+
     def create_ai_application_policy(self, **kwargs: Any) -> dict[str, Any]:
         tenant_id = kwargs["tenant_id"]
         application_id = str(kwargs["application_id"])
@@ -363,6 +388,10 @@ class FakeStore:
         self.ai_application_policies[(tenant_id, policy_id)] = policy
         self.ai_application_policy_by_application[(tenant_id, application_id)] = policy_id
         self.ai_application_policy_versions[(tenant_id, policy_id, 1)] = version
+        self._record_policy_history(
+            tenant_id, policy_id, version_id, kwargs["actor_subject"], "created",
+            details={"version_number": 1, "definition_digest": version["definition_digest"]},
+        )
         self.record_audit(
             tenant_id=tenant_id, principal_id=kwargs["actor_subject"],
             request_id=kwargs["request_id"], event_type="enterprise_policy_created",
@@ -392,6 +421,11 @@ class FakeStore:
             "last_activated_at": None,
         }
         self.ai_application_policy_versions[(tenant_id, policy_id, number)] = row
+        self._record_policy_history(
+            tenant_id, policy_id, row["policy_version_id"], kwargs["actor_subject"],
+            "version_created",
+            details={"version_number": number, "definition_digest": row["definition_digest"]},
+        )
         return dict(row)
 
     def get_ai_application_policy_version(self, tenant_id: str, principal_id: str,
@@ -445,6 +479,12 @@ class FakeStore:
             "tested_by": kwargs["actor_subject"], "tested_at": datetime.now(UTC),
             "test_digest": kwargs["test_digest"],
         })
+        self._record_policy_history(
+            kwargs["tenant_id"], str(kwargs["policy_id"]), row["policy_version_id"],
+            kwargs["actor_subject"], "tested",
+            details={"version_number": kwargs["version_number"],
+                     "test_digest": kwargs["test_digest"]},
+        )
         return dict(row)
 
     def review_ai_application_policy_version(self, **kwargs: Any):
@@ -460,6 +500,12 @@ class FakeStore:
             "status": kwargs["decision"], "reviewed_by": kwargs["reviewer_subject"],
             "reviewed_at": datetime.now(UTC), "review_rationale": kwargs["rationale"],
         })
+        self._record_policy_history(
+            kwargs["tenant_id"], str(kwargs["policy_id"]), row["policy_version_id"],
+            kwargs["reviewer_subject"], kwargs["decision"], kwargs["rationale"],
+            details={"version_number": kwargs["version_number"],
+                     "definition_digest": row["definition_digest"]},
+        )
         return dict(row)
 
     def activate_ai_application_policy_version(self, **kwargs: Any):
@@ -484,6 +530,19 @@ class FakeStore:
             "status": "active", "last_activated_by": kwargs["actor_subject"],
             "last_activated_at": datetime.now(UTC),
         })
+        event_type = (
+            "rolled_back" if previous is not None
+            and previous is not target
+            and target["version_number"] < previous["version_number"]
+            else "activated"
+        )
+        self._record_policy_history(
+            tenant_id, policy_id, target["policy_version_id"], kwargs["actor_subject"],
+            event_type, kwargs["rationale"],
+            details={"version_number": target["version_number"],
+                     "previous_version_number": previous["version_number"] if previous else None,
+                     "definition_digest": target["definition_digest"]},
+        )
         return dict(target)
 
     def deactivate_ai_application_policy(self, **kwargs: Any) -> bool:
@@ -496,6 +555,11 @@ class FakeStore:
         if active is None:
             return False
         active["status"] = "approved"
+        self._record_policy_history(
+            tenant_id, policy_id, active["policy_version_id"], kwargs["actor_subject"],
+            "deactivated", kwargs["rationale"],
+            details={"version_number": active["version_number"]},
+        )
         return True
 
     def create_ai_application(self, **kwargs: Any) -> dict[str, Any]:
