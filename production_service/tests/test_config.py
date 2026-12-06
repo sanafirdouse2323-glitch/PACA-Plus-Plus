@@ -585,6 +585,10 @@ def test_security_analyst_settings_are_optional_and_secrets_are_hidden_from_repr
             "PACA_SECURITY_ANALYST_API_URL": "http://model.example.test/v1/chat/completions",
             "PACA_SECURITY_ANALYST_MODEL": "security-model",
         },
+        {
+            "PACA_SECURITY_ANALYST_API_URL": "https://model.example.test/v1/chat/completions",
+            "PACA_SECURITY_ANALYST_MODEL": "security-model?key=secret",
+        },
     ],
 )
 def test_security_analyst_settings_reject_partial_or_insecure_configuration(
