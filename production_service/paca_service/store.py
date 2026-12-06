@@ -450,6 +450,37 @@ class PostgresStore:
                 raise
         return dict(row) if row else None
 
+    def get_ai_application_policy_version(
+        self,
+        tenant_id: str,
+        principal_id: str,
+        policy_id: UUID | str,
+        version_number: int,
+    ) -> dict[str, Any] | None:
+        if (
+            not isinstance(version_number, int)
+            or isinstance(version_number, bool)
+            or version_number < 1
+        ):
+            raise ValueError("policy version number must be a positive integer")
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            row = conn.execute(
+                """SELECT p.policy_id, p.application_id, p.name,
+                          v.policy_version_id, v.version_number, v.definition,
+                          v.definition_digest, v.status, v.created_by, v.created_at,
+                          v.tested_by, v.tested_at, v.test_digest,
+                          v.reviewed_by, v.reviewed_at, v.review_rationale,
+                          v.last_activated_by, v.last_activated_at
+                   FROM public.ai_application_policies p
+                   JOIN public.ai_application_policy_versions v
+                     ON v.tenant_id = p.tenant_id AND v.policy_id = p.policy_id
+                   WHERE p.tenant_id = %s AND p.policy_id = %s
+                     AND v.version_number = %s""",
+                (tenant_id, UUID(str(policy_id)), version_number),
+            ).fetchone()
+        return dict(row) if row else None
+
     def list_ai_application_policy_versions(self, tenant_id: str, principal_id: str,
                                             policy_id: UUID | str, *,
                                             limit: int = 100) -> list[dict[str, Any]]:
