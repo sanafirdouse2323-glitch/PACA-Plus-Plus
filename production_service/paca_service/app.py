@@ -2097,10 +2097,20 @@ def create_app(
             raise HTTPException(status_code=503, detail={"code": "execution_store_unavailable"}) from exc
 
         if claim.disposition == "replayed_success":
+            replay_result = claim.result or {}
+            replay_protection = replay_result.get("data_protection")
+            if isinstance(replay_protection, dict) and replay_protection.get("outcome") == "blocked":
+                raise HTTPException(
+                    status_code=403,
+                    detail={
+                        "code": "data_protection_blocked",
+                        "reason": replay_protection.get("reason", "restricted_data_detected"),
+                    },
+                )
             return {
                 "execution_id": claim.execution_id,
                 "status": "succeeded",
-                "result": claim.result or {},
+                "result": replay_result,
                 "idempotent_replay": True,
             }
         if claim.disposition == "in_progress":
@@ -2238,10 +2248,13 @@ def create_app(
                     },
                 )
             if output_protection is not None and output_protection.blocked:
+                policy_record = context.get("enterprise_policy") or {}
                 safe_result = {
                     "data_protection": {
                         "outcome": "blocked",
                         "reason": output_protection.reason,
+                        "policy_id": policy_record.get("policy_id"),
+                        "version_number": policy_record.get("version_number"),
                     }
                 }
                 try:
