@@ -2319,3 +2319,8 @@ class TestPostgresStoreIntegration:
                 "UPDATE public.security_alerts SET status = 'resolved' WHERE alert_id = %s",
                 (alert_id,),
             )
+        with pytest.raises(InsufficientPrivilege), self.store.pool.connection() as conn:
+            conn.execute(
+                "UPDATE public.security_alert_history SET rationale = 'tampered' WHERE alert_id = %s",
+                (alert_id,),
+            )
