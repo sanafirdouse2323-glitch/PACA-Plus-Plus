@@ -2893,6 +2893,106 @@ def test_policy_activation_invalidates_existing_permit_and_rollback_restores_app
         assert states == {1: "active", 2: "approved"}
 
 
+def test_policy_activated_during_adapter_call_controls_output_release():
+    class ActivatingAdapter(RecordingAdapter):
+        def __init__(self, store: FakeStore) -> None:
+            super().__init__()
+            self.store = store
+            self.policy_id: str | None = None
+            self.activation_result: dict[str, Any] | None = None
+
+        def execute(self, request: Any) -> dict[str, Any]:
+            self.requests.append(request)
+            assert self.policy_id is not None
+            self.activation_result = self.store.activate_ai_application_policy_version(
+                tenant_id="tenant-1",
+                actor_subject="security-1",
+                request_id="policy-changed-during-effect",
+                policy_id=self.policy_id,
+                version_number=2,
+                rationale="Activate revised output policy while adapter is running.",
+            )
+            return {"message": "Contact latest-output@example.test"}
+
+    store = FakeStore()
+    adapter = ActivatingAdapter(store)
+    app, store, _, _ = make_client(
+        store=store,
+        adapter=adapter,
+        enforce_ai_application_registry=True,
+        enforce_enterprise_policy=True,
+    )
+    with TestClient(app) as client:
+        application = register_test_application(client)
+        approved = review_test_application(
+            client, application["application_id"], "approved", "signed-by-security"
+        )
+        assert approved.status_code == 200
+        policy_id = activate_test_policy(
+            client, application["application_id"],
+            enterprise_policy_definition(output_email="allow"),
+        )
+        adapter.policy_id = policy_id
+
+        # Stage an independently tested/approved version which blocks output
+        # email, but leave version one active until the adapter is executing.
+        version = client.post(
+            f"/v1/policies/{policy_id}/versions",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "definition": enterprise_policy_definition(output_email="block"),
+            },
+        )
+        assert version.status_code == 201, version.text
+        tested = client.post(
+            f"/v1/policies/{policy_id}/versions/2/test",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "cases": [
+                    {"action": "file.read", "channel": "input",
+                     "payload": {"message": "ordinary text"},
+                     "expected_outcome": "allow"},
+                    {"action": "file.read", "channel": "input",
+                     "payload": {"message": "mail user@example.test"},
+                     "expected_outcome": "redact"},
+                    {"action": "file.read", "channel": "output",
+                     "payload": {"message": "mail latest-output@example.test"},
+                     "expected_outcome": "block"},
+                ]
+            },
+        )
+        assert tested.status_code == 200, tested.text
+        reviewed = client.post(
+            f"/v1/policies/{policy_id}/versions/2/review",
+            headers=auth_headers("signed-by-admin"),
+            json={
+                "decision": "approved",
+                "rationale": "Independently approve stricter output policy.",
+            },
+        )
+        assert reviewed.status_code == 200, reviewed.text
+
+        permit = authorize(client)
+        response = execute(
+            client, permit["permit_id"], idempotency_key="policy-change-during-effect"
+        )
+
+    assert adapter.activation_result is not None
+    assert adapter.activation_result["status"] == "active"
+    assert response.status_code == 403
+    assert response.json()["detail"]["code"] == "data_protection_blocked"
+    assert "latest-output@example.test" not in response.text
+    output_events = [
+        event for event in store.audit_events
+        if event["event_type"] == "data_protection_evaluated"
+        and event["details"]["channel"] == "output"
+    ]
+    assert len(output_events) == 1
+    assert output_events[0]["details"]["version_number"] == 2
+    assert output_events[0]["details"]["outcome"] == "block"
+    assert "latest-output@example.test" not in repr(output_events)
+
+
 class BlockedOutputAdapter(RecordingAdapter):
     def execute(self, request: Any) -> dict[str, Any]:
         self.requests.append(request)
