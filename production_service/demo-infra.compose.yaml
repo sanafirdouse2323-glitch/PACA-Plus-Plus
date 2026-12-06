@@ -12,6 +12,7 @@ services:
     volumes:
       - demo-db:/var/lib/postgresql/data
       - ./paca_service/schema.sql:/schema/schema.sql:ro
+      - ./paca_service/security_monitoring.sql:/schema/security_monitoring.sql:ro
       - ./paca_service/runtime_grants.sql:/schema/runtime_grants.sql:ro
       - ./db-init:/bootstrap:ro
       - ../agent/migrations/0001-operation-ledger.sql:/ledger/0001-operation-ledger.sql:ro
