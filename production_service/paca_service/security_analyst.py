@@ -85,6 +85,8 @@ class AnalystConfig:
     def __post_init__(self) -> None:
         if (self.api_url is None) != (self.model is None):
             raise ValueError("AI analyst API URL and model must be configured together")
+        if self.api_key is not None and self.api_url is None:
+            raise ValueError("AI analyst API key requires a configured endpoint and model")
         if self.api_url is not None:
             parts = urlsplit(self.api_url)
             if (
@@ -358,6 +360,11 @@ class SecurityAnalyst:
             "analysis_mode": analysis_mode,
             "model_status": model_status,
             "model": model,
+            "confidence_basis": (
+                "model-reported_uncalibrated"
+                if analysis_mode == "ai_model"
+                else "rules-heuristic_uncalibrated"
+            ),
             "evidence_count": evidence_count,
             "missing_evidence_count": missing_evidence_count,
             "model_error_code": model_error_code,
