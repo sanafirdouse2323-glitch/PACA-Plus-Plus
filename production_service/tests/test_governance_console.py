@@ -49,7 +49,7 @@ def test_governance_console_is_same_origin_no_store_and_nonce_protected():
     assert html.count(f'nonce="{nonce}"') == 2
     assert 'id="token" type="password"' in html
     assert 'credentials: "same-origin"' in html
-    assert 'fetch("/v1/governance/dashboard?limit=100")' in html
+    assert 'requestJson("/v1/governance/dashboard?limit=100")' in html
     assert '"/v1/governance/report?format="' in html
     assert '"Authorization": "Bearer " + state.token' in html
     assert "localStorage" not in html
