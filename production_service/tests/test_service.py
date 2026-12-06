@@ -15,6 +15,9 @@ from paca_service.opa import PolicyDecision, PolicyEngineUnavailable
 from paca_service.store import (
     AlertUpdateError,
     AlertVersionConflict,
+    IncidentContainmentBlocked,
+    IncidentUpdateError,
+    IncidentVersionConflict,
     ApplicationTransitionError,
     ClaimResult,
     PermitRecord,
@@ -113,6 +116,8 @@ class FakeStore:
         self.ai_application_reviews: dict[tuple[str, str], list[dict[str, Any]]] = {}
         self.ai_risks: dict[tuple[str, str], dict[str, Any]] = {}
         self.ai_risk_history: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        self.security_incidents: dict[tuple[str, str], dict[str, Any]] = {}
+        self.security_incident_history: dict[tuple[str, str], list[dict[str, Any]]] = {}
         self.idempotency: dict[tuple[str, str, str], str] = {}
         self.opened = False
         self.claim_count = 0
@@ -242,6 +247,177 @@ class FakeStore:
             },
         })
         return dict(row)
+
+    def create_security_incident(self, **kwargs: Any) -> dict[str, Any]:
+        app_key = (kwargs["tenant_id"], str(kwargs["application_id"]))
+        if app_key not in self.ai_applications:
+            raise ValueError("application_not_found")
+        incident_id = str(kwargs["incident_id"])
+        key = (kwargs["tenant_id"], incident_id)
+        if key in self.security_incidents:
+            raise ValueError("incident_already_exists")
+        now = datetime.now(UTC)
+        row = {
+            "tenant_id": kwargs["tenant_id"], "incident_id": incident_id,
+            "application_id": str(kwargs["application_id"]),
+            "alert_id": str(kwargs["alert_id"]) if kwargs["alert_id"] else None,
+            "severity": kwargs["severity"], "status": "open",
+            "title": kwargs["title"], "description": kwargs["description"],
+            "assigned_to": kwargs["assigned_to"], "containment_action": None,
+            "resolution_summary": None, "version": 1,
+            "created_by": kwargs["actor_subject"], "created_at": now, "updated_at": now,
+        }
+        self.security_incidents[key] = row
+        self.security_incident_history[key] = [{
+            "history_id": 1, "tenant_id": kwargs["tenant_id"],
+            "incident_id": incident_id, "actor_subject": kwargs["actor_subject"],
+            "event_type": "created",
+            "rationale": "Incident registered from the authenticated governance workflow.",
+            "previous_state": None, "new_state": dict(row), "occurred_at": now,
+        }]
+        self.audits.append({
+            "event_type": "security_incident_created", "tenant_id": kwargs["tenant_id"],
+            "principal_id": kwargs["actor_subject"], "request_id": kwargs["request_id"],
+            "details": {"incident_id": incident_id, "application_id": str(kwargs["application_id"])},
+        })
+        return dict(row)
+
+    def list_security_incidents(
+        self, tenant_id: str, principal_id: str, *,
+        status: str | None = None, application_id: Any = None,
+        alert_id: Any = None, limit: int = 100,
+    ):
+        rows = [
+            dict(row) for (tenant, _), row in self.security_incidents.items()
+            if tenant == tenant_id
+            and (status is None or row["status"] == status)
+            and (application_id is None or row["application_id"] == str(application_id))
+            and (alert_id is None or row["alert_id"] == str(alert_id))
+        ]
+        rows.sort(key=lambda row: row["updated_at"], reverse=True)
+        return rows[:limit]
+
+    def get_security_incident(self, tenant_id: str, principal_id: str, incident_id: Any):
+        row = self.security_incidents.get((tenant_id, str(incident_id)))
+        return dict(row) if row else None
+
+    def list_security_incident_history(
+        self, tenant_id: str, principal_id: str, incident_id: Any, *, limit: int = 100
+    ):
+        rows = self.security_incident_history.get((tenant_id, str(incident_id)), [])
+        return [dict(row) for row in reversed(rows[-limit:])]
+
+    def update_security_incident(self, **kwargs: Any):
+        key = (kwargs["tenant_id"], str(kwargs["incident_id"]))
+        row = self.security_incidents.get(key)
+        if row is None:
+            return None
+        if row["version"] != kwargs["expected_version"]:
+            raise IncidentVersionConflict("incident_version_conflict")
+        new_status = kwargs["new_status"]
+        allowed = {
+            "open": {"investigating"},
+            "investigating": set(),
+            "contained": {"resolved"},
+            "resolved": {"closed"},
+            "closed": set(),
+        }
+        same_status_assignment = (
+            new_status == row["status"] and kwargs["assigned_to"] != row["assigned_to"]
+        )
+        if new_status not in allowed[row["status"]] and not same_status_assignment:
+            raise IncidentUpdateError("invalid_incident_transition")
+        if new_status in {"resolved", "closed"} and not kwargs["resolution_summary"]:
+            raise IncidentUpdateError("resolution_summary_required")
+        previous = dict(row)
+        now = datetime.now(UTC)
+        row.update({
+            "status": new_status,
+            "assigned_to": kwargs["assigned_to"],
+            "resolution_summary": (
+                kwargs["resolution_summary"]
+                if new_status in {"resolved", "closed"} else row["resolution_summary"]
+            ),
+            "version": row["version"] + 1, "updated_at": now,
+        })
+        event_type = "assigned" if new_status == previous["status"] else new_status
+        history = self.security_incident_history[key]
+        history.append({
+            "history_id": len(history) + 1, "tenant_id": kwargs["tenant_id"],
+            "incident_id": str(kwargs["incident_id"]),
+            "actor_subject": kwargs["actor_subject"], "event_type": event_type,
+            "rationale": kwargs["rationale"], "previous_state": previous,
+            "new_state": dict(row), "occurred_at": now,
+        })
+        self.audits.append({
+            "event_type": "security_incident_updated", "tenant_id": kwargs["tenant_id"],
+            "principal_id": kwargs["actor_subject"], "request_id": kwargs["request_id"],
+            "details": {"incident_id": str(kwargs["incident_id"]), "status": new_status},
+        })
+        return dict(row)
+
+    def contain_security_incident(self, **kwargs: Any):
+        key = (kwargs["tenant_id"], str(kwargs["incident_id"]))
+        incident = self.security_incidents.get(key)
+        if incident is None:
+            return None
+        if incident["version"] != kwargs["expected_version"]:
+            raise IncidentVersionConflict("incident_version_conflict")
+        if incident["status"] not in {"open", "investigating"}:
+            raise IncidentUpdateError("incident_not_eligible_for_containment")
+        app_key = (kwargs["tenant_id"], incident["application_id"])
+        application = self.ai_applications.get(app_key)
+        if application is None:
+            raise IncidentUpdateError("incident_application_not_found")
+        if application["status"] == "approved":
+            if any(
+                execution.get("status") == "executing"
+                and execution.get("workload_application_id") == incident["application_id"]
+                for execution in self.executions.values()
+            ):
+                raise IncidentContainmentBlocked("active_execution_in_progress")
+            self.review_ai_application(
+                tenant_id=kwargs["tenant_id"],
+                reviewer_subject=kwargs["actor_subject"],
+                request_id=kwargs["request_id"],
+                application_id=incident["application_id"],
+                new_status="suspended",
+                rationale=kwargs["rationale"],
+                conditions={},
+            )
+            containment_action = "application_suspended"
+        elif application["status"] == "pending":
+            containment_action = "application_not_approved"
+        elif application["status"] == "suspended":
+            containment_action = "application_already_suspended"
+        elif application["status"] == "revoked":
+            containment_action = "application_already_revoked"
+        else:
+            raise IncidentUpdateError("unsupported_application_status")
+        previous = dict(incident)
+        now = datetime.now(UTC)
+        incident.update({
+            "status": "contained", "containment_action": containment_action,
+            "version": incident["version"] + 1, "updated_at": now,
+        })
+        history = self.security_incident_history[key]
+        history.append({
+            "history_id": len(history) + 1, "tenant_id": kwargs["tenant_id"],
+            "incident_id": str(kwargs["incident_id"]),
+            "actor_subject": kwargs["actor_subject"], "event_type": "contained",
+            "rationale": kwargs["rationale"], "previous_state": previous,
+            "new_state": dict(incident), "occurred_at": now,
+        })
+        self.audits.append({
+            "event_type": "security_incident_contained", "tenant_id": kwargs["tenant_id"],
+            "principal_id": kwargs["actor_subject"], "request_id": kwargs["request_id"],
+            "details": {
+                "incident_id": str(kwargs["incident_id"]),
+                "application_id": incident["application_id"],
+                "containment_action": containment_action,
+            },
+        })
+        return dict(incident)
 
     def issue_permit(self, **kwargs: Any) -> PermitRecord:
         application_id = kwargs.get("workload_application_id")
