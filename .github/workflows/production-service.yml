@@ -421,9 +421,11 @@ jobs:
       - name: Verify real OPA allow, default-deny revision and readiness probe
         run: |
           PYTHONPATH=production_service python - <<'PY'
+          import json
+          from pathlib import Path
           from paca_service.opa import OPAClient
 
-          revision = "paca-dev-2026-10-23"
+          revision = json.loads(Path("production_service/opa/data.json").read_text(encoding="utf-8"))["paca"]["meta"]["revision"]
           client = OPAClient(
               "http://127.0.0.1:8181",
               "/v1/data/paca/authz/decision",
@@ -702,6 +704,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+      - name: Verify content-addressed application OPA policy revision
+        run: python production_service/paca_deploy.py policy-check
       - name: Check and test Rego policy with pinned OPA
         run: |
           docker run --rm \
