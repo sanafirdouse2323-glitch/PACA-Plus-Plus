@@ -461,6 +461,78 @@
       setBusy(false);
     }
   }
+  function renderTriageResult(result) {
+    const target = $("triageResult");
+    target.replaceChildren();
+    const mode = document.createElement("p");
+    mode.textContent = result.analysis_mode === "ai_model"
+      ? "AI model analysis · " + String(result.model || "configured model")
+      : "Deterministic rules fallback · " + String(result.model_status || "not configured");
+    target.append(mode);
+    const heading = document.createElement("h3");
+    heading.textContent = String(result.severity || "unknown").toUpperCase() +
+      " · " + String(result.classification || "unknown").replaceAll("_", " ");
+    target.append(heading);
+    const assessment = document.createElement("p");
+    assessment.textContent = String(result.assessment || "No assessment returned.");
+    target.append(assessment);
+    const metadata = document.createElement("p");
+    metadata.className = "meta";
+    metadata.textContent = "Confidence: " +
+      Math.round(Number(result.confidence || 0) * 100) + "% · evidence events: " +
+      String(result.evidence_count || 0) + " · missing evidence: " +
+      String(result.missing_evidence_count || 0);
+    target.append(metadata);
+    const evidence = document.createElement("p");
+    evidence.textContent = "Cited event IDs: " +
+      ((result.evidence_event_ids || []).map(String).join(", ") || "none");
+    target.append(evidence);
+    const actionsHeading = document.createElement("h3");
+    actionsHeading.textContent = "Recommended human review";
+    target.append(actionsHeading);
+    const actions = document.createElement("ul");
+    for (const action of (result.recommended_actions || [])) {
+      const item = document.createElement("li");
+      item.textContent = String(action).replaceAll("_", " ");
+      actions.append(item);
+    }
+    target.append(actions);
+    for (const caveat of (result.caveats || [])) {
+      const item = document.createElement("p");
+      item.className = "meta";
+      item.textContent = "Caveat: " + String(caveat);
+      target.append(item);
+    }
+    const safety = document.createElement("p");
+    safety.className = "meta";
+    safety.textContent = "No response action was performed. Review evidence before creating an incident or containing a workload.";
+    target.append(safety);
+  }
+  async function analyzeSelectedAlert() {
+    const alertId = $("triageAlertSelect").value;
+    if (!state.token || !alertId) return;
+    setBusy(true);
+    clearMessage();
+    $("triageResult").textContent = "Analyzing retrieved security evidence…";
+    try {
+      const result = await requestJson(
+        "/v1/alerts/" + encodeURIComponent(alertId) + "/triage",
+        {method: "POST"}
+      );
+      renderTriageResult(result);
+      message(
+        result.analysis_mode === "ai_model"
+          ? "AI security triage completed and its evidence references were validated."
+          : "Triage completed in deterministic fallback mode; configure a trusted model endpoint for AI analysis.",
+        "success"
+      );
+    } catch (error) {
+      $("triageResult").textContent = "Analysis failed: " + error.message;
+      message(error.message, "error");
+    } finally {
+      setBusy(false);
+    }
+  }
   async function downloadReport(format) {
     if (!state.token) return;
     setBusy(true);
@@ -505,6 +577,10 @@
     loadSnapshot();
   });
   $("refreshButton").addEventListener("click", loadSnapshot);
+  $("triageAlertSelect").addEventListener("change", () => {
+    $("triageButton").disabled = !state.token || !$("triageAlertSelect").value;
+  });
+  $("triageButton").addEventListener("click", analyzeSelectedAlert);
   $("jsonButton").addEventListener("click", () => downloadReport("json"));
   $("csvButton").addEventListener("click", () => downloadReport("csv"));
   $("disconnectButton").addEventListener("click", () => {
