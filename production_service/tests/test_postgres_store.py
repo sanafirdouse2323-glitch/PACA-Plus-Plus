@@ -885,7 +885,7 @@ class TestPostgresStoreIntegration:
             request_id="current-registry-create",
             workload_subject=current_workload,
             name="Current Tenant AI",
-            owner_subject="application-owner",
+            owner_subject=self.principal_id,
             department_id=None,
             provider="test-provider",
             model="test-model",
