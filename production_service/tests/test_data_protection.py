@@ -41,7 +41,7 @@ def test_email_is_redacted_without_mutating_the_input_or_logging_the_value():
     result = inspect_and_transform(policy(), original, channel="input", action="file.read")
     assert result.outcome == "redact"
     assert result.value == {"message": "Contact Sana at [REDACTED:EMAIL] for help"}
-    assert original["message"].endswith("sana@example.test")
+    assert original["message"] == "Contact Sana at sana@example.test for help"
     assert "sana@example.test" not in repr(result.audit_summary(channel="input"))
     assert result.findings == ({
         "detector": "email", "classification": "confidential", "action": "redact", "count": 1
