@@ -192,7 +192,7 @@ class AIRiskUpdateRequest(AIRiskFields):
         return value
 
     @model_validator(mode="after")
-    def validate_residual_state(self) -> "AIRiskUpdateRequest":
+    def validate_residual_state(self) -> AIRiskUpdateRequest:
         if (self.residual_likelihood is None) != (self.residual_impact is None):
             raise ValueError("residual likelihood and impact must be supplied together")
         if self.status in {"accepted", "closed"} and self.residual_likelihood is None:
