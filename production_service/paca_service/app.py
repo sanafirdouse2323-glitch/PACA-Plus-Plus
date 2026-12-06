@@ -3,13 +3,14 @@ from __future__ import annotations
 import logging
 import re
 from contextlib import asynccontextmanager
+from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .adapters import (
     AdapterNotFound,
@@ -29,7 +30,12 @@ from .demo_console import create_demo_console_router
 from .http_boundary import RequestBoundaryMiddleware
 from .opa import OPAClient, PolicyEngineUnavailable
 from .security import InvalidCanonicalValue, canonical_digest
-from .store import ApplicationTransitionError, WorkloadApprovalError
+from .store import (
+    ApplicationTransitionError,
+    RiskUpdateError,
+    RiskVersionConflict,
+    WorkloadApprovalError,
+)
 
 logger = logging.getLogger("paca_service")
 _ACTION_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.:-]{0,127}$")
@@ -137,6 +143,101 @@ class AIApplicationReviewRequest(BaseModel):
         if len(str(value)) > 32000:
             raise ValueError("conditions_size_limit_exceeded")
         return value
+
+
+class AIRiskFields(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    category: str = Field(min_length=1, max_length=64)
+    title: str = Field(min_length=1, max_length=200)
+    description: str = Field(min_length=1, max_length=4000)
+    likelihood: int = Field(ge=1, le=5)
+    impact: int = Field(ge=1, le=5)
+    mitigation_plan: str = Field(min_length=1, max_length=4000)
+    owner_subject: str = Field(min_length=1, max_length=256)
+    review_due_at: datetime | None = None
+
+    @field_validator("category", "title", "description", "mitigation_plan", "owner_subject")
+    @classmethod
+    def clean_risk_text(cls, value: str) -> str:
+        if value != value.strip() or not value or chr(0) in value:
+            raise ValueError("risk text must be non-empty trimmed text without NUL")
+        return value
+
+    @field_validator("review_due_at")
+    @classmethod
+    def require_timezone_for_due_date(cls, value: datetime | None) -> datetime | None:
+        if value is not None and (value.tzinfo is None or value.utcoffset() is None):
+            raise ValueError("review_due_at must include a timezone")
+        return value
+
+
+class AIRiskCreateRequest(AIRiskFields):
+    application_id: UUID
+
+
+class AIRiskUpdateRequest(AIRiskFields):
+    expected_version: int = Field(ge=1)
+    status: Literal["open", "mitigating", "accepted", "closed"]
+    residual_likelihood: int | None = Field(default=None, ge=1, le=5)
+    residual_impact: int | None = Field(default=None, ge=1, le=5)
+    rationale: str = Field(min_length=12, max_length=1000)
+
+    @field_validator("rationale")
+    @classmethod
+    def clean_rationale(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 12 or chr(0) in value:
+            raise ValueError("rationale must contain at least 12 non-NUL characters")
+        return value
+
+    @model_validator(mode="after")
+    def validate_residual_state(self) -> "AIRiskUpdateRequest":
+        if (self.residual_likelihood is None) != (self.residual_impact is None):
+            raise ValueError("residual likelihood and impact must be supplied together")
+        if self.status in {"accepted", "closed"} and self.residual_likelihood is None:
+            raise ValueError("accepted or closed risks require residual likelihood and impact")
+        return self
+
+
+def _risk_payload(row: dict[str, Any]) -> dict[str, Any]:
+    payload = dict(row)
+    for field in ("risk_id", "application_id"):
+        if field in payload:
+            payload[field] = str(payload[field])
+    for field in ("review_due_at", "created_at", "updated_at"):
+        if payload.get(field) is not None:
+            payload[field] = payload[field].isoformat()
+    payload["inherent_score"] = int(payload["likelihood"]) * int(payload["impact"])
+    payload["inherent_severity"] = _risk_severity(payload["inherent_score"])
+    payload["residual_score"] = (
+        int(payload["residual_likelihood"]) * int(payload["residual_impact"])
+        if payload.get("residual_likelihood") is not None else None
+    )
+    payload["residual_severity"] = (
+        _risk_severity(payload["residual_score"])
+        if payload["residual_score"] is not None else None
+    )
+    return payload
+
+
+def _risk_severity(score: int) -> str:
+    if score >= 20:
+        return "critical"
+    if score >= 12:
+        return "high"
+    if score >= 6:
+        return "medium"
+    return "low"
+
+
+def _risk_history_payload(row: dict[str, Any]) -> dict[str, Any]:
+    payload = dict(row)
+    if "risk_id" in payload:
+        payload["risk_id"] = str(payload["risk_id"])
+    if payload.get("occurred_at") is not None:
+        payload["occurred_at"] = payload["occurred_at"].isoformat()
+    return payload
 
 
 def _application_payload(row: dict[str, Any]) -> dict[str, Any]:
@@ -455,6 +556,135 @@ def create_app(
         if row is None:
             raise HTTPException(status_code=404, detail={"code": "application_not_found"})
         return _application_payload(row)
+    @app.post("/v1/risks", status_code=201)
+    def create_ai_risk(
+        payload: AIRiskCreateRequest,
+        request: Request,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal, write=True)
+        try:
+            row = store.create_ai_risk(
+                tenant_id=principal.tenant_id,
+                actor_subject=principal.subject,
+                request_id=request_id(request),
+                risk_id=uuid4(),
+                application_id=payload.application_id,
+                category=payload.category,
+                title=payload.title,
+                description=payload.description,
+                likelihood=payload.likelihood,
+                impact=payload.impact,
+                mitigation_plan=payload.mitigation_plan,
+                owner_subject=payload.owner_subject,
+                review_due_at=payload.review_due_at,
+            )
+        except Exception as exc:
+            if getattr(exc, "sqlstate", None) == "23503":
+                raise HTTPException(status_code=404, detail={"code": "application_not_found"}) from exc
+            if getattr(exc, "sqlstate", None) == "23505":
+                raise HTTPException(status_code=409, detail={"code": "risk_already_exists"}) from exc
+            logger.exception("AI risk registration failed")
+            raise HTTPException(status_code=503, detail={"code": "risk_registry_unavailable"}) from exc
+        return _risk_payload(row)
+
+    @app.get("/v1/risks")
+    def list_ai_risks(
+        application_id: UUID | None = None,
+        status: Literal["open", "mitigating", "accepted", "closed"] | None = None,
+        limit: int = 100,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal)
+        if not 1 <= limit <= 250:
+            raise HTTPException(status_code=422, detail={"code": "invalid_risk_list_limit"})
+        try:
+            rows = store.list_ai_risks(
+                principal.tenant_id, principal.subject,
+                application_id=application_id, status=status, limit=limit,
+            )
+        except Exception as exc:
+            logger.exception("AI risk inventory lookup failed")
+            raise HTTPException(status_code=503, detail={"code": "risk_registry_unavailable"}) from exc
+        return {"items": [_risk_payload(row) for row in rows], "limit": limit}
+
+    @app.get("/v1/risks/{risk_id}/history")
+    def list_ai_risk_history(
+        risk_id: UUID,
+        limit: int = 100,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal)
+        if not 1 <= limit <= 250:
+            raise HTTPException(status_code=422, detail={"code": "invalid_risk_history_limit"})
+        try:
+            risk = store.get_ai_risk(principal.tenant_id, principal.subject, risk_id)
+            if risk is None:
+                raise HTTPException(status_code=404, detail={"code": "risk_not_found"})
+            rows = store.list_ai_risk_history(
+                principal.tenant_id, principal.subject, risk_id, limit=limit
+            )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.exception("AI risk history lookup failed")
+            raise HTTPException(status_code=503, detail={"code": "risk_registry_unavailable"}) from exc
+        return {"items": [_risk_history_payload(row) for row in rows], "limit": limit}
+
+    @app.get("/v1/risks/{risk_id}")
+    def get_ai_risk(
+        risk_id: UUID,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal)
+        try:
+            row = store.get_ai_risk(principal.tenant_id, principal.subject, risk_id)
+        except Exception as exc:
+            logger.exception("AI risk lookup failed")
+            raise HTTPException(status_code=503, detail={"code": "risk_registry_unavailable"}) from exc
+        if row is None:
+            raise HTTPException(status_code=404, detail={"code": "risk_not_found"})
+        return _risk_payload(row)
+
+    @app.patch("/v1/risks/{risk_id}")
+    def update_ai_risk(
+        risk_id: UUID,
+        payload: AIRiskUpdateRequest,
+        request: Request,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal, write=True)
+        try:
+            row = store.update_ai_risk(
+                tenant_id=principal.tenant_id,
+                actor_subject=principal.subject,
+                request_id=request_id(request),
+                risk_id=risk_id,
+                expected_version=payload.expected_version,
+                category=payload.category,
+                title=payload.title,
+                description=payload.description,
+                likelihood=payload.likelihood,
+                impact=payload.impact,
+                mitigation_plan=payload.mitigation_plan,
+                owner_subject=payload.owner_subject,
+                review_due_at=payload.review_due_at,
+                status=payload.status,
+                residual_likelihood=payload.residual_likelihood,
+                residual_impact=payload.residual_impact,
+                rationale=payload.rationale,
+            )
+        except RiskVersionConflict as exc:
+            raise HTTPException(status_code=409, detail={"code": "risk_version_conflict"}) from exc
+        except RiskUpdateError as exc:
+            raise HTTPException(status_code=422, detail={"code": "invalid_risk_update"}) from exc
+        except Exception as exc:
+            logger.exception("AI risk update failed")
+            raise HTTPException(status_code=503, detail={"code": "risk_registry_unavailable"}) from exc
+        if row is None:
+            raise HTTPException(status_code=404, detail={"code": "risk_not_found"})
+        return _risk_payload(row)
+
     @app.post("/v1/authorizations", status_code=201)
     def authorize_operation(
         operation: OperationRequest,
