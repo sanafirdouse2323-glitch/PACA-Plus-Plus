@@ -30,6 +30,24 @@ ALTER FUNCTION public.paca_evaluate_security_alerts(text, text, text, integer, i
 ALTER FUNCTION public.paca_update_security_alert(text, text, text, uuid, integer, text, text)
     OWNER TO CURRENT_USER;
 ALTER TABLE public.security_incidents OWNER TO CURRENT_USER;
+ALTER TABLE public.ai_policies OWNER TO CURRENT_USER;
+ALTER TABLE public.ai_policy_versions OWNER TO CURRENT_USER;
+ALTER TABLE public.ai_policy_version_history OWNER TO CURRENT_USER;
+ALTER SEQUENCE public.ai_policy_version_history_history_id_seq OWNER TO CURRENT_USER;
+ALTER TABLE public.ai_application_policy_assignments OWNER TO CURRENT_USER;
+ALTER TABLE public.ai_application_policy_assignment_history OWNER TO CURRENT_USER;
+ALTER SEQUENCE public.ai_application_policy_assignment_history_history_id_seq OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_validate_application_policy_rules(jsonb) OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_reject_ai_policy_history_mutation() OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_guard_ai_policy_version_update() OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_create_ai_policy(text, text, text, uuid, text, text, jsonb)
+    OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_create_ai_policy_version(text, text, text, uuid, jsonb)
+    OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_review_ai_policy_version(text, text, text, uuid, integer, text, text)
+    OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_assign_ai_policy(text, text, text, uuid, uuid, integer, integer, text)
+    OWNER TO CURRENT_USER;
 ALTER TABLE public.security_incident_history OWNER TO CURRENT_USER;
 ALTER SEQUENCE public.security_incident_history_history_id_seq OWNER TO CURRENT_USER;
 ALTER FUNCTION public.paca_reject_security_incident_history_mutation() OWNER TO CURRENT_USER;
@@ -114,6 +132,25 @@ REVOKE ALL ON FUNCTION public.paca_update_security_alert(text, text, text, uuid,
     FROM PUBLIC, paca_runtime;
 REVOKE ALL ON TABLE public.security_incidents, public.security_incident_history FROM PUBLIC, paca_runtime;
 REVOKE ALL ON SEQUENCE public.security_incident_history_history_id_seq FROM PUBLIC, paca_runtime;
+REVOKE ALL ON TABLE public.ai_policies, public.ai_policy_versions,
+    public.ai_policy_version_history, public.ai_application_policy_assignments,
+    public.ai_application_policy_assignment_history FROM PUBLIC, paca_runtime;
+REVOKE ALL ON SEQUENCE public.ai_policy_version_history_history_id_seq,
+    public.ai_application_policy_assignment_history_history_id_seq FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_validate_application_policy_rules(jsonb)
+    FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_reject_ai_policy_history_mutation()
+    FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_guard_ai_policy_version_update()
+    FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_create_ai_policy(text, text, text, uuid, text, text, jsonb)
+    FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_create_ai_policy_version(text, text, text, uuid, jsonb)
+    FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_review_ai_policy_version(text, text, text, uuid, integer, text, text)
+    FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_assign_ai_policy(text, text, text, uuid, uuid, integer, integer, text)
+    FROM PUBLIC, paca_runtime;
 REVOKE ALL ON FUNCTION public.paca_reject_security_incident_history_mutation() FROM PUBLIC, paca_runtime;
 REVOKE ALL ON FUNCTION public.paca_create_security_incident(
     text, text, text, uuid, uuid, uuid, text, text, text, text
@@ -320,5 +357,22 @@ GRANT EXECUTE ON FUNCTION public.paca_update_security_incident(
 ) TO paca_runtime;
 GRANT EXECUTE ON FUNCTION public.paca_contain_security_incident(
     text, text, text, uuid, integer, text
+) TO paca_runtime;
+-- Application policy definitions and histories are tenant-readable. Creation,
+-- review and assignment are mediated by signed-context SECURITY DEFINER functions.
+GRANT SELECT ON public.ai_policies, public.ai_policy_versions,
+    public.ai_policy_version_history, public.ai_application_policy_assignments,
+    public.ai_application_policy_assignment_history TO paca_runtime;
+GRANT EXECUTE ON FUNCTION public.paca_create_ai_policy(
+    text, text, text, uuid, text, text, jsonb
+) TO paca_runtime;
+GRANT EXECUTE ON FUNCTION public.paca_create_ai_policy_version(
+    text, text, text, uuid, jsonb
+) TO paca_runtime;
+GRANT EXECUTE ON FUNCTION public.paca_review_ai_policy_version(
+    text, text, text, uuid, integer, text, text
+) TO paca_runtime;
+GRANT EXECUTE ON FUNCTION public.paca_assign_ai_policy(
+    text, text, text, uuid, uuid, integer, integer, text
 ) TO paca_runtime;
 COMMIT;
