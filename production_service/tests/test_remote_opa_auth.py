@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -16,6 +17,9 @@ pytestmark = pytest.mark.skipif(
     reason="explicit authenticated remote OPA integration stage only",
 )
 OPA_RESOURCE = "https://opa.example.org/"
+POLICY_REVISION = json.loads(
+    (Path(__file__).resolve().parents[1] / "opa" / "data.json").read_text(encoding="utf-8")
+)["paca"]["meta"]["revision"]
 
 
 def _test_input() -> dict:
@@ -110,7 +114,7 @@ def test_remote_opa_authenticates_resource_bound_service_jwt_and_denies_bypasses
     client = OPAClient(
         base_url,
         DECISION_PATH,
-        expected_policy_revision="paca-dev-2026-10-23",
+        expected_policy_revision=POLICY_REVISION,
         timeout_seconds=3,
         client=opa_http,
         token_provider=provider,
@@ -118,7 +122,7 @@ def test_remote_opa_authenticates_resource_bound_service_jwt_and_denies_bypasses
     try:
         decision = client.evaluate(_test_input())
         assert decision.allowed is True, decision
-        assert decision.policy_revision == "paca-dev-2026-10-23"
+        assert decision.policy_revision == POLICY_REVISION
         assert observed_forms == [
             {
                 "grant_type": "client_credentials",
