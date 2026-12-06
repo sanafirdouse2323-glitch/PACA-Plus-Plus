@@ -114,6 +114,11 @@ class FakeStore:
         self.ai_applications: dict[tuple[str, str], dict[str, Any]] = {}
         self.ai_application_workloads: dict[tuple[str, str], str] = {}
         self.ai_application_reviews: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        self.ai_policies: dict[tuple[str, str], dict[str, Any]] = {}
+        self.ai_policy_versions: dict[tuple[str, str, int], dict[str, Any]] = {}
+        self.ai_policy_version_history: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        self.ai_policy_assignments: dict[tuple[str, str], dict[str, Any]] = {}
+        self.ai_policy_assignment_history: dict[tuple[str, str], list[dict[str, Any]]] = {}
         self.ai_risks: dict[tuple[str, str], dict[str, Any]] = {}
         self.ai_risk_history: dict[tuple[str, str], list[dict[str, Any]]] = {}
         self.security_incidents: dict[tuple[str, str], dict[str, Any]] = {}
@@ -301,6 +306,252 @@ class FakeStore:
             return None
         row = self.ai_applications.get((tenant_id, application_id))
         return dict(row) if row else None
+
+    def fetch_ai_application_policy(
+        self, tenant_id: str, principal_id: str, application_id: str
+    ) -> dict[str, Any] | None:
+        assignment = self.ai_policy_assignments.get((tenant_id, str(application_id)))
+        if assignment is None:
+            return None
+        version = self.ai_policy_versions.get((
+            tenant_id, assignment["policy_id"], assignment["policy_version"]
+        ))
+        if version is None:
+            return None
+        return {
+            "policy_id": assignment["policy_id"],
+            "policy_version": assignment["policy_version"],
+            "assignment_version": assignment["assignment_version"],
+            "rules_sha256": assignment["rules_sha256"],
+            "rules": dict(version["rules"]),
+            "status": version["status"],
+        }
+
+    @staticmethod
+    def _policy_rules_hash(rules: dict[str, Any]) -> str:
+        import hashlib
+        import json
+
+        encoded = json.dumps(rules, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest()
+
+    def create_ai_policy(self, **kwargs: Any) -> dict[str, Any]:
+        tenant_id = kwargs["tenant_id"]
+        policy_id = str(kwargs["policy_id"])
+        key = (tenant_id, policy_id)
+        if key in self.ai_policies:
+            raise ValueError("policy_already_exists")
+        now = datetime.now(UTC)
+        policy = {
+            "tenant_id": tenant_id,
+            "policy_id": policy_id,
+            "name": kwargs["name"],
+            "description": kwargs["description"],
+            "created_by": kwargs["actor_subject"],
+            "created_at": now,
+        }
+        self.ai_policies[key] = policy
+        rules = dict(kwargs["rules"])
+        version = {
+            "tenant_id": tenant_id,
+            "policy_id": policy_id,
+            "version": 1,
+            "rules": rules,
+            "rules_sha256": self._policy_rules_hash(rules),
+            "status": "draft",
+            "created_by": kwargs["actor_subject"],
+            "reviewed_by": None,
+            "review_rationale": None,
+            "created_at": now,
+            "reviewed_at": None,
+        }
+        self.ai_policy_versions[(tenant_id, policy_id, 1)] = version
+        self.ai_policy_version_history.setdefault(key, []).append({
+            "event_type": "created", "actor_subject": kwargs["actor_subject"],
+            "version": 1, "new_state": dict(version), "previous_state": None,
+            "rationale": "Initial immutable policy version created as draft",
+            "occurred_at": now,
+        })
+        self.audits.append({
+            "event_type": "ai_policy_created", "tenant_id": tenant_id,
+            "principal_id": kwargs["actor_subject"], "request_id": kwargs["request_id"],
+            "details": {"policy_id": policy_id, "version": 1},
+        })
+        return dict(version)
+
+    def create_ai_policy_version(self, **kwargs: Any):
+        tenant_id = kwargs["tenant_id"]
+        policy_id = str(kwargs["policy_id"])
+        key = (tenant_id, policy_id)
+        if key not in self.ai_policies:
+            return None
+        existing = [
+            version for (tenant, policy, _), version in self.ai_policy_versions.items()
+            if tenant == tenant_id and policy == policy_id
+        ]
+        next_version = max((row["version"] for row in existing), default=0) + 1
+        now = datetime.now(UTC)
+        rules = dict(kwargs["rules"])
+        row = {
+            "tenant_id": tenant_id, "policy_id": policy_id,
+            "version": next_version, "rules": rules,
+            "rules_sha256": self._policy_rules_hash(rules), "status": "draft",
+            "created_by": kwargs["actor_subject"], "reviewed_by": None,
+            "review_rationale": None, "created_at": now, "reviewed_at": None,
+        }
+        self.ai_policy_versions[(tenant_id, policy_id, next_version)] = row
+        self.ai_policy_version_history.setdefault(key, []).append({
+            "event_type": "created", "actor_subject": kwargs["actor_subject"],
+            "version": next_version, "new_state": dict(row), "previous_state": None,
+            "rationale": "New immutable policy version created as draft", "occurred_at": now,
+        })
+        self.audits.append({
+            "event_type": "ai_policy_version_created", "tenant_id": tenant_id,
+            "principal_id": kwargs["actor_subject"], "request_id": kwargs["request_id"],
+            "details": {"policy_id": policy_id, "version": next_version},
+        })
+        return dict(row)
+
+    def list_ai_policies(self, tenant_id: str, principal_id: str, *, limit: int = 100):
+        rows = []
+        for (tenant, policy_id), policy in self.ai_policies.items():
+            if tenant != tenant_id:
+                continue
+            versions = [
+                version for (t, p, _), version in self.ai_policy_versions.items()
+                if t == tenant and p == policy_id
+            ]
+            latest = max(versions, key=lambda row: row["version"]) if versions else None
+            rows.append({
+                **policy,
+                "latest_version": latest["version"] if latest else None,
+                "latest_status": latest["status"] if latest else None,
+                "latest_rules_sha256": latest["rules_sha256"] if latest else None,
+            })
+        rows.sort(key=lambda row: row["created_at"], reverse=True)
+        return rows[:limit]
+
+    def list_ai_policy_versions(
+        self, tenant_id: str, principal_id: str, policy_id: Any, *, limit: int = 100
+    ):
+        rows = [
+            dict(row) for (tenant, policy, _), row in self.ai_policy_versions.items()
+            if tenant == tenant_id and policy == str(policy_id)
+        ]
+        rows.sort(key=lambda row: row["version"], reverse=True)
+        return rows[:limit]
+
+    def review_ai_policy_version(self, **kwargs: Any):
+        key = (
+            kwargs["tenant_id"], str(kwargs["policy_id"]), kwargs["policy_version"]
+        )
+        row = self.ai_policy_versions.get(key)
+        if row is None:
+            return None
+        if row["status"] != "draft":
+            raise ApplicationTransitionError("policy_version_not_draft")
+        if kwargs["new_status"] == "approved" and row["created_by"] == kwargs["actor_subject"]:
+            raise ApplicationTransitionError("self_approval_not_permitted")
+        previous = dict(row)
+        row["status"] = kwargs["new_status"]
+        row["reviewed_by"] = kwargs["actor_subject"]
+        row["review_rationale"] = kwargs["rationale"]
+        row["reviewed_at"] = datetime.now(UTC)
+        self.ai_policy_version_history.setdefault(
+            (kwargs["tenant_id"], str(kwargs["policy_id"])), []
+        ).append({
+            "event_type": kwargs["new_status"], "actor_subject": kwargs["actor_subject"],
+            "version": kwargs["policy_version"], "previous_state": previous,
+            "new_state": dict(row), "rationale": kwargs["rationale"],
+            "occurred_at": row["reviewed_at"],
+        })
+        self.audits.append({
+            "event_type": "ai_policy_version_reviewed", "tenant_id": kwargs["tenant_id"],
+            "principal_id": kwargs["actor_subject"], "request_id": kwargs["request_id"],
+            "details": {"policy_id": str(kwargs["policy_id"]), "version": kwargs["policy_version"]},
+        })
+        return dict(row)
+
+    def assign_ai_policy(self, **kwargs: Any):
+        tenant_id = kwargs["tenant_id"]
+        application_id = str(kwargs["application_id"])
+        policy_id = str(kwargs["policy_id"])
+        app = self.ai_applications.get((tenant_id, application_id))
+        if app is None:
+            return None
+        if app["status"] == "revoked":
+            raise ApplicationTransitionError("revoked_application")
+        if any(
+            execution.get("status") == "executing"
+            and execution.get("workload_application_id") == application_id
+            for execution in self.executions.values()
+        ):
+            raise IncidentContainmentBlocked("active_execution_in_progress")
+        version = self.ai_policy_versions.get((
+            tenant_id, policy_id, kwargs["policy_version"]
+        ))
+        if version is None or version["status"] != "approved":
+            raise ApplicationTransitionError("policy_version_not_approved")
+        key = (tenant_id, application_id)
+        previous = self.ai_policy_assignments.get(key)
+        actual_version = previous["assignment_version"] if previous else 0
+        if actual_version != kwargs["expected_assignment_version"]:
+            raise RiskVersionConflict("policy_assignment_version_conflict")
+        if previous and (
+            previous["policy_id"] == policy_id
+            and previous["policy_version"] == kwargs["policy_version"]
+        ):
+            raise ApplicationTransitionError("policy_already_assigned")
+        assignment = {
+            "tenant_id": tenant_id, "application_id": application_id,
+            "policy_id": policy_id, "policy_version": kwargs["policy_version"],
+            "assignment_version": actual_version + 1,
+            "rules_sha256": version["rules_sha256"],
+            "assigned_by": kwargs["actor_subject"], "assigned_at": datetime.now(UTC),
+        }
+        self.ai_policy_assignments[key] = assignment
+        self.ai_policy_assignment_history.setdefault(key, []).append({
+            "event_type": "reassigned" if previous else "assigned",
+            "actor_subject": kwargs["actor_subject"],
+            "expected_previous_version": actual_version,
+            "rationale": kwargs["rationale"],
+            "previous_state": dict(previous) if previous else None,
+            "new_state": dict(assignment), "occurred_at": assignment["assigned_at"],
+        })
+        for permit_id, permit in list(self.permits.items()):
+            if (
+                permit.status == "issued"
+                and permit.tenant_id == tenant_id
+                and getattr(permit, "workload_application_id", None) == application_id
+            ):
+                self.permits[permit_id] = replace(permit, status="revoked")
+        self.audits.append({
+            "event_type": "ai_application_policy_assigned", "tenant_id": tenant_id,
+            "principal_id": kwargs["actor_subject"], "request_id": kwargs["request_id"],
+            "details": {
+                "policy_id": policy_id, "policy_version": kwargs["policy_version"],
+                "assignment_version": assignment["assignment_version"],
+            },
+        })
+        return dict(assignment)
+
+    def get_ai_policy_assignment(self, tenant_id: str, principal_id: str, application_id: Any):
+        assignment = self.ai_policy_assignments.get((tenant_id, str(application_id)))
+        if assignment is None:
+            return None
+        policy = self.ai_policies.get((tenant_id, assignment["policy_id"]))
+        version = self.ai_policy_versions.get((
+            tenant_id, assignment["policy_id"], assignment["policy_version"]
+        ))
+        if policy is None or version is None:
+            return None
+        return {
+            **assignment,
+            "name": policy["name"],
+            "description": policy["description"],
+            "rules": dict(version["rules"]),
+            "status": version["status"],
+        }
 
     def create_ai_application(self, **kwargs: Any) -> dict[str, Any]:
         key = (kwargs["tenant_id"], kwargs["workload_subject"])
