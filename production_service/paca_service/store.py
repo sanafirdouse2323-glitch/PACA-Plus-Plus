@@ -35,6 +35,14 @@ class RiskVersionConflict(ValueError):
     """The supplied risk version is stale; callers must reload before updating."""
 
 
+class AlertVersionConflict(ValueError):
+    """The supplied alert version is stale; callers must reload before updating."""
+
+
+class AlertUpdateError(ValueError):
+    """An alert update violated the persisted lifecycle or validation rules."""
+
+
 class RiskUpdateError(ValueError):
     """A risk update violated the persisted lifecycle or validation rules."""
 
@@ -498,6 +506,159 @@ class PostgresStore:
                 raise RiskVersionConflict("risk_version_conflict") from exc
             if exc.sqlstate == "22023":
                 raise RiskUpdateError("invalid_risk_update") from exc
+            raise
+        return dict(row) if row else None
+
+    def list_audit_events(
+        self, tenant_id: str, principal_id: str, *,
+        event_type: str | None = None, since: datetime | None = None,
+        before_event_id: int | None = None, limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 250:
+            raise ValueError("audit event limit must be between 1 and 250")
+        if event_type is not None and (
+            not isinstance(event_type, str) or not event_type or len(event_type) > 128
+        ):
+            raise ValueError("invalid audit event type filter")
+        if before_event_id is not None and (
+            not isinstance(before_event_id, int) or isinstance(before_event_id, bool)
+            or before_event_id < 1
+        ):
+            raise ValueError("before_event_id must be a positive integer")
+        clauses = ["tenant_id = %s"]
+        params: list[Any] = [tenant_id]
+        if event_type is not None:
+            clauses.append("event_type = %s")
+            params.append(event_type)
+        if since is not None:
+            clauses.append("occurred_at >= %s")
+            params.append(since)
+        if before_event_id is not None:
+            clauses.append("event_id < %s")
+            params.append(before_event_id)
+        params.append(limit)
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            rows = conn.execute(
+                f"""
+                SELECT event_id, occurred_at, request_id, tenant_id, principal_id,
+                       event_type, action, resource_id, permit_id, execution_id,
+                       reason_code, policy_revision, decision_id, details
+                FROM public.audit_events
+                WHERE {' AND '.join(clauses)}
+                ORDER BY event_id DESC
+                LIMIT %s
+                """,
+                params,
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def evaluate_security_alerts(
+        self, *, tenant_id: str, actor_subject: str, request_id: str | None,
+        threshold: int = 5, window_seconds: int = 300,
+    ) -> int:
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, actor_subject)
+            row = conn.execute(
+                """
+                SELECT public.paca_evaluate_security_alerts(%s, %s, %s, %s, %s) AS changed_count
+                """,
+                (tenant_id, actor_subject, request_id, threshold, window_seconds),
+            ).fetchone()
+        return int(row["changed_count"])
+
+    def list_security_alerts(
+        self, tenant_id: str, principal_id: str, *,
+        status: str | None = None, limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 250:
+            raise ValueError("security alert limit must be between 1 and 250")
+        if status is not None and status not in {"open", "acknowledged", "resolved"}:
+            raise ValueError("invalid security alert status filter")
+        clauses = ["tenant_id = %s"]
+        params: list[Any] = [tenant_id]
+        if status is not None:
+            clauses.append("status = %s")
+            params.append(status)
+        params.append(limit)
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            rows = conn.execute(
+                f"""
+                SELECT tenant_id, alert_id, rule_id, fingerprint, severity, status,
+                       title, description, principal_id, source_event_type,
+                       first_seen_at, last_seen_at, event_count, evidence_event_ids,
+                       acknowledged_by, resolved_by, version, created_at, updated_at
+                FROM public.security_alerts
+                WHERE {' AND '.join(clauses)}
+                ORDER BY updated_at DESC, alert_id
+                LIMIT %s
+                """,
+                params,
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_security_alert(
+        self, tenant_id: str, principal_id: str, alert_id: UUID | str
+    ) -> dict[str, Any] | None:
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            row = conn.execute(
+                """
+                SELECT tenant_id, alert_id, rule_id, fingerprint, severity, status,
+                       title, description, principal_id, source_event_type,
+                       first_seen_at, last_seen_at, event_count, evidence_event_ids,
+                       acknowledged_by, resolved_by, version, created_at, updated_at
+                FROM public.security_alerts
+                WHERE tenant_id = %s AND alert_id = %s
+                """,
+                (tenant_id, UUID(str(alert_id))),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def list_security_alert_history(
+        self, tenant_id: str, principal_id: str, alert_id: UUID | str, *, limit: int = 100
+    ) -> list[dict[str, Any]]:
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 250:
+            raise ValueError("security alert history limit must be between 1 and 250")
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            rows = conn.execute(
+                """
+                SELECT history_id, tenant_id, alert_id, actor_subject, event_type,
+                       rationale, snapshot, occurred_at
+                FROM public.security_alert_history
+                WHERE tenant_id = %s AND alert_id = %s
+                ORDER BY occurred_at DESC, history_id DESC
+                LIMIT %s
+                """,
+                (tenant_id, UUID(str(alert_id)), limit),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def update_security_alert(
+        self, *, tenant_id: str, actor_subject: str, request_id: str | None,
+        alert_id: UUID | str, expected_version: int, new_status: str, rationale: str,
+    ) -> dict[str, Any] | None:
+        try:
+            with self.pool.connection() as conn, conn.transaction():
+                self._set_tenant_context(conn, tenant_id, actor_subject)
+                row = conn.execute(
+                    """
+                    SELECT * FROM public.paca_update_security_alert(
+                        %s, %s, %s, %s, %s, %s, %s
+                    )
+                    """,
+                    (
+                        tenant_id, actor_subject, request_id, UUID(str(alert_id)),
+                        expected_version, new_status, rationale,
+                    ),
+                ).fetchone()
+        except psycopg.Error as exc:
+            if exc.sqlstate == "40001":
+                raise AlertVersionConflict("alert_version_conflict") from exc
+            if exc.sqlstate == "22023":
+                raise AlertUpdateError("invalid_alert_update") from exc
             raise
         return dict(row) if row else None
 

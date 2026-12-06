@@ -107,7 +107,7 @@ The key ID selects a row in `paca_private.tenant_context_keys`. To rotate withou
 
 The official PostgreSQL image runs `/docker-entrypoint-initdb.d/` scripts only when initializing an **empty** data directory. Editing `.env` and restarting does not create `paca_runtime` or reapply grants to an existing volume.
 
-Before upgrading, take and verify a database backup. Keep the existing data volume. Before applying either migration, run the read-only privilege inventory against the actual target database as a trusted administrator and retain its output securely:
+Before upgrading, take and verify a database backup. Keep the existing data volume. Before applying the schema, monitoring and grants migrations, run the read-only privilege inventory against the actual target database as a trusted administrator and retain its output securely:
 
 ```sh
 umask 077
@@ -126,6 +126,7 @@ docker compose stop api
 docker compose up -d --force-recreate database
 docker compose exec database bash -lc 'source /docker-entrypoint-initdb.d/000-runtime-role.sh'
 docker compose exec -T database psql -U paca -d paca -v ON_ERROR_STOP=1 -f /docker-entrypoint-initdb.d/001-schema.sql
+docker compose exec -T database psql -U paca -d paca -v ON_ERROR_STOP=1 -f /docker-entrypoint-initdb.d/0015-security-monitoring.sql
 docker compose exec -T database psql -U paca -d paca -v ON_ERROR_STOP=1 -f /docker-entrypoint-initdb.d/002-runtime-grants.sql
 docker compose exec database bash -lc 'source /docker-entrypoint-initdb.d/003-tenant-context-key.sh'
 docker compose up --build -d
@@ -171,13 +172,23 @@ The harness is not the production FastAPI gateway or a customer host. Its passin
 - Registry `data_scopes` and `department_id` are currently inventory metadata. This increment does not enforce arbitrary data-scope entitlements, department lifecycle rules or general-purpose DLP. Credential material and credential issuance/rotation remain outside the registry.
 - The production service now includes a tenant-scoped AI risk register: `ai_risks` is linked to a registered AI application; risk assessments carry likelihood/impact scores, a calculated inherent severity, mitigation plan, accountable `owner_subject`, optional review due date, lifecycle status, residual scores and an optimistic version. `ai_risk_history` stores append-only before/after snapshots and rationale. The API exposes `POST/GET /v1/risks`, `GET /v1/risks/{risk_id}`, `PATCH /v1/risks/{risk_id}` and `GET /v1/risks/{risk_id}/history`. `admin` and `security` roles can create/update; `admin`, `security` and `auditor` can read. Updates require the expected version and a rationale; `accepted`/`closed` states require residual scores, and `closed` is terminal. Writes are performed by signed-context `SECURITY DEFINER` functions; the runtime role has read-only table access, and risk history cannot be updated/deleted by the runtime role. Risk history and safe audit metadata are written in the same database transaction as the risk change. The severity bands are score-based: 1–5 low, 6–11 medium, 12–19 high, 20–25 critical.
 - The risk register is a prototype capability, not a complete GRC product. `owner_subject` is an accountable identity reference and is not validated against an enterprise user directory. Mitigation is recorded as a plan and reassessment history; task assignment, evidence attachment/verification, automated reminders and risk dashboard integration are not implemented.
-- Centralized alerting/detection, incident-management workflow, governance dashboard, governance report-export endpoints, enterprise policy administration and general-purpose DLP remain roadmap items. Do not infer them from the risk register, existing audit table or workload registry.
+- Security monitoring now includes a tenant-filtered audit-event feed and an explicitly invoked repeated-authorization-denial alert evaluator with persisted alert lifecycle/history. It is a bounded prototype heuristic, not a continuously scheduled detector, SIEM, pager or notification service. Incident-management workflow, governance dashboard, governance report-export endpoints, enterprise policy administration and general-purpose DLP remain roadmap items.
 - PostgreSQL cannot atomically commit an arbitrary external API effect. On ambiguous outcomes, the service records `unknown` and does not blindly retry; downstream idempotency/reconciliation remains required.
 - An in-database append-only trigger is not immutable against an owner or superuser. Export audit events to independently controlled retention-protected storage.
 - Passing CI is not a penetration test, formal proof, independent audit, external benchmark, standards-compliance claim, or proof of research novelty.
 
 See [THREAT_MODEL.md](THREAT_MODEL.md) for trust boundaries and deployment gates.
 
+
+
+## Security event monitoring and alerts
+
+- `GET /v1/events` provides a tenant-scoped audit-event feed with event-type/time filters and a stable event-ID cursor.
+- `POST /v1/alerts/evaluate` runs the current repeated-denial rule. `threshold` is bounded to 3–100 events and `window_seconds` to 60–3600 seconds.
+- `GET /v1/alerts`, `GET /v1/alerts/{alert_id}`, `GET /v1/alerts/{alert_id}/history` and `PATCH /v1/alerts/{alert_id}` support alert review, acknowledgement and resolution.
+- The rule groups `authorization_denied` and `workload_authorization_denied` events by tenant, principal and event type. It records at most 100 evidence event IDs, not raw request payloads. Severity is medium at 3–9 events, high at 10–19, and critical at 20 or more.
+- Alert records and history are tenant-isolated with forced RLS. Runtime table writes are denied; signed-context database functions create, refresh, acknowledge and resolve alerts. History is append-only for the runtime role.
+- Evaluation is manual/API-triggered. No scheduled evaluator, external notification channel, SIEM integration or broader anomaly-detection rules are implemented. The threshold rule is a demonstrator and needs tuning against real operational baselines before production use.
 
 ## Independent audit retention exporter
 

@@ -17,6 +17,7 @@ from paca_service.auth import Principal
 from paca_service.config import Settings
 from paca_service.security import canonical_digest
 from paca_service.store import (
+    AlertVersionConflict,
     ApplicationTransitionError,
     PostgresStore,
     WorkloadApprovalError,
@@ -2149,4 +2150,177 @@ class TestPostgresStoreIntegration:
                     2, 3, "Reject forged database actor identities.",
                     "risk-owner", None,
                 ),
+            )
+
+
+    def test_security_monitoring_detects_repeated_denials_and_tracks_alert_lifecycle(self):
+        request_ids = ["monitor-denial-" + uuid4().hex for _ in range(3)]
+        for request_id in request_ids:
+            self.store.record_audit(
+                event_type="authorization_denied",
+                tenant_id=self.tenant_id,
+                principal_id=self.principal_id,
+                request_id=request_id,
+                action="file.read",
+                resource_id=self.resource_id,
+                reason_code="policy_denied",
+                details={"synthetic_test": True},
+            )
+
+        events = self.store.list_audit_events(
+            self.tenant_id, self.principal_id,
+            event_type="authorization_denied", limit=10,
+        )
+        assert len(events) == 3
+        assert all(event["tenant_id"] == self.tenant_id for event in events)
+
+        changed = self.store.evaluate_security_alerts(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="monitor-evaluate-" + uuid4().hex,
+            threshold=3,
+            window_seconds=300,
+        )
+        assert changed == 1
+        alerts = self.store.list_security_alerts(
+            self.tenant_id, self.principal_id, status="open"
+        )
+        assert len(alerts) == 1
+        alert = alerts[0]
+        assert alert["severity"] == "medium"
+        assert alert["event_count"] == 3
+        assert len(alert["evidence_event_ids"]) == 3
+        assert alert["status"] == "open"
+        assert self.store.evaluate_security_alerts(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="monitor-repeat-" + uuid4().hex,
+            threshold=3,
+            window_seconds=300,
+        ) == 0
+
+        acknowledged = self.store.update_security_alert(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="monitor-ack-" + uuid4().hex,
+            alert_id=alert["alert_id"],
+            expected_version=1,
+            new_status="acknowledged",
+            rationale="Security team has accepted ownership of this alert.",
+        )
+        assert acknowledged is not None
+        assert acknowledged["version"] == 2
+        assert acknowledged["status"] == "acknowledged"
+
+        with pytest.raises(AlertVersionConflict):
+            self.store.update_security_alert(
+                tenant_id=self.tenant_id,
+                actor_subject=self.principal_id,
+                request_id="monitor-stale-" + uuid4().hex,
+                alert_id=alert["alert_id"],
+                expected_version=1,
+                new_status="resolved",
+                rationale="A stale update must not resolve a newer alert.",
+            )
+
+        resolved = self.store.update_security_alert(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="monitor-resolve-" + uuid4().hex,
+            alert_id=alert["alert_id"],
+            expected_version=2,
+            new_status="resolved",
+            rationale="The repeated denial pattern was investigated and resolved.",
+        )
+        assert resolved is not None and resolved["status"] == "resolved"
+        history = self.store.list_security_alert_history(
+            self.tenant_id, self.principal_id, alert["alert_id"]
+        )
+        assert [row["event_type"] for row in reversed(history)] == [
+            "created", "acknowledged", "resolved"
+        ]
+
+    def test_security_alert_tables_are_tenant_scoped_and_runtime_write_fenced(self):
+        for index in range(3):
+            self.store.record_audit(
+                event_type="workload_authorization_denied",
+                tenant_id=self.tenant_id,
+                principal_id=self.principal_id,
+                request_id="monitor-rls-" + uuid4().hex,
+                reason_code="workload_not_approved",
+                details={"synthetic_test": True, "attempt": index},
+            )
+        self.store.evaluate_security_alerts(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="monitor-rls-evaluate-" + uuid4().hex,
+            threshold=3,
+            window_seconds=300,
+        )
+        alerts = self.store.list_security_alerts(self.tenant_id, self.principal_id)
+        assert len(alerts) == 1
+        alert_id = alerts[0]["alert_id"]
+
+        other_tenant = self.tenant_id + "-other"
+        other_principal = self.principal_id + "-other"
+        for index in range(3):
+            self.store.record_audit(
+                event_type="workload_authorization_denied",
+                tenant_id=other_tenant,
+                principal_id=other_principal,
+                request_id="monitor-other-" + uuid4().hex,
+                reason_code="workload_not_approved",
+                details={"synthetic_test": True, "attempt": index},
+            )
+        self.store.evaluate_security_alerts(
+            tenant_id=other_tenant,
+            actor_subject=other_principal,
+            request_id="monitor-other-evaluate-" + uuid4().hex,
+            threshold=3,
+            window_seconds=300,
+        )
+
+        with self.store.pool.connection() as conn, conn.transaction():
+            self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
+            other_visible = conn.execute(
+                "SELECT count(*) AS n FROM public.security_alerts WHERE tenant_id = %s",
+                (other_tenant,),
+            ).fetchone()["n"]
+            privileges = conn.execute(
+                """
+                SELECT
+                    has_table_privilege(current_user, 'public.security_alerts', 'SELECT') AS can_select_alerts,
+                    has_table_privilege(current_user, 'public.security_alerts', 'INSERT') AS can_insert_alerts,
+                    has_table_privilege(current_user, 'public.security_alerts', 'UPDATE') AS can_update_alerts_table,
+                    has_table_privilege(current_user, 'public.security_alerts', 'DELETE') AS can_delete_alerts,
+                    has_table_privilege(current_user, 'public.security_alert_history', 'SELECT') AS can_select_history,
+                    has_table_privilege(current_user, 'public.security_alert_history', 'INSERT') AS can_insert_history,
+                    has_function_privilege(current_user, 'public.paca_evaluate_security_alerts(text,text,text,integer,integer)', 'EXECUTE') AS can_evaluate_alerts,
+                    has_function_privilege(current_user, 'public.paca_update_security_alert(text,text,text,uuid,integer,text,text)', 'EXECUTE') AS can_execute_update_alerts
+                """
+            ).fetchone()
+            visible = conn.execute(
+                "SELECT count(*) AS n FROM public.security_alerts WHERE alert_id = %s",
+                (alert_id,),
+            ).fetchone()["n"]
+        assert other_visible == 0
+        assert visible == 1
+        assert privileges["can_select_alerts"] is True
+        assert privileges["can_insert_alerts"] is False
+        assert privileges["can_update_alerts_table"] is False
+        assert privileges["can_delete_alerts"] is False
+        assert privileges["can_select_history"] is True
+        assert privileges["can_insert_history"] is False
+        assert privileges["can_evaluate_alerts"] is True
+        assert privileges["can_execute_update_alerts"] is True
+
+        with pytest.raises(InsufficientPrivilege), self.store.pool.connection() as conn:
+            conn.execute(
+                "UPDATE public.security_alerts SET status = 'resolved' WHERE alert_id = %s",
+                (alert_id,),
+            )
+        with pytest.raises(InsufficientPrivilege), self.store.pool.connection() as conn:
+            conn.execute(
+                "UPDATE public.security_alert_history SET rationale = 'tampered' WHERE alert_id = %s",
+                (alert_id,),
             )

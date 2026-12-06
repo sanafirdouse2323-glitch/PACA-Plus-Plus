@@ -31,6 +31,8 @@ from .http_boundary import RequestBoundaryMiddleware
 from .opa import OPAClient, PolicyEngineUnavailable
 from .security import InvalidCanonicalValue, canonical_digest
 from .store import (
+    AlertUpdateError,
+    AlertVersionConflict,
     ApplicationTransitionError,
     RiskUpdateError,
     RiskVersionConflict,
@@ -143,6 +145,59 @@ class AIApplicationReviewRequest(BaseModel):
         if len(str(value)) > 32000:
             raise ValueError("conditions_size_limit_exceeded")
         return value
+
+
+class AlertEvaluationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    threshold: int = Field(default=5, ge=3, le=100)
+    window_seconds: int = Field(default=300, ge=60, le=3600)
+
+
+class SecurityAlertUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_version: int = Field(ge=1)
+    new_status: Literal["acknowledged", "resolved"]
+    rationale: str = Field(min_length=12, max_length=1000)
+
+    @field_validator("rationale")
+    @classmethod
+    def clean_alert_rationale(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 12 or chr(0) in value:
+            raise ValueError("rationale must contain at least 12 non-NUL characters")
+        return value
+
+
+def _audit_event_payload(row: dict[str, Any]) -> dict[str, Any]:
+    payload = dict(row)
+    for field in ("permit_id", "execution_id"):
+        if payload.get(field) is not None:
+            payload[field] = str(payload[field])
+    if payload.get("occurred_at") is not None:
+        payload["occurred_at"] = payload["occurred_at"].isoformat()
+    return payload
+
+
+def _security_alert_payload(row: dict[str, Any]) -> dict[str, Any]:
+    payload = dict(row)
+    if "alert_id" in payload:
+        payload["alert_id"] = str(payload["alert_id"])
+    payload["evidence_event_ids"] = list(payload.get("evidence_event_ids") or [])
+    for field in ("first_seen_at", "last_seen_at", "created_at", "updated_at"):
+        if payload.get(field) is not None:
+            payload[field] = payload[field].isoformat()
+    return payload
+
+
+def _security_alert_history_payload(row: dict[str, Any]) -> dict[str, Any]:
+    payload = dict(row)
+    if "alert_id" in payload:
+        payload["alert_id"] = str(payload["alert_id"])
+    if payload.get("occurred_at") is not None:
+        payload["occurred_at"] = payload["occurred_at"].isoformat()
+    return payload
 
 
 class AIRiskFields(BaseModel):
@@ -556,6 +611,144 @@ def create_app(
         if row is None:
             raise HTTPException(status_code=404, detail={"code": "application_not_found"})
         return _application_payload(row)
+    @app.get("/v1/events")
+    def list_audit_events(
+        event_type: str | None = None,
+        since: datetime | None = None,
+        before_event_id: int | None = None,
+        limit: int = 100,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal)
+        if since is not None and (since.tzinfo is None or since.utcoffset() is None):
+            raise HTTPException(status_code=422, detail={"code": "event_since_requires_timezone"})
+        if not 1 <= limit <= 250:
+            raise HTTPException(status_code=422, detail={"code": "invalid_event_list_limit"})
+        try:
+            rows = store.list_audit_events(
+                principal.tenant_id, principal.subject,
+                event_type=event_type, since=since,
+                before_event_id=before_event_id, limit=limit,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail={"code": "invalid_event_filter"}) from exc
+        except Exception as exc:
+            logger.exception("security event feed lookup failed")
+            raise HTTPException(status_code=503, detail={"code": "event_store_unavailable"}) from exc
+        next_cursor = rows[-1]["event_id"] if len(rows) == limit else None
+        return {
+            "items": [_audit_event_payload(row) for row in rows],
+            "limit": limit,
+            "next_before_event_id": next_cursor,
+        }
+
+    @app.post("/v1/alerts/evaluate")
+    def evaluate_security_alerts(
+        payload: AlertEvaluationRequest,
+        request: Request,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, int]:
+        require_governance_role(principal, write=True)
+        try:
+            changed = store.evaluate_security_alerts(
+                tenant_id=principal.tenant_id,
+                actor_subject=principal.subject,
+                request_id=request_id(request),
+                threshold=payload.threshold,
+                window_seconds=payload.window_seconds,
+            )
+        except Exception as exc:
+            if getattr(exc, "sqlstate", None) == "22023":
+                raise HTTPException(status_code=422, detail={"code": "invalid_alert_evaluation"}) from exc
+            logger.exception("security alert evaluation failed")
+            raise HTTPException(status_code=503, detail={"code": "alert_evaluator_unavailable"}) from exc
+        return {"alerts_created_or_refreshed": changed}
+
+    @app.get("/v1/alerts")
+    def list_security_alerts(
+        status: Literal["open", "acknowledged", "resolved"] | None = None,
+        limit: int = 100,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal)
+        if not 1 <= limit <= 250:
+            raise HTTPException(status_code=422, detail={"code": "invalid_alert_list_limit"})
+        try:
+            rows = store.list_security_alerts(
+                principal.tenant_id, principal.subject, status=status, limit=limit
+            )
+        except Exception as exc:
+            logger.exception("security alert inventory lookup failed")
+            raise HTTPException(status_code=503, detail={"code": "alert_store_unavailable"}) from exc
+        return {"items": [_security_alert_payload(row) for row in rows], "limit": limit}
+
+    @app.get("/v1/alerts/{alert_id}/history")
+    def list_security_alert_history(
+        alert_id: UUID,
+        limit: int = 100,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal)
+        if not 1 <= limit <= 250:
+            raise HTTPException(status_code=422, detail={"code": "invalid_alert_history_limit"})
+        try:
+            alert = store.get_security_alert(principal.tenant_id, principal.subject, alert_id)
+            if alert is None:
+                raise HTTPException(status_code=404, detail={"code": "alert_not_found"})
+            rows = store.list_security_alert_history(
+                principal.tenant_id, principal.subject, alert_id, limit=limit
+            )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.exception("security alert history lookup failed")
+            raise HTTPException(status_code=503, detail={"code": "alert_store_unavailable"}) from exc
+        return {"items": [_security_alert_history_payload(row) for row in rows], "limit": limit}
+
+    @app.get("/v1/alerts/{alert_id}")
+    def get_security_alert(
+        alert_id: UUID,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal)
+        try:
+            row = store.get_security_alert(principal.tenant_id, principal.subject, alert_id)
+        except Exception as exc:
+            logger.exception("security alert lookup failed")
+            raise HTTPException(status_code=503, detail={"code": "alert_store_unavailable"}) from exc
+        if row is None:
+            raise HTTPException(status_code=404, detail={"code": "alert_not_found"})
+        return _security_alert_payload(row)
+
+    @app.patch("/v1/alerts/{alert_id}")
+    def update_security_alert(
+        alert_id: UUID,
+        payload: SecurityAlertUpdateRequest,
+        request: Request,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal, write=True)
+        try:
+            row = store.update_security_alert(
+                tenant_id=principal.tenant_id,
+                actor_subject=principal.subject,
+                request_id=request_id(request),
+                alert_id=alert_id,
+                expected_version=payload.expected_version,
+                new_status=payload.new_status,
+                rationale=payload.rationale,
+            )
+        except AlertVersionConflict as exc:
+            raise HTTPException(status_code=409, detail={"code": "alert_version_conflict"}) from exc
+        except AlertUpdateError as exc:
+            raise HTTPException(status_code=422, detail={"code": "invalid_alert_update"}) from exc
+        except Exception as exc:
+            logger.exception("security alert update failed")
+            raise HTTPException(status_code=503, detail={"code": "alert_store_unavailable"}) from exc
+        if row is None:
+            raise HTTPException(status_code=404, detail={"code": "alert_not_found"})
+        return _security_alert_payload(row)
+
     @app.post("/v1/risks", status_code=201)
     def create_ai_risk(
         payload: AIRiskCreateRequest,

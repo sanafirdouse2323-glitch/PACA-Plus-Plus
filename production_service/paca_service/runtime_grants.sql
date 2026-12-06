@@ -21,6 +21,14 @@ ALTER TABLE public.ai_application_reviews OWNER TO CURRENT_USER;
 ALTER TABLE public.ai_risks OWNER TO CURRENT_USER;
 ALTER TABLE public.ai_risk_history OWNER TO CURRENT_USER;
 ALTER SEQUENCE public.ai_risk_history_history_id_seq OWNER TO CURRENT_USER;
+ALTER TABLE public.security_alerts OWNER TO CURRENT_USER;
+ALTER TABLE public.security_alert_history OWNER TO CURRENT_USER;
+ALTER SEQUENCE public.security_alert_history_history_id_seq OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_reject_security_alert_history_mutation() OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_evaluate_security_alerts(text, text, text, integer, integer)
+    OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_update_security_alert(text, text, text, uuid, integer, text, text)
+    OWNER TO CURRENT_USER;
 ALTER FUNCTION public.paca_reject_ai_risk_history_mutation() OWNER TO CURRENT_USER;
 ALTER FUNCTION public.paca_create_ai_risk(
     text, text, text, uuid, uuid, text, text, text, integer, integer, text, text, timestamptz
@@ -68,6 +76,13 @@ REVOKE ALL ON TABLE public.ai_applications, public.ai_application_reviews FROM P
 REVOKE ALL ON SEQUENCE public.ai_application_reviews_review_id_seq FROM PUBLIC, paca_runtime;
 REVOKE ALL ON TABLE public.ai_risks, public.ai_risk_history FROM PUBLIC, paca_runtime;
 REVOKE ALL ON SEQUENCE public.ai_risk_history_history_id_seq FROM PUBLIC, paca_runtime;
+REVOKE ALL ON TABLE public.security_alerts, public.security_alert_history FROM PUBLIC, paca_runtime;
+REVOKE ALL ON SEQUENCE public.security_alert_history_history_id_seq FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_reject_security_alert_history_mutation() FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_evaluate_security_alerts(text, text, text, integer, integer)
+    FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_update_security_alert(text, text, text, uuid, integer, text, text)
+    FROM PUBLIC, paca_runtime;
 REVOKE ALL ON FUNCTION public.paca_reject_ai_risk_history_mutation() FROM PUBLIC, paca_runtime;
 REVOKE ALL ON FUNCTION public.paca_create_ai_risk(
     text, text, text, uuid, uuid, text, text, text, integer, integer, text, text, timestamptz
@@ -243,5 +258,14 @@ GRANT EXECUTE ON FUNCTION public.paca_create_ai_risk(
 GRANT EXECUTE ON FUNCTION public.paca_update_ai_risk(
     text, text, text, uuid, integer, text, text, text, integer, integer, text, text,
     timestamptz, text, integer, integer, text
+) TO paca_runtime;
+-- Monitoring reads are tenant-scoped; alert evaluation and state transitions are
+-- mediated by signed-context functions rather than direct table writes.
+GRANT SELECT ON public.security_alerts, public.security_alert_history TO paca_runtime;
+GRANT EXECUTE ON FUNCTION public.paca_evaluate_security_alerts(
+    text, text, text, integer, integer
+) TO paca_runtime;
+GRANT EXECUTE ON FUNCTION public.paca_update_security_alert(
+    text, text, text, uuid, integer, text, text
 ) TO paca_runtime;
 COMMIT;
