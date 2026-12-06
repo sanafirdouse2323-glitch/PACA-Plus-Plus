@@ -2747,6 +2747,7 @@ class TestPostgresStoreIntegration:
                     has_table_privilege(current_user, 'public.ai_application_policy_history', 'INSERT') AS can_insert_history,
                     has_sequence_privilege(current_user, 'public.ai_application_policy_history_history_id_seq', 'USAGE') AS can_use_history_sequence,
                     has_function_privilege(current_user, 'public.paca_create_ai_application_policy(text,text,text,uuid,uuid,uuid,text,jsonb,text)', 'EXECUTE') AS can_create_policy,
+                    has_function_privilege(current_user, 'public.paca_lock_active_ai_application_policy(text,text,uuid)', 'EXECUTE') AS can_lock_active_policy,
                     has_function_privilege(current_user, 'public.paca_reject_ai_application_policy_history_mutation()', 'EXECUTE') AS can_call_history_trigger
                 """
             ).fetchone()
@@ -2765,6 +2766,7 @@ class TestPostgresStoreIntegration:
         assert privileges["can_insert_history"] is False
         assert privileges["can_use_history_sequence"] is False
         assert privileges["can_create_policy"] is True
+        assert privileges["can_lock_active_policy"] is True
         assert privileges["can_call_history_trigger"] is False
 
     def _create_approved_incident_workload(self):
