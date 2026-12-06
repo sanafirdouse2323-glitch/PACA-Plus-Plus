@@ -195,7 +195,7 @@ class SecurityIncidentUpdateRequest(BaseModel):
         return value
 
     @model_validator(mode="after")
-    def require_resolution_summary(self) -> "SecurityIncidentUpdateRequest":
+    def require_resolution_summary(self) -> SecurityIncidentUpdateRequest:
         if self.new_status in {"resolved", "closed"} and self.resolution_summary is None:
             raise ValueError("resolved and closed incidents require a resolution summary")
         return self
