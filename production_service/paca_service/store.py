@@ -416,6 +416,10 @@ class PostgresStore:
                      UUID(str(application_id)), name, Jsonb(definition), digest),
                 ).fetchone()
             except psycopg.Error as exc:
+                if exc.sqlstate == "23505":
+                    raise EnterprisePolicyTransitionError(
+                        "application_policy_already_exists"
+                    ) from exc
                 if exc.sqlstate in {"22023", "P0002"}:
                     raise EnterprisePolicyTransitionError(
                         "application_not_found" if exc.sqlstate == "P0002"
@@ -482,11 +486,21 @@ class PostgresStore:
                           v.status, v.created_by AS version_created_by,
                           v.created_at AS version_created_at, v.tested_by, v.tested_at,
                           v.reviewed_by, v.reviewed_at, v.last_activated_by, v.last_activated_at
-                   FROM public.ai_application_policies p
-                   JOIN public.ai_application_policy_versions v
-                     ON v.tenant_id=p.tenant_id AND v.policy_id=p.policy_id
+                   FROM public.ai_application_policies AS p
+                   JOIN LATERAL (
+                       SELECT policy_version_id, version_number, definition,
+                              definition_digest, status, created_by, created_at,
+                              tested_by, tested_at, reviewed_by, reviewed_at,
+                              last_activated_by, last_activated_at
+                       FROM public.ai_application_policy_versions AS version
+                       WHERE version.tenant_id = p.tenant_id
+                         AND version.policy_id = p.policy_id
+                       ORDER BY (version.status = 'active') DESC,
+                                version.version_number DESC
+                       LIMIT 1
+                   ) AS v ON TRUE
                    WHERE p.tenant_id=%s
-                   ORDER BY p.updated_at DESC, p.policy_id, v.version_number DESC
+                   ORDER BY p.updated_at DESC, p.policy_id
                    LIMIT %s""",
                 (tenant_id, limit),
             ).fetchall()
