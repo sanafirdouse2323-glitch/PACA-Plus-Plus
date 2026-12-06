@@ -214,6 +214,9 @@ BEGIN
     IF current_row.version <> p_expected_version THEN
         RAISE EXCEPTION 'security incident version conflict' USING ERRCODE = '40001';
     END IF;
+    IF current_row.status = 'closed' THEN
+        RAISE EXCEPTION 'closed security incidents are terminal' USING ERRCODE = '22023';
+    END IF;
     IF NOT (
         (current_row.status = 'open' AND p_new_status = 'investigating')
         OR (current_row.status = 'contained' AND p_new_status = 'resolved')
