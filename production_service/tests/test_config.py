@@ -550,3 +550,49 @@ def test_enterprise_policy_enforcement_cannot_bypass_registry_requirement():
         Settings.from_env(
             base_env(PACA_ENFORCE_ENTERPRISE_POLICY="true")
         )
+
+
+def test_security_analyst_settings_are_optional_and_secrets_are_hidden_from_repr():
+    settings = Settings.from_env(base_env())
+    assert settings.security_analyst_api_url is None
+    assert settings.security_analyst_model is None
+    assert settings.security_analyst_api_key is None
+
+    configured = Settings.from_env(
+        base_env(
+            PACA_SECURITY_ANALYST_API_URL="https://api.openai.com/v1/chat/completions",
+            PACA_SECURITY_ANALYST_MODEL="gpt-4o-mini",
+            PACA_SECURITY_ANALYST_API_KEY="synthetic-test-secret",
+        )
+    )
+    assert configured.security_analyst_api_url == (
+        "https://api.openai.com/v1/chat/completions"
+    )
+    assert configured.security_analyst_model == "gpt-4o-mini"
+    assert configured.security_analyst_api_key == "synthetic-test-secret"
+    assert "synthetic-test-secret" not in repr(configured)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"PACA_SECURITY_ANALYST_API_URL": "https://model.example.test/v1/chat/completions"},
+        {"PACA_SECURITY_ANALYST_MODEL": "security-model"},
+        {
+            "PACA_SECURITY_ANALYST_API_KEY": "orphaned-secret",
+        },
+        {
+            "PACA_SECURITY_ANALYST_API_URL": "http://model.example.test/v1/chat/completions",
+            "PACA_SECURITY_ANALYST_MODEL": "security-model",
+        },
+        {
+            "PACA_SECURITY_ANALYST_API_URL": "http://localhost:9999/v1/chat/completions",
+            "PACA_SECURITY_ANALYST_MODEL": "security-model",
+        },
+    ],
+)
+def test_security_analyst_settings_reject_partial_or_insecure_configuration(
+    overrides: dict[str, str],
+):
+    with pytest.raises(ConfigurationError):
+        Settings.from_env(base_env(**overrides))
