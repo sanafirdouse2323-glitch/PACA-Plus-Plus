@@ -18,8 +18,8 @@ from paca_service.config import Settings
 from paca_service.security import canonical_digest
 from paca_service.store import (
     AlertVersionConflict,
-    IncidentContainmentBlocked,
     ApplicationTransitionError,
+    IncidentContainmentBlocked,
     PostgresStore,
     WorkloadApprovalError,
 )
