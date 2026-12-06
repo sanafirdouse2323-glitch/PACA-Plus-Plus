@@ -1,0 +1,337 @@
+from __future__ import annotations
+
+import re
+from collections import Counter
+from dataclasses import dataclass
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+
+from .security import InvalidCanonicalValue, canonical_digest
+
+
+class PolicyDefinitionError(ValueError):
+    """An enterprise policy definition is invalid or cannot be safely applied."""
+
+
+class DataProtectionError(RuntimeError):
+    """A data-protection evaluation failed; callers must fail closed."""
+
+
+Detector = Literal["email", "phone", "payment_card", "credential", "pan"]
+DataAction = Literal["allow", "redact", "block"]
+Channel = Literal["input", "output"]
+
+_DETECTOR_CLASSIFICATION = {
+    "email": "confidential",
+    "phone": "confidential",
+    "payment_card": "restricted",
+    "credential": "restricted",
+    "pan": "restricted",
+}
+_ACTION_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.:-]{0,127}$")
+
+_EMAIL = re.compile(
+    r"(?<![A-Z0-9._%+-])[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}(?![A-Z0-9._%+-])",
+    re.IGNORECASE,
+)
+_PHONE = re.compile(r"(?<!\w)(?:\+?\d[\d\s().-]{7,}\d)(?!\w)")
+_CARD = re.compile(r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)")
+_CREDENTIAL = re.compile(
+    r"(?i)\b(?:password|passwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|authorization)"
+    r"\b\s*[:=]\s*([^\s,;]{8,})"
+)
+_PAN = re.compile(r"(?<![A-Z0-9])[A-Z]{5}[0-9]{4}[A-Z](?![A-Z0-9])", re.IGNORECASE)
+
+_MAX_DEPTH = 16
+_MAX_NODES = 10_000
+_MAX_STRING_BYTES = 100_000
+_MAX_FINDINGS = 500
+
+
+class DataProtectionRule(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    detector: Detector
+    input_action: DataAction
+    output_action: DataAction
+
+
+class EnterprisePolicyDefinition(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal[1] = 1
+    allowed_actions: list[str] = Field(min_length=1, max_length=128)
+    data_protection: list[DataProtectionRule] = Field(min_length=5, max_length=5)
+
+    @field_validator("allowed_actions")
+    @classmethod
+    def validate_allowed_actions(cls, values: list[str]) -> list[str]:
+        if any(not isinstance(value, str) or not _ACTION_RE.fullmatch(value) for value in values):
+            raise ValueError("allowed_actions contains an invalid action identifier")
+        if len(values) != len(set(values)):
+            raise ValueError("allowed_actions must not contain duplicates")
+        return values
+
+    @model_validator(mode="after")
+    def require_complete_detector_coverage(self) -> EnterprisePolicyDefinition:
+        detectors = [rule.detector for rule in self.data_protection]
+        if len(detectors) != len(set(detectors)) or set(detectors) != set(_DETECTOR_CLASSIFICATION):
+            raise ValueError("data_protection must configure each supported detector exactly once")
+        return self
+
+
+@dataclass(frozen=True)
+class DataProtectionResult:
+    outcome: Literal["allow", "redact", "block"]
+    value: Any | None
+    findings: tuple[dict[str, Any], ...]
+    reason: str
+    changed_values: int
+
+    @property
+    def blocked(self) -> bool:
+        return self.outcome == "block"
+
+    def audit_summary(self, *, channel: Channel) -> dict[str, Any]:
+        return {
+            "channel": channel,
+            "outcome": self.outcome,
+            "reason": self.reason,
+            "findings": [dict(item) for item in self.findings],
+            "changed_values": self.changed_values,
+        }
+
+
+@dataclass(frozen=True)
+class _Match:
+    start: int
+    end: int
+    detector: str
+    value_start: int
+    value_end: int
+
+
+def validate_policy_definition(value: Any) -> EnterprisePolicyDefinition:
+    try:
+        if isinstance(value, EnterprisePolicyDefinition):
+            definition = value
+        else:
+            definition = EnterprisePolicyDefinition.model_validate(value)
+    except (ValidationError, TypeError, ValueError) as exc:
+        raise PolicyDefinitionError("invalid_enterprise_policy_definition") from exc
+    return definition
+
+
+def policy_definition_document(value: Any) -> dict[str, Any]:
+    definition = validate_policy_definition(value)
+    try:
+        return definition.model_dump(mode="json")
+    except (TypeError, ValueError) as exc:
+        raise PolicyDefinitionError("invalid_enterprise_policy_definition") from exc
+
+
+def policy_definition_digest(value: Any) -> str:
+    return canonical_digest(policy_definition_document(value))
+
+
+def _luhn_valid(value: str) -> bool:
+    digits = [int(character) for character in value if character.isdigit()]
+    if not 13 <= len(digits) <= 19:
+        return False
+    checksum = 0
+    parity = len(digits) % 2
+    for index, digit in enumerate(digits):
+        if index % 2 == parity:
+            digit *= 2
+            if digit > 9:
+                digit -= 9
+        checksum += digit
+    return checksum % 10 == 0
+
+
+def _matches(text: str) -> list[_Match]:
+    found: list[_Match] = []
+
+    for match in _CREDENTIAL.finditer(text):
+        # Keep the credential name visible for operator context, but never expose
+        # the matched value in audit data or an enforcement response.
+        found.append(_Match(match.start(), match.end(), "credential", match.start(1), match.end(1)))
+
+    for match in _CARD.finditer(text):
+        if _luhn_valid(match.group(0)):
+            found.append(_Match(match.start(), match.end(), "payment_card", match.start(), match.end()))
+
+    for match in _PAN.finditer(text):
+        found.append(_Match(match.start(), match.end(), "pan", match.start(), match.end()))
+
+    for match in _EMAIL.finditer(text):
+        found.append(_Match(match.start(), match.end(), "email", match.start(), match.end()))
+
+    for match in _PHONE.finditer(text):
+        digits = sum(character.isdigit() for character in match.group(0))
+        if 8 <= digits <= 15:
+            found.append(_Match(match.start(), match.end(), "phone", match.start(), match.end()))
+
+    # Prefer credential/card/PAN/email spans if detector candidates overlap.
+    priority = {"credential": 0, "payment_card": 1, "pan": 2, "email": 3, "phone": 4}
+    found.sort(key=lambda item: (item.start, priority[item.detector], -(item.end - item.start)))
+    selected: list[_Match] = []
+    for candidate in found:
+        if selected and candidate.start < selected[-1].end:
+            continue
+        selected.append(candidate)
+    return selected
+
+
+def _transform_string(
+    text: str,
+    rules: dict[str, DataProtectionRule],
+    channel: Channel,
+) -> tuple[str, list[dict[str, Any]], int, bool]:
+    if len(text.encode("utf-8")) > _MAX_STRING_BYTES:
+        raise DataProtectionError("data_protection_string_limit_exceeded")
+
+    matches = _matches(text)
+    if len(matches) > _MAX_FINDINGS:
+        raise DataProtectionError("data_protection_finding_limit_exceeded")
+
+    counts: Counter[tuple[str, str, str]] = Counter()
+    replacements: list[tuple[int, int, str]] = []
+    blocked = False
+
+    for match in matches:
+        rule = rules[match.detector]
+        action = rule.input_action if channel == "input" else rule.output_action
+        counts[(match.detector, _DETECTOR_CLASSIFICATION[match.detector], action)] += 1
+        if action == "block":
+            blocked = True
+        elif action == "redact":
+            replacements.append(
+                (match.value_start, match.value_end, f"[REDACTED:{match.detector.upper()}]")
+            )
+
+    findings = [
+        {
+            "detector": detector,
+            "classification": classification,
+            "action": action,
+            "count": count,
+        }
+        for (detector, classification, action), count in sorted(counts.items())
+    ]
+    if blocked:
+        return text, findings, 0, True
+
+    result = text
+    for start, end, replacement in reversed(replacements):
+        result = result[:start] + replacement + result[end:]
+    return result, findings, len(replacements), False
+
+
+def _walk(
+    value: Any,
+    rules: dict[str, DataProtectionRule],
+    channel: Channel,
+    *,
+    depth: int,
+    budget: list[int],
+) -> tuple[Any, list[dict[str, Any]], int, bool]:
+    budget[0] -= 1
+    if budget[0] < 0 or depth > _MAX_DEPTH:
+        raise DataProtectionError("data_protection_complexity_limit_exceeded")
+
+    if isinstance(value, str):
+        transformed, findings, changed, blocked = _transform_string(value, rules, channel)
+        return transformed, findings, changed, blocked
+
+    if value is None or isinstance(value, (bool, int, float)):
+        return value, [], 0, False
+
+    if isinstance(value, list):
+        result: list[Any] = []
+        all_findings: list[dict[str, Any]] = []
+        changed = 0
+        blocked = False
+        for item in value:
+            transformed, findings, item_changed, item_blocked = _walk(
+                item, rules, channel, depth=depth + 1, budget=budget
+            )
+            result.append(transformed)
+            all_findings.extend(findings)
+            changed += item_changed
+            blocked = blocked or item_blocked
+        return result, all_findings, changed, blocked
+
+    if isinstance(value, dict):
+        result: dict[str, Any] = {}
+        all_findings = []
+        changed = 0
+        blocked = False
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise DataProtectionError("data_protection_non_string_object_key")
+            transformed, findings, item_changed, item_blocked = _walk(
+                item, rules, channel, depth=depth + 1, budget=budget
+            )
+            result[key] = transformed
+            all_findings.extend(findings)
+            changed += item_changed
+            blocked = blocked or item_blocked
+        return result, all_findings, changed, blocked
+
+    raise DataProtectionError("data_protection_non_json_value")
+
+
+def inspect_and_transform(
+    policy_definition: Any,
+    value: Any,
+    *,
+    channel: Channel,
+    action: str,
+) -> DataProtectionResult:
+    """Inspect JSON values and return a replacement payload when redaction applies.
+
+    A block must be handled before a protected effect or output release. A
+    redacted value must replace the original payload passed to the adapter or
+    returned to the client.
+    """
+    definition = validate_policy_definition(policy_definition)
+    if not isinstance(action, str) or not _ACTION_RE.fullmatch(action):
+        raise DataProtectionError("data_protection_action_invalid")
+
+    if action not in definition.allowed_actions:
+        return DataProtectionResult(
+            outcome="block",
+            value=None,
+            findings=({"detector": "action_policy", "classification": "n/a",
+                       "action": "block", "count": 1},),
+            reason="enterprise_policy_action_denied",
+            changed_values=0,
+        )
+
+    rules = {rule.detector: rule for rule in definition.data_protection}
+    try:
+        transformed, findings, changed, blocked = _walk(
+            value, rules, channel, depth=0, budget=[_MAX_NODES]
+        )
+        canonical_digest(transformed)
+    except (InvalidCanonicalValue, TypeError, ValueError) as exc:
+        raise DataProtectionError("data_protection_payload_invalid") from exc
+
+    if blocked:
+        return DataProtectionResult(
+            outcome="block",
+            value=None,
+            findings=tuple(findings),
+            reason="restricted_data_detected",
+            changed_values=0,
+        )
+    outcome: Literal["allow", "redact"] = "redact" if changed else "allow"
+    return DataProtectionResult(
+        outcome=outcome,
+        value=transformed,
+        findings=tuple(findings),
+        reason="sensitive_data_redacted" if changed else "no_blocking_data_detected",
+        changed_values=changed,
+    )
