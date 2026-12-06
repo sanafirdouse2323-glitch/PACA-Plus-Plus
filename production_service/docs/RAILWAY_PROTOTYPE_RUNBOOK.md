@@ -38,7 +38,7 @@ so the policy service cannot accidentally build the API image.
    bootstrap resets the role's elevated attributes, removes its direct role
    memberships, and removes database-level `CREATE` from `paca_runtime`
    and `PUBLIC`. Verify the restricted role state before continuing.
-   Then apply, as the administrator only, `paca_service/schema.sql`,
+   Then apply, as the same trusted database administrator identity throughout, `paca_service/schema.sql`,
    `paca_service/security_monitoring.sql`,
    `paca_service/incident_management.sql`, and finally
    `paca_service/runtime_grants.sql`. The schema, monitoring and incident migrations
