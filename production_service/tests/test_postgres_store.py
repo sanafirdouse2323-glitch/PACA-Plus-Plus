@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import psycopg
@@ -2589,3 +2590,114 @@ class TestPostgresStoreIntegration:
                 "UPDATE public.security_incident_history SET rationale = 'tampered' WHERE incident_id = %s",
                 (incident["incident_id"],),
             )
+
+
+    def test_governance_snapshot_is_repeatable_read_tenant_scoped_and_minimizes_data(self):
+        application = self.store.create_ai_application(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="dashboard-app-" + uuid4().hex,
+            workload_subject="dashboard-workload-" + uuid4().hex,
+            name="Dashboard Integration AI",
+            owner_subject="dashboard-owner",
+            department_id=None,
+            provider="test-provider",
+            model="test-model",
+            purpose="Exercise the tenant-scoped governance snapshot.",
+            environment="test",
+            data_scopes=["synthetic"],
+        )
+        risk = self.store.create_ai_risk(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="dashboard-risk-" + uuid4().hex,
+            risk_id=uuid4(),
+            application_id=application["application_id"],
+            category="data_exposure",
+            title="Synthetic critical data-exposure risk",
+            description="This sensitive risk description must not be in dashboard output.",
+            likelihood=5,
+            impact=4,
+            mitigation_plan="This sensitive mitigation text must not be in dashboard output.",
+            owner_subject="risk-owner",
+            review_due_at=datetime.now(UTC) - timedelta(days=1),
+        )
+        self.store.record_audit(
+            event_type="dashboard_fixture_event",
+            tenant_id=self.tenant_id,
+            principal_id=self.principal_id,
+            request_id="dashboard-audit-" + uuid4().hex,
+            action="file.read",
+            resource_id=self.resource_id,
+            reason_code="synthetic_test",
+            details={"private_payload": "must_not_be_exported"},
+        )
+
+        other_tenant = self.tenant_id + "-other"
+        other_principal = self.principal_id + "-other"
+        other_application = self.store.create_ai_application(
+            tenant_id=other_tenant,
+            actor_subject=other_principal,
+            request_id="dashboard-other-app-" + uuid4().hex,
+            workload_subject="dashboard-other-workload-" + uuid4().hex,
+            name="Other Tenant Dashboard AI",
+            owner_subject="other-owner",
+            department_id=None,
+            provider="test-provider",
+            model="test-model",
+            purpose="Verify governance snapshots never mix tenants.",
+            environment="test",
+            data_scopes=["synthetic"],
+        )
+        self.store.create_ai_risk(
+            tenant_id=other_tenant,
+            actor_subject=other_principal,
+            request_id="dashboard-other-risk-" + uuid4().hex,
+            risk_id=uuid4(),
+            application_id=other_application["application_id"],
+            category="data_exposure",
+            title="Other tenant risk must not appear",
+            description="Other tenant private description.",
+            likelihood=5,
+            impact=5,
+            mitigation_plan="Other tenant private mitigation.",
+            owner_subject="other-risk-owner",
+            review_due_at=None,
+        )
+        self.store.record_audit(
+            event_type="dashboard_other_tenant_event",
+            tenant_id=other_tenant,
+            principal_id=other_principal,
+            request_id="dashboard-other-event-" + uuid4().hex,
+            action="file.read",
+            resource_id="other-tenant-resource",
+            reason_code="synthetic_test",
+            details={},
+        )
+
+        snapshot = self.store.get_governance_snapshot(
+            self.tenant_id, self.principal_id, limit=25
+        )
+        assert snapshot["summary"]["applications"]["total"] == 1
+        assert snapshot["summary"]["risks"]["total"] == 1
+        assert snapshot["summary"]["risks"]["by_severity"]["critical"] == 1
+        assert snapshot["summary"]["risks"]["overdue_reviews"] == 1
+        assert snapshot["summary"]["events"]["by_type"]["dashboard_fixture_event"] == 1
+        assert "dashboard_other_tenant_event" not in snapshot["summary"]["events"]["by_type"]
+        assert len(snapshot["items"]["applications"]) == 1
+        assert snapshot["items"]["applications"][0]["application_id"] == str(
+            application["application_id"]
+        )
+        assert len(snapshot["items"]["risks"]) == 1
+        risk_item = snapshot["items"]["risks"][0]
+        assert risk_item["risk_id"] == risk["risk_id"]
+        assert "description" not in risk_item
+        assert "mitigation_plan" not in risk_item
+        assert all(
+            "details" not in event and event.get("tenant_id") is None
+            for event in snapshot["items"]["events"]
+        )
+        assert snapshot["limit_per_category"] == 25
+
+        with pytest.raises(ValueError, match="governance snapshot limit"):
+            self.store.get_governance_snapshot(self.tenant_id, self.principal_id, limit=0)
