@@ -55,7 +55,7 @@ python paca_deploy.py init \
 
 Replace the example address and audience with values from your own identity-provider configuration.
 
-The `policy-check` command does not require `.env` or Docker. When an authorization Rego source or application policy-data value changes, run it first. It fails when `paca.meta.revision` is stale and reports the digest to record in `opa/data.json`; then rerun `policy-check` and regenerate or update `PACA_EXPECTED_POLICY_REVISION` before deployment. The gateway compares OPA's returned revision with that configured value and fails closed on mismatch.
+The `policy-check` command does not require `.env` or Docker. It normalizes text-file line endings before hashing, so a Windows CRLF checkout and a Unix LF checkout of the same policy sources produce the same revision. When an authorization Rego source or application policy-data value changes, run it first. It fails when `paca.meta.revision` is stale and reports the digest to record in `opa/data.json`; then rerun `policy-check` and regenerate or update `PACA_EXPECTED_POLICY_REVISION` before deployment. The gateway compares OPA's returned revision with that configured value and fails closed on mismatch.
 
 This check covers the application decision policy under `opa/policies/` and `opa/data.json`. The separate `opa/remote_auth/` system policy, OPA container image, deployment configuration, and live remote bundle are not part of this digest. It does not implement signed policy promotion, approvals, policy administration, rollback, or runtime source attestation; keep OPA management interfaces restricted and use a separately reviewed release process.
 
