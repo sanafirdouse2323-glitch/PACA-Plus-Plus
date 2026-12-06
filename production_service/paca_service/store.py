@@ -473,6 +473,28 @@ class PostgresStore:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    def list_ai_application_policy_history(
+        self,
+        tenant_id: str,
+        principal_id: str,
+        policy_id: UUID | str,
+        *,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 250:
+            raise ValueError("policy history limit must be between 1 and 250")
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            rows = conn.execute(
+                """SELECT history_id, policy_id, policy_version_id, actor_subject,
+                          event_type, rationale, details, occurred_at
+                   FROM public.ai_application_policy_history
+                   WHERE tenant_id = %s AND policy_id = %s
+                   ORDER BY history_id DESC LIMIT %s""",
+                (tenant_id, UUID(str(policy_id)), limit),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def list_ai_application_policies(self, tenant_id: str, principal_id: str, *,
                                      limit: int = 100) -> list[dict[str, Any]]:
         if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 250:
