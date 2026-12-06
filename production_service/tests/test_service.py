@@ -2926,7 +2926,7 @@ def test_policy_activation_invalidates_existing_permit_and_rollback_restores_app
                      "expected_outcome": "allow"},
                     {"action": "file.read", "channel": "input",
                      "payload": {"message": "Contact user@example.test"},
-                     "expected_outcome": "allow"},
+                     "expected_outcome": "redact"},
                     {"action": "file.read", "channel": "input",
                      "payload": {"message": "4111 1111 1111 1111"},
                      "expected_outcome": "block"},
