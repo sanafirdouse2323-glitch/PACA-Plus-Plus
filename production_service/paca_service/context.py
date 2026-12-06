@@ -17,10 +17,21 @@ class WorkloadNotApproved(PermissionError):
         super().__init__(reason_code)
 
 
+class PolicyNotAssigned(PermissionError):
+    """The approved workload has no active enterprise policy assignment."""
+
+    def __init__(self, reason_code: str = "enterprise_policy_not_assigned") -> None:
+        self.reason_code = reason_code
+        super().__init__(reason_code)
+
+
 class ResourceStore(Protocol):
     def fetch_resource(self, tenant_id: str, principal_id: str, resource_id: str) -> dict[str, Any] | None: ...
     def fetch_ai_application_for_workload(
         self, tenant_id: str, principal_id: str, workload_subject: str
+    ) -> dict[str, Any] | None: ...
+    def fetch_active_ai_application_policy(
+        self, tenant_id: str, principal_id: str, application_id: str
     ) -> dict[str, Any] | None: ...
 
 
@@ -28,10 +39,17 @@ class AuthorizationContextProvider:
     """Construct OPA input using identity and resource facts from trusted sources."""
 
     def __init__(
-        self, store: ResourceStore, *, enforce_ai_application_registry: bool = False
+        self,
+        store: ResourceStore,
+        *,
+        enforce_ai_application_registry: bool = False,
+        enforce_enterprise_policy: bool = False,
     ) -> None:
+        if enforce_enterprise_policy and not enforce_ai_application_registry:
+            raise ValueError("enterprise policy enforcement requires AI application registry enforcement")
         self.store = store
         self.enforce_ai_application_registry = enforce_ai_application_registry
+        self.enforce_enterprise_policy = enforce_enterprise_policy
 
     def build(
         self,
@@ -41,6 +59,7 @@ class AuthorizationContextProvider:
         arguments: dict[str, Any],
     ) -> dict[str, Any]:
         workload_context = None
+        enterprise_policy = None
         if self.enforce_ai_application_registry:
             # workload_id is accepted only from the verified OIDC access token.
             # Older deployments without that claim bind the workload to sub.
@@ -58,8 +77,9 @@ class AuthorizationContextProvider:
                     "revoked": "workload_revoked",
                 }.get(status, "workload_not_approved")
                 raise WorkloadNotApproved(reason)
+            application_id = str(application["application_id"])
             workload_context = {
-                "application_id": str(application["application_id"]),
+                "application_id": application_id,
                 "subject": workload_subject,
                 "name": application["name"],
                 "owner_subject": application["owner_subject"],
@@ -71,6 +91,16 @@ class AuthorizationContextProvider:
                 "data_scopes": application["data_scopes"],
                 "status": "approved",
             }
+            fetch_policy = getattr(self.store, "fetch_active_ai_application_policy", None)
+            if fetch_policy is None:
+                if self.enforce_enterprise_policy:
+                    raise PolicyNotAssigned("enterprise_policy_store_unavailable")
+            else:
+                enterprise_policy = fetch_policy(
+                    principal.tenant_id, principal.subject, application_id
+                )
+            if self.enforce_enterprise_policy and enterprise_policy is None:
+                raise PolicyNotAssigned()
         # Do not disclose whether a protected resource exists to an unregistered
         # or non-approved workload. Establish workload eligibility first.
         row = self.store.fetch_resource(principal.tenant_id, principal.subject, resource_id)
@@ -97,5 +127,6 @@ class AuthorizationContextProvider:
                 "attributes": attributes,
             },
             **({"workload": workload_context} if workload_context is not None else {}),
+            **({"enterprise_policy": enterprise_policy} if enterprise_policy is not None else {}),
             "arguments": arguments,
         }
