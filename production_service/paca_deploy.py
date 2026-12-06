@@ -39,7 +39,9 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 
-def _load_policy_sources(opa_dir: Path | None = None) -> tuple[dict[str, Any], list[tuple[str, bytes]]]:
+def _load_policy_sources(
+    opa_dir: Path | None = None,
+) -> tuple[dict[str, Any], list[tuple[str, bytes]]]:
     """Load the application authorization policy sources and policy data."""
     root = Path(opa_dir) if opa_dir is not None else POLICY_DATA.parent
     policy_root = root / "policies"
