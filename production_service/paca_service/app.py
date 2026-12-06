@@ -700,6 +700,7 @@ def create_app(
         if row is None:
             raise HTTPException(status_code=404, detail={"code": "application_not_found"})
         return _application_payload(row)
+
     @app.post("/v1/incidents", status_code=201)
     def create_security_incident(
         payload: SecurityIncidentCreateRequest,
