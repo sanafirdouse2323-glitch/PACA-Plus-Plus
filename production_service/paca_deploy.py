@@ -38,7 +38,6 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-
 def _load_policy_sources(
     opa_dir: Path | None = None,
 ) -> tuple[dict[str, Any], list[tuple[str, bytes]]]:
@@ -80,12 +79,16 @@ def _load_policy_sources(
             current_path = Path(current)
             for name in tuple(directory_names):
                 if (current_path / name).is_symlink():
-                    raise DeployError("OPA policy sources must not contain symbolic-link directories.")
+                    raise DeployError(
+                        "OPA policy sources must not contain symbolic-link directories."
+                    )
             directory_names.sort()
             for name in sorted(file_names):
                 source_path = current_path / name
                 if source_path.is_symlink() or not source_path.is_file():
-                    raise DeployError("OPA policy sources must be regular files, not symbolic links.")
+                    raise DeployError(
+                        "OPA policy sources must be regular files, not symbolic links."
+                    )
                 relative_name = source_path.relative_to(root).as_posix()
                 if source_path.suffix == ".rego":
                     has_rego = True
@@ -317,7 +320,8 @@ def validate_configuration(values: dict[str, str]) -> None:
         raise DeployError(f"Deployment configuration is invalid: {exc}") from exc
     if settings.expected_policy_revision != revision:
         raise DeployError(
-            "PACA_EXPECTED_POLICY_REVISION does not match the verified OPA authorization policy revision."
+            "PACA_EXPECTED_POLICY_REVISION does not match the verified "
+            "OPA authorization policy revision."
         )
 
 
