@@ -381,7 +381,7 @@ These may be future extensions. Excluding them does not excuse incomplete securi
 | 6 | Risk management | Risk register, scoring, owner, mitigation, review and residual risk | Partially implemented: tenant-scoped records/history; no mitigation task/evidence workflow |
 | 7 | Identity administration | Administrative RBAC, trusted identity mapping and department boundaries | Not yet verified |
 | 8 | Monitoring | Central audit-event persistence/export, detection rules and configurable alerts | Partially implemented: tenant-scoped event feed and manual repeated-denial alert evaluation/history; no scheduler, SIEM or notifications |
-| 9 | Incident management | Investigation, containment, resolution and closure history | Not yet verified |
+| 9 | Incident management | Investigation, containment, resolution and closure history | Partially implemented: manual incidents and atomic application suspension/permit revocation; no auto-creation or evidence workflow |
 | 10 | Dashboard | Live database/API-backed inventory, approvals, policies, risks, events and incidents | Not yet verified |
 | 11 | Reporting | Audit/governance reports and CSV/JSON export | Not yet verified |
 | 12 | Integration | Connected demo applications, protected resources and event pipeline | Partially implemented: gateway, OPA, PostgreSQL and agent-host demos; no integrated three-application enterprise lifecycle |
@@ -390,6 +390,9 @@ These may be future extensions. Excluding them does not excuse incomplete securi
 
 **Current implementation status (6 December 2026): partial.** The production service now exposes a tenant-scoped audit event feed and a persisted repeated-authorization-denial alert rule. Authorized operators explicitly invoke evaluation with a bounded threshold/window; alerts retain supporting event IDs, severity, acknowledgement/resolution state and append-only history. PostgreSQL integration tests cover tenant isolation and least-privilege writes. This is not continuous monitoring: there is no scheduled evaluator, SIEM integration, external notification channel or broad anomaly-detection engine.
 
+**Current implementation status (6 December 2026): partial.** Incidents can be manually created and optionally linked to an alert and registered AI application. The workflow supports investigator assignment, investigation, containment, resolution and closure with append-only history and optimistic version checks. Containment is a single PostgreSQL transaction: an approved application is suspended through the existing reviewer transition, outstanding permits are revoked, and the incident is marked contained with audit/history records. If a protected execution is active, the transaction fails closed and leaves the incident and application unchanged. Integration tests cover the successful and blocked paths.
+
+This is not a complete incident-response system. Incidents are not automatically created from alerts; there is no evidence-attachment/chain-of-custody workflow, external ticketing/SIEM/notification integration, enterprise identity-directory validation for assignees, or permanent-revocation option in the containment endpoint.
 ## 9. Definition of done
 
 PACA++ meets this prototype target only when:
