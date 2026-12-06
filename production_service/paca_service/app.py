@@ -2224,6 +2224,21 @@ def create_app(
 
         if context.get("enterprise_policy") is not None:
             try:
+                # The adapter effect may outlive the local execution-claim
+                # transaction. Re-read the active policy before releasing
+                # output so a policy activated during the adapter call governs
+                # the returned data rather than a stale pre-dispatch snapshot.
+                workload_context = context.get("workload") or {}
+                latest_policy = store.fetch_active_ai_application_policy(
+                    principal.tenant_id,
+                    principal.subject,
+                    str(workload_context.get("application_id", "")),
+                )
+                if latest_policy is None:
+                    raise HTTPException(
+                        status_code=503, detail={"code": "data_protection_unavailable"}
+                    )
+                context["enterprise_policy"] = latest_policy
                 output_protection = inspect_policy_payload(
                     context, operation, principal, rid, channel="output", value=result
                 )
