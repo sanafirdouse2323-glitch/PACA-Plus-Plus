@@ -1565,3 +1565,126 @@ def test_ai_risk_update_rejects_invalid_residual_and_status_payloads():
             json=invalid,
         )
         assert response.status_code == 422
+
+
+def test_security_event_feed_is_governance_role_protected_and_tenant_scoped():
+    app, store, _, _ = make_client()
+    store.record_audit(
+        event_type="authorization_denied", tenant_id="tenant-1",
+        principal_id="alice", request_id="event-tenant-one",
+        reason_code="policy_denied", details={"synthetic": True},
+    )
+    store.record_audit(
+        event_type="execution_rejected", tenant_id="tenant-1",
+        principal_id="bob", request_id="event-tenant-one-second",
+        reason_code="permit_invalid", details={"synthetic": True},
+    )
+    store.record_audit(
+        event_type="authorization_denied", tenant_id="tenant-2",
+        principal_id="alice", request_id="event-other-tenant",
+        reason_code="policy_denied", details={"synthetic": True},
+    )
+    with TestClient(app) as client:
+        denied = client.get("/v1/events", headers=auth_headers())
+        auditor = client.get(
+            "/v1/events?event_type=authorization_denied",
+            headers=auth_headers("signed-by-auditor"),
+        )
+    assert denied.status_code == 403
+    assert auditor.status_code == 200, auditor.text
+    items = auditor.json()["items"]
+    assert len(items) == 1
+    assert items[0]["tenant_id"] == "tenant-1"
+    assert items[0]["event_type"] == "authorization_denied"
+    assert items[0]["details"] == {"synthetic": True}
+
+
+def test_repeated_authorization_denials_create_deduplicated_alerts_and_auditable_lifecycle():
+    app, store, _, _ = make_client()
+    for index in range(3):
+        store.record_audit(
+            event_type="authorization_denied",
+            tenant_id="tenant-1",
+            principal_id="alice",
+            request_id=f"denial-{index}",
+            reason_code="policy_denied",
+            details={"attempt": index + 1},
+        )
+    with TestClient(app) as client:
+        ordinary_evaluation = client.post(
+            "/v1/alerts/evaluate",
+            headers=auth_headers(),
+            json={"threshold": 3, "window_seconds": 300},
+        )
+        evaluated = client.post(
+            "/v1/alerts/evaluate",
+            headers=auth_headers("signed-by-security"),
+            json={"threshold": 3, "window_seconds": 300},
+        )
+        assert ordinary_evaluation.status_code == 403
+        assert evaluated.status_code == 200, evaluated.text
+        assert evaluated.json()["alerts_created_or_refreshed"] == 1
+
+        listed = client.get(
+            "/v1/alerts?status=open",
+            headers=auth_headers("signed-by-auditor"),
+        )
+        assert listed.status_code == 200, listed.text
+        alert = listed.json()["items"][0]
+        alert_id = alert["alert_id"]
+        assert alert["severity"] == "medium"
+        assert alert["event_count"] == 3
+        assert len(alert["evidence_event_ids"]) == 3
+        assert alert["status"] == "open"
+
+        repeated = client.post(
+            "/v1/alerts/evaluate",
+            headers=auth_headers("signed-by-security"),
+            json={"threshold": 3, "window_seconds": 300},
+        )
+        assert repeated.status_code == 200
+        assert repeated.json()["alerts_created_or_refreshed"] == 0
+
+        update = {
+            "expected_version": 1,
+            "new_status": "acknowledged",
+            "rationale": "Security team has accepted ownership of this alert.",
+        }
+        unauthorized_update = client.patch(
+            f"/v1/alerts/{alert_id}", headers=auth_headers(), json=update
+        )
+        acknowledged = client.patch(
+            f"/v1/alerts/{alert_id}",
+            headers=auth_headers("signed-by-security"),
+            json=update,
+        )
+        stale = client.patch(
+            f"/v1/alerts/{alert_id}",
+            headers=auth_headers("signed-by-security"),
+            json=update,
+        )
+        assert unauthorized_update.status_code == 403
+        assert acknowledged.status_code == 200, acknowledged.text
+        assert acknowledged.json()["status"] == "acknowledged"
+        assert stale.status_code == 409
+
+        resolved = client.patch(
+            f"/v1/alerts/{alert_id}",
+            headers=auth_headers("signed-by-admin"),
+            json={
+                "expected_version": 2,
+                "new_status": "resolved",
+                "rationale": "The repeated denial pattern was investigated and resolved.",
+            },
+        )
+        assert resolved.status_code == 200, resolved.text
+        assert resolved.json()["status"] == "resolved"
+
+        history = client.get(
+            f"/v1/alerts/{alert_id}/history",
+            headers=auth_headers("signed-by-auditor"),
+        )
+        assert history.status_code == 200
+        assert [item["event_type"] for item in reversed(history.json()["items"])] == [
+            "created", "acknowledged", "resolved"
+        ]
