@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import stat
 from unittest.mock import MagicMock, Mock
 
@@ -38,7 +39,61 @@ def test_environment_generation_uses_independent_secrets_and_repository_policy(m
     assert values["PACA_JWT_ISSUER"] == "https://id.example.test/realms/paca"
     assert values["PACA_JWT_JWKS_URL"] == "https://id.example.test/realms/paca/keys"
     assert values["PACA_JWT_AUDIENCE"] == "paca-api"
-    assert values["PACA_EXPECTED_POLICY_REVISION"] == "paca-dev-2026-10-23"
+    assert values["PACA_EXPECTED_POLICY_REVISION"] == paca_deploy.verify_policy_revision()
+
+
+def test_policy_revision_is_content_addressed_and_revision_field_is_excluded(tmp_path):
+    copied_opa = tmp_path / "opa"
+    shutil.copytree(paca_deploy.POLICY_DATA.parent, copied_opa)
+
+    expected = paca_deploy.compute_policy_revision(copied_opa)
+    assert expected == "sha256:0fd3ca1784e068ef382fe68920a7eb99717db3c6afadfbd21b94968ce39db5c3"
+
+    data_path = copied_opa / "data.json"
+    policy_data = json.loads(data_path.read_text(encoding="utf-8"))
+    policy_data["paca"]["meta"]["revision"] = "sha256:" + "0" * 64
+    data_path.write_text(json.dumps(policy_data, indent=2) + "\n", encoding="utf-8")
+
+    # The revision label is excluded from its own digest, but a stale label fails verification.
+    assert paca_deploy.compute_policy_revision(copied_opa) == expected
+    with pytest.raises(paca_deploy.DeployError, match="policy revision is stale"):
+        paca_deploy.verify_policy_revision(copied_opa)
+
+    policy_data["paca"]["meta"]["revision"] = expected
+    data_path.write_text(json.dumps(policy_data, indent=2) + "\n", encoding="utf-8")
+    assert paca_deploy.verify_policy_revision(copied_opa) == expected
+
+    policy_file = copied_opa / "policies" / "authz.rego"
+    original_source = policy_file.read_bytes()
+    policy_file.write_bytes(original_source.replace(b"\n", b"\r\n"))
+    assert paca_deploy.compute_policy_revision(copied_opa) == expected
+
+    policy_file.write_bytes(original_source + b"\n# content change\n")
+    assert paca_deploy.compute_policy_revision(copied_opa) != expected
+    with pytest.raises(paca_deploy.DeployError, match="policy revision is stale"):
+        paca_deploy.verify_policy_revision(copied_opa)
+
+
+def test_policy_revision_changes_when_application_policy_data_changes(tmp_path):
+    copied_opa = tmp_path / "opa"
+    shutil.copytree(paca_deploy.POLICY_DATA.parent, copied_opa)
+
+    original = paca_deploy.compute_policy_revision(copied_opa)
+    data_path = copied_opa / "data.json"
+    policy_data = json.loads(data_path.read_text(encoding="utf-8"))
+    policy_data["paca"]["policy_config"] = {"strict_mode": True}
+    policy_data["paca"]["meta"]["revision"] = original
+    data_path.write_text(json.dumps(policy_data, indent=2) + "\n", encoding="utf-8")
+
+    assert paca_deploy.compute_policy_revision(copied_opa) != original
+
+
+def test_policy_check_cli_does_not_require_environment_or_docker(monkeypatch, capsys):
+    revision = "sha256:0fd3ca1784e068ef382fe68920a7eb99717db3c6afadfbd21b94968ce39db5c3"
+    monkeypatch.setattr(paca_deploy, "verify_policy_revision", lambda: revision)
+
+    assert paca_deploy.main(["policy-check"]) == 0
+    assert revision in capsys.readouterr().out
 
 
 def test_configuration_validation_reuses_runtime_settings(monkeypatch):

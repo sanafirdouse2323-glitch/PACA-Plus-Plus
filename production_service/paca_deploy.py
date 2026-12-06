@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
+import hashlib
 import ipaddress
 import json
 import os
@@ -35,6 +36,134 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         self, request: Any, fp: Any, code: int, msg: str, headers: Any, new_url: str
     ) -> None:
         return None
+
+
+def _load_policy_sources(
+    opa_dir: Path | None = None,
+) -> tuple[dict[str, Any], list[tuple[str, bytes]]]:
+    """Load the application authorization policy sources and policy data."""
+    root = Path(opa_dir) if opa_dir is not None else POLICY_DATA.parent
+    policy_root = root / "policies"
+    data_path = root / "data.json"
+    if root.is_symlink() or not root.is_dir():
+        raise DeployError("OPA policy directory is missing or is a symbolic link.")
+    if policy_root.is_symlink() or not policy_root.is_dir():
+        raise DeployError("OPA policies directory is missing or is a symbolic link.")
+    if data_path.is_symlink() or not data_path.is_file():
+        raise DeployError("OPA data.json is missing, not a regular file, or is a symbolic link.")
+
+    try:
+        policy_data = json.loads(data_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise DeployError("OPA data.json must be valid UTF-8 JSON.") from exc
+    if not isinstance(policy_data, dict):
+        raise DeployError("OPA data.json must contain a JSON object.")
+    paca = policy_data.get("paca")
+    metadata = paca.get("meta") if isinstance(paca, dict) else None
+    if not isinstance(metadata, dict):
+        raise DeployError("OPA data.json must define paca.meta.")
+    recorded_revision = metadata.get("revision")
+    if not isinstance(recorded_revision, str) or not recorded_revision.strip():
+        raise DeployError("OPA data.json must define a non-empty paca.meta.revision.")
+
+    source_files: list[tuple[str, bytes]] = []
+    has_rego = False
+
+    def walk_error(error: OSError) -> None:
+        raise DeployError(f"Could not inspect OPA policy sources: {error}") from error
+
+    try:
+        for current, directory_names, file_names in os.walk(
+            policy_root, topdown=True, onerror=walk_error, followlinks=False
+        ):
+            current_path = Path(current)
+            for name in tuple(directory_names):
+                if (current_path / name).is_symlink():
+                    raise DeployError(
+                        "OPA policy sources must not contain symbolic-link directories."
+                    )
+            directory_names.sort()
+            for name in sorted(file_names):
+                source_path = current_path / name
+                if source_path.is_symlink() or not source_path.is_file():
+                    raise DeployError(
+                        "OPA policy sources must be regular files, not symbolic links."
+                    )
+                relative_name = source_path.relative_to(root).as_posix()
+                if source_path.suffix == ".rego":
+                    has_rego = True
+                source_content = source_path.read_bytes()
+                if source_path.suffix.lower() in {".rego", ".json", ".yaml", ".yml"}:
+                    # Git may check out text sources with CRLF on Windows; normalize
+                    # line endings so the same Git tree produces the same digest.
+                    source_content = source_content.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+                source_files.append((relative_name, source_content))
+    except OSError as exc:
+        raise DeployError(f"Could not read OPA policy sources: {exc}") from exc
+
+    if not source_files or not has_rego:
+        raise DeployError("OPA policies directory must contain at least one Rego policy source.")
+    source_files.sort(key=lambda item: item[0])
+    return policy_data, source_files
+
+
+def _hash_policy_revision(
+    policy_data: dict[str, Any], source_files: list[tuple[str, bytes]]
+) -> str:
+    # Exclude only the revision field to avoid a self-referential digest.
+    # Every file under opa/policies and all remaining data.json values are covered.
+    metadata = policy_data["paca"]["meta"]
+    metadata.pop("revision", None)
+    try:
+        canonical_data = json.dumps(
+            policy_data,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            allow_nan=False,
+        ).encode("utf-8")
+    except (TypeError, ValueError, UnicodeEncodeError) as exc:
+        raise DeployError("OPA policy data must be finite, canonicalizable JSON.") from exc
+
+    digest = hashlib.sha256()
+    digest.update(b"PACA-OPA-AUTHZ-POLICY-V1\0")
+
+    def add_framed(name: str, payload: bytes) -> None:
+        encoded_name = name.encode("utf-8")
+        digest.update(len(encoded_name).to_bytes(8, "big"))
+        digest.update(encoded_name)
+        digest.update(len(payload).to_bytes(8, "big"))
+        digest.update(payload)
+
+    for relative_name, source in source_files:
+        add_framed(relative_name, source)
+    add_framed("data.json", canonical_data)
+    return "sha256:" + digest.hexdigest()
+
+
+def compute_policy_revision(opa_dir: Path | None = None) -> str:
+    """Return the deterministic SHA-256 identity of the application OPA policy."""
+    policy_data, source_files = _load_policy_sources(opa_dir)
+    return _hash_policy_revision(policy_data, source_files)
+
+
+def verify_policy_revision(opa_dir: Path | None = None) -> str:
+    """Fail unless data.json records the digest of the checked-in application policy."""
+    policy_data, source_files = _load_policy_sources(opa_dir)
+    recorded = policy_data["paca"]["meta"]["revision"]
+    calculated = _hash_policy_revision(policy_data, source_files)
+    if recorded != calculated:
+        raise DeployError(
+            "OPA policy revision is stale: opa/data.json records "
+            f"{recorded!r}, but the application policy sources calculate {calculated}. "
+            "Update paca.meta.revision to the calculated value and rerun policy-check."
+        )
+    return calculated
+
+
+def policy_check() -> None:
+    revision = verify_policy_revision()
+    print(f"OPA authorization policy revision verified: {revision}")
 
 
 def oidc_metadata(discovery_url: str) -> dict[str, str]:
@@ -117,12 +246,9 @@ def make_environment(discovery: dict[str, str], audience: str) -> str:
         raise DeployError("Choose a simple API audience without whitespace or .env metacharacters.")
     try:
         template = ENV_EXAMPLE.read_text(encoding="utf-8")
-        policy = json.loads(POLICY_DATA.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except OSError as exc:
         raise DeployError(f"Could not read deployment defaults: {exc}") from exc
-    revision = policy.get("paca", {}).get("meta", {}).get("revision")
-    if not isinstance(revision, str):
-        raise DeployError("OPA policy revision is missing from opa/data.json.")
+    revision = verify_policy_revision()
 
     values = {
         "POSTGRES_PASSWORD": secrets.token_hex(32),
@@ -192,14 +318,16 @@ def validate_configuration(values: dict[str, str]) -> None:
         + values["PACA_RUNTIME_PASSWORD"]
         + "@database:5432/paca"
     )
+    revision = verify_policy_revision()
     try:
         settings = Settings.from_env(values)
-        policy = json.loads(POLICY_DATA.read_text(encoding="utf-8"))
-    except (ConfigurationError, OSError, json.JSONDecodeError) as exc:
+    except ConfigurationError as exc:
         raise DeployError(f"Deployment configuration is invalid: {exc}") from exc
-    revision = policy.get("paca", {}).get("meta", {}).get("revision")
     if settings.expected_policy_revision != revision:
-        raise DeployError("PACA_EXPECTED_POLICY_REVISION does not match opa/data.json.")
+        raise DeployError(
+            "PACA_EXPECTED_POLICY_REVISION does not match the verified "
+            "OPA authorization policy revision."
+        )
 
 
 def compose(*arguments: str) -> None:
@@ -545,6 +673,10 @@ def main(argv: list[str] | None = None) -> int:
     for name in ("check", "up", "status", "logs", "down"):
         commands.add_parser(name)
     commands.add_parser(
+        "policy-check",
+        help="Verify the content-addressed OPA authorization policy without Docker or .env.",
+    )
+    commands.add_parser(
         "verify",
         help="Verify a live deployment using three pre-obtained test access tokens and a provisioned file.",
     )
@@ -553,6 +685,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "init":
             init(args)
+        elif args.command == "policy-check":
+            policy_check()
         elif args.command == "check":
             check()
         elif args.command == "up":

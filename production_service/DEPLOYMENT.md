@@ -14,7 +14,7 @@ The Compose stack still includes:
 - the short-lived HMAC-signed tenant context;
 - the configured protected-action adapters.
 
-The helper automates local configuration generation, checks that the policy revision matches the checked-in policy data, validates the Compose configuration, and provides consistent start/status/log/stop commands. It does not provision an identity-provider tenant, create user claims or roles, configure external TLS/network infrastructure, migrate an existing database volume, or certify a deployment.
+The helper automates local configuration generation, verifies that the checked-in application authorization policy revision is the deterministic SHA-256 digest of all files beneath `opa/policies/` plus canonical `opa/data.json` (excluding only `paca.meta.revision`), validates the Compose configuration, and provides consistent start/status/log/stop commands. This digest is a source identity, not a signature, image-provenance attestation, or proof that a separately managed remote OPA is running the same bundle. It does not provision an identity-provider tenant, create user claims or roles, configure external TLS/network infrastructure, migrate an existing database volume, or certify a deployment.
 
 ## Prerequisites
 
@@ -28,6 +28,7 @@ The helper automates local configuration generation, checks that the policy revi
 Run these commands from the `production_service/` directory:
 
 ```sh
+python paca_deploy.py policy-check
 python paca_deploy.py init
 python paca_deploy.py check
 python paca_deploy.py up
@@ -38,7 +39,7 @@ During `init`, provide the HTTPS OIDC discovery document address, usually ending
 
 The helper then creates `.env` with:
 - independent random 32-byte values for the PostgreSQL administrator password, restricted runtime password and tenant-context HMAC key;
-- the exact policy revision read from `opa/data.json`;
+- the verified SHA-256 revision of the application authorization Rego sources and policy data from `opa/data.json`;
 - the discovered issuer and JWKS URI;
 - the audience and access-token purpose-claim defaults.
 
@@ -53,6 +54,10 @@ python paca_deploy.py init \
 ```
 
 Replace the example address and audience with values from your own identity-provider configuration.
+
+The `policy-check` command does not require `.env` or Docker. It normalizes text-file line endings before hashing, so a Windows CRLF checkout and a Unix LF checkout of the same policy sources produce the same revision. When an authorization Rego source or application policy-data value changes, run it first. It fails when `paca.meta.revision` is stale and reports the digest to record in `opa/data.json`; then rerun `policy-check` and regenerate or update `PACA_EXPECTED_POLICY_REVISION` before deployment. The gateway compares OPA's returned revision with that configured value and fails closed on mismatch.
+
+This check covers the application decision policy under `opa/policies/` and `opa/data.json`. The separate `opa/remote_auth/` system policy, OPA container image, deployment configuration, and live remote bundle are not part of this digest. It does not implement signed policy promotion, approvals, policy administration, rollback, or runtime source attestation; keep OPA management interfaces restricted and use a separately reviewed release process.
 
 ## Identity-provider configuration is still required
 
@@ -130,7 +135,7 @@ export PACA_VERIFY_SAME_TENANT_NONOWNER_TOKEN='<short-lived same-tenant non-owne
 export PACA_VERIFY_OTHER_TENANT_TOKEN='<short-lived other-tenant access token>'
 export PACA_VERIFY_RESOURCE_ID='smoke-file-001'
 # Optional when .env is not available to this command:
-export PACA_VERIFY_EXPECTED_POLICY_REVISION='paca-dev-2026-10-23'
+export PACA_VERIFY_EXPECTED_POLICY_REVISION='sha256:0fd3ca1784e068ef382fe68920a7eb99717db3c6afadfbd21b94968ce39db5c3'
 # Optional; non-loopback HTTP is rejected:
 export PACA_VERIFY_API_URL='http://127.0.0.1:8000'
 

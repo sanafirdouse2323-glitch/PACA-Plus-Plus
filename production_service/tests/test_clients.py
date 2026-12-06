@@ -20,6 +20,7 @@ from paca_service.service_tokens import ClientCredentialsTokenProvider
 
 ISSUER = "https://identity.example.org/"
 AUDIENCE = "paca-api"
+POLICY_REVISION = "sha256:0fd3ca1784e068ef382fe68920a7eb99717db3c6afadfbd21b94968ce39db5c3"
 
 
 class FakeJWKS:
@@ -186,7 +187,7 @@ def test_authenticator_fails_with_service_unavailable_when_jwks_is_unreachable()
         auth.authenticate("a.valid-looking-but-unchecked.token")
 
 
-def opa_client(handler, expected="paca-dev-2026-10-23", base_url="http://opa:8181", bearer_token=None):
+def opa_client(handler, expected=POLICY_REVISION, base_url="http://opa:8181", bearer_token=None):
     client = httpx.Client(transport=httpx.MockTransport(handler))
     return OPAClient(
         base_url,
@@ -200,7 +201,7 @@ def opa_client(handler, expected="paca-dev-2026-10-23", base_url="http://opa:818
 
 def test_opa_named_decision_result_is_parsed_with_decision_id():
     client = opa_client(lambda req: httpx.Response(
-        200, json={"result": {"allow": True, "reason": "ok", "policy_revision": "paca-dev-2026-10-23"},
+        200, json={"result": {"allow": True, "reason": "ok", "policy_revision": POLICY_REVISION},
                    "decision_id": "decision-1"}
     ))
     decision = client.evaluate({"action": "document.read"})
@@ -216,7 +217,7 @@ def test_opa_client_allows_exact_railway_private_endpoint_without_service_creden
             json={"result": {
                 "allow": False,
                 "reason": "default_deny",
-                "policy_revision": "paca-dev-2026-10-23",
+                "policy_revision": POLICY_REVISION,
             }},
         ),
         base_url="http://opa.railway.internal:8080",
@@ -240,7 +241,7 @@ def test_opa_client_rejects_untrusted_railway_private_http_endpoints(base_url: s
         OPAClient(
             base_url,
             "/v1/data/paca/authz/decision",
-            "paca-dev-2026-10-23",
+            POLICY_REVISION,
         )
 
 
@@ -249,7 +250,7 @@ def test_opa_client_rejects_untrusted_railway_private_http_endpoints(base_url: s
     [
         {},
         {"result": True},
-        {"result": {"allow": "true", "reason": "bad", "policy_revision": "paca-dev-2026-10-23"}},
+        {"result": {"allow": "true", "reason": "bad", "policy_revision": POLICY_REVISION}},
         {"result": {"allow": True, "reason": "ok"}},
         {"result": {"allow": True, "reason": "ok", "policy_revision": "wrong-revision"}},
     ],
@@ -292,7 +293,7 @@ def test_remote_opa_requires_token_and_sends_bearer_header():
         OPAClient(
             "https://opa.example.org",
             "/v1/data/paca/authz/decision",
-            "paca-dev-2026-10-23",
+            POLICY_REVISION,
         )
 
     observed = []
@@ -301,7 +302,7 @@ def test_remote_opa_requires_token_and_sends_bearer_header():
         return httpx.Response(
             200,
             json={"result": {"allow": False, "reason": "default_deny",
-                             "policy_revision": "paca-dev-2026-10-23"}},
+                             "policy_revision": POLICY_REVISION}},
         )
     client = opa_client(
         handler,
@@ -323,7 +324,7 @@ def test_opa_rejects_injected_http_client_that_enables_redirects():
         OPAClient(
             "https://opa.example.org",
             "/v1/data/paca/authz/decision",
-            "paca-dev-2026-10-23",
+            POLICY_REVISION,
             client=client,
             bearer_token="opa-service-token",
         )
@@ -332,7 +333,9 @@ def test_opa_rejects_injected_http_client_that_enables_redirects():
 
 def test_opa_response_size_limit_fails_closed():
     oversized = (
-        b'{"result":{"allow":false,"policy_revision":"paca-dev-2026-10-23","padding":"'
+        b'{"result":{"allow":false,"policy_revision":"'
+        + POLICY_REVISION.encode("ascii")
+        + b'","padding":"'
         + (b"x" * 256)
         + b'"}}'
     )
@@ -342,7 +345,7 @@ def test_opa_response_size_limit_fails_closed():
     opa = OPAClient(
         "http://opa:8181",
         "/v1/data/paca/authz/decision",
-        "paca-dev-2026-10-23",
+        POLICY_REVISION,
         client=client,
         max_response_bytes=128,
     )
@@ -356,7 +359,7 @@ def test_opa_response_size_limit_must_be_positive():
         OPAClient(
             "http://opa:8181",
             "/v1/data/paca/authz/decision",
-            "paca-dev-2026-10-23",
+            POLICY_REVISION,
             max_response_bytes=0,
         )
 
@@ -386,7 +389,7 @@ def test_opa_client_uses_automatically_refreshed_oauth_service_tokens():
                 "result": {
                     "allow": False,
                     "reason": "default_deny",
-                    "policy_revision": "paca-dev-2026-10-23",
+                    "policy_revision": POLICY_REVISION,
                 }
             },
         )
@@ -403,7 +406,7 @@ def test_opa_client_uses_automatically_refreshed_oauth_service_tokens():
     client = OPAClient(
         "https://opa.example.org",
         "/v1/data/paca/authz/decision",
-        "paca-dev-2026-10-23",
+        POLICY_REVISION,
         client=httpx.Client(transport=transport),
         token_provider=token_provider,
     )
