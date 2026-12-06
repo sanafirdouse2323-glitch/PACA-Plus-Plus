@@ -1525,6 +1525,16 @@ class PostgresStore:
                                 if "workload" in context
                                 else {}
                             ),
+                            **(
+                                {"enterprise_policy": context["enterprise_policy"]}
+                                if "enterprise_policy" in context
+                                else {}
+                            ),
+                            **(
+                                {"data_protection": context["data_protection"]}
+                                if "data_protection" in context
+                                else {}
+                            ),
                             "arguments": context.get("arguments"),
                         }
                         if canonical_digest(locked_context) != context_digest:
