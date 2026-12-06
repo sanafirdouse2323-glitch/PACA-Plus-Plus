@@ -2911,7 +2911,7 @@ def test_policy_activation_invalidates_existing_permit_and_rollback_restores_app
             headers=auth_headers("signed-by-security"),
             json={
                 "definition": enterprise_policy_definition(
-                    input_email="allow", output_email="allow"
+                    input_email="redact", output_email="allow"
                 )
             },
         )
