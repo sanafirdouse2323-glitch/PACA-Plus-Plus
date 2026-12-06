@@ -489,11 +489,11 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                     from langgraph.checkpoint.postgres import PostgresSaver
                     with PostgresSaver.from_conn_string(LANGGRAPH_DATABASE_URL) as checkpointer:
                         checkpointer.setup()
-                        with LangGraphPostgresStore.from_conn_string(LANGGRAPH_DATABASE_URL) as store:
-                            store.setup()
+                        with LangGraphPostgresStore.from_conn_string(LANGGRAPH_DATABASE_URL) as graph_store:
+                            graph_store.setup()
                             store_namespace = ("paca-oidc-e2e", thread_id)
-                            store.put(store_namespace, "persistence-probe", {"ready": True})
-                            assert store.get(store_namespace, "persistence-probe").value == {
+                            graph_store.put(store_namespace, "persistence-probe", {"ready": True})
+                            assert graph_store.get(store_namespace, "persistence-probe").value == {
                                 "ready": True
                             }
                             graph = build_paca_langgraph_agent(
@@ -501,7 +501,7 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                                 paca_client=langgraph_client,
                                 operations=[operation],
                                 checkpointer=checkpointer,
-                                store=store,
+                                store=graph_store,
                                 operation_ledger=operation_ledger,
                             )
                             graph_started = time.perf_counter()
