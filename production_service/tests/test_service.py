@@ -2224,3 +2224,107 @@ def test_security_incident_resolution_requires_a_summary():
             },
         )
         assert response.status_code == 422
+
+
+def test_governance_dashboard_and_reports_are_role_protected_and_csv_safe():
+    app, store, _, _ = make_client()
+    with TestClient(app) as client:
+        application = register_test_application(client)
+        application_id = application["application_id"]
+        store.ai_applications[("tenant-1", application_id)]["name"] = (
+            '=HYPERLINK("https://attacker.invalid","open")'
+        )
+        store.create_ai_risk(
+            tenant_id="tenant-1",
+            actor_subject="security-1",
+            request_id="dashboard-risk-create",
+            risk_id=uuid4(),
+            application_id=application_id,
+            category="data_exposure",
+            title="Sensitive data could be disclosed",
+            description="PRIVATE_RISK_DESCRIPTION_MUST_NOT_BE_EXPORTED",
+            likelihood=4,
+            impact=5,
+            mitigation_plan="PRIVATE_MITIGATION_PLAN_MUST_NOT_BE_EXPORTED",
+            owner_subject="risk-owner",
+            review_due_at=datetime.now(UTC) - timedelta(days=1),
+        )
+        store.record_audit(
+            event_type="authorization_denied",
+            tenant_id="tenant-1",
+            principal_id="alice",
+            request_id="dashboard-event",
+            action="file.read",
+            resource_id="file-1",
+            reason_code="policy_denied",
+            details={"private_payload": "PRIVATE_AUDIT_PAYLOAD_MUST_NOT_BE_EXPORTED"},
+        )
+        store.record_audit(
+            event_type="authorization_denied",
+            tenant_id="tenant-2",
+            principal_id="other-tenant-user",
+            request_id="other-dashboard-event",
+            action="file.read",
+            resource_id="other-file",
+            reason_code="policy_denied",
+            details={},
+        )
+
+        unauthenticated = client.get("/v1/governance/dashboard")
+        ordinary_user = client.get(
+            "/v1/governance/dashboard", headers=auth_headers("signed-by-test-idp")
+        )
+        dashboard = client.get(
+            "/v1/governance/dashboard?limit=25",
+            headers=auth_headers("signed-by-auditor"),
+        )
+        invalid_limit = client.get(
+            "/v1/governance/dashboard?limit=0",
+            headers=auth_headers("signed-by-auditor"),
+        )
+        assert unauthenticated.status_code == 401
+        assert ordinary_user.status_code == 403
+        assert dashboard.status_code == 200, dashboard.text
+        assert invalid_limit.status_code == 422
+
+        data = dashboard.json()
+        assert data["summary"]["applications"]["total"] == 1
+        assert data["summary"]["applications"]["by_status"]["pending"] == 1
+        assert data["summary"]["risks"]["total"] == 1
+        assert data["summary"]["risks"]["by_severity"]["critical"] == 1
+        assert data["summary"]["risks"]["overdue_reviews"] == 1
+        assert data["summary"]["events"]["last_24_hours"] == 1
+        assert len(data["items"]["events"]) == 1
+        assert data["items"]["events"][0]["principal_id"] == "alice"
+        assert "details" not in data["items"]["events"][0]
+        assert "description" not in data["items"]["risks"][0]
+        assert "mitigation_plan" not in data["items"]["risks"][0]
+        assert data["items"]["applications"][0]["name"].startswith("=HYPERLINK")
+
+        json_report = client.get(
+            "/v1/governance/report?format=json",
+            headers=auth_headers("signed-by-auditor"),
+        )
+        csv_report = client.get(
+            "/v1/governance/report?format=csv",
+            headers=auth_headers("signed-by-auditor"),
+        )
+        invalid_format = client.get(
+            "/v1/governance/report?format=xml",
+            headers=auth_headers("signed-by-auditor"),
+        )
+        assert json_report.status_code == 200
+        assert json_report.headers["content-disposition"].endswith(
+            'filename="paca-governance-report.json"'
+        )
+        assert json_report.json()["summary"]["risks"]["total"] == 1
+        assert csv_report.status_code == 200
+        assert csv_report.headers["content-type"].startswith("text/csv")
+        assert csv_report.headers["content-disposition"].endswith(
+            'filename="paca-governance-report.csv"'
+        )
+        assert "'=HYPERLINK(" in csv_report.text
+        assert "PRIVATE_RISK_DESCRIPTION_MUST_NOT_BE_EXPORTED" not in csv_report.text
+        assert "PRIVATE_MITIGATION_PLAN_MUST_NOT_BE_EXPORTED" not in csv_report.text
+        assert "PRIVATE_AUDIT_PAYLOAD_MUST_NOT_BE_EXPORTED" not in csv_report.text
+        assert invalid_format.status_code == 422
