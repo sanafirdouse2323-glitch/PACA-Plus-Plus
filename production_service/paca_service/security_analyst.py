@@ -161,7 +161,7 @@ class SecurityAnalyst:
                     ),
                 )
 
-        finding = self._rules_finding(alert, events)
+        finding = self._rules_finding(alert, events, ai_context)
         return self._result(
             finding,
             analysis_mode="rules_fallback",
@@ -312,13 +312,14 @@ class SecurityAnalyst:
         action_text = " ".join(actions).lower()
         safe_context = _safe_ai_context(ai_context)
         allowed_actions = set(safe_context.get("allowed_actions") or []) if safe_context else set()
-        out_of_policy_actions = actions - allowed_actions if allowed_actions else set()
+        has_active_allowlist = bool(safe_context and safe_context.get("active_policy_version"))
+        out_of_policy_actions = actions - allowed_actions if has_active_allowlist else set()
         if any(term in reason_text for term in ("credential", "token", "identity")):
             classification: Classification = "credential_abuse"
-        elif any(term in reason_text for term in ("policy", "scope", "role", "denied")):
-            classification = "policy_evasion"
         elif out_of_policy_actions:
             classification = "excessive_agency"
+        elif any(term in reason_text for term in ("policy", "scope", "role", "denied")):
+            classification = "policy_evasion"
         elif any(term in action_text for term in ("admin", "delete", "export", "write")):
             classification = "unauthorized_access"
         else:
