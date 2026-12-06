@@ -2291,12 +2291,12 @@ class TestPostgresStoreIntegration:
                 SELECT
                     has_table_privilege(current_user, 'public.security_alerts', 'SELECT') AS can_select_alerts,
                     has_table_privilege(current_user, 'public.security_alerts', 'INSERT') AS can_insert_alerts,
-                    has_table_privilege(current_user, 'public.security_alerts', 'UPDATE') AS can_update_alerts,
+                    has_table_privilege(current_user, 'public.security_alerts', 'UPDATE') AS can_update_alerts_table,
                     has_table_privilege(current_user, 'public.security_alerts', 'DELETE') AS can_delete_alerts,
                     has_table_privilege(current_user, 'public.security_alert_history', 'SELECT') AS can_select_history,
                     has_table_privilege(current_user, 'public.security_alert_history', 'INSERT') AS can_insert_history,
                     has_function_privilege(current_user, 'public.paca_evaluate_security_alerts(text,text,text,integer,integer)', 'EXECUTE') AS can_evaluate_alerts,
-                    has_function_privilege(current_user, 'public.paca_update_security_alert(text,text,text,uuid,integer,text,text)', 'EXECUTE') AS can_update_alerts
+                    has_function_privilege(current_user, 'public.paca_update_security_alert(text,text,text,uuid,integer,text,text)', 'EXECUTE') AS can_execute_update_alerts
                 """
             ).fetchone()
             visible = conn.execute(
@@ -2307,12 +2307,12 @@ class TestPostgresStoreIntegration:
         assert visible == 1
         assert privileges["can_select_alerts"] is True
         assert privileges["can_insert_alerts"] is False
-        assert privileges["can_update_alerts"] is False
+        assert privileges["can_update_alerts_table"] is False
         assert privileges["can_delete_alerts"] is False
         assert privileges["can_select_history"] is True
         assert privileges["can_insert_history"] is False
         assert privileges["can_evaluate_alerts"] is True
-        assert privileges["can_update_alerts"] is True
+        assert privileges["can_execute_update_alerts"] is True
 
         with pytest.raises(InsufficientPrivilege), self.store.pool.connection() as conn:
             conn.execute(
