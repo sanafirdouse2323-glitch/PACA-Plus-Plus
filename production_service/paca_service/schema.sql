@@ -1335,6 +1335,11 @@ REVOKE ALL ON FUNCTION public.paca_update_ai_risk(
 
 
 
+CREATE INDEX IF NOT EXISTS audit_events_tenant_time_event_idx
+    ON public.audit_events (tenant_id, occurred_at DESC, event_id DESC);
+CREATE INDEX IF NOT EXISTS audit_events_tenant_type_time_idx
+    ON public.audit_events (tenant_id, event_type, occurred_at DESC);
+
 -- Centralized tenant-scoped alert records derived from existing authorization
 -- audit events. Evaluation is explicit and bounded; it does not claim to be a
 -- continuously running SIEM or an automatic external notification service.
