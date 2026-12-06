@@ -80,3 +80,50 @@ test_tool_requires_verified_tool_allowlist if {
   denied.reason == "default_deny"
   denied.policy_revision == data.paca.meta.revision
 }
+
+
+test_active_enterprise_policy_restricts_action_allowlist if {
+  result := authz.decision with input as {
+    "principal": {"id": "alice", "tenant_id": "t1", "roles": [], "scopes": ["document:read"], "tools": []},
+    "action": "document.read",
+    "resource": {"id": "r1", "tenant_id": "t1", "owner_id": "alice",
+                 "kind": "document", "status": "active", "attributes": {}},
+    "arguments": {},
+    "enterprise_policy": {
+      "policy_id": "policy-1",
+      "version_number": 2,
+      "definition_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "definition": {
+        "schema_version": 1,
+        "allowed_actions": ["file.read"],
+        "data_protection": [],
+      },
+    },
+  }
+  result.allow == false
+  result.reason == "enterprise_policy_action_denied"
+  result.policy_revision == data.paca.meta.revision
+}
+
+test_active_enterprise_policy_allows_listed_action if {
+  result := authz.decision with input as {
+    "principal": {"id": "alice", "tenant_id": "t1", "roles": [], "scopes": ["document:read"], "tools": []},
+    "action": "document.read",
+    "resource": {"id": "r1", "tenant_id": "t1", "owner_id": "alice",
+                 "kind": "document", "status": "active", "attributes": {}},
+    "arguments": {},
+    "enterprise_policy": {
+      "policy_id": "policy-1",
+      "version_number": 2,
+      "definition_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "definition": {
+        "schema_version": 1,
+        "allowed_actions": ["document.read"],
+        "data_protection": [],
+      },
+    },
+  }
+  result.allow == true
+  result.reason == "document_read_allowed"
+  result.policy_revision == data.paca.meta.revision
+}
