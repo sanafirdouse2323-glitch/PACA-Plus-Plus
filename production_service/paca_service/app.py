@@ -412,7 +412,7 @@ def _csv_safe_cell(value: Any) -> Any:
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         return value
     text = str(value)
-    if text.lstrip(" \t\r\n").startswith(("=", "+", "-", "@")):
+    if text.lstrip(" \t\r\n\ufeff").startswith(("=", "+", "-", "@")):
         return "'" + text
     return text
 
@@ -961,10 +961,12 @@ def create_app(
 
     @app.get("/v1/governance/dashboard")
     def get_governance_dashboard(
+        response: Response,
         limit: int = 100,
         principal: Principal = Depends(current_principal),
     ) -> dict[str, Any]:
         require_governance_role(principal)
+        response.headers["Cache-Control"] = "no-store"
         if not 1 <= limit <= 250:
             raise HTTPException(
                 status_code=422, detail={"code": "invalid_governance_snapshot_limit"}
