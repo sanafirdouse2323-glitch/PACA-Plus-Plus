@@ -621,12 +621,19 @@ def create_app(
         context_provider = AuthorizationContextProvider(
             store,
             enforce_ai_application_registry=settings.enforce_ai_application_registry,
+            enforce_enterprise_policy=settings.enforce_enterprise_policy,
         )
     elif settings.enforce_ai_application_registry and not getattr(
         context_provider, "enforce_ai_application_registry", False
     ):
         raise ValueError(
             "AI application registry enforcement cannot be bypassed by a custom context provider"
+        )
+    if settings.enforce_enterprise_policy and not getattr(
+        context_provider, "enforce_enterprise_policy", False
+    ):
+        raise ValueError(
+            "enterprise policy enforcement cannot be bypassed by a custom context provider"
         )
 
     @asynccontextmanager
@@ -713,6 +720,21 @@ def create_app(
             )
             canonical_digest(context)
             return context
+        except PolicyNotAssigned as exc:
+            record_audit_or_503(
+                event_type="enterprise_policy_denied",
+                tenant_id=principal.tenant_id,
+                principal_id=principal.subject,
+                request_id=request_id_value,
+                action=operation.action,
+                resource_id=operation.resource_id,
+                reason_code=exc.reason_code,
+                details={"workload_subject": principal.workload_id or principal.subject},
+            )
+            raise HTTPException(
+                status_code=403,
+                detail={"code": "enterprise_policy_not_assigned", "reason": exc.reason_code},
+            ) from exc
         except WorkloadNotApproved as exc:
             record_audit_or_503(
                 event_type="workload_authorization_denied",
@@ -750,6 +772,60 @@ def create_app(
         except Exception as exc:
             logger.exception("unexpected policy decision failure")
             raise HTTPException(status_code=503, detail={"code": "policy_decision_unavailable"}) from exc
+
+    def inspect_policy_payload(
+        context: dict[str, Any],
+        operation: OperationRequest,
+        principal: Principal,
+        request_id_value: str,
+        *,
+        channel: Literal["input", "output"],
+        value: Any,
+    ) -> Any | None:
+        policy = context.get("enterprise_policy")
+        if policy is None:
+            return None
+        try:
+            definition = policy["definition"]
+            calculated_digest = policy_definition_digest(definition)
+            if calculated_digest != policy.get("definition_digest"):
+                raise PolicyDefinitionError("enterprise_policy_digest_mismatch")
+            result = inspect_and_transform(
+                definition, value, channel=channel, action=operation.action
+            )
+        except (DataProtectionError, PolicyDefinitionError, KeyError, TypeError) as exc:
+            logger.error("active enterprise policy could not be verified or evaluated")
+            raise HTTPException(
+                status_code=503, detail={"code": "data_protection_unavailable"}
+            ) from exc
+
+        summary = result.audit_summary(channel=channel)
+        details = {
+            "policy_id": str(policy.get("policy_id", "")),
+            "application_id": str(policy.get("application_id", "")),
+            "policy_version_id": str(policy.get("policy_version_id", "")),
+            "version_number": policy.get("version_number"),
+            "definition_digest": calculated_digest,
+            **summary,
+        }
+        record_audit_or_503(
+            event_type="data_protection_evaluated",
+            tenant_id=principal.tenant_id,
+            principal_id=principal.subject,
+            request_id=request_id_value,
+            action=operation.action,
+            resource_id=operation.resource_id,
+            reason_code=result.reason,
+            details=details,
+        )
+        if channel == "input":
+            context["data_protection"] = {
+                "policy_id": str(policy.get("policy_id", "")),
+                "version_number": policy.get("version_number"),
+                "definition_digest": calculated_digest,
+                **summary,
+            }
+        return result
 
     @app.get("/healthz")
     def healthz() -> dict[str, str]:
