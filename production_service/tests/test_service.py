@@ -2563,3 +2563,365 @@ def test_governance_dashboard_and_reports_are_role_protected_and_csv_safe():
         assert "PRIVATE_INCIDENT_DESCRIPTION_MUST_NOT_BE_EXPORTED" not in csv_report.text
         assert "PRIVATE_AUDIT_PAYLOAD_MUST_NOT_BE_EXPORTED" not in csv_report.text
         assert invalid_format.status_code == 422
+
+
+def enterprise_policy_definition(
+    *,
+    allowed_actions: list[str] | None = None,
+    input_email: str = "redact",
+    output_email: str = "redact",
+    input_phone: str = "redact",
+    output_phone: str = "redact",
+    input_card: str = "block",
+    output_card: str = "block",
+    input_credential: str = "block",
+    output_credential: str = "block",
+    input_pan: str = "block",
+    output_pan: str = "block",
+) -> dict[str, Any]:
+    return {
+        "schema_version": 1,
+        "allowed_actions": allowed_actions or ["file.read"],
+        "data_protection": [
+            {"detector": "email", "input_action": input_email, "output_action": output_email},
+            {"detector": "phone", "input_action": input_phone, "output_action": output_phone},
+            {"detector": "payment_card", "input_action": input_card, "output_action": output_card},
+            {"detector": "credential", "input_action": input_credential, "output_action": output_credential},
+            {"detector": "pan", "input_action": input_pan, "output_action": output_pan},
+        ],
+    }
+
+
+def activate_test_policy(client: TestClient, application_id: str,
+                         definition: dict[str, Any]) -> str:
+    created = client.post(
+        "/v1/policies",
+        headers=auth_headers("signed-by-security"),
+        json={
+            "application_id": application_id,
+            "name": "Customer Support Data Handling",
+            "definition": definition,
+        },
+    )
+    assert created.status_code == 201, created.text
+    policy_id = created.json()["policy_id"]
+    tests = client.post(
+        f"/v1/policies/{policy_id}/versions/1/test",
+        headers=auth_headers("signed-by-security"),
+        json={
+            "cases": [
+                {"action": "file.read", "channel": "input",
+                 "payload": {"message": "ordinary synthetic text"},
+                 "expected_outcome": "allow"},
+                {"action": "file.read", "channel": "input",
+                 "payload": {"message": "Contact user@example.test"},
+                 "expected_outcome": "redact"},
+                {"action": "file.read", "channel": "input",
+                 "payload": {"message": "4111 1111 1111 1111"},
+                 "expected_outcome": "block"},
+            ]
+        },
+    )
+    assert tests.status_code == 200, tests.text
+    reviewed = client.post(
+        f"/v1/policies/{policy_id}/versions/1/review",
+        headers=auth_headers("signed-by-admin"),
+        json={
+            "decision": "approved",
+            "rationale": "Independent review of tested policy and data handling.",
+        },
+    )
+    assert reviewed.status_code == 200, reviewed.text
+    activated = client.post(
+        f"/v1/policies/{policy_id}/versions/1/activate",
+        headers=auth_headers("signed-by-security"),
+        json={"rationale": "Activate approved policy for synthetic workload."},
+    )
+    assert activated.status_code == 200, activated.text
+    return policy_id
+
+
+def test_enterprise_policy_requires_test_and_independent_review_then_redacts_before_adapter():
+    class EmailOutputAdapter(RecordingAdapter):
+        def execute(self, request: Any) -> dict[str, Any]:
+            self.requests.append(request)
+            return {"content": "Contact output@example.test for support"}
+
+    adapter = EmailOutputAdapter()
+    app, store, opa, _ = make_client(
+        adapter=adapter,
+        enforce_ai_application_registry=True,
+        enforce_enterprise_policy=True,
+    )
+    with TestClient(app) as client:
+        application = register_test_application(client)
+        approved = review_test_application(
+            client, application["application_id"], "approved", "signed-by-security"
+        )
+        assert approved.status_code == 200
+
+        definition = enterprise_policy_definition()
+        created = client.post(
+            "/v1/policies",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "application_id": application["application_id"],
+                "name": "Customer Support Data Handling",
+                "definition": definition,
+            },
+        )
+        assert created.status_code == 201, created.text
+        policy_id = created.json()["policy_id"]
+
+        # A creator cannot approve their own draft, and activation before tests
+        # and independent review is rejected by the persisted lifecycle.
+        self_review = client.post(
+            f"/v1/policies/{policy_id}/versions/1/review",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "decision": "approved",
+                "rationale": "Attempted self approval of draft policy.",
+            },
+        )
+        premature_activation = client.post(
+            f"/v1/policies/{policy_id}/versions/1/activate",
+            headers=auth_headers("signed-by-security"),
+            json={"rationale": "Attempted early policy activation."},
+        )
+        assert self_review.status_code == 409
+        assert premature_activation.status_code == 409
+
+        policy_id = activate_test_policy(
+            client, application["application_id"], definition
+        ) if False else policy_id
+        tests = client.post(
+            f"/v1/policies/{policy_id}/versions/1/test",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "cases": [
+                    {"action": "file.read", "channel": "input",
+                     "payload": {"message": "ordinary synthetic text"},
+                     "expected_outcome": "allow"},
+                    {"action": "file.read", "channel": "input",
+                     "payload": {"message": "Contact user@example.test"},
+                     "expected_outcome": "redact"},
+                    {"action": "file.read", "channel": "input",
+                     "payload": {"message": "4111 1111 1111 1111"},
+                     "expected_outcome": "block"},
+                ]
+            },
+        )
+        assert tests.status_code == 200, tests.text
+        assert tests.json()["tested"] is True
+        reviewed = client.post(
+            f"/v1/policies/{policy_id}/versions/1/review",
+            headers=auth_headers("signed-by-admin"),
+            json={
+                "decision": "approved",
+                "rationale": "Independent review of tested policy and data handling.",
+            },
+        )
+        assert reviewed.status_code == 200, reviewed.text
+        activated = client.post(
+            f"/v1/policies/{policy_id}/versions/1/activate",
+            headers=auth_headers("signed-by-security"),
+            json={"rationale": "Activate approved policy for synthetic workload."},
+        )
+        assert activated.status_code == 200, activated.text
+
+        arguments = {"message": "Please contact user@example.test"}
+        authorization = client.post(
+            "/v1/authorizations",
+            headers=auth_headers(),
+            json={"action": "file.read", "resource_id": "file-1", "arguments": arguments},
+        )
+        assert authorization.status_code == 201, authorization.text
+        assert authorization.json()["enterprise_policy"]["version_number"] == 1
+        assert opa.inputs[-1]["data_protection"]["outcome"] == "redact"
+        assert "user@example.test" not in repr(opa.inputs[-1]["data_protection"])
+
+        execution = client.post(
+            "/v1/executions",
+            headers={**auth_headers(), "Idempotency-Key": "dlp-redaction-output"},
+            json={
+                "permit_id": authorization.json()["permit_id"],
+                "action": "file.read",
+                "resource_id": "file-1",
+                "arguments": arguments,
+            },
+        )
+
+    assert execution.status_code == 200, execution.text
+    assert adapter.requests[0].arguments == {
+        "message": "Please contact [REDACTED:EMAIL]"
+    }
+    assert adapter.requests[0].context["arguments"] == {
+        "message": "Please contact [REDACTED:EMAIL]"
+    }
+    assert execution.json()["result"]["content"] == (
+        "Contact [REDACTED:EMAIL] for support"
+    )
+    data_events = [
+        event for event in store.audit_events
+        if event["event_type"] == "data_protection_evaluated"
+    ]
+    assert len(data_events) >= 2
+    assert all("user@example.test" not in repr(event) for event in data_events)
+    assert all("output@example.test" not in repr(event) for event in data_events)
+
+
+def test_enterprise_policy_blocks_restricted_input_and_never_calls_adapter_or_opa():
+    adapter = RecordingAdapter()
+    app, store, opa, _ = make_client(
+        adapter=adapter,
+        enforce_ai_application_registry=True,
+        enforce_enterprise_policy=True,
+    )
+    with TestClient(app) as client:
+        application = register_test_application(client)
+        approved = review_test_application(
+            client, application["application_id"], "approved", "signed-by-security"
+        )
+        assert approved.status_code == 200
+        activate_test_policy(
+            client, application["application_id"],
+            enterprise_policy_definition(input_card="block"),
+        )
+        response = client.post(
+            "/v1/authorizations",
+            headers=auth_headers(),
+            json={
+                "action": "file.read", "resource_id": "file-1",
+                "arguments": {"body": "4111 1111 1111 1111"},
+            },
+        )
+    assert response.status_code == 403
+    assert response.json()["detail"]["code"] == "data_protection_blocked"
+    assert adapter.requests == []
+    assert opa.inputs == []
+    assert not store.permits
+    events = [event for event in store.audit_events
+              if event["event_type"] == "data_protection_evaluated"]
+    assert len(events) == 1
+    assert "4111 1111 1111 1111" not in repr(events)
+
+
+def test_policy_activation_invalidates_existing_permit_and_rollback_restores_approved_version():
+    adapter = RecordingAdapter()
+    app, store, _opa, _ = make_client(
+        adapter=adapter,
+        enforce_ai_application_registry=True,
+        enforce_enterprise_policy=True,
+    )
+    with TestClient(app) as client:
+        application = register_test_application(client)
+        approved = review_test_application(
+            client, application["application_id"], "approved", "signed-by-security"
+        )
+        assert approved.status_code == 200
+        policy_id = activate_test_policy(
+            client, application["application_id"], enterprise_policy_definition()
+        )
+        old_permit = authorize(client)
+
+        version2 = client.post(
+            f"/v1/policies/{policy_id}/versions",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "definition": enterprise_policy_definition(
+                    input_email="allow", output_email="allow"
+                )
+            },
+        )
+        assert version2.status_code == 201, version2.text
+        tests = client.post(
+            f"/v1/policies/{policy_id}/versions/2/test",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "cases": [
+                    {"action": "file.read", "channel": "input",
+                     "payload": {"message": "ordinary synthetic text"},
+                     "expected_outcome": "allow"},
+                    {"action": "file.read", "channel": "input",
+                     "payload": {"message": "Contact user@example.test"},
+                     "expected_outcome": "allow"},
+                    {"action": "file.read", "channel": "input",
+                     "payload": {"message": "4111 1111 1111 1111"},
+                     "expected_outcome": "block"},
+                ]
+            },
+        )
+        assert tests.status_code == 200, tests.text
+        reviewed = client.post(
+            f"/v1/policies/{policy_id}/versions/2/review",
+            headers=auth_headers("signed-by-admin"),
+            json={
+                "decision": "approved",
+                "rationale": "Approve revised handling after successful policy tests.",
+            },
+        )
+        assert reviewed.status_code == 200, reviewed.text
+        activated = client.post(
+            f"/v1/policies/{policy_id}/versions/2/activate",
+            headers=auth_headers("signed-by-security"),
+            json={"rationale": "Activate the newly approved version."},
+        )
+        assert activated.status_code == 200, activated.text
+
+        stale = execute(client, old_permit["permit_id"])
+        assert stale.status_code == 409
+        assert stale.json()["detail"]["code"] == "context_changed"
+        assert store.permits[old_permit["permit_id"]].status == "revoked"
+        assert adapter.requests == []
+
+        rolled_back = client.post(
+            f"/v1/policies/{policy_id}/versions/1/activate",
+            headers=auth_headers("signed-by-security"),
+            json={"rationale": "Restore the previously reviewed policy version."},
+        )
+        assert rolled_back.status_code == 200, rolled_back.text
+        versions = client.get(
+            f"/v1/policies/{policy_id}/versions",
+            headers=auth_headers("signed-by-auditor"),
+        )
+        assert versions.status_code == 200
+        states = {item["version_number"]: item["status"] for item in versions.json()["items"]}
+        assert states == {1: "active", 2: "approved"}
+
+
+class BlockedOutputAdapter(RecordingAdapter):
+    def execute(self, request: Any) -> dict[str, Any]:
+        self.requests.append(request)
+        return {"document": "restricted card 4111 1111 1111 1111"}
+
+
+def test_enterprise_policy_blocks_sensitive_output_before_client_release():
+    adapter = BlockedOutputAdapter()
+    app, store, _, _ = make_client(
+        adapter=adapter,
+        enforce_ai_application_registry=True,
+        enforce_enterprise_policy=True,
+    )
+    with TestClient(app) as client:
+        application = register_test_application(client)
+        approved = review_test_application(
+            client, application["application_id"], "approved", "signed-by-security"
+        )
+        assert approved.status_code == 200
+        activate_test_policy(
+            client, application["application_id"],
+            enterprise_policy_definition(output_card="block"),
+        )
+        permit = authorize(client)
+        response = execute(client, permit["permit_id"], idempotency_key="dlp-output-block")
+    assert response.status_code == 403
+    assert response.json()["detail"]["code"] == "data_protection_blocked"
+    assert "4111 1111 1111 1111" not in response.text
+    assert store.executions
+    data_events = [
+        event for event in store.audit_events
+        if event["event_type"] == "data_protection_evaluated"
+    ]
+    assert any(event["details"]["channel"] == "output"
+               and event["details"]["outcome"] == "block" for event in data_events)
+    assert all("4111 1111 1111 1111" not in repr(event) for event in data_events)
