@@ -42,6 +42,7 @@ from .governance_console import create_governance_console_router
 from .http_boundary import RequestBoundaryMiddleware
 from .opa import OPAClient, PolicyEngineUnavailable
 from .security import InvalidCanonicalValue, canonical_digest
+from .security_analyst import AnalystConfig, SecurityAnalyst
 from .store import (
     AlertUpdateError,
     AlertVersionConflict,
@@ -616,7 +617,17 @@ def create_app(
     authenticator: JWTAuthenticator,
     adapter_router: AdapterRouter,
     context_provider: AuthorizationContextProvider | None = None,
+    security_analyst: SecurityAnalyst | None = None,
 ) -> FastAPI:
+    if security_analyst is None:
+        security_analyst = SecurityAnalyst(
+            AnalystConfig(
+                api_url=settings.security_analyst_api_url,
+                model=settings.security_analyst_model,
+                api_key=settings.security_analyst_api_key,
+                timeout_seconds=settings.security_analyst_timeout_seconds,
+            )
+        )
     if context_provider is None:
         context_provider = AuthorizationContextProvider(
             store,
@@ -1649,6 +1660,58 @@ def create_app(
         if row is None:
             raise HTTPException(status_code=404, detail={"code": "alert_not_found"})
         return _security_alert_payload(row)
+
+    @app.post("/v1/alerts/{alert_id}/triage")
+    def triage_security_alert(
+        alert_id: UUID,
+        request: Request,
+        response: Response,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal, write=True)
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            alert = store.get_security_alert(
+                principal.tenant_id, principal.subject, alert_id
+            )
+            if alert is None:
+                raise HTTPException(status_code=404, detail={"code": "alert_not_found"})
+            evidence_ids = alert.get("evidence_event_ids") or []
+            events = store.get_audit_events_by_ids(
+                principal.tenant_id, principal.subject, evidence_ids
+            )
+            analysis = security_analyst.analyze(alert, events)
+        except HTTPException:
+            raise
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=503, detail={"code": "alert_evidence_unavailable"}
+            ) from exc
+        except Exception as exc:
+            logger.exception("AI security alert triage failed")
+            raise HTTPException(
+                status_code=503, detail={"code": "security_analyst_unavailable"}
+            ) from exc
+        record_audit_or_503(
+            event_type="security_alert_ai_triaged",
+            tenant_id=principal.tenant_id,
+            principal_id=principal.subject,
+            request_id=request_id(request),
+            action="security.alert.triage",
+            resource_id=str(alert_id),
+            reason_code=analysis["analysis_mode"],
+            details={
+                "analysis_mode": analysis["analysis_mode"],
+                "model_status": analysis["model_status"],
+                "model": analysis["model"],
+                "classification": analysis["classification"],
+                "severity": analysis["severity"],
+                "confidence": analysis["confidence"],
+                "evidence_event_ids": analysis["evidence_event_ids"],
+                "recommended_actions": analysis["recommended_actions"],
+            },
+        )
+        return {"alert_id": str(alert_id), **analysis}
 
     @app.patch("/v1/alerts/{alert_id}")
     def update_security_alert(
