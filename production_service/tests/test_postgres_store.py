@@ -2435,6 +2435,24 @@ class TestPostgresStoreIntegration:
             rationale="All incident follow-up actions are complete.",
         )
         assert closed is not None and closed["status"] == "closed"
+        with pytest.raises(IncidentUpdateError):
+            self.store.update_security_incident(
+                tenant_id=self.tenant_id,
+                actor_subject=self.principal_id,
+                request_id="incident-closed-reassign-" + uuid4().hex,
+                incident_id=incident["incident_id"],
+                expected_version=4,
+                new_status="closed",
+                assigned_to="replacement-responder",
+                resolution_summary="The incident remains closed after closure approval.",
+                rationale="A closed incident must remain immutable.",
+            )
+        unchanged = self.store.get_security_incident(
+            self.tenant_id, self.principal_id, incident["incident_id"]
+        )
+        assert unchanged is not None
+        assert unchanged["version"] == 4
+        assert unchanged["assigned_to"] == "incident-responder"
         history = self.store.list_security_incident_history(
             self.tenant_id, self.principal_id, incident["incident_id"]
         )
