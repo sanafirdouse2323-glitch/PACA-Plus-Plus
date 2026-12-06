@@ -2259,6 +2259,38 @@ def test_governance_dashboard_and_reports_are_role_protected_and_csv_safe():
             reason_code="policy_denied",
             details={"private_payload": "PRIVATE_AUDIT_PAYLOAD_MUST_NOT_BE_EXPORTED"},
         )
+        for index in range(3):
+            store.record_audit(
+                event_type="authorization_denied",
+                tenant_id="tenant-1",
+                principal_id="alice",
+                request_id=f"dashboard-denial-{index}",
+                action="file.read",
+                resource_id="file-1",
+                reason_code="policy_denied",
+                details={"attempt": index},
+            )
+        assert store.evaluate_security_alerts(
+            tenant_id="tenant-1",
+            actor_subject="security-1",
+            request_id="dashboard-alert-evaluate",
+            threshold=3,
+            window_seconds=300,
+        ) == 1
+        alert = store.list_security_alerts("tenant-1", "security-1")[0]
+        incident = store.create_security_incident(
+            tenant_id="tenant-1",
+            actor_subject="security-1",
+            request_id="dashboard-incident-create",
+            incident_id=uuid4(),
+            application_id=application_id,
+            alert_id=alert["alert_id"],
+            severity="high",
+            title="Repeated authorization denials require investigation",
+            description="PRIVATE_INCIDENT_DESCRIPTION_MUST_NOT_BE_EXPORTED",
+            assigned_to="incident-responder",
+        )
+
         store.record_audit(
             event_type="authorization_denied",
             tenant_id="tenant-2",
@@ -2285,6 +2317,7 @@ def test_governance_dashboard_and_reports_are_role_protected_and_csv_safe():
         assert unauthenticated.status_code == 401
         assert ordinary_user.status_code == 403
         assert dashboard.status_code == 200, dashboard.text
+        assert dashboard.headers["cache-control"] == "no-store"
         assert invalid_limit.status_code == 422
 
         data = dashboard.json()
@@ -2293,11 +2326,15 @@ def test_governance_dashboard_and_reports_are_role_protected_and_csv_safe():
         assert data["summary"]["risks"]["total"] == 1
         assert data["summary"]["risks"]["by_severity"]["critical"] == 1
         assert data["summary"]["risks"]["overdue_reviews"] == 1
-        assert data["summary"]["events"]["last_24_hours"] == 1
+        assert data["summary"]["alerts"]["total"] == 1
+        assert data["summary"]["alerts"]["active_by_severity"]["medium"] == 1
+        assert data["summary"]["incidents"]["total"] == 1
+        assert data["summary"]["events"]["last_24_hours"] == 4
         assert len(data["items"]["events"]) == 1
         assert data["items"]["events"][0]["principal_id"] == "alice"
         assert "details" not in data["items"]["events"][0]
         assert "description" not in data["items"]["risks"][0]
+        assert "description" not in data["items"]["incidents"][0]
         assert "mitigation_plan" not in data["items"]["risks"][0]
         assert data["items"]["applications"][0]["name"].startswith("=HYPERLINK")
 
@@ -2319,6 +2356,8 @@ def test_governance_dashboard_and_reports_are_role_protected_and_csv_safe():
         )
         assert json_report.json()["summary"]["risks"]["total"] == 1
         assert csv_report.status_code == 200
+        assert "\\nalert," in csv_report.text or "alert," in csv_report.text
+        assert "incident," in csv_report.text
         assert csv_report.headers["content-type"].startswith("text/csv")
         assert csv_report.headers["content-disposition"].endswith(
             'filename="paca-governance-report.csv"'
@@ -2326,5 +2365,6 @@ def test_governance_dashboard_and_reports_are_role_protected_and_csv_safe():
         assert "'=HYPERLINK(" in csv_report.text
         assert "PRIVATE_RISK_DESCRIPTION_MUST_NOT_BE_EXPORTED" not in csv_report.text
         assert "PRIVATE_MITIGATION_PLAN_MUST_NOT_BE_EXPORTED" not in csv_report.text
+        assert "PRIVATE_INCIDENT_DESCRIPTION_MUST_NOT_BE_EXPORTED" not in csv_report.text
         assert "PRIVATE_AUDIT_PAYLOAD_MUST_NOT_BE_EXPORTED" not in csv_report.text
         assert invalid_format.status_code == 422
