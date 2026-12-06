@@ -2509,6 +2509,16 @@ class TestPostgresStoreIntegration:
         assert self.store.fetch_active_ai_application_policy(
             self.tenant_id, self.principal_id, application_id
         ) is None
+        history = self.store.list_ai_application_policy_history(
+            self.tenant_id, self.principal_id, policy_id
+        )
+        assert [row["event_type"] for row in history[:3]] == [
+            "deactivated", "rolled_back", "activated"
+        ]
+        assert any(row["event_type"] == "approved" for row in history)
+        assert any(row["event_type"] == "tested" for row in history)
+        assert any(row["event_type"] == "version_created" for row in history)
+        assert all("definition" not in row for row in history)
 
     def test_enterprise_policy_change_is_serialized_with_atomic_execution_claim(self):
         workload_subject = "policy-claim-workload-" + uuid4().hex
