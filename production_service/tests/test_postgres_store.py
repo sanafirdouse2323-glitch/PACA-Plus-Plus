@@ -19,6 +19,7 @@ from paca_service.security import canonical_digest
 from paca_service.store import (
     AlertVersionConflict,
     ApplicationTransitionError,
+    IncidentContainmentBlocked,
     PostgresStore,
     WorkloadApprovalError,
 )
@@ -884,7 +885,7 @@ class TestPostgresStoreIntegration:
             request_id="current-registry-create",
             workload_subject=current_workload,
             name="Current Tenant AI",
-            owner_subject=self.principal_id,
+            owner_subject="application-owner",
             department_id=None,
             provider="test-provider",
             model="test-model",
@@ -2323,4 +2324,249 @@ class TestPostgresStoreIntegration:
             conn.execute(
                 "UPDATE public.security_alert_history SET rationale = 'tampered' WHERE alert_id = %s",
                 (alert_id,),
+            )
+
+
+    def _create_approved_incident_workload(self):
+        application = self.store.create_ai_application(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="incident-app-create-" + uuid4().hex,
+            workload_subject="incident-workload-" + uuid4().hex,
+            name="Incident containment integration workload",
+            owner_subject="application-owner",
+            department_id=None,
+            provider="test-provider",
+            model="test-model",
+            purpose="Exercise atomic security incident containment",
+            environment="test",
+            data_scopes=[],
+        )
+        approved = self.store.review_ai_application(
+            tenant_id=self.tenant_id,
+            reviewer_subject=self.principal_id + "-security-reviewer",
+            request_id="incident-app-approve-" + uuid4().hex,
+            application_id=application["application_id"],
+            new_status="approved",
+            rationale="Approve this isolated workload for containment integration testing.",
+            conditions={},
+        )
+        assert approved is not None and approved["status"] == "approved"
+        return application
+
+    def test_incident_containment_suspends_application_and_revokes_permits_atomically(self):
+        application = self._create_approved_incident_workload()
+        app_id = application["application_id"]
+        workload_context = dict(self.context)
+        workload_context["workload"] = {"application_id": str(app_id)}
+        workload_context_digest = canonical_digest(workload_context)
+        permit = self.store.issue_permit(
+            tenant_id=self.tenant_id,
+            principal_id=self.principal_id,
+            action="file.read",
+            resource_id=self.resource_id,
+            arguments_digest=self.arguments_digest,
+            context_digest=workload_context_digest,
+            policy_revision="test-revision",
+            decision_id="incident-containment-permit",
+            ttl_seconds=120,
+            request_id="incident-permit-" + uuid4().hex,
+            workload_application_id=app_id,
+        )
+        incident = self.store.create_security_incident(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="incident-create-" + uuid4().hex,
+            incident_id=uuid4(),
+            application_id=app_id,
+            alert_id=None,
+            severity="high",
+            title="Suspicious workload authorization activity",
+            description="Containment must suspend the workload and revoke outstanding permits.",
+            assigned_to="incident-responder",
+        )
+        contained = self.store.contain_security_incident(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="incident-contain-" + uuid4().hex,
+            incident_id=incident["incident_id"],
+            expected_version=1,
+            rationale="Suspend the approved workload and revoke its outstanding permits.",
+        )
+        assert contained is not None
+        assert contained["status"] == "contained"
+        assert contained["containment_action"] == "application_suspended"
+        assert contained["version"] == 2
+
+        app_after = self.store.get_ai_application(
+            self.tenant_id, self.principal_id, app_id
+        )
+        permit_after = self.store.get_permit(
+            permit.permit_id, self.tenant_id, self.principal_id
+        )
+        assert app_after is not None and app_after["status"] == "suspended"
+        assert permit_after is not None and permit_after.status == "revoked"
+        reviews = self.store.list_ai_application_reviews(
+            self.tenant_id, self.principal_id, app_id
+        )
+        assert reviews[0]["new_status"] == "suspended"
+
+        resolved = self.store.update_security_incident(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="incident-resolve-" + uuid4().hex,
+            incident_id=incident["incident_id"],
+            expected_version=2,
+            new_status="resolved",
+            assigned_to="incident-responder",
+            resolution_summary="The application was suspended and outstanding permits were revoked.",
+            rationale="Containment was verified and the incident can be resolved.",
+        )
+        assert resolved is not None and resolved["status"] == "resolved"
+        closed = self.store.update_security_incident(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="incident-close-" + uuid4().hex,
+            incident_id=incident["incident_id"],
+            expected_version=3,
+            new_status="closed",
+            assigned_to="incident-responder",
+            resolution_summary="Follow-up review completed and incident closure approved.",
+            rationale="All incident follow-up actions are complete.",
+        )
+        assert closed is not None and closed["status"] == "closed"
+        history = self.store.list_security_incident_history(
+            self.tenant_id, self.principal_id, incident["incident_id"]
+        )
+        assert [row["event_type"] for row in reversed(history)] == [
+            "created", "contained", "resolved", "closed"
+        ]
+
+    def test_incident_containment_is_blocked_while_workload_execution_is_active(self):
+        application = self._create_approved_incident_workload()
+        app_id = application["application_id"]
+        workload_context = dict(self.context)
+        workload_context["workload"] = {"application_id": str(app_id)}
+        workload_context_digest = canonical_digest(workload_context)
+        permit = self.store.issue_permit(
+            tenant_id=self.tenant_id,
+            principal_id=self.principal_id,
+            action="file.read",
+            resource_id=self.resource_id,
+            arguments_digest=self.arguments_digest,
+            context_digest=workload_context_digest,
+            policy_revision="test-revision",
+            decision_id="active-incident-permit",
+            ttl_seconds=120,
+            request_id="active-incident-permit-" + uuid4().hex,
+            workload_application_id=app_id,
+        )
+        claim = self.store.claim_execution(
+            permit_id=permit.permit_id,
+            tenant_id=self.tenant_id,
+            principal_id=self.principal_id,
+            action="file.read",
+            resource_id=self.resource_id,
+            arguments_digest=self.arguments_digest,
+            context_digest=workload_context_digest,
+            policy_revision="test-revision",
+            idempotency_key="incident-active-" + uuid4().hex,
+            context=workload_context,
+            request_id="incident-active-claim-" + uuid4().hex,
+        )
+        assert claim.status == "claimed"
+
+        incident = self.store.create_security_incident(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="incident-active-create-" + uuid4().hex,
+            incident_id=uuid4(),
+            application_id=app_id,
+            alert_id=None,
+            severity="critical",
+            title="Active workload containment test",
+            description="The active execution must block the incident containment transaction.",
+            assigned_to=None,
+        )
+        investigating = self.store.update_security_incident(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="incident-active-investigate-" + uuid4().hex,
+            incident_id=incident["incident_id"],
+            expected_version=1,
+            new_status="investigating",
+            assigned_to=None,
+            resolution_summary=None,
+            rationale="Investigation began while the workload still has an active execution.",
+        )
+        assert investigating is not None and investigating["version"] == 2
+
+        with pytest.raises(IncidentContainmentBlocked):
+            self.store.contain_security_incident(
+                tenant_id=self.tenant_id,
+                actor_subject=self.principal_id,
+                request_id="incident-active-contain-" + uuid4().hex,
+                incident_id=incident["incident_id"],
+                expected_version=2,
+                rationale="Attempt containment while the protected adapter effect is active.",
+            )
+        incident_after = self.store.get_security_incident(
+            self.tenant_id, self.principal_id, incident["incident_id"]
+        )
+        app_after = self.store.get_ai_application(self.tenant_id, self.principal_id, app_id)
+        assert incident_after is not None and incident_after["status"] == "investigating"
+        assert app_after is not None and app_after["status"] == "approved"
+
+    def test_incident_tables_are_tenant_scoped_and_runtime_write_fenced(self):
+        application = self._create_approved_incident_workload()
+        incident = self.store.create_security_incident(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="incident-privilege-create-" + uuid4().hex,
+            incident_id=uuid4(),
+            application_id=application["application_id"],
+            alert_id=None,
+            severity="medium",
+            title="Incident privilege test",
+            description="Verify incident tables cannot be modified directly by the runtime role.",
+            assigned_to=None,
+        )
+        with self.store.pool.connection() as conn, conn.transaction():
+            self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
+            privileges = conn.execute(
+                """
+                SELECT
+                    has_table_privilege(current_user, 'public.security_incidents', 'SELECT') AS can_select_incidents,
+                    has_table_privilege(current_user, 'public.security_incidents', 'INSERT') AS can_insert_incidents,
+                    has_table_privilege(current_user, 'public.security_incidents', 'UPDATE') AS can_update_incidents,
+                    has_table_privilege(current_user, 'public.security_incidents', 'DELETE') AS can_delete_incidents,
+                    has_table_privilege(current_user, 'public.security_incident_history', 'SELECT') AS can_select_history,
+                    has_table_privilege(current_user, 'public.security_incident_history', 'INSERT') AS can_insert_history,
+                    has_function_privilege(current_user, 'public.paca_create_security_incident(text,text,text,uuid,uuid,uuid,text,text,text,text)', 'EXECUTE') AS can_create_incident,
+                    has_function_privilege(current_user, 'public.paca_contain_security_incident(text,text,text,uuid,integer,text)', 'EXECUTE') AS can_contain_incident
+                """
+            ).fetchone()
+            other_tenant = conn.execute(
+                "SELECT count(*) AS n FROM public.security_incidents WHERE tenant_id = %s",
+                (self.tenant_id + "-other",),
+            ).fetchone()["n"]
+        assert privileges["can_select_incidents"] is True
+        assert privileges["can_insert_incidents"] is False
+        assert privileges["can_update_incidents"] is False
+        assert privileges["can_delete_incidents"] is False
+        assert privileges["can_select_history"] is True
+        assert privileges["can_insert_history"] is False
+        assert privileges["can_create_incident"] is True
+        assert privileges["can_contain_incident"] is True
+        assert other_tenant == 0
+
+        with pytest.raises(InsufficientPrivilege), self.store.pool.connection() as conn:
+            conn.execute(
+                "UPDATE public.security_incidents SET status = 'resolved' WHERE incident_id = %s",
+                (incident["incident_id"],),
+            )
+        with pytest.raises(InsufficientPrivilege), self.store.pool.connection() as conn:
+            conn.execute(
+                "UPDATE public.security_incident_history SET rationale = 'tampered' WHERE incident_id = %s",
+                (incident["incident_id"],),
             )
