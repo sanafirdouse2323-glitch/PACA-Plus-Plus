@@ -1364,6 +1364,9 @@ ALTER TABLE public.security_alerts OWNER TO CURRENT_USER;
 ALTER TABLE public.security_alert_history OWNER TO CURRENT_USER;
 ALTER SEQUENCE public.security_alert_history_history_id_seq OWNER TO CURRENT_USER;
 ALTER SEQUENCE public.ai_risk_history_history_id_seq OWNER TO CURRENT_USER;
+ALTER TABLE public.security_alerts OWNER TO CURRENT_USER;
+ALTER TABLE public.security_alert_history OWNER TO CURRENT_USER;
+ALTER SEQUENCE public.security_alert_history_history_id_seq OWNER TO CURRENT_USER;
 ALTER SEQUENCE public.ai_application_reviews_review_id_seq OWNER TO CURRENT_USER;
 
 REVOKE CREATE ON SCHEMA public FROM PUBLIC, paca_runtime;
@@ -1373,11 +1376,17 @@ REVOKE ALL ON TABLE
     public.authz_executions,
     public.audit_events,
     public.ai_applications,
-    public.ai_application_reviews
+    public.ai_application_reviews,
+    public.ai_risks,
+    public.ai_risk_history,
+    public.security_alerts,
+    public.security_alert_history
 FROM PUBLIC, paca_runtime;
 REVOKE ALL ON SEQUENCE
     public.audit_events_event_id_seq,
-    public.ai_application_reviews_review_id_seq
+    public.ai_application_reviews_review_id_seq,
+    public.ai_risk_history_history_id_seq,
+    public.security_alert_history_history_id_seq
 FROM PUBLIC, paca_runtime;
 
 -- A legacy text registry is retained for administrators, not for the runtime.
@@ -1418,6 +1427,9 @@ BEGIN
         'public.paca_reject_ai_risk_history_mutation()'::regprocedure,
         'public.paca_create_ai_risk(text, text, text, uuid, uuid, text, text, text, integer, integer, text, text, timestamp with time zone)'::regprocedure,
         'public.paca_update_ai_risk(text, text, text, uuid, integer, text, text, text, integer, integer, text, text, timestamp with time zone, text, integer, integer, text)'::regprocedure,
+        'public.paca_reject_security_alert_history_mutation()'::regprocedure,
+        'public.paca_evaluate_security_alerts(text, text, text, integer, integer)'::regprocedure,
+        'public.paca_update_security_alert(text, text, text, uuid, integer, text, text)'::regprocedure,
         'public.paca_reject_security_alert_history_mutation()'::regprocedure,
         'public.paca_evaluate_security_alerts(text, text, text, integer, integer)'::regprocedure,
         'public.paca_update_security_alert(text, text, text, uuid, integer, text, text)'::regprocedure
