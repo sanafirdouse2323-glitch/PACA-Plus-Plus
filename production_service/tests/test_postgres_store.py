@@ -885,7 +885,7 @@ class TestPostgresStoreIntegration:
             request_id="current-registry-create",
             workload_subject=current_workload,
             name="Current Tenant AI",
-            owner_subject=self.principal_id,
+            owner_subject="application-owner",
             department_id=None,
             provider="test-provider",
             model="test-model",
@@ -2344,7 +2344,7 @@ class TestPostgresStoreIntegration:
         )
         approved = self.store.review_ai_application(
             tenant_id=self.tenant_id,
-            reviewer_subject=self.principal_id,
+            reviewer_subject=self.principal_id + "-security-reviewer",
             request_id="incident-app-approve-" + uuid4().hex,
             application_id=application["application_id"],
             new_status="approved",
