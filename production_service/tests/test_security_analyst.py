@@ -44,7 +44,7 @@ def test_rules_fallback_uses_evidence_and_never_receives_private_event_fields():
     assert result["analysis_mode"] == "rules_fallback"
     assert result["model_status"] == "not_configured"
     assert result["classification"] == "policy_evasion"
-    assert result["severity"] == "medium"
+    assert result["severity"] == "high"
     assert result["evidence_event_ids"] == [101, 102, 103]
     assert "review_entitlements" in result["recommended_actions"]
     assert result["autonomous_actions_taken"] == []
