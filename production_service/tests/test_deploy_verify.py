@@ -8,6 +8,8 @@ import pytest
 
 import paca_deploy
 
+POLICY_REVISION = "sha256:0fd3ca1784e068ef382fe68920a7eb99717db3c6afadfbd21b94968ce39db5c3"
+
 
 class FakeResponse:
     def __init__(self, status: int, body: dict):
@@ -65,7 +67,7 @@ def valid_environment():
         "PACA_VERIFY_OTHER_TENANT_TOKEN": smoke_token("other-sub", "tenant-b"),
         "PACA_VERIFY_RESOURCE_ID": "smoke-file-001",
         "PACA_VERIFY_API_URL": "http://127.0.0.1:8000",
-        "PACA_VERIFY_EXPECTED_POLICY_REVISION": "sha256:0fd3ca1784e068ef382fe68920a7eb99717db3c6afadfbd21b94968ce39db5c3",
+        "PACA_VERIFY_EXPECTED_POLICY_REVISION": POLICY_REVISION,
     }
 
 
@@ -74,7 +76,7 @@ def test_live_verification_checks_allow_execute_status_and_both_denials(monkeypa
     execution_id = str(uuid.uuid4())
     opener = FakeOpener(
         [
-            FakeResponse(201, {"permit_id": permit_id, "policy_revision": "sha256:0fd3ca1784e068ef382fe68920a7eb99717db3c6afadfbd21b94968ce39db5c3"}),
+            FakeResponse(201, {"permit_id": permit_id, "policy_revision": POLICY_REVISION}),
             FakeResponse(
                 200,
                 {
@@ -138,7 +140,7 @@ def test_live_verification_rejects_unexpected_forbidden_response_code(monkeypatc
     execution_id = str(uuid.uuid4())
     opener = FakeOpener(
         [
-            FakeResponse(201, {"permit_id": permit_id, "policy_revision": "sha256:0fd3ca1784e068ef382fe68920a7eb99717db3c6afadfbd21b94968ce39db5c3"}),
+            FakeResponse(201, {"permit_id": permit_id, "policy_revision": POLICY_REVISION}),
             FakeResponse(
                 200,
                 {
