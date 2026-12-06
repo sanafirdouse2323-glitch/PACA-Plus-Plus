@@ -239,6 +239,140 @@ def _security_incident_history_payload(row: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
+class ApplicationPolicyRules(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal[1] = 1
+    allowed_actions: list[
+        Literal[
+            "document.read", "document.update", "file.read", "file.create", "tool.invoke"
+        ]
+    ] = Field(min_length=1, max_length=5)
+    allowed_resource_kinds: list[Literal["document", "file", "tool"]] = Field(
+        min_length=1, max_length=3
+    )
+    allowed_environments: list[str] = Field(min_length=1, max_length=10)
+    allowed_tools: list[str] = Field(default_factory=list, max_length=100)
+
+    @field_validator(
+        "allowed_actions", "allowed_resource_kinds", "allowed_environments", "allowed_tools"
+    )
+    @classmethod
+    def require_unique_policy_values(cls, values: list[str]) -> list[str]:
+        if len(values) != len(set(values)):
+            raise ValueError("policy rule arrays must not contain duplicates")
+        return values
+
+    @field_validator("allowed_environments")
+    @classmethod
+    def validate_policy_environments(cls, values: list[str]) -> list[str]:
+        if any(
+            value != value.strip()
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", value)
+            for value in values
+        ):
+            raise ValueError("invalid policy environment identifier")
+        return values
+
+    @field_validator("allowed_tools")
+    @classmethod
+    def validate_policy_tools(cls, values: list[str]) -> list[str]:
+        if any(
+            value != value.strip()
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", value)
+            for value in values
+        ):
+            raise ValueError("invalid policy tool identifier")
+        return values
+
+    @model_validator(mode="after")
+    def validate_tool_allowlist(self) -> ApplicationPolicyRules:
+        invokes_tools = "tool.invoke" in self.allowed_actions
+        if invokes_tools != bool(self.allowed_tools):
+            raise ValueError(
+                "tool.invoke requires a non-empty allowed_tools list; other policies must leave it empty"
+            )
+        if invokes_tools and "tool" not in self.allowed_resource_kinds:
+            raise ValueError("tool.invoke requires the tool resource kind")
+        return self
+
+
+class AIPolicyCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=160)
+    description: str = Field(min_length=1, max_length=2000)
+    rules: ApplicationPolicyRules
+
+    @field_validator("name", "description")
+    @classmethod
+    def clean_policy_text(cls, value: str) -> str:
+        if value != value.strip() or not value or chr(0) in value:
+            raise ValueError("policy text must be non-empty trimmed text without NUL")
+        return value
+
+
+class AIPolicyVersionCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    rules: ApplicationPolicyRules
+
+
+class AIPolicyReviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    new_status: Literal["approved", "rejected"]
+    rationale: str = Field(min_length=12, max_length=1000)
+
+    @field_validator("rationale")
+    @classmethod
+    def clean_policy_review_rationale(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 12 or chr(0) in value:
+            raise ValueError("policy review rationale must contain at least 12 non-NUL characters")
+        return value
+
+
+class AIApplicationPolicyAssignmentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    policy_id: UUID
+    policy_version: int = Field(ge=1)
+    expected_assignment_version: int = Field(ge=0)
+    rationale: str = Field(min_length=12, max_length=1000)
+
+    @field_validator("rationale")
+    @classmethod
+    def clean_policy_assignment_rationale(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 12 or chr(0) in value:
+            raise ValueError("policy assignment rationale must contain at least 12 non-NUL characters")
+        return value
+
+
+def _ai_policy_version_payload(row: dict[str, Any]) -> dict[str, Any]:
+    payload = dict(row)
+    if payload.get("policy_id") is not None:
+        payload["policy_id"] = str(payload["policy_id"])
+    if payload.get("rules_sha256") is not None:
+        payload["rules_sha256"] = str(payload["rules_sha256"]).rstrip()
+    for field in ("created_at", "reviewed_at"):
+        if payload.get(field) is not None:
+            payload[field] = payload[field].isoformat()
+    return payload
+
+
+def _ai_policy_assignment_payload(row: dict[str, Any]) -> dict[str, Any]:
+    payload = dict(row)
+    if payload.get("policy_id") is not None:
+        payload["policy_id"] = str(payload["policy_id"])
+    if payload.get("rules_sha256") is not None:
+        payload["rules_sha256"] = str(payload["rules_sha256"]).rstrip()
+    if payload.get("assigned_at") is not None:
+        payload["assigned_at"] = payload["assigned_at"].isoformat()
+    return payload
+
+
 class AlertEvaluationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -794,6 +928,186 @@ def create_app(
         if row is None:
             raise HTTPException(status_code=404, detail={"code": "application_not_found"})
         return _application_payload(row)
+
+    @app.post("/v1/policies", status_code=201)
+    def create_ai_policy(
+        payload: AIPolicyCreateRequest,
+        request: Request,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal, write=True)
+        try:
+            row = store.create_ai_policy(
+                tenant_id=principal.tenant_id,
+                actor_subject=principal.subject,
+                request_id=request_id(request),
+                policy_id=uuid4(),
+                name=payload.name,
+                description=payload.description,
+                rules=payload.rules.model_dump(mode="json"),
+            )
+        except Exception as exc:
+            if getattr(exc, "sqlstate", None) == "23505":
+                raise HTTPException(status_code=409, detail={"code": "policy_name_already_exists"}) from exc
+            if getattr(exc, "sqlstate", None) == "22023":
+                raise HTTPException(status_code=422, detail={"code": "invalid_policy_definition"}) from exc
+            logger.exception("AI policy creation failed")
+            raise HTTPException(status_code=503, detail={"code": "policy_registry_unavailable"}) from exc
+        return _ai_policy_version_payload(row)
+
+    @app.get("/v1/policies")
+    def list_ai_policies(
+        limit: int = 100,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal)
+        if not 1 <= limit <= 250:
+            raise HTTPException(status_code=422, detail={"code": "invalid_policy_list_limit"})
+        try:
+            rows = store.list_ai_policies(principal.tenant_id, principal.subject, limit=limit)
+        except Exception as exc:
+            logger.exception("AI policy inventory lookup failed")
+            raise HTTPException(status_code=503, detail={"code": "policy_registry_unavailable"}) from exc
+        items = []
+        for row in rows:
+            item = dict(row)
+            item["policy_id"] = str(item["policy_id"])
+            if item.get("latest_rules_sha256") is not None:
+                item["latest_rules_sha256"] = str(item["latest_rules_sha256"]).rstrip()
+            if item.get("created_at") is not None:
+                item["created_at"] = item["created_at"].isoformat()
+            items.append(item)
+        return {"items": items, "limit": limit}
+
+    @app.get("/v1/policies/{policy_id}/versions")
+    def list_ai_policy_versions(
+        policy_id: UUID,
+        limit: int = 100,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal)
+        if not 1 <= limit <= 250:
+            raise HTTPException(status_code=422, detail={"code": "invalid_policy_version_list_limit"})
+        try:
+            rows = store.list_ai_policy_versions(
+                principal.tenant_id, principal.subject, policy_id, limit=limit
+            )
+        except Exception as exc:
+            logger.exception("AI policy version lookup failed")
+            raise HTTPException(status_code=503, detail={"code": "policy_registry_unavailable"}) from exc
+        return {"items": [_ai_policy_version_payload(row) for row in rows], "limit": limit}
+
+    @app.post("/v1/policies/{policy_id}/versions", status_code=201)
+    def create_ai_policy_version(
+        policy_id: UUID,
+        payload: AIPolicyVersionCreateRequest,
+        request: Request,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal, write=True)
+        try:
+            row = store.create_ai_policy_version(
+                tenant_id=principal.tenant_id,
+                actor_subject=principal.subject,
+                request_id=request_id(request),
+                policy_id=policy_id,
+                rules=payload.rules.model_dump(mode="json"),
+            )
+        except Exception as exc:
+            if getattr(exc, "sqlstate", None) == "22023":
+                raise HTTPException(status_code=422, detail={"code": "invalid_policy_version"}) from exc
+            logger.exception("AI policy version creation failed")
+            raise HTTPException(status_code=503, detail={"code": "policy_registry_unavailable"}) from exc
+        if row is None:
+            raise HTTPException(status_code=404, detail={"code": "policy_not_found"})
+        return _ai_policy_version_payload(row)
+
+    @app.post("/v1/policies/{policy_id}/versions/{policy_version}/review")
+    def review_ai_policy_version(
+        policy_id: UUID,
+        policy_version: int,
+        payload: AIPolicyReviewRequest,
+        request: Request,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal, write=True)
+        if policy_version < 1:
+            raise HTTPException(status_code=422, detail={"code": "invalid_policy_version"})
+        try:
+            row = store.review_ai_policy_version(
+                tenant_id=principal.tenant_id,
+                actor_subject=principal.subject,
+                request_id=request_id(request),
+                policy_id=policy_id,
+                policy_version=policy_version,
+                new_status=payload.new_status,
+                rationale=payload.rationale,
+            )
+        except ApplicationTransitionError as exc:
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "invalid_policy_review", "reason": str(exc)},
+            ) from exc
+        except Exception as exc:
+            logger.exception("AI policy review failed")
+            raise HTTPException(status_code=503, detail={"code": "policy_registry_unavailable"}) from exc
+        if row is None:
+            raise HTTPException(status_code=404, detail={"code": "policy_version_not_found"})
+        return _ai_policy_version_payload(row)
+
+    @app.get("/v1/applications/{application_id}/policy")
+    def get_ai_application_policy(
+        application_id: UUID,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal)
+        try:
+            row = store.get_ai_policy_assignment(
+                principal.tenant_id, principal.subject, application_id
+            )
+        except Exception as exc:
+            logger.exception("AI application policy assignment lookup failed")
+            raise HTTPException(status_code=503, detail={"code": "policy_assignment_unavailable"}) from exc
+        if row is None:
+            raise HTTPException(status_code=404, detail={"code": "policy_assignment_not_found"})
+        return _ai_policy_assignment_payload(row)
+
+    @app.put("/v1/applications/{application_id}/policy")
+    def assign_ai_application_policy(
+        application_id: UUID,
+        payload: AIApplicationPolicyAssignmentRequest,
+        request: Request,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal, write=True)
+        try:
+            row = store.assign_ai_policy(
+                tenant_id=principal.tenant_id,
+                actor_subject=principal.subject,
+                request_id=request_id(request),
+                application_id=application_id,
+                policy_id=payload.policy_id,
+                policy_version=payload.policy_version,
+                expected_assignment_version=payload.expected_assignment_version,
+                rationale=payload.rationale,
+            )
+        except RiskVersionConflict as exc:
+            raise HTTPException(status_code=409, detail={"code": "policy_assignment_version_conflict"}) from exc
+        except IncidentContainmentBlocked as exc:
+            raise HTTPException(status_code=409, detail={"code": "active_execution_in_progress"}) from exc
+        except ApplicationTransitionError as exc:
+            raise HTTPException(
+                status_code=422,
+                detail={"code": "invalid_policy_assignment", "reason": str(exc)},
+            ) from exc
+        except Exception as exc:
+            if getattr(exc, "sqlstate", None) == "23503":
+                raise HTTPException(status_code=404, detail={"code": "policy_assignment_reference_not_found"}) from exc
+            logger.exception("AI application policy assignment failed")
+            raise HTTPException(status_code=503, detail={"code": "policy_assignment_unavailable"}) from exc
+        if row is None:
+            raise HTTPException(status_code=404, detail={"code": "application_not_found"})
+        return _ai_policy_assignment_payload(row)
 
     @app.post("/v1/incidents", status_code=201)
     def create_security_incident(
