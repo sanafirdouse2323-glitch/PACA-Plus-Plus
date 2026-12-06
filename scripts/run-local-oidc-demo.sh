@@ -71,7 +71,7 @@ else:
     raise SystemExit("Keycloak test realm did not become ready.")
 PY
 
-echo "[3/6] Bootstrapping the restricted runtime role, then applying the schema and grants..."
+echo "[3/6] Bootstrapping the restricted runtime role, then applying ordered schema, policy and grants migrations..."
 # schema.sql revokes legacy/direct privileges from paca_runtime inside its
 # own transaction. The role must exist before that migration is applied.
 compose exec -T -e PACA_RUNTIME_PASSWORD="$RUNTIME_PASSWORD" \
