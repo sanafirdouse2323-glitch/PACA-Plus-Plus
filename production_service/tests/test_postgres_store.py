@@ -2334,7 +2334,7 @@ class TestPostgresStoreIntegration:
             request_id="incident-app-create-" + uuid4().hex,
             workload_subject="incident-workload-" + uuid4().hex,
             name="Incident containment integration workload",
-            owner_subject=self.principal_id,
+            owner_subject="application-owner",
             department_id=None,
             provider="test-provider",
             model="test-model",
