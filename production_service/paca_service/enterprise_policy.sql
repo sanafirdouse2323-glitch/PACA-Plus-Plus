@@ -487,11 +487,9 @@ BEGIN
         THEN 'rolled_back'
         ELSE 'activated'
     END;
-    INSERT INTO public.ai_application_policies
-        (tenant_id, policy_id, application_id, name, created_by)
-    VALUES (policy_row.tenant_id, policy_row.policy_id, policy_row.application_id,
-            policy_row.name, policy_row.created_by)
-    ON CONFLICT (tenant_id, policy_id) DO UPDATE SET updated_at = now();
+    UPDATE public.ai_application_policies
+    SET updated_at = now()
+    WHERE tenant_id = p_tenant_id AND policy_id = p_policy_id;
 
     INSERT INTO public.ai_application_policy_history
         (tenant_id, policy_id, policy_version_id, actor_subject, event_type, rationale, details)
