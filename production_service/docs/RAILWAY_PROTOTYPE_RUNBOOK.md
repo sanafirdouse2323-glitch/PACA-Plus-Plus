@@ -16,6 +16,12 @@ The prototype uses three separate Railway services:
 Do not merge the `railway-opa` branch into `main`; it is intentionally isolated
 so the policy service cannot accidentally build the API image.
 
+## OPA bundle and API revision must match
+
+The API and OPA are deployed from separate sources in this Railway project. The API checks the policy revision returned by OPA against its configured `PACA_EXPECTED_POLICY_REVISION`. Before an API release, run `python paca_deploy.py policy-check` from the exact candidate `production_service/` tree and record the resulting digest. The OPA bundle deployed to Railway must contain the matching `opa/data.json` revision marker and the policies from that same reviewed source state.
+
+Do not update the API source or expected-revision variable by itself. A revision mismatch makes policy decisions fail closed and can make the API unready. Stage and review a matched API/OPA release, verify OPA returns the candidate digest using a synthetic decision, then verify API `/readyz` and the documented synthetic authorization/execution smoke checks. Coordinate the API and OPA cutover with the database migration and maintenance window. Keep a known-good, mutually compatible API/OPA pair available for rollback; do not roll back only one side.
+
 ## Safe bootstrap order
 
 1. Create a development OIDC tenant (Auth0 or a development Keycloak realm)
@@ -159,11 +165,20 @@ look cleaner.
 
 ## Prototype limits
 
-This runbook does not claim workload credential issuance/rotation, full IAM
-administration, general-purpose data-scope enforcement, automated discovery,
-risk management, policy authoring/rollout, alert analytics, incident management,
-a governance dashboard, signed OPA bundle promotion, SIEM integration,
-backup/restore rehearsal, penetration testing, or production certification.
-Those remain separate prototype capabilities or acceptance gates and require
-additional implementation and evidence.
+The repository implements partial tenant-scoped registry and approval, risk
+records, manual alert evaluation, manual incident workflows, transactional
+containment, a read-only governance console, and (on the enterprise-policy
+candidate branch) per-application policy lifecycle APIs plus bounded
+deterministic input/output data-protection actions. These features are limited
+and require the documented schema, grants, configuration, synthetic workload
+onboarding and verification before use.
+
+This is not a complete enterprise governance product. It does not provide
+workload credential issuance/rotation, full IAM/department administration,
+general-purpose data-scope enforcement, automated discovery, continuous alert
+analytics or notification, automated alert-to-incident creation, a policy/DLP
+authoring dashboard, SIEM integration, a complete three-application lifecycle,
+independent security assessment, or production certification. See the
+[enterprise prototype roadmap](../../docs/ENTERPRISE_PROTOTYPE_ROADMAP.md) for
+the 14 acceptance gates and their current partial status.
 
