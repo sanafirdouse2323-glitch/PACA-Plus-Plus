@@ -224,6 +224,7 @@
   function setBusy(value) {
     state.busy = value;
     $("connectButton").disabled = value;
+    $("disconnectButton").disabled = value;
     const hasSnapshot = state.snapshot !== null;
     $("refreshButton").disabled = value || !hasSnapshot;
     $("jsonButton").disabled = value || !hasSnapshot;
@@ -362,7 +363,11 @@
     return response.json();
   }
   async function loadSnapshot() {
-    if (!state.token) throw new Error("Paste an access token before connecting.");
+    if (!state.token) {
+      message("Paste a short-lived access token before connecting.", "error");
+      $("connectionStatus").textContent = "Not connected";
+      return;
+    }
     setBusy(true);
     clearMessage();
     try {
