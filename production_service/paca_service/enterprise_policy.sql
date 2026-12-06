@@ -505,6 +505,19 @@ BEGIN
             USING ERRCODE = '22023';
     END IF;
 
+    -- A policy version cannot be switched while an external effect for the
+    -- application is still executing. This keeps the active policy stable
+    -- through input checks, adapter execution and output inspection/finalization.
+    IF EXISTS (
+        SELECT 1 FROM public.authz_executions AS execution
+        WHERE execution.tenant_id = p_tenant_id
+          AND execution.workload_application_id = policy_row.application_id
+          AND execution.status = 'executing'
+    ) THEN
+        RAISE EXCEPTION 'AI application has an execution in progress'
+            USING ERRCODE = '55006';
+    END IF;
+
     SELECT v.* INTO previous_version
     FROM public.ai_application_policy_versions AS v
     WHERE v.tenant_id = p_tenant_id AND v.policy_id = p_policy_id
@@ -581,6 +594,19 @@ BEGIN
     PERFORM 1 FROM public.ai_application_policies
     WHERE tenant_id = p_tenant_id AND policy_id = p_policy_id FOR UPDATE;
     IF NOT FOUND THEN RETURN FALSE; END IF;
+    IF EXISTS (
+        SELECT 1
+        FROM public.ai_application_policies AS policy
+        JOIN public.authz_executions AS execution
+          ON execution.tenant_id = policy.tenant_id
+         AND execution.workload_application_id = policy.application_id
+        WHERE policy.tenant_id = p_tenant_id
+          AND policy.policy_id = p_policy_id
+          AND execution.status = 'executing'
+    ) THEN
+        RAISE EXCEPTION 'AI application has an execution in progress'
+            USING ERRCODE = '55006';
+    END IF;
     SELECT v.* INTO active_version
     FROM public.ai_application_policy_versions AS v
     WHERE v.tenant_id = p_tenant_id AND v.policy_id = p_policy_id
