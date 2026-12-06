@@ -16,6 +16,8 @@ from paca_service.store import (
     ApplicationTransitionError,
     ClaimResult,
     PermitRecord,
+    RiskUpdateError,
+    RiskVersionConflict,
     WorkloadApprovalError,
 )
 
@@ -104,6 +106,8 @@ class FakeStore:
         self.ai_applications: dict[tuple[str, str], dict[str, Any]] = {}
         self.ai_application_workloads: dict[tuple[str, str], str] = {}
         self.ai_application_reviews: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        self.ai_risks: dict[tuple[str, str], dict[str, Any]] = {}
+        self.ai_risk_history: dict[tuple[str, str], list[dict[str, Any]]] = {}
         self.idempotency: dict[tuple[str, str, str], str] = {}
         self.opened = False
         self.claim_count = 0
@@ -281,6 +285,115 @@ class FakeStore:
         if item and item.status == "issued":
             self.permits[item.permit_id] = replace(item, status="revoked")
             self.audits.append({"event_type": "permit_revoked", "reason_code": reason})
+
+    def create_ai_risk(self, **kwargs: Any) -> dict[str, Any]:
+        application_key = (kwargs["tenant_id"], str(kwargs["application_id"]))
+        if application_key not in self.ai_applications:
+            raise ValueError("application_not_found")
+        risk_id = str(kwargs["risk_id"])
+        key = (kwargs["tenant_id"], risk_id)
+        if key in self.ai_risks:
+            raise ValueError("risk_already_exists")
+        now = datetime.now(UTC)
+        row = {
+            "tenant_id": kwargs["tenant_id"],
+            "risk_id": risk_id,
+            "application_id": str(kwargs["application_id"]),
+            "category": kwargs["category"],
+            "title": kwargs["title"],
+            "description": kwargs["description"],
+            "likelihood": kwargs["likelihood"],
+            "impact": kwargs["impact"],
+            "mitigation_plan": kwargs["mitigation_plan"],
+            "owner_subject": kwargs["owner_subject"],
+            "review_due_at": kwargs["review_due_at"],
+            "status": "open",
+            "residual_likelihood": None,
+            "residual_impact": None,
+            "version": 1,
+            "created_by": kwargs["actor_subject"],
+            "created_at": now,
+            "updated_at": now,
+        }
+        self.ai_risks[key] = row
+        self.ai_risk_history[key] = [{
+            "history_id": 1, "tenant_id": kwargs["tenant_id"], "risk_id": risk_id,
+            "actor_subject": kwargs["actor_subject"], "event_type": "created",
+            "rationale": "Initial risk registration", "previous_state": None,
+            "new_state": dict(row), "occurred_at": now,
+        }]
+        self.audits.append({
+            "event_type": "ai_risk_created", "tenant_id": kwargs["tenant_id"],
+            "principal_id": kwargs["actor_subject"], "request_id": kwargs["request_id"],
+            "details": {"risk_id": risk_id, "application_id": str(kwargs["application_id"])},
+        })
+        return dict(row)
+
+    def list_ai_risks(
+        self, tenant_id: str, principal_id: str, *,
+        application_id: Any = None, status: str | None = None, limit: int = 100,
+    ):
+        rows = [
+            dict(row) for (tenant, _), row in self.ai_risks.items()
+            if tenant == tenant_id
+            and (application_id is None or row["application_id"] == str(application_id))
+            and (status is None or row["status"] == status)
+        ]
+        rows.sort(key=lambda row: row["updated_at"], reverse=True)
+        return rows[:limit]
+
+    def get_ai_risk(self, tenant_id: str, principal_id: str, risk_id: Any):
+        row = self.ai_risks.get((tenant_id, str(risk_id)))
+        return dict(row) if row else None
+
+    def list_ai_risk_history(
+        self, tenant_id: str, principal_id: str, risk_id: Any, *, limit: int = 100
+    ):
+        rows = self.ai_risk_history.get((tenant_id, str(risk_id)), [])
+        return [dict(row) for row in reversed(rows[-limit:])]
+
+    def update_ai_risk(self, **kwargs: Any):
+        key = (kwargs["tenant_id"], str(kwargs["risk_id"]))
+        row = self.ai_risks.get(key)
+        if row is None:
+            return None
+        if row["version"] != kwargs["expected_version"]:
+            raise RiskVersionConflict("risk_version_conflict")
+        if row["status"] == "closed":
+            raise RiskUpdateError("closed_risk_terminal")
+        now = datetime.now(UTC)
+        previous = dict(row)
+        row.update({
+            "category": kwargs["category"], "title": kwargs["title"],
+            "description": kwargs["description"], "likelihood": kwargs["likelihood"],
+            "impact": kwargs["impact"], "mitigation_plan": kwargs["mitigation_plan"],
+            "owner_subject": kwargs["owner_subject"], "review_due_at": kwargs["review_due_at"],
+            "status": kwargs["status"], "residual_likelihood": kwargs["residual_likelihood"],
+            "residual_impact": kwargs["residual_impact"], "version": row["version"] + 1,
+            "updated_at": now,
+        })
+        event_type = (
+            "status_changed" if previous["status"] != row["status"]
+            else "reassessed" if (
+                previous["likelihood"] != row["likelihood"]
+                or previous["impact"] != row["impact"]
+                or previous["residual_likelihood"] != row["residual_likelihood"]
+                or previous["residual_impact"] != row["residual_impact"]
+            ) else "updated"
+        )
+        history = self.ai_risk_history[key]
+        history.append({
+            "history_id": len(history) + 1, "tenant_id": kwargs["tenant_id"],
+            "risk_id": str(kwargs["risk_id"]), "actor_subject": kwargs["actor_subject"],
+            "event_type": event_type, "rationale": kwargs["rationale"],
+            "previous_state": previous, "new_state": dict(row), "occurred_at": now,
+        })
+        self.audits.append({
+            "event_type": "ai_risk_updated", "tenant_id": kwargs["tenant_id"],
+            "principal_id": kwargs["actor_subject"], "request_id": kwargs["request_id"],
+            "details": {"risk_id": str(kwargs["risk_id"]), "version": row["version"]},
+        })
+        return dict(row)
 
     def record_audit(self, **kwargs: Any) -> None:
         self.audits.append(kwargs)
@@ -1125,3 +1238,158 @@ def test_suspension_during_opa_evaluation_prevents_permit_issuance():
         for event in store.audits
     )
 
+
+
+def test_ai_risk_register_requires_governance_roles_and_is_tenant_scoped():
+    app, store, _, _ = make_client()
+    with TestClient(app) as client:
+        application = register_test_application(client)
+        payload = {
+            "application_id": application["application_id"],
+            "category": "data_exposure",
+            "title": "Unapproved sensitive-data access",
+            "description": "The workload may attempt to access confidential customer records.",
+            "likelihood": 4,
+            "impact": 5,
+            "mitigation_plan": "Restrict access to approved support records and test denial paths.",
+            "owner_subject": "security-owner",
+        }
+        unauthenticated = client.post("/v1/risks", json=payload)
+        ordinary_write = client.post(
+            "/v1/risks", headers=auth_headers(), json=payload
+        )
+        assert unauthenticated.status_code == 401
+        assert ordinary_write.status_code == 403
+
+        created = client.post(
+            "/v1/risks", headers=auth_headers("signed-by-security"), json=payload
+        )
+        assert created.status_code == 201, created.text
+        risk = created.json()
+        assert risk["inherent_score"] == 20
+        assert risk["inherent_severity"] == "critical"
+        assert risk["residual_score"] is None
+        assert risk["version"] == 1
+
+        ordinary_read = client.get(
+            "/v1/risks", headers=auth_headers("signed-by-test-idp")
+        )
+        auditor_read = client.get(
+            "/v1/risks", headers=auth_headers("signed-by-auditor")
+        )
+        assert ordinary_read.status_code == 403
+        assert auditor_read.status_code == 200
+        assert [item["risk_id"] for item in auditor_read.json()["items"]] == [risk["risk_id"]]
+
+        assert any(
+            event["event_type"] == "ai_risk_created"
+            for event in store.audits
+        )
+
+
+def test_ai_risk_update_uses_optimistic_version_and_preserves_history():
+    app, store, _, _ = make_client()
+    with TestClient(app) as client:
+        application = register_test_application(client)
+        payload = {
+            "application_id": application["application_id"],
+            "category": "prompt_injection",
+            "title": "Prompt injection may misuse tools",
+            "description": "Untrusted retrieved content may influence tool selection.",
+            "likelihood": 3,
+            "impact": 4,
+            "mitigation_plan": "Constrain tool capabilities and validate every protected action.",
+            "owner_subject": "security-owner",
+        }
+        created = client.post(
+            "/v1/risks", headers=auth_headers("signed-by-admin"), json=payload
+        )
+        assert created.status_code == 201, created.text
+        risk_id = created.json()["risk_id"]
+
+        update_payload = {
+            **{key: value for key, value in payload.items() if key != "application_id"},
+            "expected_version": 1,
+            "status": "mitigating",
+            "residual_likelihood": None,
+            "residual_impact": None,
+            "rationale": "Mitigation controls have been assigned and are in progress.",
+        }
+        updated = client.patch(
+            f"/v1/risks/{risk_id}",
+            headers=auth_headers("signed-by-security"),
+            json=update_payload,
+        )
+        assert updated.status_code == 200, updated.text
+        assert updated.json()["version"] == 2
+        assert updated.json()["status"] == "mitigating"
+
+        stale = client.patch(
+            f"/v1/risks/{risk_id}",
+            headers=auth_headers("signed-by-security"),
+            json=update_payload,
+        )
+        assert stale.status_code == 409
+        assert stale.json()["detail"]["code"] == "risk_version_conflict"
+
+        accepted_payload = {
+            **{key: value for key, value in payload.items() if key != "application_id"},
+            "expected_version": 2,
+            "status": "accepted",
+            "residual_likelihood": 2,
+            "residual_impact": 2,
+            "rationale": "Residual exposure is accepted with documented safeguards.",
+        }
+        accepted = client.patch(
+            f"/v1/risks/{risk_id}",
+            headers=auth_headers("signed-by-admin"),
+            json=accepted_payload,
+        )
+        assert accepted.status_code == 200, accepted.text
+        assert accepted.json()["version"] == 3
+        assert accepted.json()["residual_score"] == 4
+        assert accepted.json()["residual_severity"] == "low"
+
+        history = client.get(
+            f"/v1/risks/{risk_id}/history",
+            headers=auth_headers("signed-by-auditor"),
+        )
+        assert history.status_code == 200, history.text
+        assert [item["event_type"] for item in reversed(history.json()["items"])] == [
+            "created", "status_changed", "status_changed"
+        ]
+        assert len(store.ai_risk_history[("tenant-1", risk_id)]) == 3
+
+
+def test_ai_risk_update_rejects_invalid_residual_and_status_payloads():
+    app, _, _, _ = make_client()
+    with TestClient(app) as client:
+        application = register_test_application(client)
+        payload = {
+            "application_id": application["application_id"],
+            "category": "excessive_permissions",
+            "title": "Excessive tool permissions",
+            "description": "The AI system has a wider tool set than its purpose requires.",
+            "likelihood": 3,
+            "impact": 3,
+            "mitigation_plan": "Reduce the tool allow-list to the minimum required operations.",
+            "owner_subject": "security-owner",
+        }
+        created = client.post(
+            "/v1/risks", headers=auth_headers("signed-by-admin"), json=payload
+        )
+        risk_id = created.json()["risk_id"]
+        invalid = {
+            **{key: value for key, value in payload.items() if key != "application_id"},
+            "expected_version": 1,
+            "status": "accepted",
+            "residual_likelihood": 2,
+            "residual_impact": None,
+            "rationale": "Residual assessment is incomplete and must be rejected.",
+        }
+        response = client.patch(
+            f"/v1/risks/{risk_id}",
+            headers=auth_headers("signed-by-admin"),
+            json=invalid,
+        )
+        assert response.status_code == 422

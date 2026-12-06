@@ -31,6 +31,14 @@ class ApplicationTransitionError(ValueError):
         super().__init__(reason_code)
 
 
+class RiskVersionConflict(ValueError):
+    """The supplied risk version is stale; callers must reload before updating."""
+
+
+class RiskUpdateError(ValueError):
+    """A risk update violated the persisted lifecycle or validation rules."""
+
+
 class WorkloadApprovalError(PermissionError):
     """A workload is not currently approved to receive a new execution permit."""
 
@@ -364,6 +372,134 @@ class PostgresStore:
                 },
             )
         return dict(updated)
+
+    def create_ai_risk(
+        self, *, tenant_id: str, actor_subject: str, request_id: str | None,
+        risk_id: UUID | str, application_id: UUID | str, category: str, title: str,
+        description: str, likelihood: int, impact: int, mitigation_plan: str,
+        owner_subject: str, review_due_at: datetime | None,
+    ) -> dict[str, Any]:
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, actor_subject)
+            row = conn.execute(
+                """
+                SELECT * FROM public.paca_create_ai_risk(
+                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                )
+                """,
+                (
+                    tenant_id, actor_subject, request_id, UUID(str(risk_id)),
+                    UUID(str(application_id)), category, title, description,
+                    likelihood, impact, mitigation_plan, owner_subject, review_due_at,
+                ),
+            ).fetchone()
+            if row is None:
+                raise StoreError("AI risk creation returned no row")
+        return dict(row)
+
+    def list_ai_risks(
+        self, tenant_id: str, principal_id: str, *,
+        application_id: UUID | str | None = None, status: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 250:
+            raise ValueError("risk list limit must be between 1 and 250")
+        if status is not None and status not in {"open", "mitigating", "accepted", "closed"}:
+            raise ValueError("invalid risk status filter")
+        clauses = ["tenant_id = %s"]
+        params: list[Any] = [tenant_id]
+        if application_id is not None:
+            clauses.append("application_id = %s")
+            params.append(UUID(str(application_id)))
+        if status is not None:
+            clauses.append("status = %s")
+            params.append(status)
+        params.append(limit)
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            rows = conn.execute(
+                f"""
+                SELECT tenant_id, risk_id, application_id, category, title, description,
+                       likelihood, impact, mitigation_plan, owner_subject, review_due_at,
+                       status, residual_likelihood, residual_impact, version, created_by,
+                       created_at, updated_at
+                FROM public.ai_risks
+                WHERE {' AND '.join(clauses)}
+                ORDER BY updated_at DESC, risk_id
+                LIMIT %s
+                """,
+                params,
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_ai_risk(
+        self, tenant_id: str, principal_id: str, risk_id: UUID | str
+    ) -> dict[str, Any] | None:
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            row = conn.execute(
+                """
+                SELECT tenant_id, risk_id, application_id, category, title, description,
+                       likelihood, impact, mitigation_plan, owner_subject, review_due_at,
+                       status, residual_likelihood, residual_impact, version, created_by,
+                       created_at, updated_at
+                FROM public.ai_risks
+                WHERE tenant_id = %s AND risk_id = %s
+                """,
+                (tenant_id, UUID(str(risk_id))),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def list_ai_risk_history(
+        self, tenant_id: str, principal_id: str, risk_id: UUID | str, *, limit: int = 100
+    ) -> list[dict[str, Any]]:
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 250:
+            raise ValueError("risk history limit must be between 1 and 250")
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            rows = conn.execute(
+                """
+                SELECT history_id, tenant_id, risk_id, actor_subject, event_type,
+                       rationale, previous_state, new_state, occurred_at
+                FROM public.ai_risk_history
+                WHERE tenant_id = %s AND risk_id = %s
+                ORDER BY occurred_at DESC, history_id DESC
+                LIMIT %s
+                """,
+                (tenant_id, UUID(str(risk_id)), limit),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def update_ai_risk(
+        self, *, tenant_id: str, actor_subject: str, request_id: str | None,
+        risk_id: UUID | str, expected_version: int, category: str, title: str,
+        description: str, likelihood: int, impact: int, mitigation_plan: str,
+        owner_subject: str, review_due_at: datetime | None, status: str,
+        residual_likelihood: int | None, residual_impact: int | None, rationale: str,
+    ) -> dict[str, Any] | None:
+        try:
+            with self.pool.connection() as conn, conn.transaction():
+                self._set_tenant_context(conn, tenant_id, actor_subject)
+                row = conn.execute(
+                    """
+                    SELECT * FROM public.paca_update_ai_risk(
+                        %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                    )
+                    """,
+                    (
+                        tenant_id, actor_subject, request_id, UUID(str(risk_id)),
+                        expected_version, category, title, description, likelihood, impact,
+                        mitigation_plan, owner_subject, review_due_at, status,
+                        residual_likelihood, residual_impact, rationale,
+                    ),
+                ).fetchone()
+        except psycopg.Error as exc:
+            if exc.sqlstate == "40001":
+                raise RiskVersionConflict("risk_version_conflict") from exc
+            if exc.sqlstate == "22023":
+                raise RiskUpdateError("invalid_risk_update") from exc
+            raise
+        return dict(row) if row else None
 
     def issue_permit(
         self,
