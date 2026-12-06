@@ -13,6 +13,8 @@ from paca_service.auth import AuthenticationError, Principal
 from paca_service.config import Settings
 from paca_service.opa import PolicyDecision, PolicyEngineUnavailable
 from paca_service.store import (
+    AlertUpdateError,
+    AlertVersionConflict,
     ApplicationTransitionError,
     ClaimResult,
     PermitRecord,
@@ -102,6 +104,9 @@ class FakeStore:
         }
         self.permits: dict[str, PermitRecord] = {}
         self.audits: list[dict[str, Any]] = []
+        self.audit_events: list[dict[str, Any]] = []
+        self.security_alerts: dict[tuple[str, str], dict[str, Any]] = {}
+        self.security_alert_history: dict[tuple[str, str], list[dict[str, Any]]] = {}
         self.executions: dict[str, dict[str, Any]] = {}
         self.ai_applications: dict[tuple[str, str], dict[str, Any]] = {}
         self.ai_application_workloads: dict[tuple[str, str], str] = {}
@@ -397,6 +402,173 @@ class FakeStore:
 
     def record_audit(self, **kwargs: Any) -> None:
         self.audits.append(kwargs)
+        self.audit_events.append({
+            "event_id": len(self.audit_events) + 1,
+            "occurred_at": datetime.now(UTC),
+            "request_id": kwargs.get("request_id"),
+            "tenant_id": kwargs["tenant_id"],
+            "principal_id": kwargs["principal_id"],
+            "event_type": kwargs["event_type"],
+            "action": kwargs.get("action"),
+            "resource_id": kwargs.get("resource_id"),
+            "permit_id": kwargs.get("permit_id"),
+            "execution_id": kwargs.get("execution_id"),
+            "reason_code": kwargs.get("reason_code"),
+            "policy_revision": kwargs.get("policy_revision"),
+            "decision_id": kwargs.get("decision_id"),
+            "details": dict(kwargs.get("details") or {}),
+        })
+
+    def list_audit_events(
+        self, tenant_id: str, principal_id: str, *,
+        event_type: str | None = None, since: datetime | None = None,
+        before_event_id: int | None = None, limit: int = 100,
+    ):
+        rows = [
+            dict(row) for row in self.audit_events
+            if row["tenant_id"] == tenant_id
+            and (event_type is None or row["event_type"] == event_type)
+            and (since is None or row["occurred_at"] >= since)
+            and (before_event_id is None or row["event_id"] < before_event_id)
+        ]
+        rows.sort(key=lambda row: row["event_id"], reverse=True)
+        return rows[:limit]
+
+    def evaluate_security_alerts(
+        self, *, tenant_id: str, actor_subject: str, request_id: str | None,
+        threshold: int = 5, window_seconds: int = 300,
+    ) -> int:
+        from collections import defaultdict
+        from datetime import timedelta
+        groups: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+        cutoff = datetime.now(UTC) - timedelta(seconds=window_seconds)
+        for event in self.audit_events:
+            if (
+                event["tenant_id"] == tenant_id
+                and event["principal_id"]
+                and event["event_type"] in {"authorization_denied", "workload_authorization_denied"}
+                and event["occurred_at"] >= cutoff
+            ):
+                groups[(event["principal_id"], event["event_type"])].append(event)
+        changed = 0
+        for (principal_id, event_type), events in groups.items():
+            if len(events) < threshold:
+                continue
+            fingerprint = f"{tenant_id}:{principal_id}:{event_type}"
+            key = (tenant_id, fingerprint)
+            now = datetime.now(UTC)
+            alert = self.security_alerts.get(key)
+            inserted = alert is None or alert["status"] == "resolved"
+            if inserted:
+                alert = {
+                    "tenant_id": tenant_id, "alert_id": str(uuid4()),
+                    "rule_id": "repeated_authorization_denials_v1",
+                    "fingerprint": fingerprint,
+                    "severity": "critical" if len(events) >= 20 else "high" if len(events) >= 10 else "medium",
+                    "status": "open", "title": "Repeated authorization denials",
+                    "description": "Repeated authorization denials exceeded the configured event threshold.",
+                    "principal_id": principal_id, "source_event_type": event_type,
+                    "first_seen_at": min(item["occurred_at"] for item in events),
+                    "last_seen_at": max(item["occurred_at"] for item in events),
+                    "event_count": len(events),
+                    "evidence_event_ids": [item["event_id"] for item in sorted(events,key=lambda x:x["event_id"],reverse=True)[:100]],
+                    "acknowledged_by": None, "resolved_by": None,
+                    "version": 1, "created_at": now, "updated_at": now,
+                }
+                self.security_alerts[key] = alert
+                history_event = "created"
+            else:
+                latest = max(item["occurred_at"] for item in events)
+                if latest == alert["last_seen_at"] and len(events) == alert["event_count"]:
+                    continue
+                alert.update({
+                    "last_seen_at": latest, "event_count": len(events),
+                    "evidence_event_ids": [item["event_id"] for item in sorted(events,key=lambda x:x["event_id"],reverse=True)[:100]],
+                    "version": alert["version"] + 1, "updated_at": now,
+                })
+                history_event = "refreshed"
+            history = self.security_alert_history.setdefault(key, [])
+            history.append({
+                "history_id": len(history) + 1, "tenant_id": tenant_id,
+                "alert_id": alert["alert_id"], "actor_subject": actor_subject,
+                "event_type": history_event,
+                "rationale": "Repeated-denial detection rule evaluated against recent audit events.",
+                "snapshot": dict(alert), "occurred_at": now,
+            })
+            self.audits.append({
+                "event_type": "security_alert_created" if inserted else "security_alert_refreshed",
+                "tenant_id": tenant_id, "principal_id": actor_subject,
+                "request_id": request_id, "details": {"alert_id": alert["alert_id"]},
+            })
+            changed += 1
+        return changed
+
+    def list_security_alerts(
+        self, tenant_id: str, principal_id: str, *,
+        status: str | None = None, limit: int = 100,
+    ):
+        rows = [
+            dict(row) for (tenant, _), row in self.security_alerts.items()
+            if tenant == tenant_id and (status is None or row["status"] == status)
+        ]
+        rows.sort(key=lambda row: row["updated_at"], reverse=True)
+        return rows[:limit]
+
+    def get_security_alert(self, tenant_id: str, principal_id: str, alert_id: Any):
+        row = next((
+            item for (tenant, _), item in self.security_alerts.items()
+            if tenant == tenant_id and item["alert_id"] == str(alert_id)
+        ), None)
+        return dict(row) if row else None
+
+    def list_security_alert_history(
+        self, tenant_id: str, principal_id: str, alert_id: Any, *, limit: int = 100
+    ):
+        key = next((
+            key for key, item in self.security_alerts.items()
+            if key[0] == tenant_id and item["alert_id"] == str(alert_id)
+        ), None)
+        rows = self.security_alert_history.get(key, []) if key else []
+        return [dict(row) for row in reversed(rows[-limit:])]
+
+    def update_security_alert(self, **kwargs: Any):
+        key = next((
+            key for key, item in self.security_alerts.items()
+            if key[0] == kwargs["tenant_id"] and item["alert_id"] == str(kwargs["alert_id"])
+        ), None)
+        if key is None:
+            return None
+        row = self.security_alerts[key]
+        if row["version"] != kwargs["expected_version"]:
+            raise AlertVersionConflict("alert_version_conflict")
+        allowed = {
+            "open": {"acknowledged", "resolved"},
+            "acknowledged": {"resolved"},
+            "resolved": set(),
+        }
+        new_status = kwargs["new_status"]
+        if new_status not in allowed[row["status"]]:
+            raise AlertUpdateError("invalid_alert_transition")
+        row["status"] = new_status
+        if new_status == "acknowledged":
+            row["acknowledged_by"] = kwargs["actor_subject"]
+        if new_status == "resolved":
+            row["resolved_by"] = kwargs["actor_subject"]
+        row["version"] += 1
+        row["updated_at"] = datetime.now(UTC)
+        history = self.security_alert_history[key]
+        history.append({
+            "history_id": len(history) + 1, "tenant_id": kwargs["tenant_id"],
+            "alert_id": row["alert_id"], "actor_subject": kwargs["actor_subject"],
+            "event_type": new_status, "rationale": kwargs["rationale"],
+            "snapshot": dict(row), "occurred_at": row["updated_at"],
+        })
+        self.audits.append({
+            "event_type": "security_alert_status_changed",
+            "tenant_id": kwargs["tenant_id"], "principal_id": kwargs["actor_subject"],
+            "request_id": kwargs["request_id"], "details": {"alert_id": row["alert_id"], "status": new_status},
+        })
+        return dict(row)
 
     def claim_execution(self, **kwargs: Any) -> ClaimResult:
         self.claim_count += 1
@@ -1393,3 +1565,126 @@ def test_ai_risk_update_rejects_invalid_residual_and_status_payloads():
             json=invalid,
         )
         assert response.status_code == 422
+
+
+def test_security_event_feed_is_governance_role_protected_and_tenant_scoped():
+    app, store, _, _ = make_client()
+    store.record_audit(
+        event_type="authorization_denied", tenant_id="tenant-1",
+        principal_id="alice", request_id="event-tenant-one",
+        reason_code="policy_denied", details={"synthetic": True},
+    )
+    store.record_audit(
+        event_type="execution_rejected", tenant_id="tenant-1",
+        principal_id="bob", request_id="event-tenant-one-second",
+        reason_code="permit_invalid", details={"synthetic": True},
+    )
+    store.record_audit(
+        event_type="authorization_denied", tenant_id="tenant-2",
+        principal_id="alice", request_id="event-other-tenant",
+        reason_code="policy_denied", details={"synthetic": True},
+    )
+    with TestClient(app) as client:
+        denied = client.get("/v1/events", headers=auth_headers())
+        auditor = client.get(
+            "/v1/events?event_type=authorization_denied",
+            headers=auth_headers("signed-by-auditor"),
+        )
+    assert denied.status_code == 403
+    assert auditor.status_code == 200, auditor.text
+    items = auditor.json()["items"]
+    assert len(items) == 1
+    assert items[0]["tenant_id"] == "tenant-1"
+    assert items[0]["event_type"] == "authorization_denied"
+    assert items[0]["details"] == {"synthetic": True}
+
+
+def test_repeated_authorization_denials_create_deduplicated_alerts_and_auditable_lifecycle():
+    app, store, _, _ = make_client()
+    for index in range(3):
+        store.record_audit(
+            event_type="authorization_denied",
+            tenant_id="tenant-1",
+            principal_id="alice",
+            request_id=f"denial-{index}",
+            reason_code="policy_denied",
+            details={"attempt": index + 1},
+        )
+    with TestClient(app) as client:
+        ordinary_evaluation = client.post(
+            "/v1/alerts/evaluate",
+            headers=auth_headers(),
+            json={"threshold": 3, "window_seconds": 300},
+        )
+        evaluated = client.post(
+            "/v1/alerts/evaluate",
+            headers=auth_headers("signed-by-security"),
+            json={"threshold": 3, "window_seconds": 300},
+        )
+        assert ordinary_evaluation.status_code == 403
+        assert evaluated.status_code == 200, evaluated.text
+        assert evaluated.json()["alerts_created_or_refreshed"] == 1
+
+        listed = client.get(
+            "/v1/alerts?status=open",
+            headers=auth_headers("signed-by-auditor"),
+        )
+        assert listed.status_code == 200, listed.text
+        alert = listed.json()["items"][0]
+        alert_id = alert["alert_id"]
+        assert alert["severity"] == "medium"
+        assert alert["event_count"] == 3
+        assert len(alert["evidence_event_ids"]) == 3
+        assert alert["status"] == "open"
+
+        repeated = client.post(
+            "/v1/alerts/evaluate",
+            headers=auth_headers("signed-by-security"),
+            json={"threshold": 3, "window_seconds": 300},
+        )
+        assert repeated.status_code == 200
+        assert repeated.json()["alerts_created_or_refreshed"] == 0
+
+        update = {
+            "expected_version": 1,
+            "new_status": "acknowledged",
+            "rationale": "Security team has accepted ownership of this alert.",
+        }
+        unauthorized_update = client.patch(
+            f"/v1/alerts/{alert_id}", headers=auth_headers(), json=update
+        )
+        acknowledged = client.patch(
+            f"/v1/alerts/{alert_id}",
+            headers=auth_headers("signed-by-security"),
+            json=update,
+        )
+        stale = client.patch(
+            f"/v1/alerts/{alert_id}",
+            headers=auth_headers("signed-by-security"),
+            json=update,
+        )
+        assert unauthorized_update.status_code == 403
+        assert acknowledged.status_code == 200, acknowledged.text
+        assert acknowledged.json()["status"] == "acknowledged"
+        assert stale.status_code == 409
+
+        resolved = client.patch(
+            f"/v1/alerts/{alert_id}",
+            headers=auth_headers("signed-by-admin"),
+            json={
+                "expected_version": 2,
+                "new_status": "resolved",
+                "rationale": "The repeated denial pattern was investigated and resolved.",
+            },
+        )
+        assert resolved.status_code == 200, resolved.text
+        assert resolved.json()["status"] == "resolved"
+
+        history = client.get(
+            f"/v1/alerts/{alert_id}/history",
+            headers=auth_headers("signed-by-auditor"),
+        )
+        assert history.status_code == 200
+        assert [item["event_type"] for item in reversed(history.json()["items"])] == [
+            "created", "acknowledged", "resolved"
+        ]
