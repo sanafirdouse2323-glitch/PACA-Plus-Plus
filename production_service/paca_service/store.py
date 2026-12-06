@@ -1269,6 +1269,43 @@ class PostgresStore:
             ).fetchone()
         return dict(row) if row else None
 
+    @staticmethod
+    def _application_policy_assignment_matches(
+        conn: Any,
+        *,
+        tenant_id: str,
+        application_id: UUID,
+        policy_id: UUID,
+        policy_version: int,
+        assignment_version: int,
+        rules_sha256: str,
+    ) -> bool:
+        row = conn.execute(
+            """
+            SELECT assignment.policy_id, assignment.policy_version,
+                   assignment.assignment_version,
+                   rtrim(assignment.rules_sha256) AS rules_sha256,
+                   version.status
+            FROM public.ai_application_policy_assignments AS assignment
+            JOIN public.ai_policy_versions AS version
+              ON version.tenant_id = assignment.tenant_id
+             AND version.policy_id = assignment.policy_id
+             AND version.version = assignment.policy_version
+            WHERE assignment.tenant_id = %s
+              AND assignment.application_id = %s
+            FOR SHARE OF assignment, version
+            """,
+            (tenant_id, application_id),
+        ).fetchone()
+        return bool(
+            row
+            and row["status"] == "approved"
+            and row["policy_id"] == policy_id
+            and row["policy_version"] == policy_version
+            and row["assignment_version"] == assignment_version
+            and row["rules_sha256"] == rules_sha256
+        )
+
     def issue_permit(
         self,
         *,
@@ -1283,9 +1320,40 @@ class PostgresStore:
         ttl_seconds: int,
         request_id: str | None,
         workload_application_id: UUID | str | None = None,
+        application_policy_enforced: bool = False,
+        application_policy_id: UUID | str | None = None,
+        application_policy_version: int | None = None,
+        application_policy_assignment_version: int | None = None,
+        application_policy_rules_sha256: str | None = None,
     ) -> PermitRecord:
         permit_id = uuid4()
         expires_at = datetime.now(UTC) + timedelta(seconds=ttl_seconds)
+        policy_values = (
+            application_policy_id,
+            application_policy_version,
+            application_policy_assignment_version,
+            application_policy_rules_sha256,
+        )
+        if application_policy_enforced and (
+            workload_application_id is None
+            or any(value is None for value in policy_values)
+        ):
+            raise WorkloadApprovalError("workload_policy_unassigned")
+        if not application_policy_enforced and any(value is not None for value in policy_values):
+            raise ValueError("application policy metadata supplied while policy enforcement is disabled")
+        if application_policy_enforced:
+            if (
+                not isinstance(application_policy_version, int)
+                or isinstance(application_policy_version, bool)
+                or application_policy_version < 1
+                or not isinstance(application_policy_assignment_version, int)
+                or isinstance(application_policy_assignment_version, bool)
+                or application_policy_assignment_version < 1
+                or not isinstance(application_policy_rules_sha256, str)
+                or len(application_policy_rules_sha256) != 64
+                or any(ch not in "0123456789abcdef" for ch in application_policy_rules_sha256)
+            ):
+                raise WorkloadApprovalError("workload_policy_invalid")
         with self.pool.connection() as conn, conn.transaction():
                 self._set_tenant_context(conn, tenant_id, principal_id)
                 if workload_application_id is not None:
@@ -1305,6 +1373,20 @@ class PostgresStore:
                             "revoked": "workload_revoked",
                         }.get(application["status"], "workload_not_approved")
                         raise WorkloadApprovalError(reason)
+                    if application_policy_enforced:
+                        policy_matches = self._application_policy_assignment_matches(
+                            conn,
+                            tenant_id=tenant_id,
+                            application_id=UUID(str(workload_application_id)),
+                            policy_id=UUID(str(application_policy_id)),
+                            policy_version=application_policy_version,
+                            assignment_version=application_policy_assignment_version,
+                            rules_sha256=application_policy_rules_sha256,
+                        )
+                        if not policy_matches:
+                            raise WorkloadApprovalError("workload_policy_changed")
+                elif application_policy_enforced:
+                    raise WorkloadApprovalError("workload_policy_unassigned")
                 conn.execute(
                     """
                     INSERT INTO authz_permits
