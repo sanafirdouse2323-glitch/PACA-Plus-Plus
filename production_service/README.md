@@ -230,3 +230,19 @@ libpq's `sslrootcert` connection parameter. The original database URL must still
 `sslmode=verify-full`; this option only supplies the trust anchor and does not weaken
 hostname or certificate verification. Do not set this variable together with an
 `sslrootcert` URL parameter. Never supply `root.key`, `server.key`, or a private key.
+
+## Browser governance console
+
+After deploying the updated package, open the same-origin path /governance on the PACA host (for example, https://YOUR-PACA-HOST/governance). The page is a same-origin, no-store browser client for the existing governance APIs. It displays the persisted tenant-scoped application inventory, risk records, alert summaries, incident records, recent audit-event metadata and summary counts; JSON and CSV downloads use the authenticated report endpoint.
+
+The console does not perform interactive OIDC login. Obtain a short-lived **access token** for the configured PACA_JWT_AUDIENCE using the organisation's approved OIDC client (Authorization Code with PKCE for a browser application), then paste that access token into the page. Do not paste an ID token, long-lived credential, client secret or administrator credential. The token remains in page memory only and is cleared when the operator disconnects or closes/reloads the page. Do not enable browser extensions or third-party scripts that can read page state.
+
+The page is deliberately a thin client:
+- It calls only fixed same-origin /v1/governance/dashboard and /v1/governance/report endpoints. It does not accept a caller-supplied API host or persist the token in browser storage.
+- The response is tenant-scoped by the authenticated API, uses a repeatable-read read-only snapshot, limits each category, and excludes raw audit payloads and sensitive risk/incident descriptions.
+- The API enforces governance read roles (admin, security, auditor). Opening the HTML page does not grant access to data. A 401 means the access token is missing/invalid/expired or does not match the token contract; 403 means the caller lacks a governance read role.
+- This first UI increment is read-only. Application registration/review, risk changes, alert evaluation/lifecycle and incident creation/containment remain authenticated API workflows. Hiding or adding controls in the browser must never be treated as authorization.
+- Enterprise policy authoring/activation/rollback, general-purpose data classification and loss prevention, department-level authorization, mitigation evidence/task management, continuous alert scheduling/notifications and automated alert-to-incident creation are not implemented by this console or implied by its summary tiles.
+
+The governance page uses a per-response CSP nonce, default-src none, same-origin API connections, no external JavaScript/CSS/font dependencies, no-store response headers and DOM text insertion for untrusted API values. It is a prototype administration surface, not an independent security assessment or production certification.
+
