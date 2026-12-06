@@ -11,7 +11,7 @@ def base_env(**overrides: str) -> dict[str, str]:
         "PACA_TENANT_CONTEXT_HMAC_KEY": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
         "PACA_TENANT_CONTEXT_KEY_ID": "v1",
         "PACA_OPA_URL": "http://opa:8181",
-        "PACA_EXPECTED_POLICY_REVISION": "sha256:e87a2815b8647af9b30d83330c5cec5122474bdae8a89ac1f4ddb04ed133ce4e",
+        "PACA_EXPECTED_POLICY_REVISION": "sha256:dc455a493699ee658bb49e7123619b8d3c5e8cc7ed71dde06f8d2fd7eeacf2fd",
         "PACA_JWT_ISSUER": "https://identity.example.org/",
         "PACA_JWT_AUDIENCE": "paca-api",
         "PACA_JWT_JWKS_URL": "https://identity.example.org/.well-known/jwks.json",
