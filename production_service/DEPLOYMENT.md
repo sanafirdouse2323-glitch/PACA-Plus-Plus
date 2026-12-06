@@ -295,9 +295,9 @@ increment; they are not yet a general-purpose data-scope policy engine.
 
 The enterprise-policy migration adds one tenant-scoped policy assignment per
 registered AI application. Each policy has immutable, numbered versions and
-append-only history. An initial version starts as \`draft\`; a policy version
+append-only history. An initial version starts as `draft`; a policy version
 must pass the policy test endpoint, then be reviewed by a different
-\`admin\` or \`security\` subject before it can be activated. The policy author
+`admin` or `security` subject before it can be activated. The policy author
 cannot approve their own version. Activation replaces the prior active version;
 activating a previously approved version is the rollback operation. Deactivation
 removes the active version and leaves protected calls denied when mandatory
@@ -305,12 +305,12 @@ enterprise-policy enforcement is enabled.
 
 The policy definition is deliberately narrow and validated by the API:
 
-- \`allowed_actions\` contains the exact protected action identifiers allowed
+- `allowed_actions` contains the exact protected action identifiers allowed
   for that registered application.
-- \`data_protection\` defines exactly one rule for each supported detector:
-  \`email\`, \`phone\`, \`payment_card\`, \`credential\` and \`pan\`.
-- Each detector has separate \`input_action\` and \`output_action\` values:
-  \`allow\`, \`redact\` or \`block\`.
+- `data_protection` defines exactly one rule for each supported detector:
+  `email`, `phone`, `payment_card`, `credential` and `pan`.
+- Each detector has separate `input_action` and `output_action` values:
+  `allow`, `redact` or `block`.
 
 The deterministic detectors are regular-expression/format heuristics. Payment
 card candidates are checked with Luhn; credentials are found only when a
@@ -321,23 +321,23 @@ general-purpose DLP engine.
 
 Governance API lifecycle:
 
-1. Create a policy with \`POST /v1/policies\`.
+1. Create a policy with `POST /v1/policies`.
 2. Run representative allow, redact and block cases using
-   \`POST /v1/policies/{policy_id}/versions/{version_number}/test\`.
+   `POST /v1/policies/{policy_id}/versions/{version_number}/test`.
 3. Obtain independent review using
-   \`POST /v1/policies/{policy_id}/versions/{version_number}/review\`.
+   `POST /v1/policies/{policy_id}/versions/{version_number}/review`.
 4. Activate using
-   \`POST /v1/policies/{policy_id}/versions/{version_number}/activate\`.
-5. Inspect current policy versions using \`GET /v1/policies\` and
-   \`GET /v1/policies/{policy_id}/versions\`; inspect append-only lifecycle events
-   using \`GET /v1/policies/{policy_id}/history\`; rollback by activating a prior
-   approved version; deactivate using \`POST /v1/policies/{policy_id}/deactivate\`.
+   `POST /v1/policies/{policy_id}/versions/{version_number}/activate`.
+5. Inspect current policy versions using `GET /v1/policies` and
+   `GET /v1/policies/{policy_id}/versions`; inspect append-only lifecycle events
+   using `GET /v1/policies/{policy_id}/history`; rollback by activating a prior
+   approved version; deactivate using `POST /v1/policies/{policy_id}/deactivate`.
 
 The policy definition and its digest are loaded from tenant-scoped PostgreSQL,
 bound into the authorization context and included in permit validation. The
 gateway checks the active policy again at execution; the database execution
 claim takes a shared lock on the active policy rows using a signed-context
-\`SECURITY DEFINER\` function, so activation, rollback and deactivation
+`SECURITY DEFINER` function, so activation, rollback and deactivation
 serialize against the final local claim. Policy activation and deactivation are
 also refused while a protected effect for that application remains in the
 `executing` state, keeping the selected version stable through output inspection
@@ -355,8 +355,8 @@ detector, classification, action and count; they do not record matched values.
 If output inspection or its durable audit fails after the external effect, the
 execution is classified as unknown and the raw result is not released.
 
-\`PACA_ENFORCE_ENTERPRISE_POLICY=true\` requires
-\`PACA_ENFORCE_AI_APPLICATION_REGISTRY=true\`. Set it only after the five
+`PACA_ENFORCE_ENTERPRISE_POLICY=true` requires
+`PACA_ENFORCE_AI_APPLICATION_REGISTRY=true`. Set it only after the five
 migrations and runtime grants have been applied, every intended workload is
 registered and approved, and each workload that needs protected operations
 has an independently reviewed active policy. With the setting enabled, an
