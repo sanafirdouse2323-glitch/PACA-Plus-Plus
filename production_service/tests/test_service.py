@@ -11,6 +11,7 @@ from paca_service.adapters import AdapterRouter
 from paca_service.app import create_app
 from paca_service.auth import AuthenticationError, Principal
 from paca_service.config import Settings
+from paca_service.data_protection import policy_definition_digest
 from paca_service.opa import PolicyDecision, PolicyEngineUnavailable
 from paca_service.store import (
     AlertUpdateError,
@@ -20,6 +21,7 @@ from paca_service.store import (
     IncidentContainmentBlocked,
     IncidentUpdateError,
     IncidentVersionConflict,
+    EnterprisePolicyTransitionError,
     PermitRecord,
     RiskUpdateError,
     RiskVersionConflict,
@@ -116,6 +118,9 @@ class FakeStore:
         self.ai_applications: dict[tuple[str, str], dict[str, Any]] = {}
         self.ai_application_workloads: dict[tuple[str, str], str] = {}
         self.ai_application_reviews: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        self.ai_application_policies: dict[tuple[str, str], dict[str, Any]] = {}
+        self.ai_application_policy_by_application: dict[tuple[str, str], str] = {}
+        self.ai_application_policy_versions: dict[tuple[str, str, int], dict[str, Any]] = {}
         self.ai_risks: dict[tuple[str, str], dict[str, Any]] = {}
         self.ai_risk_history: dict[tuple[str, str], list[dict[str, Any]]] = {}
         self.security_incidents: dict[tuple[str, str], dict[str, Any]] = {}
@@ -303,6 +308,181 @@ class FakeStore:
             return None
         row = self.ai_applications.get((tenant_id, application_id))
         return dict(row) if row else None
+
+    def fetch_active_ai_application_policy(
+        self, tenant_id: str, principal_id: str, application_id: str
+    ) -> dict[str, Any] | None:
+        policy_id = self.ai_application_policy_by_application.get((tenant_id, str(application_id)))
+        if policy_id is None:
+            return None
+        active = next(
+            (row for (tenant, pid, _), row in self.ai_application_policy_versions.items()
+             if tenant == tenant_id and pid == policy_id and row["status"] == "active"),
+            None,
+        )
+        if active is None:
+            return None
+        policy = self.ai_application_policies[(tenant_id, policy_id)]
+        return {
+            "policy_id": policy_id,
+            "application_id": str(application_id),
+            "policy_version_id": active["policy_version_id"],
+            "version_number": active["version_number"],
+            "name": policy["name"],
+            "definition": dict(active["definition"]),
+            "definition_digest": active["definition_digest"],
+        }
+
+    def create_ai_application_policy(self, **kwargs: Any) -> dict[str, Any]:
+        tenant_id = kwargs["tenant_id"]
+        application_id = str(kwargs["application_id"])
+        if (tenant_id, application_id) not in self.ai_applications:
+            raise EnterprisePolicyTransitionError("application_not_found")
+        if (tenant_id, application_id) in self.ai_application_policy_by_application:
+            raise ValueError("application_policy_already_exists")
+        policy_id = str(uuid4())
+        version_id = str(uuid4())
+        definition = dict(kwargs["definition"])
+        now = datetime.now(UTC)
+        policy = {
+            "policy_id": policy_id, "tenant_id": tenant_id,
+            "application_id": application_id, "name": kwargs["name"],
+            "created_by": kwargs["actor_subject"], "created_at": now,
+            "updated_at": now,
+        }
+        version = {
+            "policy_id": policy_id, "policy_version_id": version_id,
+            "version_number": 1, "definition": definition,
+            "definition_digest": policy_definition_digest(definition),
+            "status": "draft", "created_by": kwargs["actor_subject"],
+            "created_at": now, "tested_by": None, "tested_at": None,
+            "test_digest": None, "reviewed_by": None, "reviewed_at": None,
+            "review_rationale": None, "last_activated_by": None,
+            "last_activated_at": None,
+        }
+        self.ai_application_policies[(tenant_id, policy_id)] = policy
+        self.ai_application_policy_by_application[(tenant_id, application_id)] = policy_id
+        self.ai_application_policy_versions[(tenant_id, policy_id, 1)] = version
+        self.record_audit(
+            tenant_id=tenant_id, principal_id=kwargs["actor_subject"],
+            request_id=kwargs["request_id"], event_type="enterprise_policy_created",
+            action="policy.create", resource_id=policy_id, reason_code="initial_version_draft",
+            details={"policy_id": policy_id, "application_id": application_id,
+                     "version_number": 1, "definition_digest": version["definition_digest"]},
+        )
+        return dict(version)
+
+    def create_ai_application_policy_version(self, **kwargs: Any) -> dict[str, Any] | None:
+        tenant_id, policy_id = kwargs["tenant_id"], str(kwargs["policy_id"])
+        if (tenant_id, policy_id) not in self.ai_application_policies:
+            return None
+        versions = [v for (tenant, pid, _), v in self.ai_application_policy_versions.items()
+                    if tenant == tenant_id and pid == policy_id]
+        number = max(v["version_number"] for v in versions) + 1
+        definition = dict(kwargs["definition"])
+        now = datetime.now(UTC)
+        row = {
+            "policy_id": policy_id, "policy_version_id": str(uuid4()),
+            "version_number": number, "definition": definition,
+            "definition_digest": policy_definition_digest(definition),
+            "status": "draft", "created_by": kwargs["actor_subject"],
+            "created_at": now, "tested_by": None, "tested_at": None,
+            "test_digest": None, "reviewed_by": None, "reviewed_at": None,
+            "review_rationale": None, "last_activated_by": None,
+            "last_activated_at": None,
+        }
+        self.ai_application_policy_versions[(tenant_id, policy_id, number)] = row
+        return dict(row)
+
+    def get_ai_application_policy_version(self, tenant_id: str, principal_id: str,
+                                          policy_id: Any, version_number: int):
+        row = self.ai_application_policy_versions.get(
+            (tenant_id, str(policy_id), version_number)
+        )
+        if row is None:
+            return None
+        result = dict(row)
+        result.update(self.ai_application_policies[(tenant_id, str(policy_id))])
+        return result
+
+    def list_ai_application_policy_versions(self, tenant_id: str, principal_id: str,
+                                            policy_id: Any, *, limit: int = 100):
+        rows = [
+            self.get_ai_application_policy_version(tenant_id, principal_id, policy_id, n)
+            for tenant, pid, n in self.ai_application_policy_versions
+            if tenant == tenant_id and pid == str(policy_id)
+        ]
+        return [row for row in sorted(rows, key=lambda x: x["version_number"], reverse=True) if row][:limit]
+
+    def list_ai_application_policies(self, tenant_id: str, principal_id: str, *, limit: int = 100):
+        rows = [
+            self.get_ai_application_policy_version(tenant_id, principal_id, pid, n)
+            for tenant, pid, n in self.ai_application_policy_versions
+            if tenant == tenant_id
+        ]
+        return [row for row in sorted(rows, key=lambda x: x["version_number"], reverse=True) if row][:limit]
+
+    def mark_ai_application_policy_tested(self, **kwargs: Any):
+        key = (kwargs["tenant_id"], str(kwargs["policy_id"]), kwargs["version_number"])
+        row = self.ai_application_policy_versions.get(key)
+        if row is None or row["status"] != "draft":
+            return None
+        row.update({
+            "tested_by": kwargs["actor_subject"], "tested_at": datetime.now(UTC),
+            "test_digest": kwargs["test_digest"],
+        })
+        return dict(row)
+
+    def review_ai_application_policy_version(self, **kwargs: Any):
+        key = (kwargs["tenant_id"], str(kwargs["policy_id"]), kwargs["version_number"])
+        row = self.ai_application_policy_versions.get(key)
+        if row is None:
+            return None
+        if row["status"] != "draft" or row["tested_at"] is None:
+            raise EnterprisePolicyTransitionError("policy_tests_required_or_version_not_draft")
+        if kwargs["decision"] == "approved" and row["created_by"] == kwargs["reviewer_subject"]:
+            raise EnterprisePolicyTransitionError("policy_author_cannot_approve_own_version")
+        row.update({
+            "status": kwargs["decision"], "reviewed_by": kwargs["reviewer_subject"],
+            "reviewed_at": datetime.now(UTC), "review_rationale": kwargs["rationale"],
+        })
+        return dict(row)
+
+    def activate_ai_application_policy_version(self, **kwargs: Any):
+        tenant_id, policy_id = kwargs["tenant_id"], str(kwargs["policy_id"])
+        policy = self.ai_application_policies.get((tenant_id, policy_id))
+        target = self.ai_application_policy_versions.get(
+            (tenant_id, policy_id, kwargs["version_number"])
+        )
+        if policy is None or target is None:
+            return None
+        application = self.ai_applications.get((tenant_id, policy["application_id"]))
+        if target["status"] not in {"approved", "active"} or application is None or application["status"] != "approved":
+            raise EnterprisePolicyTransitionError("policy_activation_not_permitted")
+        previous = next(
+            (v for (t, p, _), v in self.ai_application_policy_versions.items()
+             if t == tenant_id and p == policy_id and v["status"] == "active"),
+            None,
+        )
+        if previous is not None and previous is not target:
+            previous["status"] = "approved"
+        target.update({
+            "status": "active", "last_activated_by": kwargs["actor_subject"],
+            "last_activated_at": datetime.now(UTC),
+        })
+        return dict(target)
+
+    def deactivate_ai_application_policy(self, **kwargs: Any) -> bool:
+        tenant_id, policy_id = kwargs["tenant_id"], str(kwargs["policy_id"])
+        active = next(
+            (v for (t, p, _), v in self.ai_application_policy_versions.items()
+             if t == tenant_id and p == policy_id and v["status"] == "active"),
+            None,
+        )
+        if active is None:
+            return False
+        active["status"] = "approved"
+        return True
 
     def create_ai_application(self, **kwargs: Any) -> dict[str, Any]:
         key = (kwargs["tenant_id"], kwargs["workload_subject"])
@@ -1051,7 +1231,10 @@ class RecordingAdapter:
         return {"ok": True, "resource_id": request.resource_id}
 
 
-def make_settings(*, enforce_ai_application_registry: bool = False) -> Settings:
+def make_settings(
+    *, enforce_ai_application_registry: bool = False,
+    enforce_enterprise_policy: bool = False,
+) -> Settings:
     return Settings(
         database_url="postgresql://test:test@localhost/test",
         tenant_context_hmac_key=bytes.fromhex("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
@@ -1071,6 +1254,7 @@ def make_settings(*, enforce_ai_application_registry: bool = False) -> Settings:
         api_bearer_token=None,
         file_root=None,
         enforce_ai_application_registry=enforce_ai_application_registry,
+        enforce_enterprise_policy=enforce_enterprise_policy,
     )
 
 
@@ -1080,12 +1264,16 @@ def make_client(
     adapter: Any = None,
     *,
     enforce_ai_application_registry: bool = False,
+    enforce_enterprise_policy: bool = False,
 ):
     store = store or FakeStore()
     opa = opa or FakeOPA()
     adapter = adapter or RecordingAdapter()
     app = create_app(
-        settings=make_settings(enforce_ai_application_registry=enforce_ai_application_registry),
+        settings=make_settings(
+            enforce_ai_application_registry=enforce_ai_application_registry,
+            enforce_enterprise_policy=enforce_enterprise_policy,
+        ),
         store=store,
         opa=opa,  # type: ignore[arg-type]
         authenticator=FakeAuthenticator(),  # type: ignore[arg-type]
