@@ -1043,6 +1043,297 @@ REVOKE ALL ON FUNCTION public.paca_review_ai_application(
     text, text, uuid, text, text, jsonb
 ) FROM PUBLIC, paca_runtime;
 
+
+-- Tenant-scoped AI risk register. Risk changes are made only through signed-context
+-- SECURITY DEFINER functions; the runtime receives read-only table access.
+CREATE TABLE IF NOT EXISTS public.ai_risks (
+    tenant_id TEXT NOT NULL,
+    risk_id UUID NOT NULL,
+    application_id UUID NOT NULL,
+    category TEXT NOT NULL CHECK (category <> '' AND length(category) <= 64),
+    title TEXT NOT NULL CHECK (title <> '' AND length(title) <= 200),
+    description TEXT NOT NULL CHECK (length(description) BETWEEN 1 AND 4000),
+    likelihood SMALLINT NOT NULL CHECK (likelihood BETWEEN 1 AND 5),
+    impact SMALLINT NOT NULL CHECK (impact BETWEEN 1 AND 5),
+    mitigation_plan TEXT NOT NULL CHECK (length(mitigation_plan) BETWEEN 1 AND 4000),
+    owner_subject TEXT NOT NULL CHECK (owner_subject <> '' AND length(owner_subject) <= 256),
+    review_due_at TIMESTAMPTZ,
+    status TEXT NOT NULL DEFAULT 'open'
+        CHECK (status IN ('open', 'mitigating', 'accepted', 'closed')),
+    residual_likelihood SMALLINT CHECK (residual_likelihood BETWEEN 1 AND 5),
+    residual_impact SMALLINT CHECK (residual_impact BETWEEN 1 AND 5),
+    version INTEGER NOT NULL DEFAULT 1 CHECK (version > 0),
+    created_by TEXT NOT NULL CHECK (created_by <> '' AND length(created_by) <= 256),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (tenant_id, risk_id),
+    FOREIGN KEY (tenant_id, application_id)
+        REFERENCES public.ai_applications (tenant_id, application_id),
+    CHECK (
+        (residual_likelihood IS NULL AND residual_impact IS NULL)
+        OR (residual_likelihood IS NOT NULL AND residual_impact IS NOT NULL)
+    ),
+    CHECK (status NOT IN ('accepted', 'closed') OR residual_likelihood IS NOT NULL)
+);
+
+CREATE INDEX IF NOT EXISTS ai_risks_tenant_application_idx
+    ON public.ai_risks (tenant_id, application_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS ai_risks_tenant_status_due_idx
+    ON public.ai_risks (tenant_id, status, review_due_at);
+
+ALTER TABLE public.ai_risks ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.ai_risks FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS ai_risks_tenant_isolation ON public.ai_risks;
+CREATE POLICY ai_risks_tenant_isolation ON public.ai_risks
+    USING (tenant_id = public.paca_current_tenant_id())
+    WITH CHECK (tenant_id = public.paca_current_tenant_id());
+
+CREATE TABLE IF NOT EXISTS public.ai_risk_history (
+    history_id BIGSERIAL PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    risk_id UUID NOT NULL,
+    actor_subject TEXT NOT NULL CHECK (actor_subject <> '' AND length(actor_subject) <= 256),
+    event_type TEXT NOT NULL CHECK (event_type IN ('created', 'updated', 'status_changed', 'reassessed')),
+    rationale TEXT NOT NULL CHECK (length(rationale) BETWEEN 1 AND 1000),
+    previous_state JSONB,
+    new_state JSONB NOT NULL CHECK (jsonb_typeof(new_state) = 'object'),
+    occurred_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    FOREIGN KEY (tenant_id, risk_id)
+        REFERENCES public.ai_risks (tenant_id, risk_id)
+);
+
+CREATE INDEX IF NOT EXISTS ai_risk_history_tenant_risk_idx
+    ON public.ai_risk_history (tenant_id, risk_id, occurred_at DESC, history_id DESC);
+
+ALTER TABLE public.ai_risk_history ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.ai_risk_history FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS ai_risk_history_tenant_isolation ON public.ai_risk_history;
+CREATE POLICY ai_risk_history_tenant_isolation ON public.ai_risk_history
+    USING (tenant_id = public.paca_current_tenant_id())
+    WITH CHECK (tenant_id = public.paca_current_tenant_id());
+
+CREATE OR REPLACE FUNCTION public.paca_reject_ai_risk_history_mutation()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public
+AS $paca_ai_risk_history_guard$
+BEGIN
+    RAISE EXCEPTION 'ai_risk_history is append-only';
+END;
+$paca_ai_risk_history_guard$;
+REVOKE ALL ON FUNCTION public.paca_reject_ai_risk_history_mutation() FROM PUBLIC, paca_runtime;
+DROP TRIGGER IF EXISTS ai_risk_history_no_mutation ON public.ai_risk_history;
+CREATE TRIGGER ai_risk_history_no_mutation
+    BEFORE UPDATE OR DELETE ON public.ai_risk_history
+    FOR EACH ROW EXECUTE FUNCTION public.paca_reject_ai_risk_history_mutation();
+
+CREATE OR REPLACE FUNCTION public.paca_create_ai_risk(
+    p_tenant_id TEXT,
+    p_actor_subject TEXT,
+    p_request_id TEXT,
+    p_risk_id UUID,
+    p_application_id UUID,
+    p_category TEXT,
+    p_title TEXT,
+    p_description TEXT,
+    p_likelihood INTEGER,
+    p_impact INTEGER,
+    p_mitigation_plan TEXT,
+    p_owner_subject TEXT,
+    p_review_due_at TIMESTAMPTZ
+)
+RETURNS SETOF public.ai_risks
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $paca_create_ai_risk$
+DECLARE
+    tenant_context TEXT;
+    tenant_principal TEXT;
+    created_row public.ai_risks%ROWTYPE;
+BEGIN
+    tenant_context := public.paca_current_tenant_id();
+    tenant_principal := current_setting('paca.ctx_principal_id', true);
+    IF tenant_context IS DISTINCT FROM p_tenant_id
+       OR tenant_principal IS DISTINCT FROM p_actor_subject THEN
+        RAISE EXCEPTION 'AI risk creation identity context mismatch'
+            USING ERRCODE = '42501';
+    END IF;
+    IF p_risk_id IS NULL OR p_application_id IS NULL
+       OR p_category IS NULL OR p_category <> btrim(p_category)
+       OR length(p_category) < 1 OR length(p_category) > 64
+       OR p_title IS NULL OR p_title <> btrim(p_title)
+       OR length(p_title) < 1 OR length(p_title) > 200
+       OR p_description IS NULL OR length(p_description) < 1 OR length(p_description) > 4000
+       OR p_likelihood IS NULL OR p_likelihood NOT BETWEEN 1 AND 5
+       OR p_impact IS NULL OR p_impact NOT BETWEEN 1 AND 5
+       OR p_mitigation_plan IS NULL OR length(p_mitigation_plan) < 1 OR length(p_mitigation_plan) > 4000
+       OR p_owner_subject IS NULL OR p_owner_subject <> btrim(p_owner_subject)
+       OR length(p_owner_subject) < 1 OR length(p_owner_subject) > 256
+       OR p_actor_subject IS NULL OR p_actor_subject <> btrim(p_actor_subject)
+       OR length(p_actor_subject) < 1 OR length(p_actor_subject) > 256 THEN
+        RAISE EXCEPTION 'invalid AI risk fields' USING ERRCODE = '22023';
+    END IF;
+
+    INSERT INTO public.ai_risks (
+        tenant_id, risk_id, application_id, category, title, description,
+        likelihood, impact, mitigation_plan, owner_subject, review_due_at, created_by
+    ) VALUES (
+        p_tenant_id, p_risk_id, p_application_id, p_category, p_title, p_description,
+        p_likelihood, p_impact, p_mitigation_plan, p_owner_subject, p_review_due_at, p_actor_subject
+    )
+    RETURNING * INTO created_row;
+
+    INSERT INTO public.ai_risk_history (
+        tenant_id, risk_id, actor_subject, event_type, rationale, previous_state, new_state
+    ) VALUES (
+        p_tenant_id, p_risk_id, p_actor_subject, 'created',
+        'Initial risk registration', NULL, to_jsonb(created_row)
+    );
+
+    INSERT INTO public.audit_events (
+        request_id, tenant_id, principal_id, event_type, action, resource_id, reason_code, details
+    ) VALUES (
+        p_request_id, p_tenant_id, p_actor_subject, 'ai_risk_created', 'ai_risk.create',
+        p_risk_id::text, 'risk_registered',
+        jsonb_build_object('risk_id', p_risk_id, 'application_id', p_application_id,
+                           'category', p_category, 'version', 1)
+    );
+
+    RETURN NEXT created_row;
+    RETURN;
+END;
+$paca_create_ai_risk$;
+REVOKE ALL ON FUNCTION public.paca_create_ai_risk(
+    TEXT, TEXT, TEXT, UUID, UUID, TEXT, TEXT, TEXT, INTEGER, INTEGER, TEXT, TEXT, TIMESTAMPTZ
+) FROM PUBLIC, paca_runtime;
+
+CREATE OR REPLACE FUNCTION public.paca_update_ai_risk(
+    p_tenant_id TEXT,
+    p_actor_subject TEXT,
+    p_request_id TEXT,
+    p_risk_id UUID,
+    p_expected_version INTEGER,
+    p_category TEXT,
+    p_title TEXT,
+    p_description TEXT,
+    p_likelihood INTEGER,
+    p_impact INTEGER,
+    p_mitigation_plan TEXT,
+    p_owner_subject TEXT,
+    p_review_due_at TIMESTAMPTZ,
+    p_status TEXT,
+    p_residual_likelihood INTEGER,
+    p_residual_impact INTEGER,
+    p_rationale TEXT
+)
+RETURNS SETOF public.ai_risks
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $paca_update_ai_risk$
+DECLARE
+    tenant_context TEXT;
+    tenant_principal TEXT;
+    current_row public.ai_risks%ROWTYPE;
+    updated_row public.ai_risks%ROWTYPE;
+    history_event TEXT;
+BEGIN
+    tenant_context := public.paca_current_tenant_id();
+    tenant_principal := current_setting('paca.ctx_principal_id', true);
+    IF tenant_context IS DISTINCT FROM p_tenant_id
+       OR tenant_principal IS DISTINCT FROM p_actor_subject THEN
+        RAISE EXCEPTION 'AI risk update identity context mismatch'
+            USING ERRCODE = '42501';
+    END IF;
+    IF p_risk_id IS NULL OR p_expected_version IS NULL OR p_expected_version < 1
+       OR p_category IS NULL OR p_category <> btrim(p_category)
+       OR length(p_category) < 1 OR length(p_category) > 64
+       OR p_title IS NULL OR p_title <> btrim(p_title)
+       OR length(p_title) < 1 OR length(p_title) > 200
+       OR p_description IS NULL OR length(p_description) < 1 OR length(p_description) > 4000
+       OR p_likelihood IS NULL OR p_likelihood NOT BETWEEN 1 AND 5
+       OR p_impact IS NULL OR p_impact NOT BETWEEN 1 AND 5
+       OR p_mitigation_plan IS NULL OR length(p_mitigation_plan) < 1 OR length(p_mitigation_plan) > 4000
+       OR p_owner_subject IS NULL OR p_owner_subject <> btrim(p_owner_subject)
+       OR length(p_owner_subject) < 1 OR length(p_owner_subject) > 256
+       OR p_status IS NULL OR p_status NOT IN ('open', 'mitigating', 'accepted', 'closed')
+       OR (p_residual_likelihood IS NULL) <> (p_residual_impact IS NULL)
+       OR (p_residual_likelihood IS NOT NULL AND p_residual_likelihood NOT BETWEEN 1 AND 5)
+       OR (p_residual_impact IS NOT NULL AND p_residual_impact NOT BETWEEN 1 AND 5)
+       OR (p_status IN ('accepted', 'closed') AND p_residual_likelihood IS NULL)
+       OR p_rationale IS NULL OR length(btrim(p_rationale)) < 12 OR length(p_rationale) > 1000 THEN
+        RAISE EXCEPTION 'invalid AI risk update fields' USING ERRCODE = '22023';
+    END IF;
+
+    SELECT * INTO current_row
+    FROM public.ai_risks
+    WHERE tenant_id = p_tenant_id AND risk_id = p_risk_id
+    FOR UPDATE;
+    IF NOT FOUND THEN
+        RETURN;
+    END IF;
+    IF current_row.version <> p_expected_version THEN
+        RAISE EXCEPTION 'AI risk version conflict' USING ERRCODE = '40001';
+    END IF;
+
+    IF current_row.status = 'closed' THEN
+        RAISE EXCEPTION 'closed AI risks are terminal' USING ERRCODE = '22023';
+    END IF;
+    IF NOT (
+        current_row.status = p_status
+        OR (current_row.status = 'open' AND p_status IN ('mitigating', 'accepted', 'closed'))
+        OR (current_row.status = 'mitigating' AND p_status IN ('open', 'accepted', 'closed'))
+        OR (current_row.status = 'accepted' AND p_status IN ('mitigating', 'closed'))
+    ) THEN
+        RAISE EXCEPTION 'AI risk status transition not permitted' USING ERRCODE = '22023';
+    END IF;
+
+    UPDATE public.ai_risks
+    SET category = p_category, title = p_title, description = p_description,
+        likelihood = p_likelihood, impact = p_impact, mitigation_plan = p_mitigation_plan,
+        owner_subject = p_owner_subject, review_due_at = p_review_due_at,
+        status = p_status, residual_likelihood = p_residual_likelihood,
+        residual_impact = p_residual_impact, version = version + 1, updated_at = now()
+    WHERE tenant_id = p_tenant_id AND risk_id = p_risk_id
+    RETURNING * INTO updated_row;
+
+    history_event := CASE
+        WHEN current_row.status <> updated_row.status THEN 'status_changed'
+        WHEN current_row.likelihood <> updated_row.likelihood
+          OR current_row.impact <> updated_row.impact
+          OR current_row.residual_likelihood IS DISTINCT FROM updated_row.residual_likelihood
+          OR current_row.residual_impact IS DISTINCT FROM updated_row.residual_impact
+            THEN 'reassessed'
+        ELSE 'updated'
+    END;
+
+    INSERT INTO public.ai_risk_history (
+        tenant_id, risk_id, actor_subject, event_type, rationale, previous_state, new_state
+    ) VALUES (
+        p_tenant_id, p_risk_id, p_actor_subject, history_event, btrim(p_rationale),
+        to_jsonb(current_row), to_jsonb(updated_row)
+    );
+
+    INSERT INTO public.audit_events (
+        request_id, tenant_id, principal_id, event_type, action, resource_id, reason_code, details
+    ) VALUES (
+        p_request_id, p_tenant_id, p_actor_subject, 'ai_risk_updated', 'ai_risk.update',
+        p_risk_id::text, history_event,
+        jsonb_build_object('risk_id', p_risk_id, 'application_id', updated_row.application_id,
+                           'status', updated_row.status, 'version', updated_row.version)
+    );
+
+    RETURN NEXT updated_row;
+    RETURN;
+END;
+$paca_update_ai_risk$;
+REVOKE ALL ON FUNCTION public.paca_update_ai_risk(
+    TEXT, TEXT, TEXT, UUID, INTEGER, TEXT, TEXT, TEXT, INTEGER, INTEGER, TEXT, TEXT,
+    TIMESTAMPTZ, TEXT, INTEGER, INTEGER, TEXT
+) FROM PUBLIC, paca_runtime;
+
+
 -- Commit this schema with the application role fenced out. The following
 -- runtime_grants.sql transaction restores only the reviewed least-privilege
 -- access. This closes the interval between the two administrator migrations.
@@ -1054,6 +1345,9 @@ ALTER TABLE public.audit_events OWNER TO CURRENT_USER;
 ALTER SEQUENCE public.audit_events_event_id_seq OWNER TO CURRENT_USER;
 ALTER TABLE public.ai_applications OWNER TO CURRENT_USER;
 ALTER TABLE public.ai_application_reviews OWNER TO CURRENT_USER;
+ALTER TABLE public.ai_risks OWNER TO CURRENT_USER;
+ALTER TABLE public.ai_risk_history OWNER TO CURRENT_USER;
+ALTER SEQUENCE public.ai_risk_history_history_id_seq OWNER TO CURRENT_USER;
 ALTER SEQUENCE public.ai_application_reviews_review_id_seq OWNER TO CURRENT_USER;
 
 REVOKE CREATE ON SCHEMA public FROM PUBLIC, paca_runtime;
@@ -1104,7 +1398,10 @@ BEGIN
         'public.paca_lock_ai_application_for_execution(text, uuid)'::regprocedure,
         'public.paca_guard_ai_application_update()'::regprocedure,
         'public.paca_guard_ai_application_insert()'::regprocedure,
-        'public.paca_review_ai_application(text, text, uuid, text, text, jsonb)'::regprocedure
+        'public.paca_review_ai_application(text, text, uuid, text, text, jsonb)'::regprocedure,
+        'public.paca_reject_ai_risk_history_mutation()'::regprocedure,
+        'public.paca_create_ai_risk(text, text, text, uuid, uuid, text, text, text, integer, integer, text, text, timestamp with time zone)'::regprocedure,
+        'public.paca_update_ai_risk(text, text, text, uuid, integer, text, text, text, integer, integer, text, text, timestamp with time zone, text, integer, integer, text)'::regprocedure
     ]
     LOOP
         EXECUTE format('ALTER FUNCTION %s OWNER TO %I', target_function, current_user);
