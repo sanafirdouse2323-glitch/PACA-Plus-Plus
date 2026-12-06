@@ -499,12 +499,20 @@ def create_app(
         context_provider = AuthorizationContextProvider(
             store,
             enforce_ai_application_registry=settings.enforce_ai_application_registry,
+            enforce_application_policies=settings.enforce_application_policies,
         )
     elif settings.enforce_ai_application_registry and not getattr(
         context_provider, "enforce_ai_application_registry", False
     ):
         raise ValueError(
             "AI application registry enforcement cannot be bypassed by a custom context provider"
+        )
+
+    if settings.enforce_application_policies and not getattr(
+        context_provider, "enforce_application_policies", False
+    ):
+        raise ValueError(
+            "application policy enforcement cannot be bypassed by a custom context provider"
         )
 
     @asynccontextmanager
@@ -1342,6 +1350,21 @@ def create_app(
                 ttl_seconds=settings.permit_ttl_seconds,
                 request_id=rid,
                 workload_application_id=(context.get("workload") or {}).get("application_id"),
+                application_policy_enforced=bool(
+                    (context.get("workload") or {}).get("policy_enforced", False)
+                ),
+                application_policy_id=(
+                    (context.get("workload") or {}).get("application_policy") or {}
+                ).get("policy_id"),
+                application_policy_version=(
+                    (context.get("workload") or {}).get("application_policy") or {}
+                ).get("version"),
+                application_policy_assignment_version=(
+                    (context.get("workload") or {}).get("application_policy") or {}
+                ).get("assignment_version"),
+                application_policy_rules_sha256=(
+                    (context.get("workload") or {}).get("application_policy") or {}
+                ).get("rules_sha256"),
             )
         except WorkloadApprovalError as exc:
             record_audit_or_503(
