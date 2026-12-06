@@ -34,7 +34,7 @@ where = ["."]
 include = ["paca_service*"]
 
 [tool.setuptools.package-data]
-paca_service = ["schema.sql", "audit_export.sql", "demo.html"]
+paca_service = ["schema.sql", "audit_export.sql", "demo.html", "governance.html"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
