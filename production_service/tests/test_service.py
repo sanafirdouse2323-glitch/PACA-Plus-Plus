@@ -339,7 +339,7 @@ class FakeStore:
         if (tenant_id, application_id) not in self.ai_applications:
             raise EnterprisePolicyTransitionError("application_not_found")
         if (tenant_id, application_id) in self.ai_application_policy_by_application:
-            raise ValueError("application_policy_already_exists")
+            raise EnterprisePolicyTransitionError("application_policy_already_exists")
         policy_id = str(uuid4())
         version_id = str(uuid4())
         definition = dict(kwargs["definition"])
@@ -415,12 +415,26 @@ class FakeStore:
         return [row for row in sorted(rows, key=lambda x: x["version_number"], reverse=True) if row][:limit]
 
     def list_ai_application_policies(self, tenant_id: str, principal_id: str, *, limit: int = 100):
-        rows = [
-            self.get_ai_application_policy_version(tenant_id, principal_id, pid, n)
-            for tenant, pid, n in self.ai_application_policy_versions
+        policy_ids = {
+            policy_id for tenant, policy_id in self.ai_application_policies
             if tenant == tenant_id
-        ]
-        return [row for row in sorted(rows, key=lambda x: x["version_number"], reverse=True) if row][:limit]
+        }
+        rows = []
+        for policy_id in policy_ids:
+            versions = [
+                self.get_ai_application_policy_version(
+                    tenant_id, principal_id, policy_id, version_number
+                )
+                for tenant, candidate_id, version_number in self.ai_application_policy_versions
+                if tenant == tenant_id and candidate_id == policy_id
+            ]
+            versions = [row for row in versions if row is not None]
+            active = [row for row in versions if row["status"] == "active"]
+            candidates = active or versions
+            if candidates:
+                rows.append(max(candidates, key=lambda row: row["version_number"]))
+        rows.sort(key=lambda row: row.get("updated_at") or row["created_at"], reverse=True)
+        return rows[:limit]
 
     def mark_ai_application_policy_tested(self, **kwargs: Any):
         key = (kwargs["tenant_id"], str(kwargs["policy_id"]), kwargs["version_number"])
@@ -3034,3 +3048,70 @@ def test_enterprise_policy_blocks_sensitive_output_before_client_release():
     assert any(event["details"]["channel"] == "output"
                and event["details"]["outcome"] == "block" for event in data_events)
     assert all("4111 1111 1111 1111" not in repr(event) for event in data_events)
+
+
+
+def test_enterprise_policy_routes_enforce_governance_roles_and_list_one_active_version():
+    app, store, _, _ = make_client(
+        enforce_ai_application_registry=True,
+        enforce_enterprise_policy=True,
+    )
+    with TestClient(app) as client:
+        denied_create = client.post(
+            "/v1/policies",
+            headers=auth_headers("signed-by-test-idp"),
+            json={
+                "application_id": str(uuid4()),
+                "name": "Unauthorized policy",
+                "definition": enterprise_policy_definition(),
+            },
+        )
+        denied_list = client.get(
+            "/v1/policies", headers=auth_headers("signed-by-test-idp")
+        )
+        auditor_list = client.get(
+            "/v1/policies", headers=auth_headers("signed-by-auditor")
+        )
+        assert denied_create.status_code == 403
+        assert denied_list.status_code == 403
+        assert auditor_list.status_code == 200
+        assert auditor_list.json()["items"] == []
+
+        application = register_test_application(client)
+        approved = review_test_application(
+            client, application["application_id"], "approved", "signed-by-security"
+        )
+        assert approved.status_code == 200
+        policy_id = activate_test_policy(
+            client, application["application_id"], enterprise_policy_definition()
+        )
+
+        second = client.post(
+            f"/v1/policies/{policy_id}/versions",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "definition": enterprise_policy_definition(
+                    input_email="allow", output_email="allow"
+                )
+            },
+        )
+        assert second.status_code == 201, second.text
+        policies = client.get(
+            "/v1/policies", headers=auth_headers("signed-by-auditor")
+        )
+        assert policies.status_code == 200
+        assert len(policies.json()["items"]) == 1
+        assert policies.json()["items"][0]["version_number"] == 1
+        assert policies.json()["items"][0]["status"] == "active"
+
+        duplicate = client.post(
+            "/v1/policies",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "application_id": application["application_id"],
+                "name": "Duplicate application policy",
+                "definition": enterprise_policy_definition(),
+            },
+        )
+        assert duplicate.status_code == 409
+        assert duplicate.json()["detail"]["code"] == "application_policy_already_exists"
