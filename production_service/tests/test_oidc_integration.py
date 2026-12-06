@@ -403,6 +403,13 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
             )
             assert unknown_action.status_code == 403, unknown_action.text
 
+            repeat_denial = client.post(
+                "/v1/authorizations",
+                headers=auth_headers,
+                json={"action": "file.read", "resource_id": denied_resource_id, "arguments": {}},
+            )
+            assert repeat_denial.status_code == 403, repeat_denial.text
+
             class PACAClientBridgeHandler(BaseHTTPRequestHandler):
                 def _forward(self, method: str) -> None:
                     raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
@@ -723,6 +730,39 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                     )
                     assert disallowed_action.status_code == 403, disallowed_action.text
                     assert disallowed_action.json()["detail"]["code"] == "data_protection_blocked"
+
+                    # Triage the real persisted denial alert through the AI
+                    # security analyst, using a separate security-reviewer token.
+                    alert_evaluation = enterprise_client.post(
+                        "/v1/alerts/evaluate",
+                        headers=reviewer_headers,
+                        json={"threshold": 3, "window_seconds": 3600},
+                    )
+                    assert alert_evaluation.status_code == 200, alert_evaluation.text
+                    alert_list = enterprise_client.get(
+                        "/v1/alerts?status=open",
+                        headers=reviewer_headers,
+                    )
+                    assert alert_list.status_code == 200, alert_list.text
+                    workload_alerts = [
+                        item for item in alert_list.json()["items"]
+                        if item["principal_id"] == principal.subject
+                        and item["source_event_type"] == "authorization_denied"
+                    ]
+                    assert workload_alerts, alert_list.text
+                    triage = enterprise_client.post(
+                        f"/v1/alerts/{workload_alerts[0]['alert_id']}/triage",
+                        headers=reviewer_headers,
+                    )
+                    assert triage.status_code == 200, triage.text
+                    triage_result = triage.json()
+                    assert triage_result["analysis_mode"] == "rules_fallback"
+                    assert triage_result["model_status"] == "not_configured"
+                    assert len(triage_result["evidence_event_ids"]) >= 3
+                    assert set(triage_result["evidence_event_ids"]).issubset(
+                        set(workload_alerts[0]["evidence_event_ids"])
+                    )
+                    assert triage_result["autonomous_actions_taken"] == []
 
                 report = benchmark.report()
                 assert report["paca_plus_plus"]["attack_attempts"] == 8
