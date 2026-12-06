@@ -29,6 +29,19 @@ ALTER FUNCTION public.paca_evaluate_security_alerts(text, text, text, integer, i
     OWNER TO CURRENT_USER;
 ALTER FUNCTION public.paca_update_security_alert(text, text, text, uuid, integer, text, text)
     OWNER TO CURRENT_USER;
+ALTER TABLE public.security_incidents OWNER TO CURRENT_USER;
+ALTER TABLE public.security_incident_history OWNER TO CURRENT_USER;
+ALTER SEQUENCE public.security_incident_history_history_id_seq OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_reject_security_incident_history_mutation() OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_create_security_incident(
+    text, text, text, uuid, uuid, uuid, text, text, text, text
+) OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_update_security_incident(
+    text, text, text, uuid, integer, text, text, text, text
+) OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_contain_security_incident(
+    text, text, text, uuid, integer, text
+) OWNER TO CURRENT_USER;
 ALTER FUNCTION public.paca_reject_ai_risk_history_mutation() OWNER TO CURRENT_USER;
 ALTER FUNCTION public.paca_create_ai_risk(
     text, text, text, uuid, uuid, text, text, text, integer, integer, text, text, timestamptz
@@ -83,6 +96,18 @@ REVOKE ALL ON FUNCTION public.paca_evaluate_security_alerts(text, text, text, in
     FROM PUBLIC, paca_runtime;
 REVOKE ALL ON FUNCTION public.paca_update_security_alert(text, text, text, uuid, integer, text, text)
     FROM PUBLIC, paca_runtime;
+REVOKE ALL ON TABLE public.security_incidents, public.security_incident_history FROM PUBLIC, paca_runtime;
+REVOKE ALL ON SEQUENCE public.security_incident_history_history_id_seq FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_reject_security_incident_history_mutation() FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_create_security_incident(
+    text, text, text, uuid, uuid, uuid, text, text, text, text
+) FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_update_security_incident(
+    text, text, text, uuid, integer, text, text, text, text
+) FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_contain_security_incident(
+    text, text, text, uuid, integer, text
+) FROM PUBLIC, paca_runtime;
 REVOKE ALL ON FUNCTION public.paca_reject_ai_risk_history_mutation() FROM PUBLIC, paca_runtime;
 REVOKE ALL ON FUNCTION public.paca_create_ai_risk(
     text, text, text, uuid, uuid, text, text, text, integer, integer, text, text, timestamptz
@@ -267,5 +292,17 @@ GRANT EXECUTE ON FUNCTION public.paca_evaluate_security_alerts(
 ) TO paca_runtime;
 GRANT EXECUTE ON FUNCTION public.paca_update_security_alert(
     text, text, text, uuid, integer, text, text
+) TO paca_runtime;
+-- Incident records are tenant-readable; all writes, lifecycle changes and
+-- application containment are serialized through signed-context functions.
+GRANT SELECT ON public.security_incidents, public.security_incident_history TO paca_runtime;
+GRANT EXECUTE ON FUNCTION public.paca_create_security_incident(
+    text, text, text, uuid, uuid, uuid, text, text, text, text
+) TO paca_runtime;
+GRANT EXECUTE ON FUNCTION public.paca_update_security_incident(
+    text, text, text, uuid, integer, text, text, text, text
+) TO paca_runtime;
+GRANT EXECUTE ON FUNCTION public.paca_contain_security_incident(
+    text, text, text, uuid, integer, text
 ) TO paca_runtime;
 COMMIT;
