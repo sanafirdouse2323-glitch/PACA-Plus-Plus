@@ -1445,19 +1445,12 @@ class PostgresStore:
                             # held until the atomic execution claim commits.
                             active_policy = conn.execute(
                                 """
-                                SELECT p.policy_id, p.application_id,
-                                       v.policy_version_id, v.version_number,
-                                       v.definition_digest
-                                FROM public.ai_application_policies AS p
-                                JOIN public.ai_application_policy_versions AS v
-                                  ON v.tenant_id = p.tenant_id
-                                 AND v.policy_id = p.policy_id
-                                WHERE p.tenant_id = %s
-                                  AND p.application_id = %s
-                                  AND v.status = 'active'
-                                FOR SHARE OF p, v
+                                SELECT *
+                                FROM public.paca_lock_active_ai_application_policy(
+                                    %s, %s, %s
+                                )
                                 """,
-                                (tenant_id, application_id),
+                                (tenant_id, principal_id, application_id),
                             ).fetchone()
                             request_policy = context.get("enterprise_policy")
                             if active_policy is None:
@@ -1466,7 +1459,7 @@ class PostgresStore:
                             elif not isinstance(request_policy, dict) or any(
                                 str(request_policy.get(key)) != str(active_policy[key])
                                 for key in (
-                                    "policy_id", "application_id", "policy_version_id",
+                                    "policy_id", "policy_version_id",
                                     "version_number", "definition_digest",
                                 )
                             ):
