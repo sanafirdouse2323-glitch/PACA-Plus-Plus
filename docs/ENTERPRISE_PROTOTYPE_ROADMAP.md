@@ -86,6 +86,8 @@ For the prototype, administrator and security-reviewer roles are sufficient.
 
 ### C. Central enterprise policy management — Priority 1
 
+**Current implementation status (6 December 2026): partial on the enterprise-policy feature branch.** The production service now has a tenant-scoped policy per registered AI application; immutable numbered definitions and append-only lifecycle history; create/version/list APIs; deterministic representative test suites requiring expected allow/redact/block results; independent admin/security review; activation, deactivation and rollback to a previously approved version. OPA enforces the active policy's action allowlist, and the gateway binds the active policy ID/version/digest into trusted context and permits. The final PostgreSQL claim takes a signed-context shared lock on active policy rows and rejects stale policy context before local dispatch. Runtime table writes remain revoked; only reviewed security-definer transition/lock functions are executable by the runtime role. This is not yet a complete enterprise policy product: assignment is one policy per AI application only; there is no department/environment inheritance, organization-wide policy targeting, bulk assignment, rich what-if simulator, policy dashboard, or external signed bundle promotion. CI and the PostgreSQL integration tests must pass on the final candidate commit before any gate can be advanced beyond partial.
+
 Extend OPA/Rego with a higher-level enterprise policy administration capability:
 - Create and manage enterprise policies.
 - Version policies and retain change history.
@@ -106,6 +108,8 @@ Example: Customer Support AI may access customer-support records but must not ac
 5. Roll back to a prior approved version and verify enforcement follows the restored revision.
 
 ### D. Enterprise data protection — Priority 1
+
+**Current implementation status (6 December 2026): partial on the enterprise-policy feature branch.** A deterministic policy-driven inspection module now supports common email and phone patterns, Luhn-valid payment-card candidates, labelled credential values and a fixed PAN-like pattern, with separate input and output allow/redact/block actions. Input checks run before OPA/permit issue and only the transformed payload is sent to OPA/adapters. Output checks run before persistence/release; blocked output is withheld, and safe blocked outcomes remain blocked on idempotent replay. Audit events record detector/classification/action/count, policy/version/digest and outcome without matched values. The detector set is bounded heuristic logic, not exhaustive classification or general-purpose DLP; it does not identify all forms of sensitive information, cannot reliably understand semantic context, and should not be the sole protection for regulated or sensitive production data. The supported classifications are currently derived from detector type rather than a general field/data catalogue. CI and end-to-end acceptance evidence on the final candidate commit remain required.
 
 Build a practical deterministic data-protection layer:
 - Classifications: public, internal, confidential and restricted.
@@ -376,8 +380,8 @@ These may be future extensions. Excluding them does not excuse incomplete securi
 | 1 | Enterprise foundation | Organization, department, user, trusted identity, AI-system and event data model; safe migrations | Partially implemented: tenant and AI-application records; no full organization/user directory |
 | 2 | AI inventory | Registration, ownership, provider/model, purpose, data scope and lifecycle | Partially implemented: workload registry and lifecycle; no enterprise discovery or full tool/data classification |
 | 3 | Governance | Approval, rejection, conditions, reassessment, suspension and revocation enforced | Partially implemented: reviewer lifecycle and CI enforcement tests; deployed enforcement setting still needs runtime verification |
-| 4 | Policy management | Authoring, versioning, assignment, tests, activation, history and rollback | Not yet verified |
-| 5 | Data protection | Classification, deterministic detection, allow/redact/block and safe audit | Not yet verified |
+| 4 | Policy management | Authoring, versioning, assignment, tests, activation, history and rollback | Partially implemented: per-application versioned policies with tests, independent review, activation/deactivation/rollback and gateway/OPA enforcement; no department/environment inheritance or full policy console |
+| 5 | Data protection | Classification, deterministic detection, allow/redact/block and safe audit | Partially implemented: bounded deterministic detectors with input/output actions, adapter-boundary transformation and metadata-only audit; not comprehensive classification or general-purpose DLP |
 | 6 | Risk management | Risk register, scoring, owner, mitigation, review and residual risk | Partially implemented: tenant-scoped records/history; no mitigation task/evidence workflow |
 | 7 | Identity administration | Administrative RBAC, trusted identity mapping and department boundaries | Not yet verified |
 | 8 | Monitoring | Central audit-event persistence/export, detection rules and configurable alerts | Partially implemented: tenant-scoped event feed and manual repeated-denial alert evaluation/history; no scheduler, SIEM or notifications |
