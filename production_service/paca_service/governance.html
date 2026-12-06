@@ -230,6 +230,37 @@
     $("jsonButton").disabled = value || !hasSnapshot;
     $("csvButton").disabled = value || !hasSnapshot;
   }
+  function clearSnapshotView() {
+    state.snapshot = null;
+    for (const id of [
+      "metricApplications","metricApproved","metricRisks","metricIncidents",
+      "metricAlerts","metricCritical","metricOverdue","metricEvents"
+    ]) setText(id, "—");
+    for (const id of ["applicationCounts","riskCounts","alertCounts","incidentCounts"]) {
+      const empty = document.createElement("div");
+      empty.className = "empty";
+      empty.textContent = "No data loaded.";
+      $(id).replaceChildren(empty);
+    }
+    const tables = [
+      ["applicationsBody", 6], ["risksBody", 7], ["alertsBody", 6],
+      ["incidentsBody", 6], ["eventsBody", 6]
+    ];
+    for (const [id, span] of tables) {
+      const row = document.createElement("tr");
+      const cell = document.createElement("td");
+      cell.colSpan = span;
+      cell.className = "empty";
+      cell.textContent = "No records loaded.";
+      row.append(cell);
+      $(id).replaceChildren(row);
+    }
+    $("snapshotMeta").textContent =
+      "Connect with an authorised governance account to load persisted data.";
+    $("refreshButton").disabled = true;
+    $("jsonButton").disabled = true;
+    $("csvButton").disabled = true;
+  }
   function formatDate(value) {
     if (!value) return "—";
     const date = new Date(value);
@@ -379,7 +410,7 @@
       $("csvButton").disabled = false;
       message("Governance data loaded from the authenticated tenant-scoped API.", "success");
     } catch (error) {
-      state.snapshot = null;
+      clearSnapshotView();
       $("connectionStatus").textContent = error.status === 403 ? "Token accepted · governance role denied" : "Connection failed";
       message(error.message + (error.status === 401 ? " Check that this is a current access token for the configured API, not an ID token." : error.status === 403 ? " The API requires an admin, security or auditor governance role for reads." : ""), "error");
       $("refreshButton").disabled = true;
@@ -427,7 +458,9 @@
   }
 
   $("connectButton").addEventListener("click", () => {
-    state.token = $("token").value.trim();
+    const nextToken = $("token").value.trim();
+    if (nextToken !== state.token) clearSnapshotView();
+    state.token = nextToken;
     loadSnapshot();
   });
   $("refreshButton").addEventListener("click", loadSnapshot);
@@ -435,16 +468,9 @@
   $("csvButton").addEventListener("click", () => downloadReport("csv"));
   $("disconnectButton").addEventListener("click", () => {
     state.token = "";
-    state.snapshot = null;
     $("token").value = "";
     $("connectionStatus").textContent = "Not connected";
-    $("snapshotMeta").textContent = "Connect with an authorised governance account to load persisted data.";
-    for (const id of ["metricApplications","metricApproved","metricRisks","metricIncidents","metricAlerts","metricCritical","metricOverdue","metricEvents"]) setText(id, "—");
-    for (const id of ["applicationCounts","riskCounts","alertCounts","incidentCounts"]) $(id).replaceChildren();
-    for (const id of ["applicationsBody","risksBody","alertsBody","incidentsBody","eventsBody"]) $(id).replaceChildren();
-    $("refreshButton").disabled = true;
-    $("jsonButton").disabled = true;
-    $("csvButton").disabled = true;
+    clearSnapshotView();
     clearMessage();
   });
   for (const button of document.querySelectorAll("[data-view]")) {
