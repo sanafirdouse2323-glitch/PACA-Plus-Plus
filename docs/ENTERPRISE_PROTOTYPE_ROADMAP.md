@@ -138,11 +138,13 @@ Maintain a risk register linked to AI-system records. Each risk should include:
 
 Example categories: unauthorized access to confidential information; excessive AI permissions; unapproved external model providers; prompt-injection-related tool misuse; inadequate logging/retention; inappropriate sensitive-data use.
 
+**Current implementation status (6 December 2026): partial.** The production service now persists tenant-scoped risk records linked to registered AI applications, calculates inherent/residual scores, stores accountable owner references and review dates, supports version-checked updates/status changes, and retains append-only before/after assessment history with audit events. Admin/security roles write; admin/security/auditor roles read. The API and PostgreSQL integration tests exercise this path on the exact merged commit. This does **not** implement a complete risk-treatment workflow: task assignment, evidence attachment/verification, automated reminders, ownership validation against an enterprise directory, or dashboard/alert integration remain incomplete.
+
 **Acceptance tests**
-1. Register a high-risk AI application and create a risk record.
-2. Assign a mitigation task and accountable owner.
-3. Record evidence that mitigation was completed.
-4. Reassess and update status/residual risk while preserving assessment history.
+1. Register a high-risk AI application and create a risk record — implemented and covered by API/PostgreSQL integration tests.
+2. Assign a mitigation task and accountable owner — partially implemented: owner reference and mitigation plan are stored; separate task assignment is not implemented.
+3. Record evidence that mitigation was completed — not implemented.
+4. Reassess and update status/residual risk while preserving assessment history — implemented with optimistic version checks and append-only history.
 
 ### F. Centralized AI security monitoring — Priority 1
 
@@ -371,19 +373,19 @@ These may be future extensions. Excluding them does not excuse incomplete securi
 
 | # | Work area | Completion evidence required | Status |
 |---:|---|---|---|
-| 1 | Enterprise foundation | Organization, department, user, trusted identity, AI-system and event data model; safe migrations | Not yet verified |
-| 2 | AI inventory | Registration, ownership, provider/model, purpose, data scope and lifecycle | Not yet verified |
-| 3 | Governance | Approval, rejection, conditions, reassessment, suspension and revocation enforced | Not yet verified |
+| 1 | Enterprise foundation | Organization, department, user, trusted identity, AI-system and event data model; safe migrations | Partially implemented: tenant and AI-application records; no full organization/user directory |
+| 2 | AI inventory | Registration, ownership, provider/model, purpose, data scope and lifecycle | Partially implemented: workload registry and lifecycle; no enterprise discovery or full tool/data classification |
+| 3 | Governance | Approval, rejection, conditions, reassessment, suspension and revocation enforced | Partially implemented: reviewer lifecycle and CI enforcement tests; deployed enforcement setting still needs runtime verification |
 | 4 | Policy management | Authoring, versioning, assignment, tests, activation, history and rollback | Not yet verified |
 | 5 | Data protection | Classification, deterministic detection, allow/redact/block and safe audit | Not yet verified |
-| 6 | Risk management | Risk register, scoring, owner, mitigation, review and residual risk | Not yet verified |
+| 6 | Risk management | Risk register, scoring, owner, mitigation, review and residual risk | Partially implemented: tenant-scoped records/history; no mitigation task/evidence workflow |
 | 7 | Identity administration | Administrative RBAC, trusted identity mapping and department boundaries | Not yet verified |
-| 8 | Monitoring | Central event collection, detection rules and configurable alerts | Not yet verified |
+| 8 | Monitoring | Central audit-event persistence/export foundation; no central detection rules or alert API | Partially implemented: tenant-scoped audit events/exporter only |
 | 9 | Incident management | Investigation, containment, resolution and closure history | Not yet verified |
 | 10 | Dashboard | Live database/API-backed inventory, approvals, policies, risks, events and incidents | Not yet verified |
 | 11 | Reporting | Audit/governance reports and CSV/JSON export | Not yet verified |
-| 12 | Integration | Connected demo applications, protected resources and event pipeline | Not yet verified |
-| 13 | Security validation | Adversarial, authorization, isolation, failure-mode, migration and regression tests | Not yet verified |
+| 12 | Integration | Connected demo applications, protected resources and event pipeline | Partially implemented: gateway, OPA, PostgreSQL and agent-host demos; no integrated three-application enterprise lifecycle |
+| 13 | Security validation | Adversarial, authorization, isolation, failure-mode, migration and regression tests | Partially implemented: CI integration/security tests; independent assessment and broader adversarial evaluation remain outstanding |
 | 14 | Demonstration | Complete reproducible three-application enterprise lifecycle | Not yet verified |
 
 ## 9. Definition of done
