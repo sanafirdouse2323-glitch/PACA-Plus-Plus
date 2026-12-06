@@ -64,7 +64,11 @@ def test_policy_revision_is_content_addressed_and_revision_field_is_excluded(tmp
     assert paca_deploy.verify_policy_revision(copied_opa) == expected
 
     policy_file = copied_opa / "policies" / "authz.rego"
-    policy_file.write_bytes(policy_file.read_bytes() + b"\n# content change\n")
+    original_source = policy_file.read_bytes()
+    policy_file.write_bytes(original_source.replace(b"\n", b"\r\n"))
+    assert paca_deploy.compute_policy_revision(copied_opa) == expected
+
+    policy_file.write_bytes(original_source + b"\n# content change\n")
     assert paca_deploy.compute_policy_revision(copied_opa) != expected
     with pytest.raises(paca_deploy.DeployError, match="policy revision is stale"):
         paca_deploy.verify_policy_revision(copied_opa)
