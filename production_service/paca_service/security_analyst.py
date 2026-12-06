@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, field_validator, ValidationError
 
+
+_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
 
 Classification = Literal[
     "credential_abuse",
@@ -76,7 +79,7 @@ class AnalystFinding(BaseModel):
 class AnalystConfig:
     api_url: str | None = None
     model: str | None = None
-    api_key: str | None = None
+    api_key: str | None = field(default=None, repr=False)
     timeout_seconds: float = 8.0
 
     def __post_init__(self) -> None:
@@ -96,10 +99,13 @@ class AnalystConfig:
                 raise ValueError("AI analyst endpoint must be HTTPS or a loopback HTTP URL")
             if not 0 < self.timeout_seconds <= 30:
                 raise ValueError("AI analyst timeout must be between 0 and 30 seconds")
-            if not self.model or len(self.model) > 128 or chr(0) in self.model:
+            if not self.model or not _MODEL_RE.fullmatch(self.model):
                 raise ValueError("AI analyst model identifier is invalid")
             if self.api_key is not None and (
-                not self.api_key or self.api_key.strip() != self.api_key or any(c.isspace() for c in self.api_key)
+                not self.api_key
+                or len(self.api_key) > 4096
+                or self.api_key.strip() != self.api_key
+                or any(c.isspace() for c in self.api_key)
             ):
                 raise ValueError("AI analyst API key must be a non-whitespace token")
 
