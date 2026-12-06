@@ -7,6 +7,17 @@ import rego.v1
 default allowed := false
 default reason := "default_deny"
 
+# A workload policy is loaded by the gateway from the tenant-scoped,
+# independently reviewed registry. Its definition is part of the permit-bound
+# trusted context. Unassigned legacy workloads retain the existing OPA rules
+# only while enterprise-policy enforcement is not enabled at the gateway.
+enterprise_policy := object.get(input, "enterprise_policy", null)
+
+enterprise_policy_allows if enterprise_policy == null
+enterprise_policy_allows if {
+  input.action in enterprise_policy.definition.allowed_actions
+}
+
 owner_or_admin if input.principal.id == input.resource.owner_id
 owner_or_admin if "admin" in input.principal.roles
 
@@ -56,17 +67,31 @@ registered_tool_allowed if {
   tool_name in input.principal.tools
 }
 
-allowed if document_read_allowed
-allowed if document_update_allowed
-allowed if file_read_allowed
-allowed if file_create_allowed
-allowed if registered_tool_allowed
+allowed if {
+  document_read_allowed; enterprise_policy_allows
+}
+allowed if {
+  document_update_allowed; enterprise_policy_allows
+}
+allowed if {
+  file_read_allowed; enterprise_policy_allows
+}
+allowed if {
+  file_create_allowed; enterprise_policy_allows
+}
+allowed if {
+  registered_tool_allowed; enterprise_policy_allows
+}
 
 reason := "document_read_allowed" if document_read_allowed
 reason := "document_update_allowed" if document_update_allowed
 reason := "file_read_allowed" if file_read_allowed
 reason := "file_create_allowed" if file_create_allowed
 reason := "registered_tool_allowed" if registered_tool_allowed
+reason := "enterprise_policy_action_denied" if {
+  enterprise_policy != null
+  not enterprise_policy_allows
+}
 
 decision := {
   "allow": allowed,
