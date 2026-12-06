@@ -106,6 +106,7 @@ class FakeStore:
             },
         }
         self.permits: dict[str, PermitRecord] = {}
+        self.permit_application_ids: dict[str, str] = {}
         self.audits: list[dict[str, Any]] = []
         self.audit_events: list[dict[str, Any]] = []
         self.security_alerts: dict[tuple[str, str], dict[str, Any]] = {}
@@ -522,7 +523,7 @@ class FakeStore:
             if (
                 permit.status == "issued"
                 and permit.tenant_id == tenant_id
-                and getattr(permit, "workload_application_id", None) == application_id
+                and self.permit_application_ids.get(permit_id) == application_id
             ):
                 self.permits[permit_id] = replace(permit, status="revoked")
         self.audits.append({
@@ -845,6 +846,17 @@ class FakeStore:
                     "revoked": "workload_revoked",
                 }.get(application.get("status"), "workload_not_approved")
                 raise WorkloadApprovalError(reason)
+        if kwargs.get("application_policy_enforced"):
+            assignment = self.ai_policy_assignments.get((
+                kwargs["tenant_id"], str(application_id)
+            ))
+            if assignment is None or (
+                assignment["policy_id"] != str(kwargs.get("application_policy_id"))
+                or assignment["policy_version"] != kwargs.get("application_policy_version")
+                or assignment["assignment_version"] != kwargs.get("application_policy_assignment_version")
+                or assignment["rules_sha256"] != kwargs.get("application_policy_rules_sha256")
+            ):
+                raise WorkloadApprovalError("workload_policy_changed")
         permit_id = str(uuid4())
         permit = PermitRecord(
             permit_id=permit_id,
@@ -860,6 +872,8 @@ class FakeStore:
             expires_at=datetime.now(UTC) + timedelta(seconds=kwargs["ttl_seconds"]),
         )
         self.permits[permit_id] = permit
+        if application_id is not None:
+            self.permit_application_ids[permit_id] = str(application_id)
         self.audits.append({"event_type": "permit_issued", **kwargs})
         return permit
 
@@ -1179,6 +1193,18 @@ class FakeStore:
                 }.get(application.get("status"), "workload_not_approved")
             else:
                 reason = None
+            if reason is None and workload.get("policy_enforced") is True:
+                policy = workload.get("application_policy") or {}
+                assignment = self.ai_policy_assignments.get((
+                    kwargs["tenant_id"], str(workload.get("application_id"))
+                ))
+                if assignment is None or (
+                    assignment["policy_id"] != str(policy.get("policy_id"))
+                    or assignment["policy_version"] != policy.get("version")
+                    or assignment["assignment_version"] != policy.get("assignment_version")
+                    or assignment["rules_sha256"] != policy.get("rules_sha256")
+                ):
+                    reason = "workload_policy_changed"
             if reason is not None:
                 permit = self.get_permit(
                     kwargs["permit_id"], kwargs["tenant_id"], kwargs["principal_id"]
