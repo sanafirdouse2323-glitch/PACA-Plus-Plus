@@ -20,6 +20,7 @@ from paca_service.store import (
     AlertVersionConflict,
     ApplicationTransitionError,
     IncidentContainmentBlocked,
+    IncidentUpdateError,
     PostgresStore,
     WorkloadApprovalError,
 )
