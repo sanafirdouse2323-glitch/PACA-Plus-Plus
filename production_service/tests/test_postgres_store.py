@@ -2592,6 +2592,33 @@ class TestPostgresStoreIntegration:
         )
         assert active is not None
 
+        version2 = self.store.create_ai_application_policy_version(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="policy-claim-v2-" + uuid4().hex,
+            policy_id=policy_id,
+            definition={**definition, "allowed_actions": ["file.read"]},
+        )
+        assert version2 is not None and version2["version_number"] == 2
+        self.store.mark_ai_application_policy_tested(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="policy-claim-v2-test-" + uuid4().hex,
+            policy_id=policy_id,
+            version_number=2,
+            test_digest=canonical_digest({"tests": "v2-passed"}),
+            test_summary=test_summary,
+        )
+        self.store.review_ai_application_policy_version(
+            tenant_id=self.tenant_id,
+            reviewer_subject="independent-policy-reviewer",
+            request_id="policy-claim-v2-review-" + uuid4().hex,
+            policy_id=policy_id,
+            version_number=2,
+            decision="approved",
+            rationale="Independently approve the revised policy version.",
+        )
+
         # The policy and DLP decision are included in the context digest rebuilt
         # by the PostgreSQL claim function. A matching active policy may claim.
         context = {
@@ -2641,8 +2668,30 @@ class TestPostgresStoreIntegration:
         )
         assert claim.disposition == "claimed"
 
-        # Finish the effect before changing policy. A second permit created under
-        # the old policy must be rejected after version two becomes active.
+        # Policy transitions must fail while the adapter effect remains active.
+        # This keeps the policy stable through output inspection/finalization.
+        with pytest.raises(
+            EnterprisePolicyTransitionError, match="active_execution_in_progress"
+        ):
+            self.store.activate_ai_application_policy_version(
+                tenant_id=self.tenant_id,
+                actor_subject="policy-operator",
+                request_id="policy-claim-v2-activate-blocked-" + uuid4().hex,
+                policy_id=policy_id,
+                version_number=2,
+                rationale="Attempt policy transition during an active effect.",
+            )
+        with pytest.raises(
+            EnterprisePolicyTransitionError, match="active_execution_in_progress"
+        ):
+            self.store.deactivate_ai_application_policy(
+                tenant_id=self.tenant_id,
+                actor_subject="policy-operator",
+                request_id="policy-claim-deactivate-blocked-" + uuid4().hex,
+                policy_id=policy_id,
+                rationale="Attempt policy deactivation during an active effect.",
+            )
+
         self.store.finish_execution(
             execution_id=claim.execution_id,
             tenant_id=self.tenant_id,
@@ -2652,39 +2701,13 @@ class TestPostgresStoreIntegration:
             error_code=None,
             request_id=None,
         )
-        version2 = self.store.create_ai_application_policy_version(
-            tenant_id=self.tenant_id,
-            actor_subject=self.principal_id,
-            request_id="policy-claim-v2-" + uuid4().hex,
-            policy_id=policy_id,
-            definition={**definition, "allowed_actions": ["file.read"]},
-        )
-        assert version2 is not None and version2["version_number"] == 2
-        self.store.mark_ai_application_policy_tested(
-            tenant_id=self.tenant_id,
-            actor_subject=self.principal_id,
-            request_id="policy-claim-v2-test-" + uuid4().hex,
-            policy_id=policy_id,
-            version_number=2,
-            test_digest=canonical_digest({"tests": "v2-passed"}),
-            test_summary=test_summary,
-        )
-        self.store.review_ai_application_policy_version(
-            tenant_id=self.tenant_id,
-            reviewer_subject="independent-policy-reviewer",
-            request_id="policy-claim-v2-review-" + uuid4().hex,
-            policy_id=policy_id,
-            version_number=2,
-            decision="approved",
-            rationale="Independently approve the revised policy version.",
-        )
         self.store.activate_ai_application_policy_version(
             tenant_id=self.tenant_id,
             actor_subject="policy-operator",
             request_id="policy-claim-v2-activate-" + uuid4().hex,
             policy_id=policy_id,
             version_number=2,
-            rationale="Activate revised policy before stale claim test.",
+            rationale="Activate revised policy after active execution has finished.",
         )
         old_policy_permit = self.store.issue_permit(
             tenant_id=self.tenant_id,
