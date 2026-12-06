@@ -1515,6 +1515,43 @@ class PostgresStore:
                                 "revoked": "workload_revoked",
                             }.get(application["status"], "workload_not_approved")
 
+                        policy_enforced = workload.get("policy_enforced", False)
+                        if policy_enforced is True and not workload_mismatch:
+                            policy = workload.get("application_policy")
+                            try:
+                                policy_id = UUID(str(policy["policy_id"]))
+                                policy_version = policy["version"]
+                                assignment_version = policy["assignment_version"]
+                                rules_sha256 = policy["rules_sha256"]
+                                valid_policy_metadata = (
+                                    isinstance(policy, dict)
+                                    and isinstance(policy_version, int)
+                                    and not isinstance(policy_version, bool)
+                                    and policy_version >= 1
+                                    and isinstance(assignment_version, int)
+                                    and not isinstance(assignment_version, bool)
+                                    and assignment_version >= 1
+                                    and isinstance(rules_sha256, str)
+                                    and len(rules_sha256) == 64
+                                    and all(ch in "0123456789abcdef" for ch in rules_sha256)
+                                )
+                            except (KeyError, TypeError, ValueError):
+                                valid_policy_metadata = False
+                            if not valid_policy_metadata:
+                                workload_mismatch = "workload_policy_invalid"
+                            elif not self._application_policy_assignment_matches(
+                                conn,
+                                tenant_id=tenant_id,
+                                application_id=application_id,
+                                policy_id=policy_id,
+                                policy_version=policy_version,
+                                assignment_version=assignment_version,
+                                rules_sha256=rules_sha256,
+                            ):
+                                workload_mismatch = "workload_policy_changed"
+                        elif policy_enforced not in (False, None):
+                            workload_mismatch = "workload_policy_invalid"
+
                 existing = conn.execute(
                     """
                     SELECT execution_id, request_digest, status, result_json, error_code
@@ -1612,7 +1649,8 @@ class PostgresStore:
                         "context_changed", "resource_not_found", "stale_policy",
                         "workload_unregistered", "workload_pending", "workload_suspended",
                         "workload_revoked", "workload_not_approved",
-                        "workload_identity_mismatch",
+                        "workload_identity_mismatch", "workload_policy_changed",
+                        "workload_policy_invalid",
                     }:
                         conn.execute(
                             """
