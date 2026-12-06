@@ -4,7 +4,7 @@
 
 This guide is for a professor, technical reviewer or hiring panel who wants to understand what PACA++ does and verify that the implementation is real.
 
-PACA++ is a **security-engineering prototype**: a FastAPI policy-enforcement gateway that mediates selected protected actions. It is not a foundation model, a complete IAM product, a universal agent runtime or a production-certified security platform.
+PACA++ is an **AI enterprise security operations prototype**. Its working AI analyst investigates tenant-scoped security alerts, correlates bounded audit evidence, assigns a validated classification/severity, cites event IDs, and recommends human review actions. It uses the existing policy enforcement and incident-containment layer to support safe response. It is not a foundation model, a complete IAM/SIEM platform, a continuous detection service or a production-certified security product.
 
 The best demonstration is a small, controlled example with synthetic identities and a harmless file resource. It shows the security flow without suggesting that a toy business scenario is a deployed customer system.
 
@@ -14,11 +14,19 @@ The current `main` baseline is `014253c36ba9eff50931f4299173d30fb927d200`. All f
 
 The `main` baseline includes the opt-in tenant-scoped AI application registry, partial risk management, manually invoked repeated-denial alerts, manual incident management with transactional workload containment, tenant-scoped governance snapshot/report APIs, and the read-only same-origin browser console at `/governance`. These are bounded prototype features; the roadmap acceptance tracker remains 0/14 fully verified gates.
 
-## Enterprise policy and data-protection candidate
+## AI security operations analyst and response workflow
 
-[PR #98](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/pull/98) is an **open draft**, not part of `main`. The enterprise-policy implementation has now been exercised through the real disposable OIDC/OPA/PostgreSQL demonstration: a synthetic workload registers, an independent synthetic reviewer approves it, the workload creates and tests a versioned policy, the reviewer approves it, and the gateway activates it. The demo then verifies that email is redacted before adapter dispatch and from adapter output, while a Luhn-valid synthetic card and a disallowed action are blocked. This is one bounded workload path, not the complete integrated three-application lifecycle.
+[PR #98](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/pull/98) is an **open draft**, not part of `main`. This branch adds an authenticated `POST /v1/alerts/{alert_id}/triage` path and an **AI Security Analyst** panel under Governance → Security alerts:
 
-All four repository workflows passed on code commit `fdfb131586996f67f2a1c0f70a233c59d7e0bccc`: [production service, including real OIDC and the new enterprise-policy path](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/47649888677), [prototype/hardening](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/47649888665), [LangGraph adapter](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/47649888674), and [compiler regressions](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/47649888682). This PR branch also contains follow-up documentation changes; use the PR page for the current head and exact-head CI. The candidate adds versioned per-application policy APIs and lifecycle enforcement plus bounded deterministic input/output redaction and blocking. It does not provide a policy-authoring dashboard. Both enforcement flags remain disabled by default, and the candidate was not deployed to Railway. CI passing does not advance any roadmap gate by itself.
+1. An operator runs the existing repeated-authorization-denial evaluator to create a tenant-scoped alert.
+2. A security-role reviewer selects the alert and asks the analyst to triage it.
+3. PACA retrieves only that alert’s tenant-scoped audit evidence. It sends minimal fields (event IDs, times, action/reason codes and policy revision) to a configured model; it omits principal IDs, resource IDs, event details and request arguments.
+4. The model must return a strict schema with cited evidence IDs and a fixed list of suggested action codes. PACA rejects references outside the retrieved evidence, bounds the response, and records audit metadata without storing the model narrative.
+5. The analyst can recommend creating an incident or considering workload suspension. It has no tools to execute actions. An authorized human reviews evidence and separately uses the existing incident workflow and transactional containment endpoint.
+
+Configure `PACA_SECURITY_ANALYST_API_URL` and `PACA_SECURITY_ANALYST_MODEL` plus a server-side `PACA_SECURITY_ANALYST_API_KEY` when required by the chosen OpenAI-compatible chat-completions provider. The UI never receives the provider key. With no configured provider, triage still works in a clearly marked deterministic rules-fallback mode. CI uses a mock model transport to check request minimization, output validation and citation rejection; it does not test model quality or a live provider. Treat model output as advisory.
+
+The same draft includes the bounded enterprise-policy lifecycle: real disposable OIDC/OPA/PostgreSQL demo for workload registration and independent approval, policy creation/test/review/activation, email redaction before adapter dispatch and from adapter output, payment-card blocking, and action allowlisting. This remains one synthetic workload path; the integrated three-application lifecycle, external SIEM/EDR connectors, continuous monitoring, broad threat coverage and live model evaluation are incomplete. Both enforcement flags remain disabled by default, and the candidate has not been deployed to Railway.
 
 ## The five-minute reviewer path
 
