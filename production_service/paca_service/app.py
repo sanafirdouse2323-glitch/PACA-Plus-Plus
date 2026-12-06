@@ -26,8 +26,16 @@ from .auth import AuthenticationError, IdentityProviderUnavailable, JWTAuthentic
 from .config import Settings
 from .context import (
     AuthorizationContextProvider,
+    PolicyNotAssigned,
     ResourceNotFound,
     WorkloadNotApproved,
+)
+from .data_protection import (
+    DataProtectionError,
+    PolicyDefinitionError,
+    inspect_and_transform,
+    policy_definition_digest,
+    policy_definition_document,
 )
 from .demo_console import create_demo_console_router
 from .governance_console import create_governance_console_router
@@ -38,6 +46,7 @@ from .store import (
     AlertUpdateError,
     AlertVersionConflict,
     ApplicationTransitionError,
+    EnterprisePolicyTransitionError,
     IncidentContainmentBlocked,
     IncidentUpdateError,
     IncidentVersionConflict,
@@ -151,6 +160,118 @@ class AIApplicationReviewRequest(BaseModel):
             raise ValueError("conditions_must_be_finite_json") from exc
         if len(str(value)) > 32000:
             raise ValueError("conditions_size_limit_exceeded")
+        return value
+
+
+class AIApplicationPolicyCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    application_id: UUID
+    name: str = Field(min_length=1, max_length=200)
+    definition: dict[str, Any]
+
+    @field_validator("name")
+    @classmethod
+    def clean_policy_name(cls, value: str) -> str:
+        if value != value.strip() or not value or chr(0) in value:
+            raise ValueError("policy name must be non-empty trimmed text")
+        return value
+
+    @field_validator("definition")
+    @classmethod
+    def validate_definition(cls, value: dict[str, Any]) -> dict[str, Any]:
+        try:
+            document = policy_definition_document(value)
+            if len(canonical_digest(document)) != 64 or len(str(document)) > 32768:
+                raise ValueError("policy definition size limit exceeded")
+            return document
+        except PolicyDefinitionError as exc:
+            raise ValueError("invalid enterprise policy definition") from exc
+
+
+class AIApplicationPolicyVersionCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    definition: dict[str, Any]
+
+    @field_validator("definition")
+    @classmethod
+    def validate_definition(cls, value: dict[str, Any]) -> dict[str, Any]:
+        try:
+            document = policy_definition_document(value)
+            if len(str(document)) > 32768:
+                raise ValueError("policy definition size limit exceeded")
+            return document
+        except PolicyDefinitionError as exc:
+            raise ValueError("invalid enterprise policy definition") from exc
+
+
+class EnterprisePolicyTestCase(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: str = Field(min_length=1, max_length=128)
+    channel: Literal["input", "output"]
+    payload: dict[str, Any]
+    expected_outcome: Literal["allow", "redact", "block"]
+
+    @field_validator("action")
+    @classmethod
+    def validate_action(cls, value: str) -> str:
+        if not _ACTION_RE.fullmatch(value):
+            raise ValueError("invalid policy test action")
+        return value
+
+    @field_validator("payload")
+    @classmethod
+    def validate_payload(cls, value: dict[str, Any]) -> dict[str, Any]:
+        try:
+            canonical_digest(value)
+        except InvalidCanonicalValue as exc:
+            raise ValueError("policy test payload must be finite JSON") from exc
+        if len(str(value)) > 250000:
+            raise ValueError("policy test payload exceeds size limit")
+        return value
+
+
+class EnterprisePolicyTestRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    cases: list[EnterprisePolicyTestCase] = Field(min_length=3, max_length=100)
+
+    @model_validator(mode="after")
+    def require_all_outcomes(self) -> EnterprisePolicyTestRequest:
+        outcomes = {case.expected_outcome for case in self.cases}
+        if outcomes != {"allow", "redact", "block"}:
+            raise ValueError("policy test suite must include allow, redact and block cases")
+        return self
+
+
+class EnterprisePolicyReviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    decision: Literal["approved", "rejected"]
+    rationale: str = Field(min_length=12, max_length=1000)
+
+    @field_validator("rationale")
+    @classmethod
+    def validate_rationale(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 12 or chr(0) in value:
+            raise ValueError("rationale must contain at least 12 non-NUL characters")
+        return value
+
+
+class EnterprisePolicyActionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    rationale: str = Field(min_length=12, max_length=1000)
+
+    @field_validator("rationale")
+    @classmethod
+    def validate_rationale(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 12 or chr(0) in value:
+            raise ValueError("rationale must contain at least 12 non-NUL characters")
         return value
 
 
