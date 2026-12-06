@@ -1014,6 +1014,7 @@ class PostgresStore:
                        action, resource_id, reason_code
                 FROM public.audit_events
                 WHERE tenant_id = %s
+                  AND occurred_at >= now() - interval '24 hours'
                 ORDER BY event_id DESC
                 LIMIT %s
                 """,
