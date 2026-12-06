@@ -47,6 +47,11 @@ _MAX_DEPTH = 16
 _MAX_NODES = 10_000
 _MAX_STRING_BYTES = 100_000
 _MAX_FINDINGS = 500
+_CREDENTIAL_FIELD_NAMES = frozenset({
+    "password", "passwd", "secret", "clientsecret", "privatekey",
+    "apikey", "accesstoken", "refreshtoken", "bearertoken",
+    "authorization", "credential", "credentials",
+})
 
 
 class DataProtectionRule(BaseModel):
@@ -271,13 +276,55 @@ def _walk(
         for key, item in value.items():
             if not isinstance(key, str):
                 raise DataProtectionError("data_protection_non_string_object_key")
-            transformed, findings, item_changed, item_blocked = _walk(
-                item, rules, channel, depth=depth + 1, budget=budget
+
+            # Inspect object keys as well as values. A sensitive identifier can
+            # otherwise be leaked in a JSON key even when every value is clean.
+            safe_key, key_findings, key_changed, key_blocked = _transform_string(
+                key, rules, channel
             )
-            result[key] = transformed
-            all_findings.extend(findings)
-            changed += item_changed
-            blocked = blocked or item_blocked
+            all_findings.extend(key_findings)
+            changed += key_changed
+            blocked = blocked or key_blocked
+
+            normalized_key = re.sub(r"[^a-z0-9]", "", key.lower())
+            if normalized_key in _CREDENTIAL_FIELD_NAMES and item not in ("", None):
+                credential_rule = rules["credential"]
+                credential_action = (
+                    credential_rule.input_action
+                    if channel == "input" else credential_rule.output_action
+                )
+                all_findings.append({
+                    "detector": "credential",
+                    "classification": "restricted",
+                    "action": credential_action,
+                    "count": 1,
+                })
+                if credential_action == "block":
+                    blocked = True
+                    continue
+                if credential_action == "redact":
+                    transformed_item = "[REDACTED:CREDENTIAL]"
+                    item_changed = 1
+                    item_blocked = False
+                else:
+                    transformed_item, findings, item_changed, item_blocked = _walk(
+                        item, rules, channel, depth=depth + 1, budget=budget
+                    )
+                    all_findings.extend(findings)
+                    blocked = blocked or item_blocked
+                    changed += item_changed
+            else:
+                transformed_item, findings, item_changed, item_blocked = _walk(
+                    item, rules, channel, depth=depth + 1, budget=budget
+                )
+                all_findings.extend(findings)
+                changed += item_changed
+                blocked = blocked or item_blocked
+
+            if safe_key in result:
+                raise DataProtectionError("data_protection_redaction_key_collision")
+            result[safe_key] = transformed_item
+
         return result, all_findings, changed, blocked
 
     raise DataProtectionError("data_protection_non_json_value")
