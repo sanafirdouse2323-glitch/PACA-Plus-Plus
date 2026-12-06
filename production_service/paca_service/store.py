@@ -39,6 +39,18 @@ class AlertVersionConflict(ValueError):
     """The supplied alert version is stale; callers must reload before updating."""
 
 
+class IncidentVersionConflict(ValueError):
+    """The supplied incident version is stale; callers must reload before updating."""
+
+
+class IncidentUpdateError(ValueError):
+    """An incident update violated the persisted lifecycle or validation rules."""
+
+
+class IncidentContainmentBlocked(RuntimeError):
+    """Application containment was blocked by an active protected execution."""
+
+
 class AlertUpdateError(ValueError):
     """An alert update violated the persisted lifecycle or validation rules."""
 
@@ -659,6 +671,160 @@ class PostgresStore:
                 raise AlertVersionConflict("alert_version_conflict") from exc
             if exc.sqlstate == "22023":
                 raise AlertUpdateError("invalid_alert_update") from exc
+            raise
+        return dict(row) if row else None
+
+    def create_security_incident(
+        self, *, tenant_id: str, actor_subject: str, request_id: str | None,
+        incident_id: UUID | str, application_id: UUID | str, alert_id: UUID | str | None,
+        severity: str, title: str, description: str, assigned_to: str | None,
+    ) -> dict[str, Any]:
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, actor_subject)
+            row = conn.execute(
+                """
+                SELECT * FROM public.paca_create_security_incident(
+                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                )
+                """,
+                (
+                    tenant_id, actor_subject, request_id, UUID(str(incident_id)),
+                    UUID(str(application_id)), UUID(str(alert_id)) if alert_id else None,
+                    severity, title, description, assigned_to,
+                ),
+            ).fetchone()
+            if row is None:
+                raise StoreError("security incident creation returned no row")
+        return dict(row)
+
+    def list_security_incidents(
+        self, tenant_id: str, principal_id: str, *,
+        status: str | None = None, application_id: UUID | str | None = None,
+        alert_id: UUID | str | None = None, limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 250:
+            raise ValueError("security incident limit must be between 1 and 250")
+        if status is not None and status not in {
+            "open", "investigating", "contained", "resolved", "closed"
+        }:
+            raise ValueError("invalid security incident status filter")
+        clauses = ["tenant_id = %s"]
+        params: list[Any] = [tenant_id]
+        if status is not None:
+            clauses.append("status = %s")
+            params.append(status)
+        if application_id is not None:
+            clauses.append("application_id = %s")
+            params.append(UUID(str(application_id)))
+        if alert_id is not None:
+            clauses.append("alert_id = %s")
+            params.append(UUID(str(alert_id)))
+        params.append(limit)
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            rows = conn.execute(
+                f"""
+                SELECT tenant_id, incident_id, application_id, alert_id, severity, status,
+                       title, description, assigned_to, containment_action, resolution_summary,
+                       version, created_by, created_at, updated_at
+                FROM public.security_incidents
+                WHERE {' AND '.join(clauses)}
+                ORDER BY updated_at DESC, incident_id
+                LIMIT %s
+                """,
+                params,
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_security_incident(
+        self, tenant_id: str, principal_id: str, incident_id: UUID | str
+    ) -> dict[str, Any] | None:
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            row = conn.execute(
+                """
+                SELECT tenant_id, incident_id, application_id, alert_id, severity, status,
+                       title, description, assigned_to, containment_action, resolution_summary,
+                       version, created_by, created_at, updated_at
+                FROM public.security_incidents
+                WHERE tenant_id = %s AND incident_id = %s
+                """,
+                (tenant_id, UUID(str(incident_id))),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def list_security_incident_history(
+        self, tenant_id: str, principal_id: str, incident_id: UUID | str, *, limit: int = 100
+    ) -> list[dict[str, Any]]:
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 250:
+            raise ValueError("security incident history limit must be between 1 and 250")
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            rows = conn.execute(
+                """
+                SELECT history_id, tenant_id, incident_id, actor_subject, event_type,
+                       rationale, previous_state, new_state, occurred_at
+                FROM public.security_incident_history
+                WHERE tenant_id = %s AND incident_id = %s
+                ORDER BY occurred_at DESC, history_id DESC
+                LIMIT %s
+                """,
+                (tenant_id, UUID(str(incident_id)), limit),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def update_security_incident(
+        self, *, tenant_id: str, actor_subject: str, request_id: str | None,
+        incident_id: UUID | str, expected_version: int, new_status: str,
+        assigned_to: str | None, resolution_summary: str | None, rationale: str,
+    ) -> dict[str, Any] | None:
+        try:
+            with self.pool.connection() as conn, conn.transaction():
+                self._set_tenant_context(conn, tenant_id, actor_subject)
+                row = conn.execute(
+                    """
+                    SELECT * FROM public.paca_update_security_incident(
+                        %s, %s, %s, %s, %s, %s, %s, %s, %s
+                    )
+                    """,
+                    (
+                        tenant_id, actor_subject, request_id, UUID(str(incident_id)),
+                        expected_version, new_status, assigned_to, resolution_summary, rationale,
+                    ),
+                ).fetchone()
+        except psycopg.Error as exc:
+            if exc.sqlstate == "40001":
+                raise IncidentVersionConflict("incident_version_conflict") from exc
+            if exc.sqlstate == "22023":
+                raise IncidentUpdateError("invalid_incident_update") from exc
+            raise
+        return dict(row) if row else None
+
+    def contain_security_incident(
+        self, *, tenant_id: str, actor_subject: str, request_id: str | None,
+        incident_id: UUID | str, expected_version: int, rationale: str,
+    ) -> dict[str, Any] | None:
+        try:
+            with self.pool.connection() as conn, conn.transaction():
+                self._set_tenant_context(conn, tenant_id, actor_subject)
+                row = conn.execute(
+                    """
+                    SELECT * FROM public.paca_contain_security_incident(
+                        %s, %s, %s, %s, %s, %s
+                    )
+                    """,
+                    (
+                        tenant_id, actor_subject, request_id, UUID(str(incident_id)),
+                        expected_version, rationale,
+                    ),
+                ).fetchone()
+        except psycopg.Error as exc:
+            if exc.sqlstate == "40001":
+                raise IncidentVersionConflict("incident_version_conflict") from exc
+            if exc.sqlstate == "55006":
+                raise IncidentContainmentBlocked("active_execution_in_progress") from exc
+            if exc.sqlstate == "22023":
+                raise IncidentUpdateError("incident_not_eligible_for_containment") from exc
             raise
         return dict(row) if row else None
 

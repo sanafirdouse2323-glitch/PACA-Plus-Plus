@@ -17,6 +17,9 @@ from paca_service.store import (
     AlertVersionConflict,
     ApplicationTransitionError,
     ClaimResult,
+    IncidentContainmentBlocked,
+    IncidentUpdateError,
+    IncidentVersionConflict,
     PermitRecord,
     RiskUpdateError,
     RiskVersionConflict,
@@ -113,6 +116,8 @@ class FakeStore:
         self.ai_application_reviews: dict[tuple[str, str], list[dict[str, Any]]] = {}
         self.ai_risks: dict[tuple[str, str], dict[str, Any]] = {}
         self.ai_risk_history: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        self.security_incidents: dict[tuple[str, str], dict[str, Any]] = {}
+        self.security_incident_history: dict[tuple[str, str], list[dict[str, Any]]] = {}
         self.idempotency: dict[tuple[str, str, str], str] = {}
         self.opened = False
         self.claim_count = 0
@@ -242,6 +247,179 @@ class FakeStore:
             },
         })
         return dict(row)
+
+    def create_security_incident(self, **kwargs: Any) -> dict[str, Any]:
+        app_key = (kwargs["tenant_id"], str(kwargs["application_id"]))
+        if app_key not in self.ai_applications:
+            raise ValueError("application_not_found")
+        incident_id = str(kwargs["incident_id"])
+        key = (kwargs["tenant_id"], incident_id)
+        if key in self.security_incidents:
+            raise ValueError("incident_already_exists")
+        now = datetime.now(UTC)
+        row = {
+            "tenant_id": kwargs["tenant_id"], "incident_id": incident_id,
+            "application_id": str(kwargs["application_id"]),
+            "alert_id": str(kwargs["alert_id"]) if kwargs["alert_id"] else None,
+            "severity": kwargs["severity"], "status": "open",
+            "title": kwargs["title"], "description": kwargs["description"],
+            "assigned_to": kwargs["assigned_to"], "containment_action": None,
+            "resolution_summary": None, "version": 1,
+            "created_by": kwargs["actor_subject"], "created_at": now, "updated_at": now,
+        }
+        self.security_incidents[key] = row
+        self.security_incident_history[key] = [{
+            "history_id": 1, "tenant_id": kwargs["tenant_id"],
+            "incident_id": incident_id, "actor_subject": kwargs["actor_subject"],
+            "event_type": "created",
+            "rationale": "Incident registered from the authenticated governance workflow.",
+            "previous_state": None, "new_state": dict(row), "occurred_at": now,
+        }]
+        self.audits.append({
+            "event_type": "security_incident_created", "tenant_id": kwargs["tenant_id"],
+            "principal_id": kwargs["actor_subject"], "request_id": kwargs["request_id"],
+            "details": {"incident_id": incident_id, "application_id": str(kwargs["application_id"])},
+        })
+        return dict(row)
+
+    def list_security_incidents(
+        self, tenant_id: str, principal_id: str, *,
+        status: str | None = None, application_id: Any = None,
+        alert_id: Any = None, limit: int = 100,
+    ):
+        rows = [
+            dict(row) for (tenant, _), row in self.security_incidents.items()
+            if tenant == tenant_id
+            and (status is None or row["status"] == status)
+            and (application_id is None or row["application_id"] == str(application_id))
+            and (alert_id is None or row["alert_id"] == str(alert_id))
+        ]
+        rows.sort(key=lambda row: row["updated_at"], reverse=True)
+        return rows[:limit]
+
+    def get_security_incident(self, tenant_id: str, principal_id: str, incident_id: Any):
+        row = self.security_incidents.get((tenant_id, str(incident_id)))
+        return dict(row) if row else None
+
+    def list_security_incident_history(
+        self, tenant_id: str, principal_id: str, incident_id: Any, *, limit: int = 100
+    ):
+        rows = self.security_incident_history.get((tenant_id, str(incident_id)), [])
+        return [dict(row) for row in reversed(rows[-limit:])]
+
+    def update_security_incident(self, **kwargs: Any):
+        key = (kwargs["tenant_id"], str(kwargs["incident_id"]))
+        row = self.security_incidents.get(key)
+        if row is None:
+            return None
+        if row["version"] != kwargs["expected_version"]:
+            raise IncidentVersionConflict("incident_version_conflict")
+        if row["status"] == "closed":
+            raise IncidentUpdateError("closed_incident_terminal")
+        new_status = kwargs["new_status"]
+        allowed = {
+            "open": {"investigating"},
+            "investigating": set(),
+            "contained": {"resolved"},
+            "resolved": {"closed"},
+            "closed": set(),
+        }
+        same_status_assignment = (
+            new_status == row["status"] and kwargs["assigned_to"] != row["assigned_to"]
+        )
+        if new_status not in allowed[row["status"]] and not same_status_assignment:
+            raise IncidentUpdateError("invalid_incident_transition")
+        if new_status in {"resolved", "closed"} and not kwargs["resolution_summary"]:
+            raise IncidentUpdateError("resolution_summary_required")
+        previous = dict(row)
+        now = datetime.now(UTC)
+        row.update({
+            "status": new_status,
+            "assigned_to": kwargs["assigned_to"],
+            "resolution_summary": (
+                kwargs["resolution_summary"]
+                if new_status in {"resolved", "closed"} else row["resolution_summary"]
+            ),
+            "version": row["version"] + 1, "updated_at": now,
+        })
+        event_type = "assigned" if new_status == previous["status"] else new_status
+        history = self.security_incident_history[key]
+        history.append({
+            "history_id": len(history) + 1, "tenant_id": kwargs["tenant_id"],
+            "incident_id": str(kwargs["incident_id"]),
+            "actor_subject": kwargs["actor_subject"], "event_type": event_type,
+            "rationale": kwargs["rationale"], "previous_state": previous,
+            "new_state": dict(row), "occurred_at": now,
+        })
+        self.audits.append({
+            "event_type": "security_incident_updated", "tenant_id": kwargs["tenant_id"],
+            "principal_id": kwargs["actor_subject"], "request_id": kwargs["request_id"],
+            "details": {"incident_id": str(kwargs["incident_id"]), "status": new_status},
+        })
+        return dict(row)
+
+    def contain_security_incident(self, **kwargs: Any):
+        key = (kwargs["tenant_id"], str(kwargs["incident_id"]))
+        incident = self.security_incidents.get(key)
+        if incident is None:
+            return None
+        if incident["version"] != kwargs["expected_version"]:
+            raise IncidentVersionConflict("incident_version_conflict")
+        if incident["status"] not in {"open", "investigating"}:
+            raise IncidentUpdateError("incident_not_eligible_for_containment")
+        app_key = (kwargs["tenant_id"], incident["application_id"])
+        application = self.ai_applications.get(app_key)
+        if application is None:
+            raise IncidentUpdateError("incident_application_not_found")
+        if application["status"] == "approved":
+            if any(
+                execution.get("status") == "executing"
+                and execution.get("workload_application_id") == incident["application_id"]
+                for execution in self.executions.values()
+            ):
+                raise IncidentContainmentBlocked("active_execution_in_progress")
+            self.review_ai_application(
+                tenant_id=kwargs["tenant_id"],
+                reviewer_subject=kwargs["actor_subject"],
+                request_id=kwargs["request_id"],
+                application_id=incident["application_id"],
+                new_status="suspended",
+                rationale=kwargs["rationale"],
+                conditions={},
+            )
+            containment_action = "application_suspended"
+        elif application["status"] == "pending":
+            containment_action = "application_not_approved"
+        elif application["status"] == "suspended":
+            containment_action = "application_already_suspended"
+        elif application["status"] == "revoked":
+            containment_action = "application_already_revoked"
+        else:
+            raise IncidentUpdateError("unsupported_application_status")
+        previous = dict(incident)
+        now = datetime.now(UTC)
+        incident.update({
+            "status": "contained", "containment_action": containment_action,
+            "version": incident["version"] + 1, "updated_at": now,
+        })
+        history = self.security_incident_history[key]
+        history.append({
+            "history_id": len(history) + 1, "tenant_id": kwargs["tenant_id"],
+            "incident_id": str(kwargs["incident_id"]),
+            "actor_subject": kwargs["actor_subject"], "event_type": "contained",
+            "rationale": kwargs["rationale"], "previous_state": previous,
+            "new_state": dict(incident), "occurred_at": now,
+        })
+        self.audits.append({
+            "event_type": "security_incident_contained", "tenant_id": kwargs["tenant_id"],
+            "principal_id": kwargs["actor_subject"], "request_id": kwargs["request_id"],
+            "details": {
+                "incident_id": str(kwargs["incident_id"]),
+                "application_id": incident["application_id"],
+                "containment_action": containment_action,
+            },
+        })
+        return dict(incident)
 
     def issue_permit(self, **kwargs: Any) -> PermitRecord:
         application_id = kwargs.get("workload_application_id")
@@ -1688,3 +1866,203 @@ def test_repeated_authorization_denials_create_deduplicated_alerts_and_auditable
         assert [item["event_type"] for item in reversed(history.json()["items"])] == [
             "created", "acknowledged", "resolved"
         ]
+
+
+def _approve_test_application(client: TestClient, application: dict[str, Any]) -> None:
+    response = client.post(
+        f"/v1/applications/{application['application_id']}/reviews",
+        headers=auth_headers("signed-by-security"),
+        json={
+            "new_status": "approved",
+            "rationale": "Independent security reviewer approved the test workload.",
+            "conditions": {},
+        },
+    )
+    assert response.status_code == 200, response.text
+
+
+def test_security_incident_lifecycle_atomically_contains_application():
+    app, store, _, _ = make_client()
+    with TestClient(app) as client:
+        application = register_test_application(client)
+        _approve_test_application(client, application)
+        payload = {
+            "application_id": application["application_id"],
+            "severity": "high",
+            "title": "Suspicious tool-use pattern",
+            "description": "Repeated unauthorized tool attempts require investigation.",
+            "assigned_to": "incident-responder",
+        }
+        denied = client.post("/v1/incidents", headers=auth_headers(), json=payload)
+        created = client.post(
+            "/v1/incidents", headers=auth_headers("signed-by-security"), json=payload
+        )
+        assert denied.status_code == 403
+        assert created.status_code == 201, created.text
+        incident = created.json()
+        incident_id = incident["incident_id"]
+        assert incident["status"] == "open"
+        assert incident["version"] == 1
+
+        investigating = client.patch(
+            f"/v1/incidents/{incident_id}",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "expected_version": 1,
+                "new_status": "investigating",
+                "assigned_to": "incident-responder",
+                "rationale": "Responder has started investigating the security event.",
+            },
+        )
+        assert investigating.status_code == 200, investigating.text
+        assert investigating.json()["version"] == 2
+
+        contained = client.post(
+            f"/v1/incidents/{incident_id}/contain",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "expected_version": 2,
+                "rationale": "Suspend the affected workload and revoke its outstanding permits.",
+            },
+        )
+        assert contained.status_code == 200, contained.text
+        assert contained.json()["status"] == "contained"
+        assert contained.json()["containment_action"] == "application_suspended"
+        assert contained.json()["version"] == 3
+        app_after = store.get_ai_application(
+            "tenant-1", "security-reviewer", application["application_id"]
+        )
+        assert app_after["status"] == "suspended"
+        app_reviews = store.list_ai_application_reviews(
+            "tenant-1", "security-reviewer", application["application_id"]
+        )
+        assert app_reviews[0]["new_status"] == "suspended"
+
+        resolved = client.patch(
+            f"/v1/incidents/{incident_id}",
+            headers=auth_headers("signed-by-admin"),
+            json={
+                "expected_version": 3,
+                "new_status": "resolved",
+                "resolution_summary": "The workload was suspended and access was contained.",
+                "rationale": "Containment evidence was reviewed and resolution is approved.",
+            },
+        )
+        assert resolved.status_code == 200, resolved.text
+        assert resolved.json()["status"] == "resolved"
+
+        closed = client.patch(
+            f"/v1/incidents/{incident_id}",
+            headers=auth_headers("signed-by-admin"),
+            json={
+                "expected_version": 4,
+                "new_status": "closed",
+                "resolution_summary": "Incident closure was approved after follow-up review.",
+                "rationale": "All required incident follow-up actions are complete.",
+            },
+        )
+        assert closed.status_code == 200, closed.text
+        assert closed.json()["status"] == "closed"
+
+        closed_reassignment = client.patch(
+            f"/v1/incidents/{incident_id}",
+            headers=auth_headers("signed-by-admin"),
+            json={
+                "expected_version": 5,
+                "new_status": "closed",
+                "assigned_to": "replacement-responder",
+                "resolution_summary": "The incident remains closed after closure approval.",
+                "rationale": "A closed incident must remain immutable.",
+            },
+        )
+        assert closed_reassignment.status_code == 422
+        assert closed_reassignment.json()["detail"]["code"] == "invalid_incident_update"
+
+        history = client.get(
+            f"/v1/incidents/{incident_id}/history",
+            headers=auth_headers("signed-by-auditor"),
+        )
+        assert history.status_code == 200, history.text
+        assert [item["event_type"] for item in reversed(history.json()["items"])] == [
+            "created", "investigating", "contained", "resolved", "closed"
+        ]
+        assert any(
+            event["event_type"] == "security_incident_contained"
+            for event in store.audits
+        )
+
+
+def test_security_incident_containment_fails_closed_during_active_execution():
+    app, store, _, _ = make_client()
+    with TestClient(app) as client:
+        application = register_test_application(client)
+        _approve_test_application(client, application)
+        created = client.post(
+            "/v1/incidents",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "application_id": application["application_id"],
+                "severity": "critical",
+                "title": "Potential active workload compromise",
+                "description": "Containment must not race an in-flight protected adapter effect.",
+            },
+        )
+        assert created.status_code == 201, created.text
+        incident_id = created.json()["incident_id"]
+        investigating = client.patch(
+            f"/v1/incidents/{incident_id}",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "expected_version": 1,
+                "new_status": "investigating",
+                "rationale": "Investigation started while the workload remains active.",
+            },
+        )
+        assert investigating.status_code == 200
+        store.executions["active-execution"] = {
+            "status": "executing",
+            "workload_application_id": application["application_id"],
+        }
+        blocked = client.post(
+            f"/v1/incidents/{incident_id}/contain",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "expected_version": 2,
+                "rationale": "Attempt containment while an adapter effect is still running.",
+            },
+        )
+        assert blocked.status_code == 409
+        assert blocked.json()["detail"]["code"] == "active_execution_in_progress"
+        incident_after = store.get_security_incident("tenant-1", "security-reviewer", incident_id)
+        application_after = store.get_ai_application(
+            "tenant-1", "security-reviewer", application["application_id"]
+        )
+        assert incident_after["status"] == "investigating"
+        assert application_after["status"] == "approved"
+
+
+def test_security_incident_resolution_requires_a_summary():
+    app, _, _, _ = make_client()
+    with TestClient(app) as client:
+        application = register_test_application(client)
+        created = client.post(
+            "/v1/incidents",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "application_id": application["application_id"],
+                "severity": "medium",
+                "title": "Missing review evidence",
+                "description": "A governance record needs follow-up.",
+            },
+        )
+        assert created.status_code == 201, created.text
+        response = client.patch(
+            f"/v1/incidents/{created.json()['incident_id']}",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "expected_version": 1,
+                "new_status": "resolved",
+                "rationale": "Resolution cannot proceed without a summary.",
+            },
+        )
+        assert response.status_code == 422
