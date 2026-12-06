@@ -1864,3 +1864,189 @@ def test_repeated_authorization_denials_create_deduplicated_alerts_and_auditable
         assert [item["event_type"] for item in reversed(history.json()["items"])] == [
             "created", "acknowledged", "resolved"
         ]
+
+
+def _approve_test_application(client: TestClient, application: dict[str, Any]) -> None:
+    response = client.post(
+        f"/v1/applications/{application['application_id']}/reviews",
+        headers=auth_headers("signed-by-security"),
+        json={
+            "new_status": "approved",
+            "rationale": "Independent security reviewer approved the test workload.",
+            "conditions": {},
+        },
+    )
+    assert response.status_code == 200, response.text
+
+
+def test_security_incident_lifecycle_atomically_contains_application():
+    app, store, _, _ = make_client()
+    with TestClient(app) as client:
+        application = register_test_application(client)
+        _approve_test_application(client, application)
+        payload = {
+            "application_id": application["application_id"],
+            "severity": "high",
+            "title": "Suspicious tool-use pattern",
+            "description": "Repeated unauthorized tool attempts require investigation.",
+            "assigned_to": "incident-responder",
+        }
+        denied = client.post("/v1/incidents", headers=auth_headers(), json=payload)
+        created = client.post(
+            "/v1/incidents", headers=auth_headers("signed-by-security"), json=payload
+        )
+        assert denied.status_code == 403
+        assert created.status_code == 201, created.text
+        incident = created.json()
+        incident_id = incident["incident_id"]
+        assert incident["status"] == "open"
+        assert incident["version"] == 1
+
+        investigating = client.patch(
+            f"/v1/incidents/{incident_id}",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "expected_version": 1,
+                "new_status": "investigating",
+                "assigned_to": "incident-responder",
+                "rationale": "Responder has started investigating the security event.",
+            },
+        )
+        assert investigating.status_code == 200, investigating.text
+        assert investigating.json()["version"] == 2
+
+        contained = client.post(
+            f"/v1/incidents/{incident_id}/contain",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "expected_version": 2,
+                "rationale": "Suspend the affected workload and revoke its outstanding permits.",
+            },
+        )
+        assert contained.status_code == 200, contained.text
+        assert contained.json()["status"] == "contained"
+        assert contained.json()["containment_action"] == "application_suspended"
+        assert contained.json()["version"] == 3
+        app_after = store.get_ai_application(
+            "tenant-1", "security-reviewer", application["application_id"]
+        )
+        assert app_after["status"] == "suspended"
+        app_reviews = store.list_ai_application_reviews(
+            "tenant-1", "security-reviewer", application["application_id"]
+        )
+        assert app_reviews[0]["new_status"] == "suspended"
+
+        resolved = client.patch(
+            f"/v1/incidents/{incident_id}",
+            headers=auth_headers("signed-by-admin"),
+            json={
+                "expected_version": 3,
+                "new_status": "resolved",
+                "resolution_summary": "The workload was suspended and access was contained.",
+                "rationale": "Containment evidence was reviewed and resolution is approved.",
+            },
+        )
+        assert resolved.status_code == 200, resolved.text
+        assert resolved.json()["status"] == "resolved"
+
+        closed = client.patch(
+            f"/v1/incidents/{incident_id}",
+            headers=auth_headers("signed-by-admin"),
+            json={
+                "expected_version": 4,
+                "new_status": "closed",
+                "resolution_summary": "Incident closure was approved after follow-up review.",
+                "rationale": "All required incident follow-up actions are complete.",
+            },
+        )
+        assert closed.status_code == 200, closed.text
+        assert closed.json()["status"] == "closed"
+
+        history = client.get(
+            f"/v1/incidents/{incident_id}/history",
+            headers=auth_headers("signed-by-auditor"),
+        )
+        assert history.status_code == 200, history.text
+        assert [item["event_type"] for item in reversed(history.json()["items"])] == [
+            "created", "investigating", "contained", "resolved", "closed"
+        ]
+        assert any(
+            event["event_type"] == "security_incident_contained"
+            for event in store.audits
+        )
+
+
+def test_security_incident_containment_fails_closed_during_active_execution():
+    app, store, _, _ = make_client()
+    with TestClient(app) as client:
+        application = register_test_application(client)
+        _approve_test_application(client, application)
+        created = client.post(
+            "/v1/incidents",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "application_id": application["application_id"],
+                "severity": "critical",
+                "title": "Potential active workload compromise",
+                "description": "Containment must not race an in-flight protected adapter effect.",
+            },
+        )
+        assert created.status_code == 201, created.text
+        incident_id = created.json()["incident_id"]
+        investigating = client.patch(
+            f"/v1/incidents/{incident_id}",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "expected_version": 1,
+                "new_status": "investigating",
+                "rationale": "Investigation started while the workload remains active.",
+            },
+        )
+        assert investigating.status_code == 200
+        store.executions["active-execution"] = {
+            "status": "executing",
+            "workload_application_id": application["application_id"],
+        }
+        blocked = client.post(
+            f"/v1/incidents/{incident_id}/contain",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "expected_version": 2,
+                "rationale": "Attempt containment while an adapter effect is still running.",
+            },
+        )
+        assert blocked.status_code == 409
+        assert blocked.json()["detail"]["code"] == "active_execution_in_progress"
+        incident_after = store.get_security_incident("tenant-1", "security-reviewer", incident_id)
+        application_after = store.get_ai_application(
+            "tenant-1", "security-reviewer", application["application_id"]
+        )
+        assert incident_after["status"] == "investigating"
+        assert application_after["status"] == "approved"
+
+
+def test_security_incident_resolution_requires_a_summary():
+    app, _, _, _ = make_client()
+    with TestClient(app) as client:
+        application = register_test_application(client)
+        created = client.post(
+            "/v1/incidents",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "application_id": application["application_id"],
+                "severity": "medium",
+                "title": "Missing review evidence",
+                "description": "A governance record needs follow-up.",
+            },
+        )
+        assert created.status_code == 201, created.text
+        response = client.patch(
+            f"/v1/incidents/{created.json()['incident_id']}",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "expected_version": 1,
+                "new_status": "resolved",
+                "rationale": "Resolution cannot proceed without a summary.",
+            },
+        )
+        assert response.status_code == 422
