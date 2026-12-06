@@ -462,8 +462,8 @@ class Settings:
             analyst_url = _validate_service_url(
                 "PACA_SECURITY_ANALYST_API_URL", analyst_url, allow_http=True
             )
-        if analyst_model and (
-            len(analyst_model) > 128 or any(ch.isspace() for ch in analyst_model)
+        if analyst_model and not re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", analyst_model
         ):
             raise ConfigurationError("PACA_SECURITY_ANALYST_MODEL must be a safe identifier.")
         analyst_timeout = _positive_float(
