@@ -5,6 +5,55 @@ BEGIN;
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
+-- This migration's SECURITY DEFINER functions also touch the existing authorization
+-- permit/audit tables. Require the same trusted owner as the registry reviewer.
+DO $paca_policy_owner_guard$
+DECLARE
+    reviewer_owner NAME;
+    object_owner_count INTEGER;
+BEGIN
+    SELECT pg_get_userbyid(proowner)
+      INTO reviewer_owner
+    FROM pg_proc
+    WHERE oid = 'public.paca_review_ai_application(text,text,uuid,text,text,jsonb)'::regprocedure;
+
+    SELECT count(DISTINCT pg_get_userbyid(c.relowner))
+      INTO object_owner_count
+    FROM pg_class AS c
+    WHERE c.oid IN (
+        'public.ai_applications'::regclass,
+        'public.authz_permits'::regclass,
+        'public.authz_executions'::regclass,
+        'public.audit_events'::regclass
+    );
+
+    IF reviewer_owner IS DISTINCT FROM current_user
+       OR object_owner_count <> 1
+       OR NOT EXISTS (
+            SELECT 1 FROM pg_class AS c
+            WHERE c.oid = 'public.ai_applications'::regclass
+              AND pg_get_userbyid(c.relowner) = current_user
+       )
+       OR NOT EXISTS (
+            SELECT 1 FROM pg_class AS c
+            WHERE c.oid = 'public.authz_permits'::regclass
+              AND pg_get_userbyid(c.relowner) = current_user
+       )
+       OR NOT EXISTS (
+            SELECT 1 FROM pg_class AS c
+            WHERE c.oid = 'public.authz_executions'::regclass
+              AND pg_get_userbyid(c.relowner) = current_user
+       )
+       OR NOT EXISTS (
+            SELECT 1 FROM pg_class AS c
+            WHERE c.oid = 'public.audit_events'::regclass
+              AND pg_get_userbyid(c.relowner) = current_user
+       ) THEN
+        RAISE EXCEPTION 'policy migration must run as the trusted authorization schema owner';
+    END IF;
+END;
+$paca_policy_owner_guard$;
+
 CREATE OR REPLACE FUNCTION public.paca_validate_application_policy_rules(p_rules JSONB)
 RETURNS BOOLEAN
 LANGUAGE plpgsql
@@ -19,16 +68,16 @@ DECLARE
     tool_count INTEGER;
     distinct_count INTEGER;
 BEGIN
-    IF jsonb_typeof(p_rules) <> 'object'
+    IF jsonb_typeof(p_rules) IS DISTINCT FROM 'object'
        OR (p_rules - ARRAY[
             'schema_version', 'allowed_actions', 'allowed_resource_kinds',
             'allowed_environments', 'allowed_tools'
        ]) <> '{}'::jsonb
-       OR p_rules ->> 'schema_version' <> '1'
-       OR jsonb_typeof(p_rules -> 'allowed_actions') <> 'array'
-       OR jsonb_typeof(p_rules -> 'allowed_resource_kinds') <> 'array'
-       OR jsonb_typeof(p_rules -> 'allowed_environments') <> 'array'
-       OR jsonb_typeof(p_rules -> 'allowed_tools') <> 'array' THEN
+       OR p_rules ->> 'schema_version' IS DISTINCT FROM '1'
+       OR jsonb_typeof(p_rules -> 'allowed_actions') IS DISTINCT FROM 'array'
+       OR jsonb_typeof(p_rules -> 'allowed_resource_kinds') IS DISTINCT FROM 'array'
+       OR jsonb_typeof(p_rules -> 'allowed_environments') IS DISTINCT FROM 'array'
+       OR jsonb_typeof(p_rules -> 'allowed_tools') IS DISTINCT FROM 'array' THEN
         RETURN FALSE;
     END IF;
 
