@@ -92,7 +92,12 @@ def _load_policy_sources(
                 relative_name = source_path.relative_to(root).as_posix()
                 if source_path.suffix == ".rego":
                     has_rego = True
-                source_files.append((relative_name, source_path.read_bytes()))
+                source_content = source_path.read_bytes()
+                if source_path.suffix.lower() in {".rego", ".json", ".yaml", ".yml"}:
+                    # Git may check out text sources with CRLF on Windows; normalize
+                    # line endings so the same Git tree produces the same digest.
+                    source_content = source_content.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+                source_files.append((relative_name, source_content))
     except OSError as exc:
         raise DeployError(f"Could not read OPA policy sources: {exc}") from exc
 
