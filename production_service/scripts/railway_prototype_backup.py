@@ -29,6 +29,24 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 MAGIC = b"PACAENC1"
 AAD_PREFIX = b"PACA-PROTOTYPE-POSTGRES-BACKUP-V1\x00"
 
+# PostgreSQL child processes receive only the environment needed to run the
+# binaries and authenticate to the explicitly supplied database URI. In
+# particular, object-store credentials and PACA key material stay in this
+# process and are never inherited by pg_dump/psql/pg_restore.
+_SUBPROCESS_ENV_KEYS = {
+    "PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TZ",
+    "TMPDIR", "TMP", "TEMP", "SYSTEMROOT", "PGPASSWORD",
+}
+
+
+def _subprocess_environment(source: dict[str, str]) -> dict[str, str]:
+    return {
+        name: value
+        for name, value in source.items()
+        if name in _SUBPROCESS_ENV_KEYS
+    }
+
+
 
 def backup_object_keys(timestamp: str) -> tuple[str, str]:
     """Return collision-resistant object keys for one backup execution."""
@@ -280,7 +298,8 @@ def required(name: str) -> str:
 
 
 def run(args: list[str], *, stdout=None, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
-    process_env = env.copy() if env is not None else os.environ.copy()
+    source_env = env.copy() if env is not None else os.environ.copy()
+    process_env = _subprocess_environment(source_env)
     safe_args = list(args)
     extracted_password: str | None = None
     password_variants: set[str] = set()
