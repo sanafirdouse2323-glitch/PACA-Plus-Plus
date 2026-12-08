@@ -40,6 +40,7 @@ ALTER TABLE public.security_incident_history OWNER TO CURRENT_USER;
 ALTER TABLE public.ai_application_policies OWNER TO CURRENT_USER;
 ALTER TABLE public.ai_application_policy_versions OWNER TO CURRENT_USER;
 ALTER TABLE public.ai_application_policy_history OWNER TO CURRENT_USER;
+ALTER TABLE public.ai_policy_scope_assignments OWNER TO CURRENT_USER;
 ALTER SEQUENCE public.ai_application_policy_history_history_id_seq OWNER TO CURRENT_USER;
 ALTER SEQUENCE public.security_incident_history_history_id_seq OWNER TO CURRENT_USER;
 ALTER FUNCTION public.paca_reject_security_incident_history_mutation() OWNER TO CURRENT_USER;
@@ -91,6 +92,12 @@ ALTER FUNCTION public.paca_activate_ai_application_policy_version(
 ) OWNER TO CURRENT_USER;
 ALTER FUNCTION public.paca_deactivate_ai_application_policy(
     text, text, text, uuid, text
+) OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_set_ai_policy_scope_assignment(
+    text, text, text, uuid, text, text, uuid
+) OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_remove_ai_policy_scope_assignment(
+    text, text, text, text, text
 ) OWNER TO CURRENT_USER;
 ALTER FUNCTION public.paca_create_ai_risk(
     text, text, text, uuid, uuid, text, text, text, integer, integer, text, text, timestamptz
@@ -213,6 +220,12 @@ REVOKE ALL ON FUNCTION public.paca_activate_ai_application_policy_version(
 ) FROM PUBLIC, paca_runtime;
 REVOKE ALL ON FUNCTION public.paca_deactivate_ai_application_policy(
     text, text, text, uuid, text
+) FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_set_ai_policy_scope_assignment(
+    text, text, text, uuid, text, text, uuid
+) FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_remove_ai_policy_scope_assignment(
+    text, text, text, text, text
 ) FROM PUBLIC, paca_runtime;
 REVOKE ALL ON FUNCTION public.paca_create_ai_risk(
     text, text, text, uuid, uuid, text, text, text, integer, integer, text, text, timestamptz
@@ -457,6 +470,12 @@ GRANT EXECUTE ON FUNCTION public.paca_activate_ai_application_policy_version(
 ) TO paca_runtime;
 GRANT EXECUTE ON FUNCTION public.paca_deactivate_ai_application_policy(
     text, text, text, uuid, text
+) TO paca_runtime;
+GRANT EXECUTE ON FUNCTION public.paca_set_ai_policy_scope_assignment(
+    text, text, text, uuid, text, text, uuid
+) TO paca_runtime;
+GRANT EXECUTE ON FUNCTION public.paca_remove_ai_policy_scope_assignment(
+    text, text, text, text, text
 ) TO paca_runtime;
 GRANT EXECUTE ON FUNCTION public.paca_create_security_incident(
     text, text, text, uuid, uuid, uuid, text, text, text, text
