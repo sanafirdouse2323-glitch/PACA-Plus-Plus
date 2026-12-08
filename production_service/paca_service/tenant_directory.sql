@@ -108,6 +108,31 @@ BEGIN
         RAISE EXCEPTION 'invalid tenant directory member fields' USING ERRCODE = '22023';
     END IF;
 
+    IF p_status = 'inactive' AND COALESCE((
+        SELECT enforcement_enabled
+        FROM public.ai_tenant_directory_settings
+        WHERE tenant_id = p_tenant_id
+    ), FALSE) AND (
+        EXISTS (
+            SELECT 1 FROM public.ai_risks
+            WHERE tenant_id = p_tenant_id AND owner_subject = p_subject
+              AND status NOT IN ('accepted', 'closed')
+        )
+        OR EXISTS (
+            SELECT 1 FROM public.ai_risk_mitigations
+            WHERE tenant_id = p_tenant_id AND owner_subject = p_subject
+              AND status IN ('open', 'in_progress')
+        )
+        OR EXISTS (
+            SELECT 1 FROM public.security_incidents
+            WHERE tenant_id = p_tenant_id AND assigned_to = p_subject
+              AND status NOT IN ('resolved', 'closed')
+        )
+    ) THEN
+        RAISE EXCEPTION 'directory member has active risk, mitigation or incident assignments; reassign them before deactivation'
+            USING ERRCODE = '23514';
+    END IF;
+
     INSERT INTO public.ai_tenant_directory_members (
         tenant_id, subject, display_name, department_id, status, created_by, updated_by
     ) VALUES (
