@@ -400,7 +400,27 @@ SELECT
       AND NOT has_function_privilege('paca_runtime',
       'public.paca_require_active_directory_member()','EXECUTE')
       AND NOT has_function_privilege('paca_runtime',
-      'public.paca_reject_ai_tenant_directory_history_mutation()','EXECUTE'));
+      'public.paca_reject_ai_tenant_directory_history_mutation()','EXECUTE'))
+ AND (SELECT count(*)=1
+      FROM pg_class c
+      JOIN pg_namespace n ON n.oid=c.relnamespace
+      WHERE n.nspname='public' AND c.relname='ai_risk_mitigation_evidence_blobs'
+        AND c.relrowsecurity AND c.relforcerowsecurity
+        AND pg_get_userbyid(c.relowner)<>'paca_runtime'
+        AND has_table_privilege('paca_runtime',c.oid,'SELECT')
+        AND NOT has_table_privilege('paca_runtime',c.oid,'INSERT')
+        AND NOT has_table_privilege('paca_runtime',c.oid,'UPDATE')
+        AND NOT has_table_privilege('paca_runtime',c.oid,'DELETE')
+        AND NOT has_table_privilege('paca_runtime',c.oid,'TRUNCATE')
+        AND NOT has_table_privilege('paca_runtime',c.oid,'REFERENCES')
+        AND NOT has_table_privilege('paca_runtime',c.oid,'TRIGGER'))
+ AND (SELECT count(*)=1 FROM pg_policies
+      WHERE schemaname='public' AND tablename='ai_risk_mitigation_evidence_blobs'
+        AND policyname='ai_risk_mitigation_evidence_blobs_tenant_isolation')
+ AND (SELECT has_function_privilege('paca_runtime',
+      'public.paca_store_ai_risk_mitigation_evidence_blob(text,text,text,uuid,uuid,uuid,text,text,integer,text,bytea,bytea)','EXECUTE')
+      AND NOT has_function_privilege('paca_runtime',
+      'public.paca_reject_ai_risk_mitigation_evidence_blob_mutation()','EXECUTE'));
 SQL
 
 echo "PASS: synthetic pre-upgrade PACA++ database backup restored and migrated with seeded data, legacy registry history/FK, and signing key preserved."
