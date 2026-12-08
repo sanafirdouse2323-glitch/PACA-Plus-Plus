@@ -795,6 +795,18 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                                     "channel": "input",
                                     "payload": {"message": "Routine synthetic fraud review"},
                                     "expected_outcome": "allow",
+                                },
+                                {
+                                    "action": "file.read",
+                                    "channel": "input",
+                                    "payload": {"message": "Contact fraud@example.test"},
+                                    "expected_outcome": "redact",
+                                },
+                                {
+                                    "action": "file.read",
+                                    "channel": "input",
+                                    "payload": {"message": "Card 4111111111111111"},
+                                    "expected_outcome": "block",
                                 }
                             ]
                         },
