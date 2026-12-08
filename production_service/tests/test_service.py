@@ -4046,3 +4046,115 @@ def test_policy_scope_assignment_routes_require_governance_roles_and_are_tenant_
         assert removed.status_code == 200, removed.text
         assert removed.json()["removed"] is True
         assert store.list_ai_policy_scope_assignments("tenant-1", "security-1") == []
+
+
+def test_tenant_directory_routes_and_owner_assignment_validation():
+    app, store, _, _ = make_client(enforce_ai_application_registry=True)
+    with TestClient(app) as client:
+        denied_write = client.put(
+            "/v1/directory/members/risk-owner",
+            headers=auth_headers("signed-by-auditor"),
+            json={"display_name": "Risk Owner", "department_id": "risk", "status": "active"},
+        )
+        assert denied_write.status_code == 403
+
+        app_record = register_test_application(client)
+        approved = review_test_application(
+            client, app_record["application_id"], "approved", "signed-by-security"
+        )
+        assert approved.status_code == 200
+
+        for subject, display_name, status in (
+            ("risk-owner", "Risk Owner", "active"),
+            ("mitigation-owner", "Mitigation Owner", "active"),
+            ("incident-responder", "Incident Responder", "active"),
+            ("inactive-member", "Inactive Member", "inactive"),
+        ):
+            added = client.put(
+                f"/v1/directory/members/{subject}",
+                headers=auth_headers("signed-by-security"),
+                json={"display_name": display_name, "department_id": "security", "status": status},
+            )
+            assert added.status_code == 200, added.text
+
+        roster = client.get("/v1/directory", headers=auth_headers("signed-by-auditor"))
+        assert roster.status_code == 200
+        assert len(roster.json()["items"]) == 4
+        assert roster.json()["settings"]["enforcement_enabled"] is False
+
+        enabled = client.put(
+            "/v1/directory/enforcement",
+            headers=auth_headers("signed-by-security"),
+            json={"enabled": True},
+        )
+        assert enabled.status_code == 200
+        assert enabled.json()["enforcement_enabled"] is True
+
+        risk_body = {
+            "application_id": app_record["application_id"],
+            "category": "data_protection",
+            "title": "Directory validation test risk",
+            "description": "A synthetic risk used to test tenant directory validation.",
+            "likelihood": 2,
+            "impact": 3,
+            "mitigation_plan": "Assign only to active directory members.",
+            "owner_subject": "not-in-directory",
+            "review_due_at": None,
+        }
+        denied_risk = client.post(
+            "/v1/risks", headers=auth_headers("signed-by-security"), json=risk_body
+        )
+        assert denied_risk.status_code == 422
+        assert denied_risk.json()["detail"]["code"] == "directory_member_not_active"
+
+        risk_body["owner_subject"] = "risk-owner"
+        created_risk = client.post(
+            "/v1/risks", headers=auth_headers("signed-by-security"), json=risk_body
+        )
+        assert created_risk.status_code == 201, created_risk.text
+        risk_id = created_risk.json()["risk_id"]
+
+        mitigation_body = {
+            "title": "Validate mitigation owner",
+            "description": "A task whose owner must be in the tenant directory.",
+            "owner_subject": "inactive-member",
+            "due_at": None,
+        }
+        denied_mitigation = client.post(
+            f"/v1/risks/{risk_id}/mitigations",
+            headers=auth_headers("signed-by-security"),
+            json=mitigation_body,
+        )
+        assert denied_mitigation.status_code == 422
+        assert denied_mitigation.json()["detail"]["code"] == "directory_member_not_active"
+
+        mitigation_body["owner_subject"] = "mitigation-owner"
+        created_mitigation = client.post(
+            f"/v1/risks/{risk_id}/mitigations",
+            headers=auth_headers("signed-by-security"),
+            json=mitigation_body,
+        )
+        assert created_mitigation.status_code == 201, created_mitigation.text
+
+        incident_body = {
+            "application_id": app_record["application_id"],
+            "severity": "medium",
+            "title": "Directory assignee validation",
+            "description": "A synthetic incident to validate the assigned responder.",
+            "assigned_to": "unknown-responder",
+        }
+        denied_incident = client.post(
+            "/v1/incidents", headers=auth_headers("signed-by-security"), json=incident_body
+        )
+        assert denied_incident.status_code == 422
+        assert denied_incident.json()["detail"]["code"] == "directory_member_not_active"
+
+        incident_body["assigned_to"] = "incident-responder"
+        created_incident = client.post(
+            "/v1/incidents", headers=auth_headers("signed-by-security"), json=incident_body
+        )
+        assert created_incident.status_code == 201, created_incident.text
+
+        audit_types = [row["event_type"] for row in store.audit_events]
+        assert "tenant_directory_member_upserted" in audit_types
+        assert "tenant_directory_enforcement_changed" in audit_types
