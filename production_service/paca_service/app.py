@@ -1648,10 +1648,13 @@ def create_app(
                 enabled=payload.enabled,
             )
         except ValueError as exc:
-            raise HTTPException(
-                status_code=409,
-                detail={"code": "directory_enforcement_requires_active_member"},
-            ) from exc
+            code = str(exc)
+            if code not in {
+                "directory_enforcement_requires_active_member",
+                "directory_existing_assignments_not_covered",
+            }:
+                code = "directory_enforcement_invalid"
+            raise HTTPException(status_code=409, detail={"code": code}) from exc
         except Exception as exc:
             logger.exception("tenant directory enforcement update failed")
             raise HTTPException(status_code=503, detail={"code": "tenant_directory_unavailable"}) from exc
