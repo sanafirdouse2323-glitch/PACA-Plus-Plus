@@ -122,6 +122,7 @@ class FakeStore:
         self.ai_application_policy_by_application: dict[tuple[str, str], str] = {}
         self.ai_application_policy_versions: dict[tuple[str, str, int], dict[str, Any]] = {}
         self.ai_application_policy_history: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        self.ai_policy_scope_assignments: dict[tuple[str, str, str], dict[str, Any]] = {}
         self.ai_risks: dict[tuple[str, str], dict[str, Any]] = {}
         self.ai_risk_history: dict[tuple[str, str], list[dict[str, Any]]] = {}
         self.ai_risk_mitigations: dict[tuple[str, str, str], dict[str, Any]] = {}
@@ -410,6 +411,106 @@ class FakeStore:
     ):
         rows = self.ai_application_policy_history.get((tenant_id, str(policy_id)), [])
         return [dict(row) for row in reversed(rows[-limit:])]
+
+    def set_ai_policy_scope_assignment(self, **kwargs: Any) -> dict[str, Any]:
+        tenant_id = kwargs["tenant_id"]
+        scope_type = kwargs["scope_type"]
+        scope_value = kwargs["scope_value"]
+        policy_id = str(kwargs["policy_id"])
+        policy = self.ai_application_policies.get((tenant_id, policy_id))
+        if policy is None:
+            raise EnterprisePolicyTransitionError("policy_not_found")
+        source_application = self.ai_applications.get(
+            (tenant_id, str(policy["application_id"]))
+        )
+        active = next(
+            (
+                row for (tenant, candidate_policy, _), row
+                in self.ai_application_policy_versions.items()
+                if tenant == tenant_id and candidate_policy == policy_id
+                and row["status"] == "active"
+            ),
+            None,
+        )
+        if source_application is None or source_application["status"] != "approved" or active is None:
+            raise EnterprisePolicyTransitionError("policy_scope_assignment_not_permitted")
+        if scope_type == "department":
+            exists = any(
+                tenant == tenant_id and row.get("department_id") == scope_value
+                for (tenant, _), row in self.ai_applications.items()
+            )
+            if not exists:
+                raise EnterprisePolicyTransitionError("policy_scope_not_found")
+        elif scope_type == "environment":
+            exists = any(
+                tenant == tenant_id and row.get("environment") == scope_value
+                for (tenant, _), row in self.ai_applications.items()
+            )
+            if not exists:
+                raise EnterprisePolicyTransitionError("policy_scope_not_found")
+        elif scope_type != "tenant" or scope_value != "*":
+            raise EnterprisePolicyTransitionError("policy_scope_assignment_not_permitted")
+        key = (tenant_id, scope_type, scope_value)
+        previous = self.ai_policy_scope_assignments.get(key)
+        row = {
+            "assignment_id": previous["assignment_id"] if previous else str(uuid4()),
+            "tenant_id": tenant_id,
+            "scope_type": scope_type,
+            "scope_value": scope_value,
+            "policy_id": policy_id,
+            "created_by": previous["created_by"] if previous else kwargs["actor_subject"],
+            "updated_by": kwargs["actor_subject"],
+            "created_at": previous["created_at"] if previous else datetime.now(UTC),
+            "updated_at": datetime.now(UTC),
+        }
+        self.ai_policy_scope_assignments[key] = row
+        self.record_audit(
+            tenant_id=tenant_id,
+            principal_id=kwargs["actor_subject"],
+            request_id=kwargs["request_id"],
+            event_type="enterprise_policy_scope_assigned",
+            action="policy.scope.assign",
+            resource_id=row["assignment_id"],
+            reason_code="scope_policy_assigned",
+            details={"scope_type": scope_type, "scope_value": scope_value, "policy_id": policy_id},
+        )
+        return dict(row)
+
+    def list_ai_policy_scope_assignments(
+        self, tenant_id: str, principal_id: str
+    ) -> list[dict[str, Any]]:
+        rows = [
+            dict(row) for (tenant, _, _), row in self.ai_policy_scope_assignments.items()
+            if tenant == tenant_id
+        ]
+        rows.sort(
+            key=lambda row: (
+                {"department": 1, "environment": 2, "tenant": 3}[row["scope_type"]],
+                row["scope_value"],
+            )
+        )
+        return rows
+
+    def remove_ai_policy_scope_assignment(self, **kwargs: Any) -> bool:
+        key = (kwargs["tenant_id"], kwargs["scope_type"], kwargs["scope_value"])
+        row = self.ai_policy_scope_assignments.pop(key, None)
+        if row is None:
+            return False
+        self.record_audit(
+            tenant_id=kwargs["tenant_id"],
+            principal_id=kwargs["actor_subject"],
+            request_id=kwargs["request_id"],
+            event_type="enterprise_policy_scope_removed",
+            action="policy.scope.remove",
+            resource_id=row["assignment_id"],
+            reason_code="scope_policy_removed",
+            details={
+                "scope_type": row["scope_type"],
+                "scope_value": row["scope_value"],
+                "policy_id": row["policy_id"],
+            },
+        )
+        return True
 
     def create_ai_application_policy(self, **kwargs: Any) -> dict[str, Any]:
         tenant_id = kwargs["tenant_id"]
@@ -3810,3 +3911,66 @@ def test_ai_security_triage_is_grounded_audited_and_never_executes_recommendatio
     )
     assert "assessment" not in audit["details"]
     assert audit["details"]["analysis_mode"] == "rules_fallback"
+
+
+
+def test_policy_scope_assignment_routes_require_governance_roles_and_are_tenant_scoped():
+    app, store, _, _ = make_client(
+        enforce_ai_application_registry=True,
+        enforce_enterprise_policy=True,
+    )
+    with TestClient(app) as client:
+        denied = client.post(
+            f"/v1/policies/{uuid4()}/assignments",
+            headers=auth_headers("signed-by-auditor"),
+            json={"scope_type": "tenant", "scope_value": "*"},
+        )
+        assert denied.status_code == 403
+
+        application = register_test_application(client)
+        approved = review_test_application(
+            client, application["application_id"], "approved", "signed-by-security"
+        )
+        assert approved.status_code == 200
+        policy_id = activate_test_policy(
+            client, application["application_id"], enterprise_policy_definition()
+        )
+
+        created = client.post(
+            f"/v1/policies/{policy_id}/assignments",
+            headers=auth_headers("signed-by-security"),
+            json={"scope_type": "department", "scope_value": "support"},
+        )
+        assert created.status_code == 201, created.text
+        assert created.json()["scope_type"] == "department"
+        assert created.json()["scope_value"] == "support"
+
+        listed = client.get(
+            "/v1/policies/assignments", headers=auth_headers("signed-by-auditor")
+        )
+        assert listed.status_code == 200
+        assert len(listed.json()["items"]) == 1
+        assert listed.json()["items"][0]["policy_id"] == policy_id
+
+        invalid_tenant_scope = client.post(
+            f"/v1/policies/{policy_id}/assignments",
+            headers=auth_headers("signed-by-security"),
+            json={"scope_type": "tenant", "scope_value": "support"},
+        )
+        invalid_department = client.post(
+            f"/v1/policies/{policy_id}/assignments",
+            headers=auth_headers("signed-by-security"),
+            json={"scope_type": "department", "scope_value": "unknown-department"},
+        )
+        assert invalid_tenant_scope.status_code == 422
+        assert invalid_department.status_code == 409
+
+        removed = client.request(
+            "DELETE",
+            "/v1/policies/assignments",
+            headers=auth_headers("signed-by-security"),
+            json={"scope_type": "department", "scope_value": "support"},
+        )
+        assert removed.status_code == 200, removed.text
+        assert removed.json()["removed"] is True
+        assert store.list_ai_policy_scope_assignments("tenant-1", "security-1") == []
