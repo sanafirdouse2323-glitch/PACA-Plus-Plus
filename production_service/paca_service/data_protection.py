@@ -269,7 +269,11 @@ def _transform_string(
     blocked = False
 
     for match in matches:
-        rule = rules[match.detector]
+        # Optional detectors are opt-in. A policy that omits one must neither
+        # apply its action nor fail because the rule is absent.
+        rule = rules.get(match.detector)
+        if rule is None:
+            continue
         action = rule.input_action if channel == "input" else rule.output_action
         counts[(match.detector, _DETECTOR_CLASSIFICATION[match.detector], action)] += 1
         if action == "block":
