@@ -3,11 +3,11 @@ from __future__ import annotations
 import regex as bounded_regex
 from typing import Any, Dict, Iterable, List
 
+from .ast import EvaluationResult, Expression, Policy, ProvenanceRecord
+
 MAX_REGEX_PATTERN_LENGTH = 256
 MAX_REGEX_INPUT_LENGTH = 8192
 REGEX_TIMEOUT_SECONDS = 0.05
-
-from .ast import EvaluationResult, Expression, Policy, ProvenanceRecord
 
 
 def _lookup(context: Dict[str, Any], entity: str, attribute: str) -> Any:

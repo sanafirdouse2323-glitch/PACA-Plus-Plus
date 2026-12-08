@@ -1154,6 +1154,9 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                                     checkpointer=policy_checkpointer,
                                     store=policy_graph_store,
                                     operation_ledger=policy_operation_ledger,
+                                    thread_identity_resolver=lambda _config: (
+                                        principal.tenant_id, principal.subject, policy_thread_id
+                                    ),
                                 )
                                 policy_graph_result = policy_graph.invoke(
                                     {
@@ -1171,8 +1174,21 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                                 assert policy_graph_result["messages"][-1].content == (
                                     "LangGraph received the policy-protected file result."
                                 )
+                                policy_checkpoint_material = (
+                                    f"paca-langgraph-checkpoint-v1\0{principal.tenant_id}"
+                                    f"\0{principal.subject}\0{policy_thread_id}"
+                                )
+                                policy_checkpoint_thread_id = "paca-lg-" + hashlib.sha256(
+                                    policy_checkpoint_material.encode("utf-8")
+                                ).hexdigest()
+                                scoped_policy_graph_config = {
+                                    "configurable": {
+                                        **policy_graph_config["configurable"],
+                                        "thread_id": policy_checkpoint_thread_id,
+                                    }
+                                }
                                 assert policy_checkpointer.get_tuple(
-                                    policy_graph_config
+                                    scoped_policy_graph_config
                                 ) is not None
 
                                 # This value comes from the actual authorization response
@@ -1222,7 +1238,7 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                                 policy_journal_record = policy_operation_ledger.get(
                                     principal.tenant_id,
                                     principal.subject,
-                                    policy_thread_id,
+                                    policy_checkpoint_thread_id,
                                     policy_tool_call_id,
                                 )
                                 assert policy_journal_record is not None
