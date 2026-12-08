@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import pwd
 import re
 import shutil
 import socket
@@ -42,6 +43,15 @@ def require_binary(name: str) -> None:
         raise RuntimeError(f"required binary unavailable: {name}")
 
 
+def postgres_os_command(args: list[str]) -> list[str]:
+    if os.geteuid() == 0:
+        gosu = shutil.which("gosu")
+        if not gosu:
+            raise RuntimeError("gosu is required to run the temporary PostgreSQL restore as postgres")
+        return [gosu, "postgres", *args]
+    return args
+
+
 def database_uri(base_url: str, database: str) -> str:
     parts = urlsplit(base_url)
     if parts.scheme not in {"postgres", "postgresql"} or not parts.hostname:
@@ -72,15 +82,19 @@ def restore_test(bundle_dir: Path, manifest: dict) -> dict:
     data_dir, socket_dir = root / "data", root / "socket"
     data_dir.mkdir(mode=0o700)
     socket_dir.mkdir(mode=0o700)
+    if os.geteuid() == 0:
+        postgres = pwd.getpwnam("postgres")
+        for path in (root, data_dir, socket_dir):
+            os.chown(path, postgres.pw_uid, postgres.pw_gid)
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     started = False
     try:
-        run(["initdb", "-D", str(data_dir), "--username=paca_restore_admin",
-             "--auth-local=trust", "--auth-host=reject", "--no-instructions"])
-        run(["pg_ctl", "-D", str(data_dir), "-o",
-             f"-h '' -p {port} -k {socket_dir} -F", "-w", "start"])
+        run(postgres_os_command(["initdb", "-D", str(data_dir), "--username=paca_restore_admin",
+             "--auth-local=trust", "--auth-host=reject", "--no-instructions"]))
+        run(postgres_os_command(["pg_ctl", "-D", str(data_dir), "-o",
+             f"-h '' -p {port} -k {socket_dir} -F", "-w", "start"]))
         started = True
         run(["psql", "--no-psqlrc", "--set=ON_ERROR_STOP=1",
              "--host", str(socket_dir), "--port", str(port),
@@ -107,7 +121,7 @@ def restore_test(bundle_dir: Path, manifest: dict) -> dict:
         return {"restored_databases": restored, "globals_export_present": True}
     finally:
         if started:
-            subprocess.run(["pg_ctl", "-D", str(data_dir), "-m", "immediate", "-w", "stop"],
+            subprocess.run(postgres_os_command(["pg_ctl", "-D", str(data_dir), "-m", "immediate", "-w", "stop"]),
                            check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         shutil.rmtree(root, ignore_errors=True)
 
