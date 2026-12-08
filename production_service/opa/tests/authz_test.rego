@@ -82,6 +82,57 @@ test_tool_requires_verified_tool_allowlist if {
 }
 
 
+test_registered_workload_can_access_matching_department_and_data_scope if {
+  result := authz.decision with input as {
+    "principal": {"id": "alice", "tenant_id": "t1", "roles": [], "scopes": ["file:read"], "tools": []},
+    "action": "file.read",
+    "resource": {"id": "r1", "tenant_id": "t1", "owner_id": "alice", "kind": "file", "status": "active",
+                 "attributes": {"department_id": "fraud", "data_scopes": ["fraud-records"]}},
+    "workload": {"department_id": "fraud", "data_scopes": ["fraud-records"]},
+    "arguments": {},
+  }
+  result.allow == true
+  result.reason == "file_read_allowed"
+}
+
+test_registered_workload_cannot_cross_department_boundary if {
+  result := authz.decision with input as {
+    "principal": {"id": "alice", "tenant_id": "t1", "roles": [], "scopes": ["file:read"], "tools": []},
+    "action": "file.read",
+    "resource": {"id": "r1", "tenant_id": "t1", "owner_id": "alice", "kind": "file", "status": "active",
+                 "attributes": {"department_id": "fraud", "data_scopes": ["fraud-records"]}},
+    "workload": {"department_id": "support", "data_scopes": ["fraud-records"]},
+    "arguments": {},
+  }
+  result.allow == false
+  result.reason == "default_deny"
+}
+
+test_registered_workload_must_have_every_required_data_scope if {
+  result := authz.decision with input as {
+    "principal": {"id": "alice", "tenant_id": "t1", "roles": [], "scopes": ["file:read"], "tools": []},
+    "action": "file.read",
+    "resource": {"id": "r1", "tenant_id": "t1", "owner_id": "alice", "kind": "file", "status": "active",
+                 "attributes": {"department_id": "support", "data_scopes": ["support-records", "payroll"]}},
+    "workload": {"department_id": "support", "data_scopes": ["support-records"]},
+    "arguments": {},
+  }
+  result.allow == false
+  result.reason == "default_deny"
+}
+
+test_tagged_resource_denies_when_registry_context_is_missing if {
+  result := authz.decision with input as {
+    "principal": {"id": "alice", "tenant_id": "t1", "roles": [], "scopes": ["file:read"], "tools": []},
+    "action": "file.read",
+    "resource": {"id": "r1", "tenant_id": "t1", "owner_id": "alice", "kind": "file", "status": "active",
+                 "attributes": {"department_id": "support", "data_scopes": ["support-records"]}},
+    "arguments": {},
+  }
+  result.allow == false
+  result.reason == "default_deny"
+}
+
 test_active_enterprise_policy_restricts_action_allowlist if {
   result := authz.decision with input as {
     "principal": {"id": "alice", "tenant_id": "t1", "roles": [], "scopes": ["document:read"], "tools": []},
