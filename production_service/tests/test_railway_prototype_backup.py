@@ -95,9 +95,10 @@ def test_safe_extract_archive_rejects_traversal_and_special_members(
 
     archive_buffer.seek(0)
     destination = tmp_path / "restore"
-    with tarfile.open(fileobj=archive_buffer, mode="r:") as archive:
-        with pytest.raises(RuntimeError, match="unsafe|unsupported"):
-            backup.safe_extract_archive(archive, destination)
+    with tarfile.open(fileobj=archive_buffer, mode="r:") as archive, pytest.raises(
+        RuntimeError, match="unsafe|unsupported"
+    ):
+        backup.safe_extract_archive(archive, destination)
 
     assert not (tmp_path / "escape.dump").exists()
     assert not (tmp_path / "outside").exists()
