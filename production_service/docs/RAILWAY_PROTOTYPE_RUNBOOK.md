@@ -45,7 +45,7 @@ Do not update the API source or expected-revision variable by itself. A revision
    stopped throughout role bootstrap, all eight SQL migrations and HMAC-key provisioning.
    From a trusted migration host, run
    `production_service/db-init/000-runtime-role.sh` as the database
-   administrator before any of the seven SQL migration files. Set `PACA_RUNTIME_PASSWORD` to the
+   administrator before any of the eight SQL migration files. Set `PACA_RUNTIME_PASSWORD` to the
    exact password currently configured in the API's `PACA_DATABASE_URL`;
    do not rotate it unless the API secret is coordinated before restart. The
    bootstrap resets the role's elevated attributes, removes its direct role
