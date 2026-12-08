@@ -2587,6 +2587,44 @@ class TestPostgresStoreIntegration:
                     "UPDATE public.ai_tenant_directory_history SET rationale='tampered'"
                 )
 
+    def test_evidence_blob_table_is_tenant_rls_and_runtime_write_fenced(self):
+        with self.store.pool.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT c.relrowsecurity, c.relforcerowsecurity,
+                       pg_get_userbyid(c.relowner) <> current_user AS not_runtime_owned,
+                       has_table_privilege(current_user, 'public.ai_risk_mitigation_evidence_blobs', 'SELECT') AS can_read,
+                       has_table_privilege(current_user, 'public.ai_risk_mitigation_evidence_blobs', 'INSERT') AS can_insert,
+                       has_table_privilege(current_user, 'public.ai_risk_mitigation_evidence_blobs', 'UPDATE') AS can_update,
+                       has_table_privilege(current_user, 'public.ai_risk_mitigation_evidence_blobs', 'DELETE') AS can_delete,
+                       has_function_privilege(current_user,
+                         'public.paca_store_ai_risk_mitigation_evidence_blob(text,text,text,uuid,uuid,uuid,text,text,integer,text,bytea,bytea)',
+                         'EXECUTE') AS can_store,
+                       has_function_privilege(current_user,
+                         'public.paca_reject_ai_risk_mitigation_evidence_blob_mutation()',
+                         'EXECUTE') AS can_call_guard
+                FROM pg_class c
+                WHERE c.oid = 'public.ai_risk_mitigation_evidence_blobs'::regclass
+                """
+            ).fetchone()
+            policies = conn.execute(
+                """
+                SELECT count(*) AS n FROM pg_policies
+                WHERE schemaname='public' AND tablename='ai_risk_mitigation_evidence_blobs'
+                  AND policyname='ai_risk_mitigation_evidence_blobs_tenant_isolation'
+                """
+            ).fetchone()["n"]
+        assert row["relrowsecurity"] is True
+        assert row["relforcerowsecurity"] is True
+        assert row["not_runtime_owned"] is True
+        assert row["can_read"] is True
+        assert row["can_insert"] is False
+        assert row["can_update"] is False
+        assert row["can_delete"] is False
+        assert row["can_store"] is True
+        assert row["can_call_guard"] is False
+        assert policies == 1
+
     def test_tenant_directory_tables_are_rls_scoped_and_runtime_write_fenced(self):
         with self.store.pool.connection() as conn:
             tables = conn.execute(
@@ -2708,16 +2746,7 @@ class TestPostgresStoreIntegration:
 
         plaintext = b"synthetic evidence artifact for PostgreSQL integration"
         vault = EvidenceVault(bytes.fromhex("33" * 32), "integration-key-v1")
-        encrypted = vault.encrypt(
-            tenant_id=self.tenant_id,
-            risk_id=str(risk["risk_id"]),
-            mitigation_id=str(mitigation["mitigation_id"]),
-            evidence_id=str(uuid4()),
-            plaintext=plaintext,
-            content_type="text/plain",
-        )
-        evidence_id = UUID(str(encrypted_aad_id := str(uuid4())))
-        # Use the evidence ID bound into the ciphertext AAD when storing and retrieving.
+        evidence_id = uuid4()
         encrypted = vault.encrypt(
             tenant_id=self.tenant_id,
             risk_id=str(risk["risk_id"]),
