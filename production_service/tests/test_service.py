@@ -1841,6 +1841,8 @@ def make_settings(
         api_routes={},
         api_bearer_token=None,
         file_root=None,
+        evidence_encryption_key=bytes.fromhex("22" * 32),
+        evidence_encryption_key_id="test-evidence-v1",
         enforce_ai_application_registry=enforce_ai_application_registry,
         enforce_enterprise_policy=enforce_enterprise_policy,
     )
@@ -1861,8 +1863,6 @@ def make_client(
         enforce_ai_application_registry=enforce_ai_application_registry,
         enforce_enterprise_policy=enforce_enterprise_policy,
     )
-    settings.evidence_encryption_key = bytes.fromhex("22" * 32)
-    settings.evidence_encryption_key_id = "test-evidence-v1"
     app = create_app(
         settings=settings,
         store=store,
