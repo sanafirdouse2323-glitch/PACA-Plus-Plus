@@ -414,13 +414,13 @@ def test_database_audit_uses_verified_tls_and_parses_only_catalog_metadata(
 
     def fake_run(args: list[str], *, stdout=None, env=None):
         captured["args"] = args
-        return SimpleNamespace(stdout=json.dumps(expected) + "\\n")
+        return SimpleNamespace(stdout=json.dumps(expected) + "\n")
 
     monkeypatch.setattr(backup, "run", fake_run)
     ca_pem = (
-        "-----BEGIN CERTIFICATE-----\\n"
-        "ZmFrZS1jZXJ0aWZpY2F0ZS1kYXRh\\n"
-        "-----END CERTIFICATE-----\\n"
+        "-----BEGIN CERTIFICATE-----\n"
+        "ZmFrZS1jZXJ0aWZpY2F0ZS1kYXRh\n"
+        "-----END CERTIFICATE-----\n"
     )
     report = backup.audit_database_read_only(
         "postgresql://admin:secret@db.example:5432/railway", ca_pem
