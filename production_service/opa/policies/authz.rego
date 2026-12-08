@@ -18,6 +18,40 @@ enterprise_policy_allows if {
   input.action in enterprise_policy.definition.allowed_actions
 }
 
+# Department and data-scope tags are trusted resource attributes loaded from PostgreSQL.
+# Untagged resources keep existing behavior. Tagged resources fail closed unless the
+# approved OIDC workload registry context matches every required boundary.
+resource_department_allowed if {
+  attributes := object.get(input.resource, "attributes", {})
+  department_id := object.get(attributes, "department_id", null)
+  department_id == null
+}
+resource_department_allowed if {
+  attributes := object.get(input.resource, "attributes", {})
+  department_id := object.get(attributes, "department_id", null)
+  department_id != null
+  input.workload.department_id == department_id
+}
+
+resource_data_scopes_allowed if {
+  attributes := object.get(input.resource, "attributes", {})
+  required_scopes := object.get(attributes, "data_scopes", [])
+  count(required_scopes) == 0
+}
+resource_data_scopes_allowed if {
+  attributes := object.get(input.resource, "attributes", {})
+  required_scopes := object.get(attributes, "data_scopes", [])
+  count(required_scopes) > 0
+  every required_scope in required_scopes {
+    required_scope in input.workload.data_scopes
+  }
+}
+
+resource_boundary_allowed if {
+  resource_department_allowed
+  resource_data_scopes_allowed
+}
+
 owner_or_admin if input.principal.id == input.resource.owner_id
 owner_or_admin if "admin" in input.principal.roles
 
@@ -28,6 +62,7 @@ document_read_allowed if {
   input.principal.tenant_id == input.resource.tenant_id
   "document:read" in input.principal.scopes
   owner_or_admin
+  resource_boundary_allowed
 }
 
 document_update_allowed if {
@@ -37,6 +72,7 @@ document_update_allowed if {
   input.principal.tenant_id == input.resource.tenant_id
   "document:write" in input.principal.scopes
   owner_or_admin
+  resource_boundary_allowed
 }
 
 file_read_allowed if {
@@ -46,6 +82,7 @@ file_read_allowed if {
   input.resource.kind == "file"
   "file:read" in input.principal.scopes
   owner_or_admin
+  resource_boundary_allowed
 }
 
 file_create_allowed if {
@@ -55,6 +92,7 @@ file_create_allowed if {
   input.resource.kind == "file"
   "file:create" in input.principal.scopes
   owner_or_admin
+  resource_boundary_allowed
 }
 
 registered_tool_allowed if {
@@ -65,6 +103,7 @@ registered_tool_allowed if {
   "tool:invoke" in input.principal.scopes
   tool_name := input.arguments.name
   tool_name in input.principal.tools
+  resource_boundary_allowed
 }
 
 allowed if {
