@@ -41,6 +41,18 @@ ALTER TABLE public.ai_application_policies OWNER TO CURRENT_USER;
 ALTER TABLE public.ai_application_policy_versions OWNER TO CURRENT_USER;
 ALTER TABLE public.ai_application_policy_history OWNER TO CURRENT_USER;
 ALTER TABLE public.ai_policy_scope_assignments OWNER TO CURRENT_USER;
+ALTER TABLE public.ai_tenant_directory_members OWNER TO CURRENT_USER;
+ALTER TABLE public.ai_tenant_directory_settings OWNER TO CURRENT_USER;
+ALTER TABLE public.ai_tenant_directory_history OWNER TO CURRENT_USER;
+ALTER SEQUENCE public.ai_tenant_directory_history_history_id_seq OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_reject_ai_tenant_directory_history_mutation() OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_require_active_directory_member() OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_upsert_ai_tenant_directory_member(
+    text, text, text, text, text, text, text
+) OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_set_ai_tenant_directory_enforcement(
+    text, text, text, boolean
+) OWNER TO CURRENT_USER;
 ALTER SEQUENCE public.ai_application_policy_history_history_id_seq OWNER TO CURRENT_USER;
 ALTER SEQUENCE public.security_incident_history_history_id_seq OWNER TO CURRENT_USER;
 ALTER FUNCTION public.paca_reject_security_incident_history_mutation() OWNER TO CURRENT_USER;
@@ -197,6 +209,18 @@ REVOKE ALL ON FUNCTION public.paca_contain_security_incident(
 ) FROM PUBLIC, paca_runtime;
 REVOKE ALL ON FUNCTION public.paca_reject_ai_risk_history_mutation() FROM PUBLIC, paca_runtime;
 REVOKE ALL ON TABLE public.ai_policy_scope_assignments FROM PUBLIC, paca_runtime;
+REVOKE ALL ON TABLE public.ai_tenant_directory_members,
+    public.ai_tenant_directory_settings, public.ai_tenant_directory_history
+FROM PUBLIC, paca_runtime;
+REVOKE ALL ON SEQUENCE public.ai_tenant_directory_history_history_id_seq FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_reject_ai_tenant_directory_history_mutation() FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_require_active_directory_member() FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_upsert_ai_tenant_directory_member(
+    text, text, text, text, text, text, text
+) FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_set_ai_tenant_directory_enforcement(
+    text, text, text, boolean
+) FROM PUBLIC, paca_runtime;
 REVOKE ALL ON FUNCTION public.paca_lock_active_ai_application_policy(
     text, text, uuid
 ) FROM PUBLIC, paca_runtime;
@@ -452,6 +476,14 @@ GRANT SELECT ON public.ai_application_policies,
     public.ai_application_policy_versions,
     public.ai_application_policy_history TO paca_runtime;
 GRANT SELECT ON public.ai_policy_scope_assignments TO paca_runtime;
+GRANT SELECT ON public.ai_tenant_directory_members,
+    public.ai_tenant_directory_settings, public.ai_tenant_directory_history TO paca_runtime;
+GRANT EXECUTE ON FUNCTION public.paca_upsert_ai_tenant_directory_member(
+    text, text, text, text, text, text, text
+) TO paca_runtime;
+GRANT EXECUTE ON FUNCTION public.paca_set_ai_tenant_directory_enforcement(
+    text, text, text, boolean
+) TO paca_runtime;
 GRANT EXECUTE ON FUNCTION public.paca_lock_active_ai_application_policy(
     text, text, uuid
 ) TO paca_runtime;
