@@ -205,7 +205,7 @@ def test_private_key_block_covers_the_full_pem_block():
         "-----END PRIVATE KEY-----"
     )
     result = inspect_and_transform(
-        policy(), {"credential": pem}, channel="input", action="file.read"
+        policy(), {"payload": pem}, channel="input", action="file.read"
     )
     assert result.outcome == "block"
     assert any(item["detector"] == "private_key" for item in result.findings)
