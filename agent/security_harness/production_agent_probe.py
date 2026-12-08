@@ -230,11 +230,13 @@ def main() -> None:
                 assert result["messages"][-1].content == (
                     "The protected file was read through PACA++."
                 )
+                external_thread_id = graph_config["configurable"]["thread_id"]
+                checkpoint_material = (
+                    f"paca-langgraph-checkpoint-v1\0{tenant_id}"
+                    f"\0{principal_id}\0{external_thread_id}"
+                )
                 checkpoint_thread_id = "paca-lg-" + hashlib.sha256(
-                    (
-                        "paca-langgraph-checkpoint-v1\\0"
-                        f"{tenant_id}\\0{principal_id}\\0{graph_config[\"configurable\"][\"thread_id\"]}"
-                    ).encode("utf-8")
+                    checkpoint_material.encode("utf-8")
                 ).hexdigest()
                 scoped_graph_config = {
                     "configurable": {**graph_config["configurable"],

@@ -578,11 +578,12 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                             assert graph_result["messages"][-1].content == (
                                 "LangGraph received the PACA-authorized file."
                             )
+                            checkpoint_material = (
+                                f"paca-langgraph-checkpoint-v1\0{principal.tenant_id}"
+                                f"\0{principal.subject}\0{thread_id}"
+                            )
                             checkpoint_thread_id = "paca-lg-" + hashlib.sha256(
-                                (
-                                    "paca-langgraph-checkpoint-v1\\0"
-                                    f"{principal.tenant_id}\\0{principal.subject}\\0{thread_id}"
-                                ).encode("utf-8")
+                                checkpoint_material.encode("utf-8")
                             ).hexdigest()
                             scoped_graph_config = {
                                 "configurable": {**graph_config["configurable"],
