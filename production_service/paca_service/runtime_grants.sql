@@ -196,6 +196,7 @@ REVOKE ALL ON FUNCTION public.paca_contain_security_incident(
     text, text, text, uuid, integer, text
 ) FROM PUBLIC, paca_runtime;
 REVOKE ALL ON FUNCTION public.paca_reject_ai_risk_history_mutation() FROM PUBLIC, paca_runtime;
+REVOKE ALL ON TABLE public.ai_policy_scope_assignments FROM PUBLIC, paca_runtime;
 REVOKE ALL ON FUNCTION public.paca_lock_active_ai_application_policy(
     text, text, uuid
 ) FROM PUBLIC, paca_runtime;
@@ -450,6 +451,7 @@ GRANT SELECT ON public.security_incidents, public.security_incident_history TO p
 GRANT SELECT ON public.ai_application_policies,
     public.ai_application_policy_versions,
     public.ai_application_policy_history TO paca_runtime;
+GRANT SELECT ON public.ai_policy_scope_assignments TO paca_runtime;
 GRANT EXECUTE ON FUNCTION public.paca_lock_active_ai_application_policy(
     text, text, uuid
 ) TO paca_runtime;
