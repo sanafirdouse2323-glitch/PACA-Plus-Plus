@@ -629,15 +629,18 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                                 "department_id": workload["department_id"],
                                 "provider": "synthetic",
                                 "model": "enterprise-demo-v1",
-                                "purpose": "Exercise the synthetic enterprise AI security lifecycle.",
+                                "purpose": (
+                                    "Exercise the synthetic enterprise AI security lifecycle."
+                                ),
                                 "environment": "test",
                                 "data_scopes": workload["data_scopes"],
                             },
                         )
                         assert workload_registration.status_code == 201, workload_registration.text
+                        workload_application_id = workload_registration.json()["application_id"]
                         if workload["approve"]:
                             workload_review = enterprise_client.post(
-                                f"/v1/applications/{workload_registration.json()['application_id']}/reviews",
+                                f"/v1/applications/{workload_application_id}/reviews",
                                 headers=reviewer_headers,
                                 json={
                                     "new_status": "approved",
@@ -753,7 +756,10 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                             "UPDATE protected_resources SET attributes = attributes || %s "
                             "WHERE tenant_id = %s AND resource_id = %s",
                             (
-                                Jsonb({"department_id": "support", "data_scopes": ["support-records"]}),
+                                Jsonb({
+                                    "department_id": "support",
+                                    "data_scopes": ["support-records"],
+                                }),
                                 principal.tenant_id,
                                 resource_id,
                             ),
@@ -815,7 +821,10 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                             "UPDATE protected_resources SET attributes = attributes || %s "
                             "WHERE tenant_id = %s AND resource_id = %s",
                             (
-                                Jsonb({"department_id": "support", "data_scopes": ["support-records"]}),
+                                Jsonb({
+                                    "department_id": "support",
+                                    "data_scopes": ["support-records"],
+                                }),
                                 principal.tenant_id,
                                 resource_id,
                             ),
@@ -948,6 +957,70 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                     assert "Synthetic Customer Support AI" in report.text
                     assert "Synthetic Fraud Detection AI" in report.text
                     assert "Synthetic Document Processing AI" in report.text
+
+                    incident = enterprise_client.post(
+                        "/v1/incidents",
+                        headers=reviewer_headers,
+                        json={
+                            "application_id": application_id,
+                            "alert_id": workload_alerts[0]["alert_id"],
+                            "severity": "high",
+                            "title": "Synthetic repeated authorization denials",
+                            "description": (
+                                "Investigate the synthetic cross-boundary access attempts."
+                            ),
+                        },
+                    )
+                    assert incident.status_code == 201, incident.text
+                    incident_id = incident.json()["incident_id"]
+                    contained = enterprise_client.post(
+                        f"/v1/incidents/{incident_id}/contain",
+                        headers=reviewer_headers,
+                        json={
+                            "expected_version": incident.json()["version"],
+                            "rationale": "Suspend the workload pending human investigation.",
+                        },
+                    )
+                    assert contained.status_code == 200, contained.text
+                    assert contained.json()["status"] == "contained"
+                    after_containment = enterprise_client.post(
+                        "/v1/authorizations",
+                        headers=workload_headers,
+                        json={
+                            "action": "file.read",
+                            "resource_id": resource_id,
+                            "arguments": {},
+                        },
+                    )
+                    assert after_containment.status_code == 403, after_containment.text
+                    assert after_containment.json()["detail"]["code"] == "workload_not_approved"
+                    assert after_containment.json()["detail"]["reason"] == "workload_suspended"
+                    invalidated_permit = enterprise_client.post(
+                        "/v1/executions",
+                        headers={
+                            **workload_headers,
+                            "Idempotency-Key": "contained-demo-" + uuid.uuid4().hex,
+                        },
+                        json={
+                            "permit_id": matching_boundary.json()["permit_id"],
+                            "action": "file.read",
+                            "resource_id": resource_id,
+                            "arguments": {},
+                        },
+                    )
+                    assert invalidated_permit.status_code == 403, invalidated_permit.text
+                    final_dashboard = enterprise_client.get(
+                        "/v1/governance/dashboard", headers=reviewer_headers
+                    )
+                    assert final_dashboard.status_code == 200, final_dashboard.text
+                    assert (
+                        final_dashboard.json()["summary"]["applications"]["by_status"]["suspended"]
+                        >= 1
+                    )
+                    assert (
+                        final_dashboard.json()["summary"]["incidents"]["by_status"]["contained"]
+                        >= 1
+                    )
 
                 report = benchmark.report()
                 assert report["paca_plus_plus"]["attack_attempts"] == 8
