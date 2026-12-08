@@ -456,33 +456,38 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
             )
             assert repeat_denial.status_code == 403, repeat_denial.text
 
-            class PACAClientBridgeHandler(BaseHTTPRequestHandler):
-                def _forward(self, method: str) -> None:
-                    raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
-                    payload = json.loads(raw) if raw else None
-                    headers = {"Authorization": self.headers["Authorization"]}
-                    idempotency_key = self.headers.get("Idempotency-Key")
-                    if idempotency_key:
-                        headers["Idempotency-Key"] = idempotency_key
-                    response = client.request(method, self.path, json=payload, headers=headers)
-                    encoded = response.content
-                    self.send_response(response.status_code)
-                    self.send_header(
-                        "Content-Type",
-                        response.headers.get("content-type", "application/json"),
-                    )
-                    self.send_header("Content-Length", str(len(encoded)))
-                    self.end_headers()
-                    self.wfile.write(encoded)
+            def make_paca_client_bridge_handler(gateway_client):
+                class PACAClientBridgeHandler(BaseHTTPRequestHandler):
+                    def _forward(self, method: str) -> None:
+                        raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                        payload = json.loads(raw) if raw else None
+                        headers = {"Authorization": self.headers["Authorization"]}
+                        idempotency_key = self.headers.get("Idempotency-Key")
+                        if idempotency_key:
+                            headers["Idempotency-Key"] = idempotency_key
+                        response = gateway_client.request(
+                            method, self.path, json=payload, headers=headers
+                        )
+                        encoded = response.content
+                        self.send_response(response.status_code)
+                        self.send_header(
+                            "Content-Type",
+                            response.headers.get("content-type", "application/json"),
+                        )
+                        self.send_header("Content-Length", str(len(encoded)))
+                        self.end_headers()
+                        self.wfile.write(encoded)
 
-                def do_POST(self) -> None:
-                    self._forward("POST")
+                    def do_POST(self) -> None:
+                        self._forward("POST")
 
-                def do_GET(self) -> None:
-                    self._forward("GET")
+                    def do_GET(self) -> None:
+                        self._forward("GET")
 
-                def log_message(self, *_args) -> None:
-                    pass
+                    def log_message(self, *_args) -> None:
+                        pass
+
+                return PACAClientBridgeHandler
 
             class ReadFileArgs(PACAArgsModel):
                 resource_id: str = Field(min_length=1, max_length=256)
@@ -511,7 +516,7 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                         ],
                     )
 
-            bridge = HTTPServer(("127.0.0.1", 0), PACAClientBridgeHandler)
+            bridge = HTTPServer(\n                ("127.0.0.1", 0), make_paca_client_bridge_handler(client)\n            )
             bridge_thread = threading.Thread(target=bridge.serve_forever, daemon=True)
             bridge_thread.start()
             try:
@@ -582,6 +587,10 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                             )
                 finally:
                     operation_ledger.close()
+                    bridge.shutdown()
+                    bridge.server_close()
+                    bridge_thread.join(timeout=5)
+                    assert not bridge_thread.is_alive()
                 # Exercise registry, independent review, policy testing and real
                 # OIDC/OPA/PostgreSQL execution in the same disposable demo.
                 enterprise_settings = replace(
@@ -1008,6 +1017,204 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                     assert enterprise_adapter.seen_arguments[-1] == {
                         "message": "Contact [REDACTED:EMAIL]"
                     }
+
+                    # Invoke the same protected action through LangGraph after the
+                    # application policy is active. The gateway must bind this new
+                    # permit to that exact policy version and redact both input and
+                    # output before the agent receives the tool result.
+                    target.write_text(
+                        "Synthetic case contact: graph-output@example.test",
+                        encoding="utf-8",
+                    )
+
+                    class PolicyReadFileArgs(PACAArgsModel):
+                        resource_id: str = Field(min_length=1, max_length=256)
+                        message: str = Field(min_length=1, max_length=512)
+
+                    class PolicyBoundLangGraphModel:
+                        def __init__(self):
+                            self.tools = []
+                            self.tool_message_contents = []
+
+                        def bind_tools(self, tools):
+                            self.tools = list(tools)
+                            return self
+
+                        def invoke(self, messages, config=None):
+                            latest = messages[-1]
+                            if isinstance(latest, ToolMessage):
+                                self.tool_message_contents.append(latest.content)
+                                observed = json.loads(latest.content)
+                                assert observed["status"] == "succeeded"
+                                assert (
+                                    observed["result"]["content"]
+                                    == "Synthetic case contact: [REDACTED:EMAIL]"
+                                )
+                                assert "graph-output@example.test" not in latest.content
+                                return AIMessage(
+                                    content=(
+                                        "LangGraph received the policy-protected file result."
+                                    )
+                                )
+                            return AIMessage(
+                                content="",
+                                tool_calls=[
+                                    {
+                                        "name": "read_policy_protected_file",
+                                        "args": {
+                                            "resource_id": resource_id,
+                                            "message": "Contact graph-input@example.test",
+                                        },
+                                        "id": "oidc-e2e-langgraph-policy-read-1",
+                                        "type": "tool_call",
+                                    }
+                                ],
+                            )
+
+                    class RecordingPACAClient(PACAClient):
+                        def __init__(self, base_url: str, access_token: str):
+                            super().__init__(base_url, access_token)
+                            self.authorization_responses = []
+
+                        def authorize(self, *, action, resource_id, arguments):
+                            response = super().authorize(
+                                action=action,
+                                resource_id=resource_id,
+                                arguments=arguments,
+                            )
+                            self.authorization_responses.append(response)
+                            return response
+
+                    policy_operation = PACAOperation(
+                        name="read_policy_protected_file",
+                        description=(
+                            "Read a support file through the active PACA++ application policy."
+                        ),
+                        action="file.read",
+                        resource_id_field="resource_id",
+                        args_schema=PolicyReadFileArgs,
+                    )
+                    policy_model = PolicyBoundLangGraphModel()
+                    policy_thread_id = "oidc-e2e-langgraph-policy-" + uuid.uuid4().hex
+                    policy_tool_call_id = "oidc-e2e-langgraph-policy-read-1"
+                    policy_graph_config = {
+                        "configurable": {"thread_id": policy_thread_id}
+                    }
+                    policy_bridge = HTTPServer(
+                        ("127.0.0.1", 0),
+                        make_paca_client_bridge_handler(enterprise_client),
+                    )
+                    policy_bridge_thread = threading.Thread(
+                        target=policy_bridge.serve_forever,
+                        daemon=True,
+                    )
+                    policy_bridge_thread.start()
+                    policy_operation_ledger = PostgresOperationLedger(
+                        LANGGRAPH_LEDGER_DATABASE_URL,
+                        claim_ttl_seconds=60,
+                    )
+                    policy_operation_ledger.open()
+                    try:
+                        recording_paca_client = RecordingPACAClient(
+                            f"http://127.0.0.1:{policy_bridge.server_port}",
+                            access_token=token,
+                        )
+                        with PostgresSaver.from_conn_string(
+                            LANGGRAPH_DATABASE_URL
+                        ) as policy_checkpointer:
+                            policy_checkpointer.setup()
+                            with LangGraphPostgresStore.from_conn_string(
+                                LANGGRAPH_DATABASE_URL
+                            ) as policy_graph_store:
+                                policy_graph_store.setup()
+                                policy_graph = build_paca_langgraph_agent(
+                                    model=policy_model,
+                                    paca_client=recording_paca_client,
+                                    operations=[policy_operation],
+                                    checkpointer=policy_checkpointer,
+                                    store=policy_graph_store,
+                                    operation_ledger=policy_operation_ledger,
+                                )
+                                policy_graph_result = policy_graph.invoke(
+                                    {
+                                        "messages": [
+                                            HumanMessage(
+                                                content=(
+                                                    "Read the support file under the active "
+                                                    "application policy."
+                                                )
+                                            )
+                                        ]
+                                    },
+                                    policy_graph_config,
+                                )
+                                assert policy_graph_result["messages"][-1].content == (
+                                    "LangGraph received the policy-protected file result."
+                                )
+                                assert policy_checkpointer.get_tuple(
+                                    policy_graph_config
+                                ) is not None
+
+                                # This value comes from the actual authorization response
+                                # received by PACAClient inside the LangGraph tool.
+                                assert len(
+                                    recording_paca_client.authorization_responses
+                                ) == 1
+                                graph_authorization = (
+                                    recording_paca_client.authorization_responses[0]
+                                )
+                                bound_policy = graph_authorization["enterprise_policy"]
+                                direct_bound_policy = policy_authorization.json()[
+                                    "enterprise_policy"
+                                ]
+                                assert bound_policy == direct_bound_policy
+                                assert bound_policy["policy_id"] == policy_id
+                                assert bound_policy["version_number"] == 1
+                                assert len(bound_policy["definition_digest"]) == 64
+
+                                # Input is redacted before the adapter and output is
+                                # redacted before the ToolMessage reaches the model.
+                                assert enterprise_adapter.seen_arguments[-1] == {
+                                    "message": "Contact [REDACTED:EMAIL]"
+                                }
+                                assert "graph-input@example.test" not in json.dumps(
+                                    enterprise_adapter.seen_arguments[-1]
+                                )
+                                assert len(policy_model.tool_message_contents) == 1
+                                assert (
+                                    "[REDACTED:EMAIL]"
+                                    in policy_model.tool_message_contents[0]
+                                )
+                                assert (
+                                    "graph-output@example.test"
+                                    not in policy_model.tool_message_contents[0]
+                                )
+                                tool_messages = [
+                                    message
+                                    for message in policy_graph_result["messages"]
+                                    if isinstance(message, ToolMessage)
+                                ]
+                                assert len(tool_messages) == 1
+                                assert tool_messages[0].content == (
+                                    policy_model.tool_message_contents[0]
+                                )
+
+                                policy_journal_record = policy_operation_ledger.get(
+                                    principal.tenant_id,
+                                    principal.subject,
+                                    policy_thread_id,
+                                    policy_tool_call_id,
+                                )
+                                assert policy_journal_record is not None
+                                assert policy_journal_record.status == "succeeded"
+                                assert policy_journal_record.dispatch_started is True
+                                assert policy_journal_record.execution_id
+                    finally:
+                        policy_operation_ledger.close()
+                        policy_bridge.shutdown()
+                        policy_bridge.server_close()
+                        policy_bridge_thread.join(timeout=5)
+                        assert not policy_bridge_thread.is_alive()
 
                     adapter_calls = len(enterprise_adapter.seen_arguments)
                     restricted_input = enterprise_client.post(
