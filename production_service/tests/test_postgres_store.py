@@ -2124,6 +2124,281 @@ class TestPostgresStoreIntegration:
             )
 
 
+    def test_risk_mitigation_evidence_is_versioned_reviewed_tenant_scoped_and_write_fenced(self):
+        application = self.store.create_ai_application(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="mitigation-app-" + uuid4().hex,
+            workload_subject="mitigation-workload-" + uuid4().hex,
+            name="Risk Mitigation Integration AI",
+            owner_subject=self.principal_id,
+            department_id="test-department",
+            provider="test-provider",
+            model="test-model",
+            purpose="Exercise persisted risk mitigation and evidence controls.",
+            environment="test",
+            data_scopes=["synthetic"],
+        )
+        risk = self.store.create_ai_risk(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="mitigation-risk-" + uuid4().hex,
+            risk_id=uuid4(),
+            application_id=application["application_id"],
+            category="data_exposure",
+            title="Workload may exceed its approved data scope",
+            description="A workload could attempt access to records outside its reviewed scope.",
+            likelihood=4,
+            impact=5,
+            mitigation_plan="Enforce resource-side scope tags and retain independent verification.",
+            owner_subject="risk-owner",
+            review_due_at=None,
+        )
+        mitigation_id = uuid4()
+        mitigation = self.store.create_ai_risk_mitigation(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="mitigation-create-" + uuid4().hex,
+            risk_id=risk["risk_id"],
+            mitigation_id=mitigation_id,
+            title="Enforce tenant and department data-scope checks",
+            description="Add explicit negative regression cases and inspect deny decisions.",
+            owner_subject="risk-owner",
+            due_at=None,
+        )
+        assert mitigation is not None
+        assert mitigation["status"] == "open"
+        assert mitigation["version"] == 1
+
+        evidence_id = uuid4()
+        evidence = self.store.submit_ai_risk_mitigation_evidence(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="mitigation-evidence-" + uuid4().hex,
+            risk_id=risk["risk_id"],
+            mitigation_id=mitigation_id,
+            evidence_id=evidence_id,
+            evidence_type="test_run",
+            evidence_reference="ci-run-" + uuid4().hex,
+            sha256="c" * 64,
+            description="Synthetic regression evidence reference for independent review.",
+        )
+        assert evidence is not None
+        assert evidence["verification_status"] == "pending"
+        assert evidence["version"] == 1
+
+        with pytest.raises(ValueError, match="invalid_mitigation_update"):
+            self.store.update_ai_risk_mitigation(
+                tenant_id=self.tenant_id,
+                actor_subject=self.principal_id,
+                request_id="mitigation-premature-complete-" + uuid4().hex,
+                risk_id=risk["risk_id"],
+                mitigation_id=mitigation_id,
+                expected_version=1,
+                title=mitigation["title"],
+                description=mitigation["description"],
+                owner_subject=mitigation["owner_subject"],
+                due_at=None,
+                status="completed",
+                rationale="Completion must be blocked until evidence is accepted.",
+            )
+
+        with pytest.raises(ValueError, match="invalid_risk_update"):
+            self.store.update_ai_risk(
+                tenant_id=self.tenant_id,
+                actor_subject=self.principal_id,
+                request_id="mitigation-premature-close-" + uuid4().hex,
+                risk_id=risk["risk_id"],
+                expected_version=1,
+                category="data_exposure",
+                title="Workload may exceed its approved data scope",
+                description="A workload could attempt access to records outside its reviewed scope.",
+                likelihood=4,
+                impact=5,
+                mitigation_plan="Enforce resource-side scope tags and retain independent verification.",
+                owner_subject="risk-owner",
+                review_due_at=None,
+                status="closed",
+                residual_likelihood=1,
+                residual_impact=2,
+                rationale="Risk closure waits for task completion and independent evidence review.",
+            )
+
+        with pytest.raises(InsufficientPrivilege):
+            self.store.verify_ai_risk_mitigation_evidence(
+                tenant_id=self.tenant_id,
+                actor_subject=self.principal_id,
+                request_id="mitigation-self-review-" + uuid4().hex,
+                risk_id=risk["risk_id"],
+                mitigation_id=mitigation_id,
+                evidence_id=evidence_id,
+                expected_version=1,
+                decision="accepted",
+                rationale="A submitter cannot verify evidence they submitted themselves.",
+            )
+
+        reviewer = "independent-reviewer-" + uuid4().hex
+        verified = self.store.verify_ai_risk_mitigation_evidence(
+            tenant_id=self.tenant_id,
+            actor_subject=reviewer,
+            request_id="mitigation-independent-review-" + uuid4().hex,
+            risk_id=risk["risk_id"],
+            mitigation_id=mitigation_id,
+            evidence_id=evidence_id,
+            expected_version=1,
+            decision="accepted",
+            rationale="Independent reviewer inspected the referenced synthetic test result.",
+        )
+        assert verified is not None
+        assert verified["verification_status"] == "accepted"
+        assert verified["submitted_by"] == self.principal_id
+        assert verified["verified_by"] == reviewer
+        assert verified["version"] == 2
+
+        completed = self.store.update_ai_risk_mitigation(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="mitigation-complete-" + uuid4().hex,
+            risk_id=risk["risk_id"],
+            mitigation_id=mitigation_id,
+            expected_version=1,
+            title=mitigation["title"],
+            description=mitigation["description"],
+            owner_subject=mitigation["owner_subject"],
+            due_at=None,
+            status="completed",
+            rationale="Independent evidence accepted and the control is implemented.",
+        )
+        assert completed is not None and completed["status"] == "completed"
+        assert completed["version"] == 2
+
+        closed = self.store.update_ai_risk(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="mitigation-risk-close-" + uuid4().hex,
+            risk_id=risk["risk_id"],
+            expected_version=1,
+            category="data_exposure",
+            title="Workload may exceed its approved data scope",
+            description="A workload could attempt access to records outside its reviewed scope.",
+            likelihood=4,
+            impact=5,
+            mitigation_plan="Enforce resource-side scope tags and retain independent verification.",
+            owner_subject="risk-owner",
+            review_due_at=None,
+            status="closed",
+            residual_likelihood=1,
+            residual_impact=2,
+            rationale="Mitigation complete and evidence independently accepted.",
+        )
+        assert closed is not None and closed["status"] == "closed"
+
+        task_history = self.store.list_ai_risk_mitigation_history(
+            self.tenant_id, self.principal_id, risk["risk_id"], mitigation_id
+        )
+        evidence_history = self.store.list_ai_risk_mitigation_evidence_history(
+            self.tenant_id, self.principal_id, risk["risk_id"], mitigation_id, evidence_id
+        )
+        assert [row["event_type"] for row in reversed(task_history)] == ["created", "status_changed"]
+        assert [row["event_type"] for row in reversed(evidence_history)] == ["submitted", "verified"]
+
+        other_tenant = self.tenant_id + "-other"
+        other_principal = self.principal_id + "-other"
+        other_application = self.store.create_ai_application(
+            tenant_id=other_tenant,
+            actor_subject=other_principal,
+            request_id="mitigation-other-app-" + uuid4().hex,
+            workload_subject="mitigation-other-workload-" + uuid4().hex,
+            name="Other Tenant Mitigation AI",
+            owner_subject=other_principal,
+            department_id=None,
+            provider="test-provider",
+            model="test-model",
+            purpose="Prove mitigation task row-level tenant isolation.",
+            environment="test",
+            data_scopes=[],
+        )
+        other_risk = self.store.create_ai_risk(
+            tenant_id=other_tenant,
+            actor_subject=other_principal,
+            request_id="mitigation-other-risk-" + uuid4().hex,
+            risk_id=uuid4(),
+            application_id=other_application["application_id"],
+            category="data_exposure",
+            title="Other tenant mitigation risk",
+            description="This risk and its mitigation are invisible to the current tenant.",
+            likelihood=2,
+            impact=2,
+            mitigation_plan="Keep all related records tenant-scoped.",
+            owner_subject=other_principal,
+            review_due_at=None,
+        )
+        self.store.create_ai_risk_mitigation(
+            tenant_id=other_tenant,
+            actor_subject=other_principal,
+            request_id="mitigation-other-task-" + uuid4().hex,
+            risk_id=other_risk["risk_id"],
+            mitigation_id=uuid4(),
+            title="Other tenant-only task",
+            description="This row must not be visible under the first tenant context.",
+            owner_subject=other_principal,
+            due_at=None,
+        )
+        assert self.store.list_ai_risk_mitigations(
+            self.tenant_id, self.principal_id, other_risk["risk_id"]
+        ) == []
+
+        with self.store.pool.connection() as conn, conn.transaction():
+            self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
+            privileges = conn.execute(
+                """
+                SELECT
+                    has_table_privilege(current_user, 'public.ai_risk_mitigations', 'SELECT') AS can_read_tasks,
+                    has_table_privilege(current_user, 'public.ai_risk_mitigations', 'INSERT') AS can_insert_tasks,
+                    has_table_privilege(current_user, 'public.ai_risk_mitigations', 'UPDATE') AS can_update_tasks,
+                    has_table_privilege(current_user, 'public.ai_risk_mitigation_history', 'SELECT') AS can_read_task_history,
+                    has_table_privilege(current_user, 'public.ai_risk_mitigation_evidence', 'SELECT') AS can_read_evidence,
+                    has_table_privilege(current_user, 'public.ai_risk_mitigation_evidence', 'UPDATE') AS can_update_evidence,
+                    has_table_privilege(current_user, 'public.ai_risk_mitigation_evidence_history', 'SELECT') AS can_read_evidence_history,
+                    has_function_privilege(current_user, 'public.paca_create_ai_risk_mitigation(text,text,text,uuid,uuid,text,text,text,timestamptz)', 'EXECUTE') AS can_create_task,
+                    has_function_privilege(current_user, 'public.paca_update_ai_risk_mitigation(text,text,text,uuid,uuid,integer,text,text,text,timestamptz,text,text)', 'EXECUTE') AS can_update_task,
+                    has_function_privilege(current_user, 'public.paca_submit_ai_risk_mitigation_evidence(text,text,text,uuid,uuid,uuid,text,text,text,text)', 'EXECUTE') AS can_submit_evidence,
+                    has_function_privilege(current_user, 'public.paca_verify_ai_risk_mitigation_evidence(text,text,text,uuid,uuid,uuid,integer,text,text)', 'EXECUTE') AS can_verify_evidence
+                """
+            ).fetchone()
+            hidden_other_tenant = conn.execute(
+                "SELECT count(*) AS n FROM public.ai_risk_mitigations WHERE tenant_id = %s",
+                (other_tenant,),
+            ).fetchone()["n"]
+        assert hidden_other_tenant == 0
+        assert privileges["can_read_tasks"] is True
+        assert privileges["can_insert_tasks"] is False
+        assert privileges["can_update_tasks"] is False
+        assert privileges["can_read_task_history"] is True
+        assert privileges["can_read_evidence"] is True
+        assert privileges["can_update_evidence"] is False
+        assert privileges["can_read_evidence_history"] is True
+        assert privileges["can_create_task"] is True
+        assert privileges["can_update_task"] is True
+        assert privileges["can_submit_evidence"] is True
+        assert privileges["can_verify_evidence"] is True
+
+        with pytest.raises(InsufficientPrivilege), self.store.pool.connection() as conn:
+            conn.execute(
+                "UPDATE public.ai_risk_mitigation_evidence SET description = 'runtime bypass' "
+                "WHERE tenant_id = %s AND evidence_id = %s",
+                (self.tenant_id, evidence_id),
+            )
+
+        with pytest.raises(InsufficientPrivilege), self.store.pool.connection() as conn:
+            conn.execute(
+                "INSERT INTO public.ai_risk_mitigation_history "
+                "(tenant_id, risk_id, mitigation_id, actor_subject, event_type, rationale, new_state) "
+                "VALUES (%s, %s, %s, %s, 'updated', 'forged history', '{}'::jsonb)",
+                (self.tenant_id, risk["risk_id"], mitigation_id, self.principal_id),
+            )
+
+
     def test_ai_risk_database_function_binds_actor_to_signed_context(self):
         application = self.store.create_ai_application(
             tenant_id=self.tenant_id,
