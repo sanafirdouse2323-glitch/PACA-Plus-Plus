@@ -190,6 +190,29 @@ class AIApplicationPolicyCreateRequest(BaseModel):
             raise ValueError("invalid enterprise policy definition") from exc
 
 
+class TenantDirectoryMemberRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    display_name: str = Field(min_length=1, max_length=160)
+    department_id: str | None = Field(default=None, min_length=1, max_length=128)
+    status: Literal["active", "inactive"] = "active"
+
+    @field_validator("display_name", "department_id")
+    @classmethod
+    def clean_directory_member_text(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if value != value.strip() or not value or chr(0) in value:
+            raise ValueError("directory member text must be non-empty trimmed text without NUL")
+        return value
+
+
+class TenantDirectoryEnforcementRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool
+
+
 class AIPolicyScopeAssignmentRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -1525,6 +1548,77 @@ def create_app(
         if not changed:
             raise HTTPException(status_code=404, detail={"code": "policy_assignment_not_found"})
         return {"removed": True, "scope_type": payload.scope_type, "scope_value": payload.scope_value}
+
+    @app.get("/v1/directory")
+    def get_tenant_directory(
+        limit: int = 250,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal)
+        if not 1 <= limit <= 250:
+            raise HTTPException(status_code=422, detail={"code": "invalid_directory_list_limit"})
+        try:
+            members = store.list_tenant_directory_members(
+                principal.tenant_id, principal.subject, limit=limit
+            )
+            settings = store.get_tenant_directory_settings(
+                principal.tenant_id, principal.subject
+            )
+        except Exception as exc:
+            logger.exception("tenant directory lookup failed")
+            raise HTTPException(status_code=503, detail={"code": "tenant_directory_unavailable"}) from exc
+        return {"items": jsonable_encoder(members), "settings": jsonable_encoder(settings), "limit": limit}
+
+    @app.put("/v1/directory/members/{subject}")
+    def upsert_tenant_directory_member(
+        subject: str,
+        payload: TenantDirectoryMemberRequest,
+        request: Request,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal, write=True)
+        if not subject or subject != subject.strip() or len(subject) > 256 or chr(0) in subject:
+            raise HTTPException(status_code=422, detail={"code": "invalid_directory_subject"})
+        try:
+            row = store.upsert_tenant_directory_member(
+                tenant_id=principal.tenant_id,
+                actor_subject=principal.subject,
+                request_id=request_id(request),
+                subject=subject,
+                display_name=payload.display_name,
+                department_id=payload.department_id,
+                status=payload.status,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail={"code": "invalid_directory_member"}) from exc
+        except Exception as exc:
+            logger.exception("tenant directory member upsert failed")
+            raise HTTPException(status_code=503, detail={"code": "tenant_directory_unavailable"}) from exc
+        return jsonable_encoder(row)
+
+    @app.put("/v1/directory/enforcement")
+    def set_tenant_directory_enforcement(
+        payload: TenantDirectoryEnforcementRequest,
+        request: Request,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal, write=True)
+        try:
+            row = store.set_tenant_directory_enforcement(
+                tenant_id=principal.tenant_id,
+                actor_subject=principal.subject,
+                request_id=request_id(request),
+                enabled=payload.enabled,
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "directory_enforcement_requires_active_member"},
+            ) from exc
+        except Exception as exc:
+            logger.exception("tenant directory enforcement update failed")
+            raise HTTPException(status_code=503, detail={"code": "tenant_directory_unavailable"}) from exc
+        return jsonable_encoder(row)
 
     @app.post("/v1/incidents", status_code=201)
     def create_security_incident(
