@@ -518,6 +518,105 @@ def audit_database_read_only(
         return report
 
 
+
+def rotate_runtime_password(database_url: str, ca_pem: str, new_password: str) -> dict:
+    """Rotate only paca_runtime's password using an admin DSN and secret environment input."""
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", new_password):
+        raise RuntimeError("new runtime password must be exactly 32 bytes of hexadecimal")
+    with tempfile.TemporaryDirectory(prefix="paca-role-rotation-") as temporary:
+        root = Path(temporary)
+        ca_path = write_ca_certificate(ca_pem, root / "railway-postgres-ca.pem")
+        secure_url = secure_database_uri(database_url, str(ca_path))
+        sql_path = root / "rotate-runtime-role.sql"
+        sql_path.write_text(
+            r"""\\getenv paca_runtime_password PACA_RUNTIME_PASSWORD_NEW
+BEGIN;
+DO $paca_runtime_password_guard$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'paca_runtime') THEN
+        RAISE EXCEPTION 'paca_runtime role does not exist';
+    END IF;
+    IF current_user = 'paca_runtime' THEN
+        RAISE EXCEPTION 'runtime password rotation requires a trusted administrator';
+    END IF;
+END
+$paca_runtime_password_guard$;
+ALTER ROLE paca_runtime
+    WITH PASSWORD :'paca_runtime_password'
+    NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS NOREPLICATION;
+DO $paca_runtime_role_memberships$
+DECLARE
+    granted_role record;
+BEGIN
+    FOR granted_role IN
+        SELECT granted.rolname
+        FROM pg_auth_members AS membership
+        JOIN pg_roles AS granted ON granted.oid = membership.roleid
+        JOIN pg_roles AS member ON member.oid = membership.member
+        WHERE member.rolname = 'paca_runtime'
+    LOOP
+        EXECUTE format('REVOKE %I FROM paca_runtime', granted_role.rolname);
+    END LOOP;
+END
+$paca_runtime_role_memberships$;
+DO $paca_runtime_database_acl$
+BEGIN
+    EXECUTE format(
+        'REVOKE CREATE ON DATABASE %I FROM paca_runtime',
+        current_database()
+    );
+    EXECUTE format(
+        'REVOKE CREATE ON DATABASE %I FROM PUBLIC',
+        current_database()
+    );
+END
+$paca_runtime_database_acl$;
+COMMIT;
+SELECT jsonb_build_object(
+    'event', 'PACA_PROTOTYPE_RUNTIME_PASSWORD_ROTATED',
+    'authenticated_as', current_user,
+    'runtime_role_exists', EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'paca_runtime'),
+    'runtime_role_superuser', (SELECT rolsuper FROM pg_roles WHERE rolname = 'paca_runtime'),
+    'runtime_role_create_role', (SELECT rolcreaterole FROM pg_roles WHERE rolname = 'paca_runtime'),
+    'runtime_role_create_database', (SELECT rolcreatedb FROM pg_roles WHERE rolname = 'paca_runtime'),
+    'runtime_role_bypass_rls', (SELECT rolbypassrls FROM pg_roles WHERE rolname = 'paca_runtime'),
+    'runtime_role_replication', (SELECT rolreplication FROM pg_roles WHERE rolname = 'paca_runtime')
+)::text;
+""",
+            encoding="utf-8",
+        )
+        os.chmod(sql_path, 0o600)
+        process_env = os.environ.copy()
+        process_env["PACA_RUNTIME_PASSWORD_NEW"] = new_password
+        result = run([
+            "psql", "--no-psqlrc", "--quiet", "--tuples-only", "--no-align",
+            "--set=ON_ERROR_STOP=1", "--dbname", secure_url, "--file", str(sql_path),
+        ], env=process_env)
+        output = [
+            line.strip()
+            for line in result.stdout.splitlines()
+            if line.strip().startswith("{") and line.strip().endswith("}")
+        ]
+        if len(output) != 1:
+            raise RuntimeError("runtime password rotation returned an unexpected result shape")
+        report = json.loads(output[0])
+        if not isinstance(report, dict) or report.get("event") != "PACA_PROTOTYPE_RUNTIME_PASSWORD_ROTATED":
+            raise RuntimeError("runtime password rotation returned an invalid report")
+        if (
+            report.get("runtime_role_exists") is not True
+            or any(report.get(flag) is not False for flag in (
+                "runtime_role_superuser",
+                "runtime_role_create_role",
+                "runtime_role_create_database",
+                "runtime_role_bypass_rls",
+                "runtime_role_replication",
+            ))
+        ):
+            raise RuntimeError("runtime role privileges do not satisfy the least-privilege baseline")
+        return report
+
+
+
 def wrap_backup_encryption_key(key: bytes, public_key_pem: str) -> dict:
     """Wrap the existing backup key to a separately held RSA private key."""
     try:
@@ -814,6 +913,19 @@ def main() -> None:
     # Ensure a normal Railway stop takes the backup cleanup path.
     signal.signal(signal.SIGTERM, terminate_for_cleanup)
     database_audit_only = os.environ.get("PACA_DATABASE_AUDIT_ONLY", "").strip().lower()
+    rotate_password_only = os.environ.get("PACA_ROTATE_RUNTIME_PASSWORD_ONLY", "").strip().lower()
+    if rotate_password_only == "true":
+        if database_audit_only == "true":
+            raise RuntimeError("runtime password rotation and database audit modes cannot run together")
+        rotation = rotate_runtime_password(
+            required("DATABASE_URL"),
+            required("DB_CA_PEM"),
+            required("PACA_RUNTIME_PASSWORD_NEW"),
+        )
+        print(json.dumps(rotation, separators=(",", ":"), sort_keys=True), flush=True)
+        return
+    if rotate_password_only not in {"", "false"}:
+        raise RuntimeError("PACA_ROTATE_RUNTIME_PASSWORD_ONLY must be true or false")
     if database_audit_only == "true":
         database_audit = audit_database_read_only(
             required("DATABASE_URL"),
