@@ -96,6 +96,22 @@ The script prints the exact `docker compose -p ... down --volumes --remove-orpha
 
 `scripts/run-containerized-agent-demo.sh` is a different test. It runs the production FastAPI gateway in its Compose container and a separate non-root LangGraph agent container with a restricted network/file-system topology. It is useful supplemental host-isolation evidence, but it is **not** the same three-workload Keycloak lifecycle test described above. See [the portfolio guide](PORTFOLIO_DEMO.md) for its boundary and evidence links.
 
+## Evidence for the seven core prototype capabilities
+
+The local scenario above is the primary reviewer demonstration. It exercises the connected three-workload path, but some lifecycle and integrity edge cases are intentionally covered by focused regression tests rather than added to the same narrative run:
+
+| Core capability | Main demonstration coverage | Additional automated evidence |
+|---|---|---|
+| AI application governance | Registration, independent approval, pending-workload denial, incident containment/suspension and subsequent denial | `production_service/tests/test_service.py` covers terminal revocation and reviewer history; `production_service/tests/test_postgres_store.py` covers suspension/revocation invalidating outstanding permits atomically |
+| Identity and access control | Keycloak OIDC discovery/JWKS, signed access-token validation, real OPA decisions and PostgreSQL-backed authorization; wrong-audience and cross-boundary denials | OPA policy workflow and service authentication/authorization regression tests |
+| Policy enforcement | Registered workload policies are tested, independently reviewed and activated; OPA/gateway enforces the policy during protected operations; deterministic LangGraph operation is routed through the gateway | `agent/langgraph_tests/test_langgraph_adapter.py` covers host-configured tool mediation and replay/context protections; `production_service/tests/test_oidc_integration.py` exercises the LangGraph client through the real gateway. The roadmap documents the boundary between that agent call and the separate registered-application policy subflow |
+| Data protection | Synthetic allow/redact/block cases on the registered-application path | `production_service/tests/test_data_protection.py` covers detectors, input/output actions and fail-closed cases |
+| Risk and incident management | Risk/mitigation/evidence-review flow, repeated-denial alert evaluation, human triage and containment | `production_service/tests/test_service.py` covers incident assignment, investigation, resolution/closure and active-execution containment failure |
+| Audit and evidence | Tenant-scoped persisted records, independent evidence metadata review and history, dashboard/export | `production_service/tests/test_evidence_vault.py` covers encryption, identity binding and tamper detection; `production_service/tests/test_service.py` covers artifact API digest verification; `production_service/tests/test_postgres_store.py` covers tenant RLS and append-only/immutability boundaries |
+| Reproducible working demonstration | This script starts isolated synthetic Keycloak, OPA and PostgreSQL services and executes the connected backend integration | The repository CI runs the production-service, prototype/hardening, LangGraph and compiler workflows on the recorded commit |
+
+The seven-item assessment is in the [enterprise prototype roadmap](ENTERPRISE_PROTOTYPE_ROADMAP.md). A reviewer should distinguish the integrated scenario from the focused regression evidence; do not describe every focused edge-case test as an action performed by this one script.
+
 ## What this does not establish
 
 - No live Railway deployment, external identity provider, customer/department directory or production tenant is provisioned.
