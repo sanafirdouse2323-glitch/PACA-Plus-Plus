@@ -411,6 +411,97 @@ def test_database_audit_query_is_read_only_and_never_selects_hmac_material() -> 
     assert "private_key_select" in runtime_sql
 
 
+def test_database_audit_rejects_hmac_key_that_is_not_the_only_enabled_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hmac_key = bytes.fromhex("12" * 32)
+    admin_report = {
+        "tenant_context_key_store": {
+            "row_count": 2,
+            "enabled_count": 2,
+            "key_ids": ["v1", "v2"],
+            "enabled_key_ids": ["v1", "v2"],
+            "key_fingerprints_sha256": {
+                "v1": hashlib.sha256(hmac_key).hexdigest(),
+                "v2": hashlib.sha256(bytes.fromhex("34" * 32)).hexdigest(),
+            },
+        },
+    }
+
+    monkeypatch.setattr(
+        backup,
+        "run",
+        lambda args, **kwargs: SimpleNamespace(stdout=json.dumps(admin_report)),
+    )
+    ca_pem = (
+        "-----BEGIN CERTIFICATE-----\\n"
+        "ZmFrZS1jZXJ0aWZpY2F0ZS1kYXRh\\n"
+        "-----END CERTIFICATE-----\\n"
+    )
+
+    with pytest.raises(RuntimeError, match="not the only enabled database key"):
+        backup.audit_database_read_only(
+            "postgresql://admin:secret@db.example:5432/railway",
+            ca_pem,
+            hmac_key.hex(),
+            "v1",
+            "postgresql://paca_runtime:secret@db.example:5432/railway",
+        )
+
+
+def test_database_audit_rejects_overprivileged_api_runtime_role(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hmac_key = bytes.fromhex("12" * 32)
+    fingerprint = hashlib.sha256(hmac_key).hexdigest()
+    admin_report = {
+        "tenant_context_key_store": {
+            "row_count": 1,
+            "enabled_count": 1,
+            "key_ids": ["v1"],
+            "enabled_key_ids": ["v1"],
+            "key_fingerprints_sha256": {"v1": fingerprint},
+        },
+    }
+    runtime_report = {
+        "current_user": "paca_runtime",
+        "session_user": "paca_runtime",
+        "private_schema_usage": False,
+        "private_key_select": False,
+        "role": {
+            "superuser": True,
+            "create_role": False,
+            "create_database": False,
+            "bypass_rls": False,
+            "replication": False,
+        },
+        "database_create": False,
+        "public_schema_create": False,
+        "row_security_setting": "on",
+        "memberships": [],
+    }
+
+    def fake_run(args: list[str], **kwargs):
+        payload = runtime_report if args[-1] == backup.RUNTIME_AUDIT_SQL else admin_report
+        return SimpleNamespace(stdout="BEGIN\\nSET\\n" + json.dumps(payload) + "\\nCOMMIT\\n")
+
+    monkeypatch.setattr(backup, "run", fake_run)
+    ca_pem = (
+        "-----BEGIN CERTIFICATE-----\\n"
+        "ZmFrZS1jZXJ0aWZpY2F0ZS1kYXRh\\n"
+        "-----END CERTIFICATE-----\\n"
+    )
+
+    with pytest.raises(RuntimeError, match="least-privilege checks"):
+        backup.audit_database_read_only(
+            "postgresql://admin:secret@db.example:5432/railway",
+            ca_pem,
+            hmac_key.hex(),
+            "v1",
+            "postgresql://paca_runtime:secret@db.example:5432/railway",
+        )
+
+
 def test_database_audit_verifies_hmac_and_actual_api_runtime_login(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -424,6 +515,7 @@ def test_database_audit_verifies_hmac_and_actual_api_runtime_login(
             "row_count": 1,
             "enabled_count": 1,
             "key_ids": ["v1"],
+            "enabled_key_ids": ["v1"],
             "key_fingerprints_sha256": {"v1": fingerprint},
             "runtime_can_select": False,
         },
@@ -433,7 +525,10 @@ def test_database_audit_verifies_hmac_and_actual_api_runtime_login(
         "session_user": "paca_runtime",
         "private_schema_usage": False,
         "private_key_select": False,
-        "role": {"superuser": False, "create_role": False, "create_database": False, "bypass_rls": False},
+        "role": {"superuser": False, "create_role": False, "create_database": False, "bypass_rls": False, "replication": False},
+        "database_create": False,
+        "public_schema_create": False,
+        "row_security_setting": "on",
         "memberships": [],
     }
 
