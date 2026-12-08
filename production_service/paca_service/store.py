@@ -489,6 +489,8 @@ class PostgresStore:
             except psycopg.Error as exc:
                 if exc.sqlstate == "22023":
                     raise ValueError("directory_enforcement_requires_active_member") from exc
+                if exc.sqlstate == "23514":
+                    raise ValueError("directory_existing_assignments_not_covered") from exc
                 raise
         if row is None:
             raise StoreError("tenant directory settings update returned no row")
