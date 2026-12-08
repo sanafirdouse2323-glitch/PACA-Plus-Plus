@@ -190,6 +190,26 @@ class AIApplicationPolicyCreateRequest(BaseModel):
             raise ValueError("invalid enterprise policy definition") from exc
 
 
+class AIPolicyScopeAssignmentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    scope_type: Literal["tenant", "department", "environment"]
+    scope_value: str = Field(min_length=1, max_length=128)
+
+    @field_validator("scope_value")
+    @classmethod
+    def clean_scope_value(cls, value: str) -> str:
+        if value != value.strip() or not value or chr(0) in value:
+            raise ValueError("scope_value must be non-empty trimmed text without NUL")
+        return value
+
+    @model_validator(mode="after")
+    def validate_scope_key(self) -> AIPolicyScopeAssignmentRequest:
+        if (self.scope_type == "tenant") != (self.scope_value == "*"):
+            raise ValueError("tenant scope must use '*' and other scopes must use a concrete value")
+        return self
+
+
 class AIApplicationPolicyVersionCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -1437,6 +1457,74 @@ def create_app(
                 status_code=404, detail={"code": "active_policy_not_found"}
             )
         return {"policy_id": str(policy_id), "deactivated": True}
+
+    @app.get("/v1/policies/assignments")
+    def list_ai_policy_scope_assignments(
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal)
+        try:
+            rows = store.list_ai_policy_scope_assignments(
+                principal.tenant_id, principal.subject
+            )
+        except Exception as exc:
+            logger.exception("AI policy scope assignment listing failed")
+            raise HTTPException(
+                status_code=503, detail={"code": "policy_assignment_store_unavailable"}
+            ) from exc
+        return {"items": rows}
+
+    @app.post("/v1/policies/{policy_id}/assignments", status_code=201)
+    def set_ai_policy_scope_assignment(
+        policy_id: UUID,
+        payload: AIPolicyScopeAssignmentRequest,
+        request: Request,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal, write=True)
+        try:
+            row = store.set_ai_policy_scope_assignment(
+                tenant_id=principal.tenant_id,
+                actor_subject=principal.subject,
+                request_id=request_id(request),
+                scope_type=payload.scope_type,
+                scope_value=payload.scope_value,
+                policy_id=policy_id,
+            )
+        except EnterprisePolicyTransitionError as exc:
+            raise HTTPException(status_code=409, detail={"code": exc.reason_code}) from exc
+        except Exception as exc:
+            logger.exception("AI policy scope assignment failed")
+            raise HTTPException(
+                status_code=503, detail={"code": "policy_assignment_store_unavailable"}
+            ) from exc
+        return row
+
+    @app.delete("/v1/policies/assignments")
+    def remove_ai_policy_scope_assignment(
+        payload: AIPolicyScopeAssignmentRequest,
+        request: Request,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal, write=True)
+        try:
+            changed = store.remove_ai_policy_scope_assignment(
+                tenant_id=principal.tenant_id,
+                actor_subject=principal.subject,
+                request_id=request_id(request),
+                scope_type=payload.scope_type,
+                scope_value=payload.scope_value,
+            )
+        except EnterprisePolicyTransitionError as exc:
+            raise HTTPException(status_code=422, detail={"code": exc.reason_code}) from exc
+        except Exception as exc:
+            logger.exception("AI policy scope assignment removal failed")
+            raise HTTPException(
+                status_code=503, detail={"code": "policy_assignment_store_unavailable"}
+            ) from exc
+        if not changed:
+            raise HTTPException(status_code=404, detail={"code": "policy_assignment_not_found"})
+        return {"removed": True, "scope_type": payload.scope_type, "scope_value": payload.scope_value}
 
     @app.post("/v1/incidents", status_code=201)
     def create_security_incident(
