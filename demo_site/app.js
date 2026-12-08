@@ -230,7 +230,7 @@ function renderPolicies() {
       '" ' + (draft ? "disabled" : "") + ">Create draft</button>";
     if (draft) {
       actions += '<button class="btn" data-policy-action="test" data-id="' + esc(policy.id) +
-        '" ' + (draft.tested ? "disabled" : "") + ">Run policy tests</button>";
+        '" ' + (draft.tested ? "disabled" : "") + ">Run simulated policy tests</button>";
       actions += '<button class="btn" data-policy-action="review" data-id="' + esc(policy.id) +
         '" ' + (!draft.tested || draft.reviewed ? "disabled" : "") + ">Independent review</button>";
       actions += '<button class="btn primary" data-policy-action="activate" data-id="' + esc(policy.id) +
@@ -360,11 +360,18 @@ function runAuthorization() {
   const action = $("#simAction").value;
   const caller = $("#simCaller").value;
   const resource = $("#simResource").value;
+  const argumentText = $("#simArguments").value;
+  let argumentsValid = false;
+  try {
+    const parsedArguments = JSON.parse(argumentText);
+    argumentsValid = parsedArguments !== null && typeof parsedArguments === "object" && !Array.isArray(parsedArguments);
+  } catch (_error) {
+    argumentsValid = false;
+  }
   let allow = true;
   let reason = "The synthetic workload is approved, its policy is active, and the requested action is allowed for this caller context.";
   const policy = workload ? activePolicy(workload.id) : null;
-  if (!workload) {allow=false;reason="The workload does not exist in this synthetic registry.";}
-  else if (workload.status !== "Approved") {allow=false;reason="The workload is not approved. Pending, suspended and revoked workloads fail closed.";}
+  if (!argumentsValid) {allow=false;reason="Operation arguments must be a valid JSON object before authorization can continue.";}\n  else if (!workload) {allow=false;reason="The workload does not exist in this synthetic registry.";}\n  else if (workload.status !== "Approved") {allow=false;reason="The workload is not approved. Pending, suspended and revoked workloads fail closed.";}
   else if (!policy || !policy.state) {allow=false;reason="No active policy is available for this workload; the request is denied.";}
   else if (caller === "other") {allow=false;reason="Tenant context does not match the resource tenant; cross-tenant access is denied.";}
   else if (caller === "peer" && resource === "owned") {allow=false;reason="The same-tenant caller is not the resource owner and has no demonstrated shared-resource grant.";}
@@ -373,6 +380,7 @@ function runAuthorization() {
   if (!allow) blocked++;
   const rows = [
     ["OIDC identity","Synthetic access-token context " + (caller === "other" ? "does not match tenant" : "accepted for this scenario") + "."],
+    ["Request arguments",argumentsValid ? "Valid local JSON object." : "Invalid JSON object; fail closed."],
     ["Workload registry",workload ? workload.name + " · " + workload.status : "Unknown workload"],
     ["Tenant / resource scope",caller === "other" ? "DENY · tenant mismatch" : (caller === "peer" && resource === "owned" ? "DENY · owner mismatch" : "Context check completed in simulation")],
     ["OPA / active policy",policy ? policy.name + " v" + policy.version + " · " + (policy.state ? "active" : "inactive") : "No matching active policy"],
