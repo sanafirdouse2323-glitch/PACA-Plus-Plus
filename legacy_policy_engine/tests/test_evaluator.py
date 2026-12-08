@@ -65,4 +65,4 @@ def test_matches_operator_rejects_oversized_pattern_and_input():
 
 def test_matches_operator_times_out_on_pathological_backtracking_pattern():
     with pytest.raises(ValueError, match="exceeded its time budget"):
-        _compare("a" * 10000 + "!", "matches", r"^(a+)+$")
+        _compare("a" * 4096 + "!", "matches", r"^(a+)+$")
