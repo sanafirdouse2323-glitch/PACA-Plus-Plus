@@ -483,7 +483,7 @@ def test_database_audit_rejects_overprivileged_api_runtime_role(
 
     def fake_run(args: list[str], **kwargs):
         payload = runtime_report if args[-1] == backup.RUNTIME_AUDIT_SQL else admin_report
-        return SimpleNamespace(stdout="BEGIN\\nSET\\n" + json.dumps(payload) + "\\nCOMMIT\\n")
+        return SimpleNamespace(stdout="BEGIN\nSET\n" + json.dumps(payload) + "\nCOMMIT\n")
 
     monkeypatch.setattr(backup, "run", fake_run)
     ca_pem = (
