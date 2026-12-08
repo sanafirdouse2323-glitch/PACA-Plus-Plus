@@ -170,6 +170,10 @@ SELECT jsonb_build_object(
         'enabled_count', (
             SELECT count(*) FROM paca_private.tenant_context_keys WHERE enabled
         ),
+        'enabled_key_ids', (
+            SELECT COALESCE(jsonb_agg(key_id ORDER BY key_id), '[]'::jsonb)
+            FROM paca_private.tenant_context_keys WHERE enabled
+        ),
         'key_ids', (
             SELECT COALESCE(jsonb_agg(key_id ORDER BY key_id), '[]'::jsonb)
             FROM paca_private.tenant_context_keys
@@ -405,16 +409,22 @@ def audit_database_read_only(
             raise TypeError("read-only database audit returned an invalid document")
         key_store = report.get("tenant_context_key_store")
         if not isinstance(key_store, dict):
-            raise RuntimeError("tenant context key-store metadata is missing")
+            raise TypeError("tenant context key-store metadata has an invalid type")
         fingerprints = key_store.pop("key_fingerprints_sha256", {})
+        enabled_key_ids = key_store.pop("enabled_key_ids", [])
         expected_fingerprint = hashlib.sha256(bytes.fromhex(expected_hmac_key)).hexdigest()
         key_store["configured_key_id"] = expected_key_id
+        key_store["configured_key_is_only_enabled_key"] = (
+            key_store.get("enabled_count") == 1
+            and enabled_key_ids == [expected_key_id]
+        )
         key_store["configured_key_matches_database"] = (
-            isinstance(fingerprints, dict)
+            key_store["configured_key_is_only_enabled_key"]
+            and isinstance(fingerprints, dict)
             and fingerprints.get(expected_key_id) == expected_fingerprint
         )
         if not key_store["configured_key_matches_database"]:
-            raise RuntimeError("API HMAC key does not match the enabled database key for the configured key ID")
+            raise RuntimeError("API HMAC key is not the only enabled database key or its fingerprint does not match")
         runtime_url = secure_database_uri(runtime_database_url, str(ca_path))
         runtime_result = run([
             "psql", "--no-psqlrc", "--quiet", "--tuples-only", "--no-align",
@@ -442,10 +452,24 @@ def audit_database_read_only(
             runtime_report.get("private_schema_usage") is False
             and runtime_report.get("private_key_select") is False
         )
+        runtime_role = runtime_report.get("role")
+        report["api_runtime_connection"]["role_is_least_privilege"] = (
+            isinstance(runtime_role, dict)
+            and all(
+                runtime_role.get(flag) is False
+                for flag in ("superuser", "create_role", "create_database", "bypass_rls", "replication")
+            )
+            and runtime_report.get("database_create") is False
+            and runtime_report.get("public_schema_create") is False
+            and runtime_report.get("memberships") == []
+            and runtime_report.get("row_security_setting") == "on"
+        )
         if not report["api_runtime_connection"]["authenticated_as_runtime_role"]:
             raise RuntimeError("API database URL did not authenticate as paca_runtime")
         if not report["api_runtime_connection"]["private_key_store_is_inaccessible"]:
             raise RuntimeError("API runtime connection can access the private tenant-key store")
+        if not report["api_runtime_connection"]["role_is_least_privilege"]:
+            raise RuntimeError("API runtime database role does not satisfy the least-privilege checks")
         report["event"] = "PACA_PROTOTYPE_DATABASE_READONLY_AUDIT"
         report["sensitive_key_material_returned"] = False
         report["hmac_key_material_returned"] = False
