@@ -10,6 +10,8 @@ from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 import pytest
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "railway_prototype_backup.py"
@@ -354,3 +356,40 @@ def test_restore_test_bounds_postgres_startup_and_redirects_server_log(
     assert stop_commands[0][stop_commands[0].index("-t") + 1] == "10"
     assert result["restored_databases"] == [{"database": "postgres", "user_objects": 3}]
     assert result["globals_export_present"] is True
+
+
+def test_backup_key_escrow_wraps_key_without_exposing_plaintext() -> None:
+    key = bytes.fromhex("ab" * 32)
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=3072)
+    public_key = private_key.public_key()
+    public_pem = public_key.public_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PublicFormat.SubjectPublicKeyInfo,
+    ).decode("ascii")
+
+    envelope = backup.wrap_backup_encryption_key(key, public_pem)
+    wrapped = __import__("base64").b64decode(envelope["wrapped_key_base64"], validate=True)
+    recovered = private_key.decrypt(
+        wrapped,
+        padding.OAEP(
+            mgf=padding.MGF1(algorithm=hashes.SHA256()),
+            algorithm=hashes.SHA256(),
+            label=b"PACA-PROTOTYPE-BACKUP-KEY-ESCROW-V1",
+        ),
+    )
+
+    assert envelope["event"] == "PACA_PROTOTYPE_BACKUP_KEY_ESCROW_WRAPPED"
+    assert envelope["algorithm"] == "RSA-OAEP-SHA256"
+    assert recovered == key
+    assert key.hex() not in str(envelope)
+    assert len(envelope["public_key_fingerprint_sha256"]) == 64
+
+
+def test_backup_key_escrow_rejects_short_rsa_keys() -> None:
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    public_pem = private_key.public_key().public_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PublicFormat.SubjectPublicKeyInfo,
+    ).decode("ascii")
+    with pytest.raises(RuntimeError, match="at least 3072 bits"):
+        backup.wrap_backup_encryption_key(bytes.fromhex("ab" * 32), public_pem)
