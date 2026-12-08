@@ -3224,7 +3224,8 @@ class TestPostgresStoreIntegration:
                   AND c.relname IN (
                       'ai_application_policies',
                       'ai_application_policy_versions',
-                      'ai_application_policy_history'
+                      'ai_application_policy_history',
+                      'ai_policy_scope_assignments'
                   )
                 """
             ).fetchall()
@@ -3237,6 +3238,12 @@ class TestPostgresStoreIntegration:
                     has_table_privilege(current_user, 'public.ai_application_policy_versions', 'INSERT') AS can_insert_versions,
                     has_table_privilege(current_user, 'public.ai_application_policy_versions', 'UPDATE') AS can_update_versions,
                     has_table_privilege(current_user, 'public.ai_application_policy_history', 'INSERT') AS can_insert_history,
+                    has_table_privilege(current_user, 'public.ai_policy_scope_assignments', 'SELECT') AS can_read_scope_assignments,
+                    has_table_privilege(current_user, 'public.ai_policy_scope_assignments', 'INSERT') AS can_insert_scope_assignments,
+                    has_table_privilege(current_user, 'public.ai_policy_scope_assignments', 'UPDATE') AS can_update_scope_assignments,
+                    has_table_privilege(current_user, 'public.ai_policy_scope_assignments', 'DELETE') AS can_delete_scope_assignments,
+                    has_function_privilege(current_user, 'public.paca_set_ai_policy_scope_assignment(text,text,text,uuid,text,text,uuid)', 'EXECUTE') AS can_set_scope_assignment,
+                    has_function_privilege(current_user, 'public.paca_remove_ai_policy_scope_assignment(text,text,text,text,text)', 'EXECUTE') AS can_remove_scope_assignment,
                     has_sequence_privilege(current_user, 'public.ai_application_policy_history_history_id_seq', 'USAGE') AS can_use_history_sequence,
                     has_function_privilege(current_user, 'public.paca_create_ai_application_policy(text,text,text,uuid,uuid,uuid,text,jsonb,text)', 'EXECUTE') AS can_create_policy,
                     has_function_privilege(current_user, 'public.paca_lock_active_ai_application_policy(text,text,uuid)', 'EXECUTE') AS can_lock_active_policy,
@@ -3247,6 +3254,7 @@ class TestPostgresStoreIntegration:
             "ai_application_policies",
             "ai_application_policy_versions",
             "ai_application_policy_history",
+            "ai_policy_scope_assignments",
         }
         assert all(row["relrowsecurity"] and row["relforcerowsecurity"] for row in rows)
         assert all(row["not_runtime_owned"] for row in rows)
@@ -3256,6 +3264,12 @@ class TestPostgresStoreIntegration:
         assert privileges["can_insert_versions"] is False
         assert privileges["can_update_versions"] is False
         assert privileges["can_insert_history"] is False
+        assert privileges["can_read_scope_assignments"] is True
+        assert privileges["can_insert_scope_assignments"] is False
+        assert privileges["can_update_scope_assignments"] is False
+        assert privileges["can_delete_scope_assignments"] is False
+        assert privileges["can_set_scope_assignment"] is True
+        assert privileges["can_remove_scope_assignment"] is True
         assert privileges["can_use_history_sequence"] is False
         assert privileges["can_create_policy"] is True
         assert privileges["can_lock_active_policy"] is True
