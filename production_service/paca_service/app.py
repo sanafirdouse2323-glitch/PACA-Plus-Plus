@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import binascii
 import csv
 import io
 import logging
@@ -39,6 +41,14 @@ from .data_protection import (
 )
 from .demo_console import create_demo_console_router
 from .governance_console import create_governance_console_router
+from .evidence_vault import (
+    ALLOWED_CONTENT_TYPES,
+    MAX_EVIDENCE_BYTES,
+    EvidenceVault,
+    EvidenceVaultIntegrityError,
+    EvidenceVaultUnavailable,
+    EvidenceVaultValidationError,
+)
 from .http_boundary import RequestBoundaryMiddleware
 from .opa import OPAClient, PolicyEngineUnavailable
 from .security import InvalidCanonicalValue, canonical_digest
@@ -570,6 +580,27 @@ class AIRiskMitigationEvidenceCreateRequest(BaseModel):
         return value
 
 
+class AIRiskMitigationEvidenceArtifactUploadRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    content_type: Literal[
+        "application/pdf", "application/json", "text/plain",
+        "image/png", "application/octet-stream"
+    ]
+    content_base64: str = Field(max_length=1_398_104)
+
+    @field_validator("content_base64")
+    @classmethod
+    def validate_artifact_base64(cls, value: str) -> str:
+        try:
+            decoded = base64.b64decode(value, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise ValueError("content_base64 must be valid standard base64") from exc
+        if not 1 <= len(decoded) <= MAX_EVIDENCE_BYTES:
+            raise ValueError("evidence artifact must be between 1 byte and 1 MiB")
+        return value
+
+
 class AIRiskMitigationEvidenceVerifyRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -800,6 +831,9 @@ def create_app(
                 timeout_seconds=settings.security_analyst_timeout_seconds,
             )
         )
+    evidence_vault = EvidenceVault(
+        settings.evidence_encryption_key, settings.evidence_encryption_key_id
+    )
     if context_provider is None:
         context_provider = AuthorizationContextProvider(
             store,
@@ -2429,6 +2463,132 @@ def create_app(
             logger.exception("AI risk mitigation evidence history lookup failed")
             raise HTTPException(status_code=503, detail={"code": "risk_evidence_unavailable"}) from exc
         return {"items": [_risk_mitigation_evidence_history_payload(row) for row in rows], "limit": limit}
+
+    @app.post(
+        "/v1/risks/{risk_id}/mitigations/{mitigation_id}/evidence/{evidence_id}/artifact",
+        status_code=201,
+    )
+    def upload_ai_risk_mitigation_evidence_artifact(
+        risk_id: UUID,
+        mitigation_id: UUID,
+        evidence_id: UUID,
+        payload: AIRiskMitigationEvidenceArtifactUploadRequest,
+        request: Request,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal, write=True)
+        if not evidence_vault.enabled:
+            raise HTTPException(
+                status_code=503, detail={"code": "evidence_vault_not_configured"}
+            )
+        try:
+            evidence = store.get_ai_risk_mitigation_evidence(
+                principal.tenant_id, principal.subject, risk_id, mitigation_id, evidence_id
+            )
+            if evidence is None:
+                raise HTTPException(status_code=404, detail={"code": "evidence_not_found"})
+            if evidence["verification_status"] != "pending":
+                raise HTTPException(status_code=409, detail={"code": "evidence_already_verified"})
+            plaintext = base64.b64decode(payload.content_base64, validate=True)
+            digest = evidence_vault.digest(plaintext)
+            if digest != evidence["sha256"]:
+                raise HTTPException(status_code=409, detail={"code": "evidence_artifact_digest_mismatch"})
+            encrypted = evidence_vault.encrypt(
+                tenant_id=principal.tenant_id,
+                risk_id=str(risk_id),
+                mitigation_id=str(mitigation_id),
+                evidence_id=str(evidence_id),
+                plaintext=plaintext,
+                content_type=payload.content_type,
+            )
+            stored = store.store_ai_risk_mitigation_evidence_blob(
+                tenant_id=principal.tenant_id,
+                actor_subject=principal.subject,
+                request_id=request_id(request),
+                risk_id=risk_id,
+                mitigation_id=mitigation_id,
+                evidence_id=evidence_id,
+                sha256=encrypted.sha256,
+                content_type=encrypted.content_type,
+                content_length=encrypted.content_length,
+                encryption_key_id=encrypted.encryption_key_id,
+                nonce=encrypted.nonce,
+                ciphertext=encrypted.ciphertext,
+            )
+        except HTTPException:
+            raise
+        except EvidenceVaultValidationError as exc:
+            raise HTTPException(status_code=422, detail={"code": "invalid_evidence_artifact"}) from exc
+        except Exception as exc:
+            if getattr(exc, "sqlstate", None) == "23505":
+                raise HTTPException(status_code=409, detail={"code": "evidence_artifact_already_exists"}) from exc
+            if getattr(exc, "sqlstate", None) == "22023":
+                raise HTTPException(status_code=409, detail={"code": "evidence_artifact_upload_not_permitted"}) from exc
+            logger.exception("encrypted evidence artifact upload failed")
+            raise HTTPException(status_code=503, detail={"code": "evidence_artifact_store_unavailable"}) from exc
+        if stored is None:
+            raise HTTPException(status_code=404, detail={"code": "evidence_not_found"})
+        return {
+            "evidence_id": str(evidence_id),
+            "sha256": encrypted.sha256,
+            "content_type": encrypted.content_type,
+            "content_length": encrypted.content_length,
+            "encrypted": True,
+            "uploaded_at": stored["uploaded_at"].isoformat(),
+        }
+
+    @app.get(
+        "/v1/risks/{risk_id}/mitigations/{mitigation_id}/evidence/{evidence_id}/artifact"
+    )
+    def download_ai_risk_mitigation_evidence_artifact(
+        risk_id: UUID,
+        mitigation_id: UUID,
+        evidence_id: UUID,
+        principal: Principal = Depends(current_principal),
+    ) -> Response:
+        require_governance_role(principal)
+        if not evidence_vault.enabled:
+            raise HTTPException(
+                status_code=503, detail={"code": "evidence_vault_not_configured"}
+            )
+        try:
+            blob = store.get_ai_risk_mitigation_evidence_blob(
+                principal.tenant_id, principal.subject, risk_id, mitigation_id, evidence_id
+            )
+            if blob is None:
+                raise HTTPException(status_code=404, detail={"code": "evidence_artifact_not_found"})
+            plaintext = evidence_vault.decrypt(
+                tenant_id=principal.tenant_id,
+                risk_id=str(risk_id),
+                mitigation_id=str(mitigation_id),
+                evidence_id=str(evidence_id),
+                sha256=blob["sha256"],
+                content_type=blob["content_type"],
+                content_length=blob["content_length"],
+                encryption_key_id=blob["encryption_key_id"],
+                nonce=blob["nonce"],
+                ciphertext=blob["ciphertext"],
+            )
+        except HTTPException:
+            raise
+        except EvidenceVaultUnavailable as exc:
+            logger.error("evidence decryption key unavailable")
+            raise HTTPException(status_code=503, detail={"code": "evidence_vault_key_unavailable"}) from exc
+        except EvidenceVaultIntegrityError as exc:
+            logger.error("stored evidence artifact failed authentication or digest verification")
+            raise HTTPException(status_code=503, detail={"code": "evidence_artifact_integrity_failure"}) from exc
+        except Exception as exc:
+            logger.exception("encrypted evidence artifact retrieval failed")
+            raise HTTPException(status_code=503, detail={"code": "evidence_artifact_store_unavailable"}) from exc
+        return Response(
+            content=plaintext,
+            media_type="application/octet-stream",
+            headers={
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+                "Content-Disposition": f'attachment; filename="evidence-{evidence_id}.bin"',
+            },
+        )
 
     @app.post("/v1/risks/{risk_id}/mitigations/{mitigation_id}/evidence/{evidence_id}/verify")
     def verify_ai_risk_mitigation_evidence(
