@@ -366,7 +366,40 @@ SELECT
       AND NOT has_function_privilege('paca_runtime',
       'public.paca_reject_ai_application_policy_history_mutation()','EXECUTE')
       AND NOT has_function_privilege('paca_runtime',
-      'public.paca_reject_ai_risk_history_mutation()','EXECUTE'));
+      'public.paca_reject_ai_risk_history_mutation()','EXECUTE'))
+ AND (SELECT count(*)=3
+      FROM pg_class c
+      JOIN pg_namespace n ON n.oid=c.relnamespace
+      WHERE n.nspname='public'
+        AND c.relname IN (
+          'ai_tenant_directory_members',
+          'ai_tenant_directory_settings',
+          'ai_tenant_directory_history'
+        )
+        AND c.relrowsecurity AND c.relforcerowsecurity
+        AND pg_get_userbyid(c.relowner)<>'paca_runtime'
+        AND has_table_privilege('paca_runtime',c.oid,'SELECT')
+        AND NOT has_table_privilege('paca_runtime',c.oid,'INSERT')
+        AND NOT has_table_privilege('paca_runtime',c.oid,'UPDATE')
+        AND NOT has_table_privilege('paca_runtime',c.oid,'DELETE')
+        AND NOT has_table_privilege('paca_runtime',c.oid,'TRUNCATE')
+        AND NOT has_table_privilege('paca_runtime',c.oid,'REFERENCES')
+        AND NOT has_table_privilege('paca_runtime',c.oid,'TRIGGER'))
+ AND (SELECT count(*)=3 FROM pg_policies
+      WHERE schemaname='public'
+        AND policyname IN (
+          'ai_tenant_directory_members_tenant_isolation',
+          'ai_tenant_directory_settings_tenant_isolation',
+          'ai_tenant_directory_history_tenant_isolation'
+        ))
+ AND (SELECT has_function_privilege('paca_runtime',
+      'public.paca_upsert_ai_tenant_directory_member(text,text,text,text,text,text,text)','EXECUTE')
+      AND has_function_privilege('paca_runtime',
+      'public.paca_set_ai_tenant_directory_enforcement(text,text,text,boolean)','EXECUTE')
+      AND NOT has_function_privilege('paca_runtime',
+      'public.paca_require_active_directory_member()','EXECUTE')
+      AND NOT has_function_privilege('paca_runtime',
+      'public.paca_reject_ai_tenant_directory_history_mutation()','EXECUTE'));
 SQL
 
 echo "PASS: synthetic pre-upgrade PACA++ database backup restored and migrated with seeded data, legacy registry history/FK, and signing key preserved."
