@@ -1,0 +1,766 @@
+"""Unit tests for the encrypted Railway PostgreSQL backup helper."""
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import importlib.util
+import io
+import json
+import tarfile
+from pathlib import Path
+from types import SimpleNamespace
+from urllib.parse import parse_qsl, unquote, urlsplit
+
+import pytest
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "railway_prototype_backup.py"
+SPEC = importlib.util.spec_from_file_location("paca_railway_prototype_backup", SCRIPT)
+assert SPEC is not None and SPEC.loader is not None
+backup = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(backup)
+
+
+def test_backup_object_keys_are_unique_and_keep_evidence_sidecar_paired() -> None:
+    timestamp = "20261208T123456Z"
+    backup_key, evidence_key = backup.backup_object_keys(timestamp)
+    second_backup_key, second_evidence_key = backup.backup_object_keys(timestamp)
+
+    assert backup_key.startswith(f"paca-prototype/postgres-{timestamp}-")
+    assert backup_key.endswith(".pacaenc")
+    assert evidence_key == backup_key + ".evidence.pacaenc"
+    assert second_backup_key != backup_key
+    assert second_evidence_key == second_backup_key + ".evidence.pacaenc"
+
+
+def test_postgres_children_receive_minimal_environment_without_backup_secrets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, object] = {}
+
+    def fake_run(args, **kwargs):
+        captured["args"] = args
+        captured["env"] = kwargs["env"]
+        return SimpleNamespace(stdout="", returncode=0)
+
+    monkeypatch.setattr(backup.subprocess, "run", fake_run)
+    parent_env = {
+        "PATH": "/usr/bin",
+        "HOME": "/tmp",
+        "LANG": "C.UTF-8",
+        "PGPASSWORD": "db-password",
+        "AWS_ACCESS_KEY_ID": "object-access-key",
+        "AWS_SECRET_ACCESS_KEY": "object-secret-key",
+        "AWS_SESSION_TOKEN": "object-session-token",
+        "AWS_DEFAULT_REGION": "example-region",
+        "PACA_BACKUP_ENCRYPTION_KEY_HEX": "ab" * 32,
+        "PACA_BACKUP_EXPORT_KEY_HEX": "cd" * 32,
+        "PACA_TENANT_CONTEXT_HMAC_KEY": "ef" * 32,
+        "PACA_RUNTIME_DATABASE_URL": "postgresql://runtime:secret@db.example.test/paca",
+        "DATABASE_URL": "postgresql://admin:secret@db.example.test/paca",
+        "DB_CA_PEM": "private certificate material",
+        "PGPASSFILE": "/tmp/untrusted-pgpass",
+    }
+
+    backup.run(
+        [
+            "psql",
+            "--dbname",
+            "postgresql://runtime:db-password@db.example.test/paca",
+        ],
+        env=parent_env,
+    )
+
+    child_env = captured["env"]
+    assert isinstance(child_env, dict)
+    assert child_env["PATH"] == "/usr/bin"
+    assert child_env["HOME"] == "/tmp"
+    assert child_env["PGPASSWORD"] == "db-password"
+    assert set(child_env).issubset(backup._SUBPROCESS_ENV_KEYS)
+    for secret_name in (
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+        "AWS_DEFAULT_REGION",
+        "PACA_BACKUP_ENCRYPTION_KEY_HEX",
+        "PACA_BACKUP_EXPORT_KEY_HEX",
+        "PACA_TENANT_CONTEXT_HMAC_KEY",
+        "PACA_RUNTIME_DATABASE_URL",
+        "DATABASE_URL",
+        "DB_CA_PEM",
+        "PGPASSFILE",
+    ):
+        assert secret_name not in child_env
+    assert all("db-password" not in str(argument) for argument in captured["args"])
+
+
+def test_backup_failure_report_preserves_recovery_references_without_deletion() -> None:
+    backup_key = "paca-prototype/postgres-test-unique.pacaenc"
+    evidence_key = backup_key + ".evidence.pacaenc"
+
+    report = backup.backup_failure_report(
+        RuntimeError("do not leak this error message"),
+        backup_key,
+        evidence_key,
+        True,
+        False,
+    )
+
+    assert report["event"] == "PACA_PROTOTYPE_BACKUP_RESTORE_FAILED"
+    assert report["error_type"] == "RuntimeError"
+    assert report["backup_object_key"] == backup_key
+    assert report["recovery_evidence_object_key"] == evidence_key
+    assert report["backup_put_returned_success"] is True
+    assert report["recovery_evidence_put_returned_success"] is False
+    assert report["automatic_object_deletion_attempted"] is False
+    assert "do not leak this error message" not in json.dumps(report)
+    assert "s3.delete_object(" not in SCRIPT.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "http://objects.example.test",
+        "https://user:password@objects.example.test",
+        "https://objects.example.test/path?token=secret",
+    ],
+)
+def test_s3_client_rejects_insecure_or_credential_bearing_endpoint(endpoint: str) -> None:
+    with pytest.raises(RuntimeError, match="HTTPS URL"):
+        backup.create_s3_client("bucket", endpoint, "access-key", "secret-key")
+
+
+def test_decrypt_encrypted_object_authenticates_ciphertext() -> None:
+    key = bytes.fromhex("12" * 32)
+    object_key = "paca-prototype/test.pacaenc"
+    nonce = bytes.fromhex("34" * 12)
+    plaintext = b"synthetic backup payload"
+    ciphertext = (
+        backup.MAGIC
+        + nonce
+        + AESGCM(key).encrypt(nonce, plaintext, backup.AAD_PREFIX + object_key.encode("utf-8"))
+    )
+
+    assert backup.decrypt_encrypted_object(ciphertext, key, object_key) == plaintext
+    tampered = ciphertext[:-1] + bytes([ciphertext[-1] ^ 1])
+    with pytest.raises(RuntimeError, match="failed authentication"):
+        backup.decrypt_encrypted_object(tampered, key, object_key)
+
+
+def test_audit_stored_backups_verifies_pair_and_repeats_isolated_restore(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    key = bytes.fromhex("56" * 32)
+    backup_key = "paca-prototype/postgres-20261208T000000Z.pacaenc"
+    evidence_key = backup_key + ".evidence.pacaenc"
+    manifest = {
+        "format": "paca-postgresql-prototype-backup-v1",
+        "created_at": "2026-12-08T00:00:00+00:00",
+        "server_version": "18.7",
+        "databases": [
+            {"name": "postgres", "archive": "database-000.dump", "user_object_count": 3}
+        ],
+        "globals_file": "globals.sql",
+    }
+    plaintext_buffer = io.BytesIO()
+    with tarfile.open(fileobj=plaintext_buffer, mode="w:gz") as archive:
+        manifest_bytes = json.dumps(manifest).encode("utf-8")
+        for name, payload in (
+            ("manifest.json", manifest_bytes),
+            ("globals.sql", b"-- synthetic globals"),
+            ("database-000.dump", b"synthetic PostgreSQL dump"),
+        ):
+            info = tarfile.TarInfo(name)
+            info.size = len(payload)
+            archive.addfile(info, io.BytesIO(payload))
+    plaintext = plaintext_buffer.getvalue()
+    nonce = bytes.fromhex("78" * 12)
+    encrypted_backup = (
+        backup.MAGIC
+        + nonce
+        + AESGCM(key).encrypt(nonce, plaintext, backup.AAD_PREFIX + backup_key.encode("utf-8"))
+    )
+    backup_sha = hashlib.sha256(encrypted_backup).hexdigest()
+    evidence = {
+        "event": "PACA_PROTOTYPE_BACKUP_RESTORE_PASS",
+        "object_key": backup_key,
+        "encrypted_sha256": backup_sha,
+        "plaintext_archive_sha256": hashlib.sha256(plaintext).hexdigest(),
+        "database_count": 1,
+        "downloaded_and_decrypted": True,
+    }
+    evidence_plaintext = json.dumps(evidence).encode("utf-8")
+    evidence_nonce = bytes.fromhex("9a" * 12)
+    encrypted_evidence = (
+        backup.MAGIC
+        + evidence_nonce
+        + AESGCM(key).encrypt(
+            evidence_nonce, evidence_plaintext,
+            backup.AAD_PREFIX + evidence_key.encode("utf-8"),
+        )
+    )
+
+    class FakeS3:
+        def list_objects_v2(self, **kwargs):
+            assert kwargs["Prefix"] == "paca-prototype/"
+            return {
+                "Contents": [{"Key": backup_key}, {"Key": evidence_key}],
+                "IsTruncated": False,
+            }
+
+        def get_object(self, *, Bucket: str, Key: str):
+            assert Bucket == "test-bucket"
+            value = encrypted_backup if Key == backup_key else encrypted_evidence
+            return {
+                "Body": io.BytesIO(value),
+                "Metadata": {"sha256": hashlib.sha256(value).hexdigest()},
+            }
+
+    restored = {"restored_databases": [{"database": "postgres", "user_objects": 3}]}
+    monkeypatch.setattr(backup, "restore_test", lambda bundle_dir, checked_manifest: restored)
+
+    report = backup.audit_stored_backups(FakeS3(), "test-bucket", key)
+    output = json.loads(capsys.readouterr().out)
+
+    assert report["event"] == "PACA_PROTOTYPE_BACKUP_AUDIT_PASS"
+    assert report["audited_backup_count"] == 1
+    assert report["audited_backups"][0]["object_key"] == backup_key
+    assert report["audited_backups"][0]["restore_test"] == restored
+    assert report["orphan_backup_objects_without_evidence"] == []
+    assert output["event"] == "PACA_PROTOTYPE_BACKUP_AUDIT_PASS"
+
+
+def test_load_encryption_key_requires_exactly_256_bits() -> None:
+    key = backup.load_encryption_key("ab" * 32)
+    assert len(key) == 32
+    assert key == bytes.fromhex("ab" * 32)
+
+
+@pytest.mark.parametrize("value", ["", "aa" * 31, "aa" * 33, "gg" * 32, "0x" + "aa" * 31])
+def test_load_encryption_key_rejects_invalid_values(value: str) -> None:
+    with pytest.raises(RuntimeError, match="32 bytes"):
+        backup.load_encryption_key(value)
+
+
+def test_write_ca_certificate_uses_private_file_permissions(tmp_path: Path) -> None:
+    pem = (
+        "-----BEGIN CERTIFICATE-----\\n"
+        "ZmFrZS1jZXJ0aWZpY2F0ZS1kYXRh\\n"
+        "-----END CERTIFICATE-----\\n"
+    )
+    destination = backup.write_ca_certificate(pem, tmp_path / "db-ca.pem")
+    assert destination.read_text(encoding="utf-8") == pem
+    assert destination.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("pem", ["", "not a certificate", "-----BEGIN PRIVATE KEY-----\\nabc"])
+def test_write_ca_certificate_rejects_non_certificate_pem(pem: str, tmp_path: Path) -> None:
+    with pytest.raises(RuntimeError, match="PEM-encoded CA certificate"):
+        backup.write_ca_certificate(pem, tmp_path / "db-ca.pem")
+    assert not (tmp_path / "db-ca.pem").exists()
+
+
+def test_safe_extract_archive_restores_regular_files_and_private_permissions(tmp_path: Path) -> None:
+    archive_buffer = io.BytesIO()
+    with tarfile.open(fileobj=archive_buffer, mode="w") as archive:
+        directory = tarfile.TarInfo("database/")
+        directory.type = tarfile.DIRTYPE
+        archive.addfile(directory)
+        payload = b"synthetic PostgreSQL archive"
+        file_entry = tarfile.TarInfo("database/database.dump")
+        file_entry.size = len(payload)
+        archive.addfile(file_entry, io.BytesIO(payload))
+
+    archive_buffer.seek(0)
+    destination = tmp_path / "restore"
+    with tarfile.open(fileobj=archive_buffer, mode="r:") as archive:
+        backup.safe_extract_archive(archive, destination)
+
+    restored = destination / "database" / "database.dump"
+    assert restored.read_bytes() == b"synthetic PostgreSQL archive"
+    assert restored.stat().st_mode & 0o777 == 0o600
+    assert (destination / "database").stat().st_mode & 0o777 == 0o700
+
+
+@pytest.mark.parametrize(
+    ("name", "member_type", "linkname"),
+    [
+        ("../escape.dump", tarfile.REGTYPE, ""),
+        ("/absolute.dump", tarfile.REGTYPE, ""),
+        ("outside-link", tarfile.SYMTYPE, "../../outside"),
+        ("outside-hardlink", tarfile.LNKTYPE, "../../outside"),
+        ("device-node", tarfile.CHRTYPE, ""),
+    ],
+)
+def test_safe_extract_archive_rejects_traversal_and_special_members(
+    tmp_path: Path, name: str, member_type: bytes, linkname: str
+) -> None:
+    archive_buffer = io.BytesIO()
+    with tarfile.open(fileobj=archive_buffer, mode="w") as archive:
+        entry = tarfile.TarInfo(name)
+        entry.type = member_type
+        entry.linkname = linkname
+        if member_type == tarfile.REGTYPE:
+            payload = b"unsafe"
+            entry.size = len(payload)
+            archive.addfile(entry, io.BytesIO(payload))
+        else:
+            archive.addfile(entry)
+
+    archive_buffer.seek(0)
+    destination = tmp_path / "restore"
+    with tarfile.open(fileobj=archive_buffer, mode="r:") as archive, pytest.raises(
+        RuntimeError, match="unsafe|unsupported"
+    ):
+        backup.safe_extract_archive(archive, destination)
+
+    assert not (tmp_path / "escape.dump").exists()
+    assert not (tmp_path / "outside").exists()
+
+
+def test_run_redacts_postgres_password_from_process_arguments_and_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, object] = {}
+    password = "encoded@secret"
+    encoded_password = "encoded%40secret"
+    database_url = (
+        "postgresql://paca_runtime:encoded%40secret@postgres.railway.internal:5432/railway"
+        "?sslmode=verify-full"
+    )
+
+    def fake_subprocess_run(args, **kwargs):
+        captured["args"] = list(args)
+        captured["env"] = dict(kwargs["env"])
+        raise backup.subprocess.CalledProcessError(
+            1, args, stderr=f"password rejected: {password}; encoded: {encoded_password}"
+        )
+
+    monkeypatch.setattr(backup.subprocess, "run", fake_subprocess_run)
+
+    with pytest.raises(RuntimeError) as raised:
+        backup.run(["psql", "--dbname", database_url])
+
+    safe_args = captured["args"]
+    safe_url = safe_args[safe_args.index("--dbname") + 1]
+    assert urlsplit(safe_url).password is None
+    assert captured["env"]["PGPASSWORD"] == password
+    assert password not in " ".join(str(argument) for argument in safe_args)
+    assert encoded_password not in str(raised.value)
+    assert password not in str(raised.value)
+    assert "[REDACTED]" in str(raised.value)
+
+
+def test_object_count_passes_the_selected_subprocess_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, object] = {}
+
+    def fake_scalar(db_url: str, sql: str, *, env: dict[str, str] | None = None) -> str:
+        captured["db_url"] = db_url
+        captured["sql"] = sql
+        captured["env"] = env
+        return "17"
+
+    monkeypatch.setattr(backup, "scalar", fake_scalar)
+    selected_env = {"PATH": "/usr/bin", "HOME": "/tmp"}
+
+    assert backup.object_count("postgresql://local/paca", env=selected_env) == 17
+    assert captured["db_url"] == "postgresql://local/paca"
+    assert captured["env"] == selected_env
+    assert "pg_class" in str(captured["sql"])
+
+
+def test_isolated_restore_environment_does_not_inherit_backup_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:secret@db.example/paca")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "s3-secret")
+    monkeypatch.setenv("PACA_BACKUP_ENCRYPTION_KEY_HEX", "ab" * 32)
+    monkeypatch.setenv("DB_CA_PEM", "private certificate material")
+
+    env = backup.isolated_restore_environment()
+
+    assert "DATABASE_URL" not in env
+    assert "AWS_SECRET_ACCESS_KEY" not in env
+    assert "PACA_BACKUP_ENCRYPTION_KEY_HEX" not in env
+    assert "DB_CA_PEM" not in env
+    assert env["PATH"]
+    assert env["HOME"]
+
+
+def test_secure_database_uri_enforces_verify_full_and_preserves_other_options(tmp_path: Path) -> None:
+    ca_path = str(tmp_path / "railway ca.pem")
+    base = (
+        "postgresql://demo:secret@db.example:5432/paca"
+        "?sslmode=require&sslrootcert=%2Ftmp%2Fold.pem&connect_timeout=7"
+    )
+    result = backup.secure_database_uri(base, ca_path)
+    parsed = urlsplit(result)
+    query = dict(parse_qsl(parsed.query, keep_blank_values=True))
+    pairs = parse_qsl(parsed.query, keep_blank_values=True)
+
+    assert parsed.scheme == "postgresql"
+    assert parsed.hostname == "db.example"
+    assert parsed.path == "/paca"
+    assert query["sslmode"] == "verify-full"
+    assert unquote(query["sslrootcert"]) == ca_path
+    assert query["connect_timeout"] == "7"
+    assert [key for key, _ in pairs].count("sslmode") == 1
+    assert [key for key, _ in pairs].count("sslrootcert") == 1
+
+
+def test_database_uri_replaces_database_name_and_keeps_verified_tls(tmp_path: Path) -> None:
+    ca_path = str(tmp_path / "db-ca.pem")
+    result = backup.database_uri(
+        "postgresql://demo:secret@db.example:5432/source?sslmode=disable",
+        "database with spaces",
+        ca_path,
+    )
+    parsed = urlsplit(result)
+    query = dict(parse_qsl(parsed.query, keep_blank_values=True))
+
+    assert unquote(parsed.path) == "/database with spaces"
+    assert query["sslmode"] == "verify-full"
+    assert query["sslrootcert"] == ca_path
+
+
+@pytest.mark.parametrize("uri", ["", "mysql://db.example/paca", "postgresql:///missing-host"])
+def test_secure_database_uri_rejects_invalid_postgres_urls(uri: str, tmp_path: Path) -> None:
+    with pytest.raises(RuntimeError, match="valid PostgreSQL URI"):
+        backup.secure_database_uri(uri, str(tmp_path / "db-ca.pem"))
+
+
+
+def test_audit_stored_backups_reports_orphan_without_deleting_it(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    orphan_key = "paca-prototype/interrupted-upload.pacaenc"
+
+    class FakeS3:
+        def list_objects_v2(self, **kwargs):
+            assert kwargs["Prefix"] == "paca-prototype/"
+            return {
+                "Contents": [{"Key": orphan_key}],
+                "IsTruncated": False,
+            }
+
+    with pytest.raises(RuntimeError, match="no authenticated recovery-evidence"):
+        backup.audit_stored_backups(FakeS3(), "test-bucket", bytes.fromhex("ab" * 32))
+
+    output = json.loads(capsys.readouterr().out)
+    assert output["event"] == "PACA_PROTOTYPE_BACKUP_AUDIT_EMPTY"
+    assert output["backup_objects_without_evidence"] == [orphan_key]
+
+
+def test_restore_test_bounds_postgres_startup_and_redirects_server_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bundle_dir = tmp_path / "bundle"
+    bundle_dir.mkdir()
+    (bundle_dir / "globals.sql").write_text("-- synthetic globals", encoding="utf-8")
+    (bundle_dir / "database-000.dump").write_bytes(b"synthetic dump")
+
+    restore_root = tmp_path / "restore-root"
+    commands: list[list[str]] = []
+    stop_commands: list[list[str]] = []
+
+    def fake_mkdtemp(*, prefix: str) -> str:
+        assert prefix == "paca-restore-test-"
+        restore_root.mkdir()
+        return str(restore_root)
+
+    def fake_run(args: list[str], *, stdout=None, env=None):
+        commands.append(list(args))
+        return type("Completed", (), {"stdout": "", "stderr": ""})()
+
+    def fake_subprocess_run(args: list[str], **kwargs):
+        stop_commands.append(list(args))
+        return type("Completed", (), {"returncode": 0})()
+
+    monkeypatch.setattr(backup.os, "geteuid", lambda: 1000)
+    monkeypatch.setattr(backup.tempfile, "mkdtemp", fake_mkdtemp)
+    monkeypatch.setattr(backup, "run", fake_run)
+    monkeypatch.setattr(backup, "object_count", lambda db_url, env=None: 3)
+    monkeypatch.setattr(backup.subprocess, "run", fake_subprocess_run)
+
+    result = backup.restore_test(
+        bundle_dir,
+        {
+            "databases": [
+                {"name": "postgres", "archive": "database-000.dump", "user_object_count": 3}
+            ]
+        },
+    )
+
+    start_command = next(command for command in commands if command[-1] == "start")
+    assert "-l" in start_command
+    assert start_command[start_command.index("-l") + 1].endswith("postgres.log")
+    assert "-t" in start_command
+    assert start_command[start_command.index("-t") + 1] == "60"
+    assert any(command[-1] == "stop" for command in stop_commands)
+    assert stop_commands[0][stop_commands[0].index("-t") + 1] == "10"
+    assert result["restored_databases"] == [{"database": "postgres", "user_objects": 3}]
+    assert result["globals_export_present"] is True
+
+
+def test_backup_key_escrow_wraps_key_without_exposing_plaintext() -> None:
+    key = bytes.fromhex("ab" * 32)
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=3072)
+    public_key = private_key.public_key()
+    public_pem = public_key.public_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PublicFormat.SubjectPublicKeyInfo,
+    ).decode("ascii")
+
+    envelope = backup.wrap_backup_encryption_key(key, public_pem)
+    wrapped = base64.b64decode(envelope["wrapped_key_base64"], validate=True)
+    recovered = private_key.decrypt(
+        wrapped,
+        padding.OAEP(
+            mgf=padding.MGF1(algorithm=hashes.SHA256()),
+            algorithm=hashes.SHA256(),
+            label=b"PACA-PROTOTYPE-BACKUP-KEY-ESCROW-V1",
+        ),
+    )
+
+    assert envelope["event"] == "PACA_PROTOTYPE_BACKUP_KEY_ESCROW_WRAPPED"
+    assert envelope["algorithm"] == "RSA-OAEP-SHA256"
+    assert recovered == key
+    assert key.hex() not in str(envelope)
+    assert len(envelope["public_key_fingerprint_sha256"]) == 64
+
+
+def test_backup_key_challenge_proof_verifies_wrapped_key_matches_configured_key() -> None:
+    key = bytes.fromhex("ab" * 32)
+    challenge_hex = "cd" * 32
+
+    proof = backup.backup_key_challenge_proof(key, challenge_hex)
+    expected = hmac.new(
+        key,
+        b"PACA-BACKUP-ESCROW-CHECK-V1\x00" + bytes.fromhex(challenge_hex),
+        hashlib.sha256,
+    ).hexdigest()
+
+    assert proof == expected
+    assert key.hex() not in proof
+
+
+@pytest.mark.parametrize("challenge", ["", "aa" * 31, "gg" * 32])
+def test_backup_key_challenge_proof_rejects_invalid_challenge(challenge: str) -> None:
+    with pytest.raises(RuntimeError, match="exactly 32 bytes"):
+        backup.backup_key_challenge_proof(bytes.fromhex("ab" * 32), challenge)
+
+
+def test_backup_key_escrow_rejects_short_rsa_keys() -> None:
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    public_pem = private_key.public_key().public_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PublicFormat.SubjectPublicKeyInfo,
+    ).decode("ascii")
+    with pytest.raises(RuntimeError, match="at least 3072 bits"):
+        backup.wrap_backup_encryption_key(bytes.fromhex("ab" * 32), public_pem)
+
+def test_database_audit_query_is_read_only_and_never_selects_hmac_material() -> None:
+    sql = backup.DATABASE_AUDIT_SQL
+    runtime_sql = backup.RUNTIME_AUDIT_SQL
+    assert sql.lstrip().startswith("BEGIN READ ONLY;")
+    assert runtime_sql.lstrip().startswith("BEGIN READ ONLY;")
+    assert "SET LOCAL statement_timeout" in sql
+    assert "tenant_context_keys" in sql
+    assert "digest(key_material, 'sha256')" in sql
+    assert "SELECT key_material" not in sql
+    assert "has_table_privilege" in sql
+    assert "relrowsecurity" in sql
+    assert "paca_private" in runtime_sql
+    assert "private_key_select" in runtime_sql
+
+
+def test_database_audit_rejects_hmac_key_that_is_not_the_only_enabled_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hmac_key = bytes.fromhex("12" * 32)
+    admin_report = {
+        "tenant_context_key_store": {
+            "row_count": 2,
+            "enabled_count": 2,
+            "key_ids": ["v1", "v2"],
+            "enabled_key_ids": ["v1", "v2"],
+            "key_fingerprints_sha256": {
+                "v1": hashlib.sha256(hmac_key).hexdigest(),
+                "v2": hashlib.sha256(bytes.fromhex("34" * 32)).hexdigest(),
+            },
+        },
+    }
+
+    monkeypatch.setattr(
+        backup,
+        "run",
+        lambda args, **kwargs: SimpleNamespace(stdout=json.dumps(admin_report)),
+    )
+    ca_pem = (
+        "-----BEGIN CERTIFICATE-----\\n"
+        "ZmFrZS1jZXJ0aWZpY2F0ZS1kYXRh\\n"
+        "-----END CERTIFICATE-----\\n"
+    )
+
+    with pytest.raises(RuntimeError, match="not the only enabled database key"):
+        backup.audit_database_read_only(
+            "postgresql://admin:secret@db.example:5432/railway",
+            ca_pem,
+            hmac_key.hex(),
+            "v1",
+            "postgresql://paca_runtime:secret@db.example:5432/railway",
+        )
+
+
+def test_database_audit_rejects_overprivileged_api_runtime_role(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hmac_key = bytes.fromhex("12" * 32)
+    fingerprint = hashlib.sha256(hmac_key).hexdigest()
+    admin_report = {
+        "tenant_context_key_store": {
+            "row_count": 1,
+            "enabled_count": 1,
+            "key_ids": ["v1"],
+            "enabled_key_ids": ["v1"],
+            "key_fingerprints_sha256": {"v1": fingerprint},
+        },
+    }
+    runtime_report = {
+        "current_user": "paca_runtime",
+        "session_user": "paca_runtime",
+        "private_schema_usage": False,
+        "private_key_select": False,
+        "role": {
+            "superuser": True,
+            "create_role": False,
+            "create_database": False,
+            "bypass_rls": False,
+            "replication": False,
+        },
+        "database_create": False,
+        "public_schema_create": False,
+        "row_security_setting": "on",
+        "memberships": [],
+    }
+
+    def fake_run(args: list[str], **kwargs):
+        payload = runtime_report if args[-1] == backup.RUNTIME_AUDIT_SQL else admin_report
+        return SimpleNamespace(stdout="BEGIN\nSET\n" + json.dumps(payload) + "\nCOMMIT\n")
+
+    monkeypatch.setattr(backup, "run", fake_run)
+    ca_pem = (
+        "-----BEGIN CERTIFICATE-----\\n"
+        "ZmFrZS1jZXJ0aWZpY2F0ZS1kYXRh\\n"
+        "-----END CERTIFICATE-----\\n"
+    )
+
+    with pytest.raises(RuntimeError, match="least-privilege checks"):
+        backup.audit_database_read_only(
+            "postgresql://admin:secret@db.example:5432/railway",
+            ca_pem,
+            hmac_key.hex(),
+            "v1",
+            "postgresql://paca_runtime:secret@db.example:5432/railway",
+        )
+
+
+def test_database_audit_verifies_hmac_and_actual_api_runtime_login(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: list[list[str]] = []
+    hmac_key = bytes.fromhex("12" * 32)
+    fingerprint = hashlib.sha256(hmac_key).hexdigest()
+    admin_report = {
+        "database": "railway",
+        "runtime_role": {"exists": True, "superuser": False},
+        "tenant_context_key_store": {
+            "row_count": 1,
+            "enabled_count": 1,
+            "key_ids": ["v1"],
+            "enabled_key_ids": ["v1"],
+            "key_fingerprints_sha256": {"v1": fingerprint},
+            "runtime_can_select": False,
+        },
+    }
+    runtime_report = {
+        "current_user": "paca_runtime",
+        "session_user": "paca_runtime",
+        "private_schema_usage": False,
+        "private_key_select": False,
+        "role": {"superuser": False, "create_role": False, "create_database": False, "bypass_rls": False, "replication": False},
+        "database_create": False,
+        "public_schema_create": False,
+        "row_security_setting": "on",
+        "memberships": [],
+    }
+
+    def fake_run(args: list[str], *, stdout=None, env=None):
+        captured.append(args)
+        payload = runtime_report if args[-1] == backup.RUNTIME_AUDIT_SQL else admin_report
+        return SimpleNamespace(stdout="BEGIN\nSET\n" + json.dumps(payload) + "\nCOMMIT\n")
+
+    monkeypatch.setattr(backup, "run", fake_run)
+    ca_pem = (
+        "-----BEGIN CERTIFICATE-----\n"
+        "ZmFrZS1jZXJ0aWZpY2F0ZS1kYXRh\n"
+        "-----END CERTIFICATE-----\n"
+    )
+    report = backup.audit_database_read_only(
+        "postgresql://admin:secret@db.example:5432/railway",
+        ca_pem,
+        hmac_key.hex(),
+        "v1",
+        "postgresql://paca_runtime:runtime-secret@db.example:5432/railway",
+    )
+
+    assert len(captured) == 2
+    for args in captured:
+        database_uri_arg = args[args.index("--dbname") + 1]
+        assert "sslmode=verify-full" in database_uri_arg
+        assert "sslrootcert=" in database_uri_arg
+    assert report["event"] == "PACA_PROTOTYPE_DATABASE_READONLY_AUDIT"
+    assert report["sensitive_key_material_returned"] is False
+    assert report["hmac_key_material_returned"] is False
+    assert report["tenant_context_key_store"]["configured_key_matches_database"] is True
+    assert report["api_runtime_connection"]["authenticated_as_runtime_role"] is True
+    assert report["api_runtime_connection"]["private_key_store_is_inaccessible"] is True
+    assert "key_fingerprints_sha256" not in json.dumps(report)
+    assert hmac_key.hex() not in json.dumps(report)
+    assert "runtime-secret" not in json.dumps(report)
+    assert "secret" not in json.dumps(report)
+
+
+def test_database_audit_rejects_hmac_mismatch_before_runtime_probe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hmac_key = bytes.fromhex("12" * 32)
+    payload = {
+        "tenant_context_key_store": {
+            "row_count": 1,
+            "enabled_count": 1,
+            "key_ids": ["v1"],
+            "key_fingerprints_sha256": {"v1": "0" * 64},
+        }
+    }
+    calls = 0
+
+    def fake_run(args: list[str], *, stdout=None, env=None):
+        nonlocal calls
+        calls += 1
+        return SimpleNamespace(stdout=json.dumps(payload) + "\n")
+
+    monkeypatch.setattr(backup, "run", fake_run)
+    ca_pem = (
+        "-----BEGIN CERTIFICATE-----\n"
+        "ZmFrZS1jZXJ0aWZpY2F0ZS1kYXRh\n"
+        "-----END CERTIFICATE-----\n"
+    )
+    with pytest.raises(RuntimeError, match="not the only enabled database key or its fingerprint does not match"):
+        backup.audit_database_read_only(
+            "postgresql://admin:secret@db.example:5432/railway",
+            ca_pem, hmac_key.hex(), "v1",
+            "postgresql://paca_runtime:runtime-secret@db.example:5432/railway",
+        )
+    assert calls == 1
