@@ -1091,6 +1091,50 @@ class PostgresStore:
             ).fetchone()
         return dict(row) if row else None
 
+    def store_ai_risk_mitigation_evidence_blob(
+        self, *, tenant_id: str, actor_subject: str, request_id: str | None,
+        risk_id: UUID | str, mitigation_id: UUID | str, evidence_id: UUID | str,
+        sha256: str, content_type: str, content_length: int, encryption_key_id: str,
+        nonce: bytes, ciphertext: bytes,
+    ) -> dict[str, Any] | None:
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, actor_subject)
+            row = conn.execute(
+                """
+                SELECT * FROM public.paca_store_ai_risk_mitigation_evidence_blob(
+                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                )
+                """,
+                (
+                    tenant_id, actor_subject, request_id, UUID(str(risk_id)),
+                    UUID(str(mitigation_id)), UUID(str(evidence_id)), sha256,
+                    content_type, content_length, encryption_key_id, nonce, ciphertext,
+                ),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def get_ai_risk_mitigation_evidence_blob(
+        self, tenant_id: str, principal_id: str,
+        risk_id: UUID | str, mitigation_id: UUID | str, evidence_id: UUID | str,
+    ) -> dict[str, Any] | None:
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            row = conn.execute(
+                """
+                SELECT tenant_id, risk_id, mitigation_id, evidence_id, sha256,
+                       content_type, content_length, encryption_key_id, nonce,
+                       ciphertext, uploaded_by, uploaded_at
+                FROM public.ai_risk_mitigation_evidence_blobs
+                WHERE tenant_id = %s AND risk_id = %s
+                  AND mitigation_id = %s AND evidence_id = %s
+                """,
+                (
+                    tenant_id, UUID(str(risk_id)), UUID(str(mitigation_id)),
+                    UUID(str(evidence_id)),
+                ),
+            ).fetchone()
+        return dict(row) if row else None
+
     def list_ai_risk_mitigation_evidence(
         self, tenant_id: str, principal_id: str, risk_id: UUID | str,
         mitigation_id: UUID | str, *, limit: int = 100,
