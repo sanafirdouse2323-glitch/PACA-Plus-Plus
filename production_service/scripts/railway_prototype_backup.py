@@ -529,7 +529,7 @@ def rotate_runtime_password(database_url: str, ca_pem: str, new_password: str) -
         secure_url = secure_database_uri(database_url, str(ca_path))
         sql_path = root / "rotate-runtime-role.sql"
         sql_path.write_text(
-            r"""\\getenv paca_runtime_password PACA_RUNTIME_PASSWORD_NEW
+            r"""\getenv paca_runtime_password PACA_RUNTIME_PASSWORD_NEW
 BEGIN;
 DO $paca_runtime_password_guard$
 BEGIN
