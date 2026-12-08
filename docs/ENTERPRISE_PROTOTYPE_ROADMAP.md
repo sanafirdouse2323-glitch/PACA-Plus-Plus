@@ -375,7 +375,7 @@ These may be future extensions. Excluding them does not excuse incomplete securi
 
 ## 8. Prototype completion checklist
 
-**Overall completion: 0/14 acceptance gates fully verified.** This is a conservative full-scope gate count, not a component tally and not a claim that no working components exist. PR #101 has materially advanced the three-workload integration and PR #102 (or its successor change) adds mitigation/evidence APIs on the current working branch; individual rows below record those partial capabilities. A gate is complete only when every criterion in its evidence definition is connected to the runtime path and supported by reproducible acceptance evidence. In particular, a passing synthetic CI demonstration does not by itself complete enterprise identity administration, dashboard coverage, external evidence authenticity, or independent security assessment.
+**Overall completion: 0/14 acceptance gates fully verified.** This is a conservative full-scope gate count, not a component tally and not a claim that no working components exist. PR #101 has materially advanced the three-workload integration; this working-branch change adds mitigation/evidence APIs, and individual rows below record those partial capabilities. A gate is complete only when every criterion in its evidence definition is connected to the runtime path and supported by reproducible acceptance evidence. In particular, a passing synthetic CI demonstration does not by itself complete enterprise identity administration, dashboard coverage, external evidence authenticity, or independent security assessment.
 
 | # | Work area | Completion evidence required | Status |
 |---:|---|---|---|
