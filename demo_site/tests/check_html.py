@@ -63,7 +63,7 @@ def main() -> None:
     if source.count('data-page="assessment"') != 1 or "NO COMPARATIVE CLAIM" not in source:
         raise SystemExit("Evidence and limitations section is missing or duplicated")
     combined = source + app
-    if "not telemetry" not in combined.lower() or "synthetic" not in combined.lower():
+    if "not live telemetry" not in combined.lower() or "synthetic" not in combined.lower():
         raise SystemExit("Synthetic-data boundary must remain explicit")
     if "does not detect prompt injection" not in combined.lower():
         raise SystemExit("Prompt-injection detection limitation must remain explicit")
