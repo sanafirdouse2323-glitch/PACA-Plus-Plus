@@ -1641,6 +1641,8 @@ def create_app(
                 assigned_to=payload.assigned_to,
             )
         except Exception as exc:
+            if getattr(exc, "sqlstate", None) == "23514":
+                raise HTTPException(status_code=422, detail={"code": "directory_member_not_active"}) from exc
             if getattr(exc, "sqlstate", None) == "23503":
                 raise HTTPException(status_code=404, detail={"code": "incident_reference_not_found"}) from exc
             if getattr(exc, "sqlstate", None) == "23505":
@@ -1754,6 +1756,8 @@ def create_app(
         except HTTPException:
             raise
         except Exception as exc:
+            if getattr(exc, "sqlstate", None) == "23514":
+                raise HTTPException(status_code=422, detail={"code": "directory_member_not_active"}) from exc
             logger.exception("security incident update failed")
             raise HTTPException(status_code=503, detail={"code": "incident_store_unavailable"}) from exc
         if row is None:
@@ -2102,6 +2106,8 @@ def create_app(
                 review_due_at=payload.review_due_at,
             )
         except Exception as exc:
+            if getattr(exc, "sqlstate", None) == "23514":
+                raise HTTPException(status_code=422, detail={"code": "directory_member_not_active"}) from exc
             if getattr(exc, "sqlstate", None) == "23503":
                 raise HTTPException(status_code=404, detail={"code": "application_not_found"}) from exc
             if getattr(exc, "sqlstate", None) == "23505":
@@ -2201,6 +2207,8 @@ def create_app(
         except RiskUpdateError as exc:
             raise HTTPException(status_code=422, detail={"code": "invalid_risk_update"}) from exc
         except Exception as exc:
+            if getattr(exc, "sqlstate", None) == "23514":
+                raise HTTPException(status_code=422, detail={"code": "directory_member_not_active"}) from exc
             logger.exception("AI risk update failed")
             raise HTTPException(status_code=503, detail={"code": "risk_registry_unavailable"}) from exc
         if row is None:
@@ -2228,6 +2236,8 @@ def create_app(
                 due_at=payload.due_at,
             )
         except Exception as exc:
+            if getattr(exc, "sqlstate", None) == "23514":
+                raise HTTPException(status_code=422, detail={"code": "directory_member_not_active"}) from exc
             if getattr(exc, "sqlstate", None) == "23503":
                 raise HTTPException(status_code=404, detail={"code": "risk_or_application_not_found"}) from exc
             if getattr(exc, "sqlstate", None) == "23505":
@@ -2318,6 +2328,8 @@ def create_app(
         except RiskUpdateError as exc:
             raise HTTPException(status_code=422, detail={"code": "invalid_mitigation_update"}) from exc
         except Exception as exc:
+            if getattr(exc, "sqlstate", None) == "23514":
+                raise HTTPException(status_code=422, detail={"code": "directory_member_not_active"}) from exc
             if getattr(exc, "sqlstate", None) == "23503":
                 raise HTTPException(status_code=404, detail={"code": "risk_or_mitigation_not_found"}) from exc
             logger.exception("AI risk mitigation update failed")
