@@ -58,9 +58,9 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e "production_service[dev,audit-export]"
           python -m pip install -r agent/requirements-langgraph.txt
+          python -m pip check
       - name: Syntax-check one-shot encrypted Railway backup runner
         run: python -m py_compile production_service/scripts/railway_prototype_backup.py
-          python -m pip check
       - name: Test the host-side PACA++ client
         run: python -m pytest agent/tests -q
       - name: Validate the self-contained local demo runner
