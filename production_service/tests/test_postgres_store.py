@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
@@ -16,6 +17,7 @@ from paca_service.adapters import AdapterRouter
 from paca_service.app import create_app
 from paca_service.auth import Principal
 from paca_service.config import Settings
+from paca_service.evidence_vault import EvidenceVault
 from paca_service.security import canonical_digest
 from paca_service.store import (
     AlertVersionConflict,
@@ -2650,6 +2652,165 @@ class TestPostgresStoreIntegration:
         assert privileges["can_set_enforcement"] is True
         assert privileges["can_call_assignment_trigger"] is False
         assert privileges["can_call_history_trigger"] is False
+
+    def test_encrypted_evidence_artifact_blob_is_tenant_scoped_immutable_and_digest_bound(self):
+        application = self.store.create_ai_application(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="blob-app-create-" + uuid4().hex,
+            workload_subject="blob-workload-" + uuid4().hex,
+            name="Encrypted evidence workload",
+            owner_subject="application-owner",
+            department_id="security",
+            provider="synthetic",
+            model="synthetic-v1",
+            purpose="Exercise immutable encrypted evidence storage.",
+            environment="test",
+            data_scopes=[],
+        )
+        approved = self.store.review_ai_application(
+            tenant_id=self.tenant_id,
+            reviewer_subject="blob-app-reviewer",
+            request_id="blob-app-review-" + uuid4().hex,
+            application_id=application["application_id"],
+            new_status="approved",
+            rationale="Approve the evidence storage test workload.",
+            conditions={},
+        )
+        assert approved is not None and approved["status"] == "approved"
+        risk = self.store.create_ai_risk(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="blob-risk-" + uuid4().hex,
+            risk_id=uuid4(),
+            application_id=application["application_id"],
+            category="data_protection",
+            title="Encrypted evidence test risk",
+            description="A synthetic risk associated with an uploaded evidence artifact.",
+            likelihood=2,
+            impact=3,
+            mitigation_plan="Store an authenticated encrypted artifact.",
+            owner_subject="risk-owner",
+            review_due_at=None,
+        )
+        mitigation = self.store.create_ai_risk_mitigation(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="blob-mitigation-" + uuid4().hex,
+            risk_id=risk["risk_id"],
+            mitigation_id=uuid4(),
+            title="Store evidence artifact",
+            description="Attach an encrypted artifact to the mitigation.",
+            owner_subject="mitigation-owner",
+            due_at=None,
+        )
+        assert mitigation is not None
+
+        plaintext = b"synthetic evidence artifact for PostgreSQL integration"
+        vault = EvidenceVault(bytes.fromhex("33" * 32), "integration-key-v1")
+        encrypted = vault.encrypt(
+            tenant_id=self.tenant_id,
+            risk_id=str(risk["risk_id"]),
+            mitigation_id=str(mitigation["mitigation_id"]),
+            evidence_id=str(uuid4()),
+            plaintext=plaintext,
+            content_type="text/plain",
+        )
+        evidence_id = UUID(str(encrypted_aad_id := str(uuid4())))
+        # Use the evidence ID bound into the ciphertext AAD when storing and retrieving.
+        encrypted = vault.encrypt(
+            tenant_id=self.tenant_id,
+            risk_id=str(risk["risk_id"]),
+            mitigation_id=str(mitigation["mitigation_id"]),
+            evidence_id=str(evidence_id),
+            plaintext=plaintext,
+            content_type="text/plain",
+        )
+        evidence = self.store.submit_ai_risk_mitigation_evidence(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="blob-evidence-" + uuid4().hex,
+            risk_id=risk["risk_id"],
+            mitigation_id=mitigation["mitigation_id"],
+            evidence_id=evidence_id,
+            evidence_type="test_run",
+            evidence_reference="synthetic-test-run-001",
+            sha256=encrypted.sha256,
+            description="Synthetic encrypted evidence artifact.",
+        )
+        assert evidence is not None
+
+        stored = self.store.store_ai_risk_mitigation_evidence_blob(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="blob-store-" + uuid4().hex,
+            risk_id=risk["risk_id"],
+            mitigation_id=mitigation["mitigation_id"],
+            evidence_id=evidence_id,
+            sha256=encrypted.sha256,
+            content_type=encrypted.content_type,
+            content_length=encrypted.content_length,
+            encryption_key_id=encrypted.encryption_key_id,
+            nonce=encrypted.nonce,
+            ciphertext=encrypted.ciphertext,
+        )
+        assert stored is not None
+        assert plaintext not in stored["ciphertext"]
+        restored = self.store.get_ai_risk_mitigation_evidence_blob(
+            self.tenant_id, self.principal_id, risk["risk_id"], mitigation["mitigation_id"], evidence_id
+        )
+        assert restored is not None
+        assert vault.decrypt(
+            tenant_id=self.tenant_id,
+            risk_id=str(risk["risk_id"]),
+            mitigation_id=str(mitigation["mitigation_id"]),
+            evidence_id=str(evidence_id),
+            sha256=restored["sha256"],
+            content_type=restored["content_type"],
+            content_length=restored["content_length"],
+            encryption_key_id=restored["encryption_key_id"],
+            nonce=restored["nonce"],
+            ciphertext=restored["ciphertext"],
+        ) == plaintext
+
+        assert self.store.get_ai_risk_mitigation_evidence_blob(
+            self.tenant_id + "-other", self.principal_id,
+            risk["risk_id"], mitigation["mitigation_id"], evidence_id
+        ) is None
+
+        with pytest.raises(psycopg.Error) as digest_mismatch:
+            self.store.store_ai_risk_mitigation_evidence_blob(
+                tenant_id=self.tenant_id,
+                actor_subject=self.principal_id,
+                request_id="blob-bad-digest-" + uuid4().hex,
+                risk_id=risk["risk_id"],
+                mitigation_id=mitigation["mitigation_id"],
+                evidence_id=evidence_id,
+                sha256=hashlib.sha256(b"different plaintext").hexdigest(),
+                content_type=encrypted.content_type,
+                content_length=encrypted.content_length,
+                encryption_key_id=encrypted.encryption_key_id,
+                nonce=encrypted.nonce,
+                ciphertext=encrypted.ciphertext,
+            )
+        assert digest_mismatch.value.sqlstate == "22023"
+
+        with pytest.raises(psycopg.Error) as duplicate:
+            self.store.store_ai_risk_mitigation_evidence_blob(
+                tenant_id=self.tenant_id,
+                actor_subject=self.principal_id,
+                request_id="blob-duplicate-" + uuid4().hex,
+                risk_id=risk["risk_id"],
+                mitigation_id=mitigation["mitigation_id"],
+                evidence_id=evidence_id,
+                sha256=encrypted.sha256,
+                content_type=encrypted.content_type,
+                content_length=encrypted.content_length,
+                encryption_key_id=encrypted.encryption_key_id,
+                nonce=encrypted.nonce,
+                ciphertext=encrypted.ciphertext,
+            )
+        assert duplicate.value.sqlstate == "23505"
 
     def test_security_monitoring_detects_repeated_denials_and_tracks_alert_lifecycle(self):
         request_ids = ["monitor-denial-" + uuid4().hex for _ in range(3)]
