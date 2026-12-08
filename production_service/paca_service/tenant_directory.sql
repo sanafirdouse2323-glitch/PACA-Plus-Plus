@@ -99,6 +99,12 @@ BEGIN
        OR current_setting('paca.ctx_principal_id', true) IS DISTINCT FROM p_actor_subject THEN
         RAISE EXCEPTION 'tenant directory identity context mismatch' USING ERRCODE = '42501';
     END IF;
+    -- Serialize roster mutations with assignment writes for this tenant. Without
+    -- this shared lock, a member could be deactivated concurrently with a new
+    -- risk/task/incident assignment after the EXISTS checks below.
+    PERFORM pg_advisory_xact_lock(
+        hashtextextended('paca-tenant-directory:' || p_tenant_id, 0)
+    );
     IF p_subject IS NULL OR p_subject <> btrim(p_subject) OR length(p_subject) NOT BETWEEN 1 AND 256
        OR p_display_name IS NULL OR p_display_name <> btrim(p_display_name)
           OR length(p_display_name) NOT BETWEEN 1 AND 160
@@ -184,6 +190,10 @@ BEGIN
        OR current_setting('paca.ctx_principal_id', true) IS DISTINCT FROM p_actor_subject THEN
         RAISE EXCEPTION 'tenant directory settings identity context mismatch' USING ERRCODE = '42501';
     END IF;
+    -- Share the same transaction lock as roster upserts and assignment triggers.
+    PERFORM pg_advisory_xact_lock(
+        hashtextextended('paca-tenant-directory:' || p_tenant_id, 0)
+    );
     IF p_enabled IS NULL THEN
         RAISE EXCEPTION 'directory enforcement state is required' USING ERRCODE = '22023';
     END IF;
@@ -192,6 +202,47 @@ BEGIN
         WHERE tenant_id = p_tenant_id AND status = 'active'
     ) THEN
         RAISE EXCEPTION 'directory enforcement requires at least one active member' USING ERRCODE = '22023';
+    END IF;
+    IF p_enabled AND (
+        EXISTS (
+            SELECT 1
+            FROM public.ai_risks r
+            LEFT JOIN public.ai_tenant_directory_members m
+              ON m.tenant_id = r.tenant_id
+             AND m.subject = r.owner_subject
+             AND m.status = 'active'
+            WHERE r.tenant_id = p_tenant_id
+              AND r.status NOT IN ('accepted', 'closed')
+              AND r.owner_subject IS NOT NULL
+              AND m.subject IS NULL
+        )
+        OR EXISTS (
+            SELECT 1
+            FROM public.ai_risk_mitigations mtn
+            LEFT JOIN public.ai_tenant_directory_members m
+              ON m.tenant_id = mtn.tenant_id
+             AND m.subject = mtn.owner_subject
+             AND m.status = 'active'
+            WHERE mtn.tenant_id = p_tenant_id
+              AND mtn.status IN ('open', 'in_progress')
+              AND mtn.owner_subject IS NOT NULL
+              AND m.subject IS NULL
+        )
+        OR EXISTS (
+            SELECT 1
+            FROM public.security_incidents i
+            LEFT JOIN public.ai_tenant_directory_members m
+              ON m.tenant_id = i.tenant_id
+             AND m.subject = i.assigned_to
+             AND m.status = 'active'
+            WHERE i.tenant_id = p_tenant_id
+              AND i.status NOT IN ('resolved', 'closed')
+              AND i.assigned_to IS NOT NULL
+              AND m.subject IS NULL
+        )
+    ) THEN
+        RAISE EXCEPTION 'active risk, mitigation or incident assignments must belong to active directory members before enforcement is enabled'
+            USING ERRCODE = '23514';
     END IF;
 
     INSERT INTO public.ai_tenant_directory_settings (
@@ -234,6 +285,15 @@ DECLARE
     enforcement_enabled BOOLEAN;
     member_subject TEXT;
 BEGIN
+    IF TG_TABLE_NAME NOT IN ('ai_risks', 'ai_risk_mitigations', 'security_incidents') THEN
+        RAISE EXCEPTION 'directory validation trigger attached to unsupported table'
+            USING ERRCODE = '22023';
+    END IF;
+    -- This is the same lock used by directory administration. It makes checking
+    -- an active member and writing an assignment atomic against roster changes.
+    PERFORM pg_advisory_xact_lock(
+        hashtextextended('paca-tenant-directory:' || NEW.tenant_id, 0)
+    );
     SELECT settings.enforcement_enabled INTO enforcement_enabled
     FROM public.ai_tenant_directory_settings settings
     WHERE settings.tenant_id = NEW.tenant_id;
@@ -241,17 +301,23 @@ BEGIN
 
     IF TG_TABLE_NAME = 'ai_risks' THEN
         member_subject := NEW.owner_subject;
-        IF TG_OP = 'UPDATE' AND OLD.owner_subject IS NOT DISTINCT FROM NEW.owner_subject THEN
+        IF TG_OP = 'UPDATE'
+           AND OLD.owner_subject IS NOT DISTINCT FROM NEW.owner_subject
+           AND NEW.status IN ('accepted', 'closed') THEN
             RETURN NEW;
         END IF;
     ELSIF TG_TABLE_NAME = 'ai_risk_mitigations' THEN
         member_subject := NEW.owner_subject;
-        IF TG_OP = 'UPDATE' AND OLD.owner_subject IS NOT DISTINCT FROM NEW.owner_subject THEN
+        IF TG_OP = 'UPDATE'
+           AND OLD.owner_subject IS NOT DISTINCT FROM NEW.owner_subject
+           AND NEW.status NOT IN ('open', 'in_progress') THEN
             RETURN NEW;
         END IF;
     ELSIF TG_TABLE_NAME = 'security_incidents' THEN
         member_subject := NEW.assigned_to;
-        IF TG_OP = 'UPDATE' AND OLD.assigned_to IS NOT DISTINCT FROM NEW.assigned_to THEN
+        IF TG_OP = 'UPDATE'
+           AND OLD.assigned_to IS NOT DISTINCT FROM NEW.assigned_to
+           AND NEW.status IN ('resolved', 'closed') THEN
             RETURN NEW;
         END IF;
     ELSE
