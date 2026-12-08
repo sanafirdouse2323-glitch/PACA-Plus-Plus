@@ -593,7 +593,7 @@ def test_database_audit_rejects_hmac_mismatch_before_runtime_probe(
         "ZmFrZS1jZXJ0aWZpY2F0ZS1kYXRh\n"
         "-----END CERTIFICATE-----\n"
     )
-    with pytest.raises(RuntimeError, match="does not match the enabled database key"):
+    with pytest.raises(RuntimeError, match="not the only enabled database key or its fingerprint does not match"):
         backup.audit_database_read_only(
             "postgresql://admin:secret@db.example:5432/railway",
             ca_pem, hmac_key.hex(), "v1",
