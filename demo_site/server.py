@@ -7,7 +7,11 @@ from urllib.parse import urlsplit
 
 
 ROOT = Path(__file__).resolve().parent
-INDEX = ROOT / "index.html"
+ASSETS = {
+    "/": (ROOT / "index.html", "text/html; charset=utf-8"),
+    "/index.html": (ROOT / "index.html", "text/html; charset=utf-8"),
+    "/app.js": (ROOT / "app.js", "text/javascript; charset=utf-8"),
+}
 
 
 class DemoHandler(BaseHTTPRequestHandler):
@@ -28,37 +32,38 @@ class DemoHandler(BaseHTTPRequestHandler):
         self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
         self.send_header(
             "Content-Security-Policy",
-            "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
+            "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; "
             "img-src data:; connect-src 'none'; font-src 'none'; form-action 'none'; "
             "base-uri 'none'; frame-ancestors 'none'; object-src 'none'",
         )
         self.end_headers()
 
-    def do_GET(self) -> None:
+    def _serve(self, method: str) -> None:
         path = urlsplit(self.path).path
         if path == "/healthz":
             body = b"ok"
             self._headers(200, "text/plain; charset=utf-8", len(body))
-            self.wfile.write(body)
+            if method == "GET":
+                self.wfile.write(body)
             return
-        if path not in {"/", "/index.html"}:
+        asset = ASSETS.get(path)
+        if asset is None:
             body = b"Not found"
             self._headers(404, "text/plain; charset=utf-8", len(body))
-            self.wfile.write(body)
+            if method == "GET":
+                self.wfile.write(body)
             return
-        body = INDEX.read_bytes()
-        self._headers(200, "text/html; charset=utf-8", len(body))
-        self.wfile.write(body)
+        file_path, content_type = asset
+        body = file_path.read_bytes()
+        self._headers(200, content_type, len(body))
+        if method == "GET":
+            self.wfile.write(body)
+
+    def do_GET(self) -> None:
+        self._serve("GET")
 
     def do_HEAD(self) -> None:
-        path = urlsplit(self.path).path
-        if path == "/healthz":
-            self._headers(200, "text/plain; charset=utf-8", 2)
-            return
-        if path not in {"/", "/index.html"}:
-            self._headers(404, "text/plain; charset=utf-8", 9)
-            return
-        self._headers(200, "text/html; charset=utf-8", INDEX.stat().st_size)
+        self._serve("HEAD")
 
     def do_POST(self) -> None:
         body = b"Method not allowed"
@@ -74,4 +79,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-
