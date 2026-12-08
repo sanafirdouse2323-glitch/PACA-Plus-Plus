@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import importlib.util
+import io
+import tarfile
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit
 
@@ -42,6 +44,63 @@ def test_write_ca_certificate_rejects_non_certificate_pem(pem: str, tmp_path: Pa
     with pytest.raises(RuntimeError, match="PEM-encoded CA certificate"):
         backup.write_ca_certificate(pem, tmp_path / "db-ca.pem")
     assert not (tmp_path / "db-ca.pem").exists()
+
+
+def test_safe_extract_archive_restores_regular_files_and_private_permissions(tmp_path: Path) -> None:
+    archive_buffer = io.BytesIO()
+    with tarfile.open(fileobj=archive_buffer, mode="w") as archive:
+        directory = tarfile.TarInfo("database/")
+        directory.type = tarfile.DIRTYPE
+        archive.addfile(directory)
+        payload = b"synthetic PostgreSQL archive"
+        file_entry = tarfile.TarInfo("database/database.dump")
+        file_entry.size = len(payload)
+        archive.addfile(file_entry, io.BytesIO(payload))
+
+    archive_buffer.seek(0)
+    destination = tmp_path / "restore"
+    with tarfile.open(fileobj=archive_buffer, mode="r:") as archive:
+        backup.safe_extract_archive(archive, destination)
+
+    restored = destination / "database" / "database.dump"
+    assert restored.read_bytes() == b"synthetic PostgreSQL archive"
+    assert restored.stat().st_mode & 0o777 == 0o600
+    assert (destination / "database").stat().st_mode & 0o777 == 0o700
+
+
+@pytest.mark.parametrize(
+    ("name", "member_type", "linkname"),
+    [
+        ("../escape.dump", tarfile.REGTYPE, ""),
+        ("/absolute.dump", tarfile.REGTYPE, ""),
+        ("outside-link", tarfile.SYMTYPE, "../../outside"),
+        ("outside-hardlink", tarfile.LNKTYPE, "../../outside"),
+        ("device-node", tarfile.CHRTYPE, ""),
+    ],
+)
+def test_safe_extract_archive_rejects_traversal_and_special_members(
+    tmp_path: Path, name: str, member_type: bytes, linkname: str
+) -> None:
+    archive_buffer = io.BytesIO()
+    with tarfile.open(fileobj=archive_buffer, mode="w") as archive:
+        entry = tarfile.TarInfo(name)
+        entry.type = member_type
+        entry.linkname = linkname
+        if member_type == tarfile.REGTYPE:
+            payload = b"unsafe"
+            entry.size = len(payload)
+            archive.addfile(entry, io.BytesIO(payload))
+        else:
+            archive.addfile(entry)
+
+    archive_buffer.seek(0)
+    destination = tmp_path / "restore"
+    with tarfile.open(fileobj=archive_buffer, mode="r:") as archive:
+        with pytest.raises(RuntimeError, match="unsafe|unsupported"):
+            backup.safe_extract_archive(archive, destination)
+
+    assert not (tmp_path / "escape.dump").exists()
+    assert not (tmp_path / "outside").exists()
 
 
 def test_object_count_passes_the_selected_subprocess_environment(monkeypatch: pytest.MonkeyPatch) -> None:
