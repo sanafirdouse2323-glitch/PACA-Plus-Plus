@@ -4,7 +4,9 @@
 **Implementation baseline reviewed:** commit `61284d8ab393daf1cac06d69a2e46e814b7c4710` on `main` (2 December 2026), including PR #61's authenticated inter-agent ingress integration, PR #75's bounded demo/legacy policy inputs, PR #76's legacy policy test-discovery repair, PR #77's legacy package identity and repository-boundary corrections, and PR #80's distinct prototype audit-exporter command.  
 **Status:** repository engineering review; not an independent audit, penetration-test report, certification, formal verification or production approval.
 
-**Evidence boundary:** this review's historical implementation baseline and workflow links must not be read as validation of later Railway/Auth0 follow-up commits. The current follow-up audit is recorded separately in the repository working history and requires fresh CI evidence on the exact candidate commit.
+**Evidence boundary:** this review's implementation baseline and workflow links are historical. The PR #102 follow-through is separately tracked as an unmerged candidate and its CI results do not validate a live Railway deployment or an independent security assessment.
+
+**Current candidate note (8 December 2026):** PR #102 is an unmerged draft at `75a76717a627fb13e7b2b97869b4b0376aba896a`. It adds the mitigation/evidence lifecycle and the read-only governance-console views. CI on this candidate revision is being refreshed; do not cite an earlier head as validation for this one.
 
 This document records implementation boundaries, selected code-level findings, CI evidence and residual risks. It must not be presented as an external assessor's opinion. The companion repository `PACA-Plus-Plus-New` and the text-only archive in this repository are outside the implementation scope.
 
