@@ -50,7 +50,7 @@ _IBAN = re.compile(r"(?<![A-Z0-9])[A-Z]{2}[0-9]{2}(?:[ ]?[A-Z0-9]){11,30}(?![A-Z
 _SSN = re.compile(r"(?<![0-9])(?:[0-9]{3})[- ]?(?:[0-9]{2})[- ]?(?:[0-9]{4})(?![0-9])")
 _CLOUD_KEY = re.compile(r"(?<![A-Z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Z0-9])")
 _PRIVATE_KEY = re.compile(
-    r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\\s\\S]{1,65536}?-----END [A-Z ]*PRIVATE KEY-----"
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]{1,65536}?-----END [A-Z ]*PRIVATE KEY-----"
 )
 
 _MAX_DEPTH = 16
@@ -168,9 +168,10 @@ def _luhn_valid(value: str) -> bool:
         checksum += digit
     return checksum % 10 == 0
 
+
 def _iban_valid(value: str) -> bool:
     """Validate an IBAN checksum (ISO 13616 mod-97); do not infer bank ownership."""
-    compact = re.sub(r"\\s+", "", value).upper()
+    compact = re.sub(r"\s+", "", value).upper()
     if not 15 <= len(compact) <= 34 or not re.fullmatch(r"[A-Z]{2}[0-9]{2}[A-Z0-9]+", compact):
         return False
     rearranged = compact[4:] + compact[:4]
@@ -231,7 +232,17 @@ def _matches(text: str) -> list[_Match]:
             found.append(_Match(match.start(), match.end(), "phone", match.start(), match.end()))
 
     # Prefer credential/card/PAN/email spans if detector candidates overlap.
-    priority = {"private_key": 0, "credential": 1, "cloud_key": 2, "payment_card": 3, "pan": 4, "iban": 5, "ssn": 6, "email": 7, "phone": 8}
+    priority = {
+        "private_key": 0,
+        "credential": 1,
+        "cloud_key": 2,
+        "payment_card": 3,
+        "pan": 4,
+        "iban": 5,
+        "ssn": 6,
+        "email": 7,
+        "phone": 8,
+    }
     found.sort(key=lambda item: (item.start, priority[item.detector], -(item.end - item.start)))
     selected: list[_Match] = []
     for candidate in found:
