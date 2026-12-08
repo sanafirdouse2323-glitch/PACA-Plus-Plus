@@ -3010,7 +3010,7 @@ def test_governance_dashboard_and_reports_are_role_protected_and_csv_safe():
         store.ai_applications[("tenant-1", application_id)]["name"] = (
             '=HYPERLINK("https://attacker.invalid","open")'
         )
-        store.create_ai_risk(
+        risk = store.create_ai_risk(
             tenant_id="tenant-1",
             actor_subject="security-1",
             request_id="dashboard-risk-create",
@@ -3024,6 +3024,54 @@ def test_governance_dashboard_and_reports_are_role_protected_and_csv_safe():
             mitigation_plan="PRIVATE_MITIGATION_PLAN_MUST_NOT_BE_EXPORTED",
             owner_subject="risk-owner",
             review_due_at=datetime.now(UTC) - timedelta(days=1),
+        )
+        mitigation = store.create_ai_risk_mitigation(
+            tenant_id="tenant-1",
+            actor_subject="security-1",
+            request_id="dashboard-mitigation-create",
+            risk_id=risk["risk_id"],
+            mitigation_id=uuid4(),
+            title="Restrict workload to approved data",
+            description="PRIVATE_MITIGATION_TASK_DESCRIPTION_MUST_NOT_BE_EXPORTED",
+            owner_subject="risk-owner",
+            due_at=datetime.now(UTC) - timedelta(days=1),
+        )
+        mitigation = store.update_ai_risk_mitigation(
+            tenant_id="tenant-1",
+            actor_subject="security-1",
+            request_id="dashboard-mitigation-start",
+            risk_id=risk["risk_id"],
+            mitigation_id=mitigation["mitigation_id"],
+            expected_version=1,
+            title=mitigation["title"],
+            description=mitigation["description"],
+            owner_subject=mitigation["owner_subject"],
+            due_at=mitigation["due_at"],
+            status="in_progress",
+            rationale="Work began and needs tracking in the governance view.",
+        )
+        evidence = store.submit_ai_risk_mitigation_evidence(
+            tenant_id="tenant-1",
+            actor_subject="security-1",
+            request_id="dashboard-evidence-submit",
+            risk_id=risk["risk_id"],
+            mitigation_id=mitigation["mitigation_id"],
+            evidence_id=uuid4(),
+            evidence_type="test_run",
+            evidence_reference="ci-run-dashboard-001",
+            sha256="d" * 64,
+            description="PRIVATE_EVIDENCE_DESCRIPTION_MUST_NOT_BE_EXPORTED",
+        )
+        store.verify_ai_risk_mitigation_evidence(
+            tenant_id="tenant-1",
+            actor_subject="admin-1",
+            request_id="dashboard-evidence-verify",
+            risk_id=risk["risk_id"],
+            mitigation_id=mitigation["mitigation_id"],
+            evidence_id=evidence["evidence_id"],
+            expected_version=1,
+            decision="accepted",
+            rationale="Independent reviewer checked the referenced CI evidence.",
         )
         store.record_audit(
             event_type="authorization_denied",
@@ -3103,6 +3151,11 @@ def test_governance_dashboard_and_reports_are_role_protected_and_csv_safe():
         assert data["summary"]["risks"]["total"] == 1
         assert data["summary"]["risks"]["by_severity"]["critical"] == 1
         assert data["summary"]["risks"]["overdue_reviews"] == 1
+        assert data["summary"]["mitigations"]["total"] == 1
+        assert data["summary"]["mitigations"]["by_status"]["in_progress"] == 1
+        assert data["summary"]["mitigations"]["overdue"] == 1
+        assert data["summary"]["mitigation_evidence"]["total"] == 1
+        assert data["summary"]["mitigation_evidence"]["by_verification_status"]["accepted"] == 1
         assert data["summary"]["alerts"]["total"] == 1
         assert data["summary"]["alerts"]["active_by_severity"]["medium"] == 1
         assert data["summary"]["incidents"]["total"] == 1
@@ -3117,6 +3170,14 @@ def test_governance_dashboard_and_reports_are_role_protected_and_csv_safe():
         assert "description" not in data["items"]["risks"][0]
         assert "description" not in data["items"]["incidents"][0]
         assert "mitigation_plan" not in data["items"]["risks"][0]
+        assert len(data["items"]["mitigations"]) == 1
+        assert data["items"]["mitigations"][0]["status"] == "in_progress"
+        assert "description" not in data["items"]["mitigations"][0]
+        assert len(data["items"]["mitigation_evidence"]) == 1
+        assert data["items"]["mitigation_evidence"][0]["verification_status"] == "accepted"
+        assert data["items"]["mitigation_evidence"][0]["evidence_reference"] == "ci-run-dashboard-001"
+        assert data["items"]["mitigation_evidence"][0]["sha256"] == "d" * 64
+        assert "description" not in data["items"]["mitigation_evidence"][0]
         assert data["items"]["applications"][0]["name"].startswith("=HYPERLINK")
 
         json_report = client.get(
@@ -3139,6 +3200,12 @@ def test_governance_dashboard_and_reports_are_role_protected_and_csv_safe():
         assert csv_report.status_code == 200
         assert "alert," in csv_report.text
         assert "incident," in csv_report.text
+        assert "mitigation," in csv_report.text
+        assert "mitigation_evidence," in csv_report.text
+        assert "ci-run-dashboard-001" in csv_report.text
+        assert f"sha256:{'d' * 64}" in csv_report.text
+        assert "PRIVATE_MITIGATION_TASK_DESCRIPTION_MUST_NOT_BE_EXPORTED" not in csv_report.text
+        assert "PRIVATE_EVIDENCE_DESCRIPTION_MUST_NOT_BE_EXPORTED" not in csv_report.text
         assert csv_report.headers["content-type"].startswith("text/csv")
         assert csv_report.headers["content-disposition"].endswith(
             'filename="paca-governance-report.csv"'
