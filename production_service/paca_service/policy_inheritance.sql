@@ -66,6 +66,12 @@ BEGIN
        OR current_setting('paca.ctx_principal_id', true) IS DISTINCT FROM p_actor_subject THEN
         RAISE EXCEPTION 'policy assignment identity context mismatch' USING ERRCODE = '42501';
     END IF;
+    -- The execution resolver takes this lock in shared mode. This exclusive lock
+    -- prevents a newly inserted or changed more-specific assignment from appearing
+    -- after a permit's policy snapshot but before its execution claim commits.
+    PERFORM pg_advisory_xact_lock(
+        hashtextextended('paca-policy-scope:' || p_tenant_id, 0)
+    );
     IF p_assignment_id IS NULL OR p_policy_id IS NULL
        OR p_scope_type IS NULL OR p_scope_type NOT IN ('tenant', 'department', 'environment')
        OR p_scope_value IS NULL OR p_scope_value <> btrim(p_scope_value)
@@ -156,6 +162,9 @@ BEGIN
        OR current_setting('paca.ctx_principal_id', true) IS DISTINCT FROM p_actor_subject THEN
         RAISE EXCEPTION 'policy assignment removal identity context mismatch' USING ERRCODE = '42501';
     END IF;
+    PERFORM pg_advisory_xact_lock(
+        hashtextextended('paca-policy-scope:' || p_tenant_id, 0)
+    );
     IF p_scope_type IS NULL OR p_scope_type NOT IN ('tenant', 'department', 'environment')
        OR p_scope_value IS NULL OR p_scope_value <> btrim(p_scope_value)
        OR length(p_scope_value) NOT BETWEEN 1 AND 128 THEN
@@ -205,6 +214,11 @@ BEGIN
        OR current_setting('paca.ctx_principal_id', true) IS DISTINCT FROM p_actor_subject THEN
         RAISE EXCEPTION 'active policy lock identity context mismatch' USING ERRCODE = '42501';
     END IF;
+    -- Hold a shared tenant scope lock through the caller's permit/execution
+    -- transaction. Assignment insertion/removal takes the exclusive counterpart.
+    PERFORM pg_advisory_xact_lock_shared(
+        hashtextextended('paca-policy-scope:' || p_tenant_id, 0)
+    );
     IF p_application_id IS NULL THEN
         RAISE EXCEPTION 'active policy lock requires an application ID' USING ERRCODE = '22023';
     END IF;
