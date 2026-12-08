@@ -42,7 +42,7 @@ Do not update the API source or expected-revision variable by itself. A revision
    logs, and command history.
 4. Take a verified PostgreSQL backup. Stop `paca-api` and every other
    service or worker using the `paca_runtime` database credentials. Keep them
-   stopped throughout role bootstrap, all seven SQL migrations and HMAC-key provisioning.
+   stopped throughout role bootstrap, all eight SQL migrations and HMAC-key provisioning.
    From a trusted migration host, run
    `production_service/db-init/000-runtime-role.sh` as the database
    administrator before any of the seven SQL migration files. Set `PACA_RUNTIME_PASSWORD` to the
