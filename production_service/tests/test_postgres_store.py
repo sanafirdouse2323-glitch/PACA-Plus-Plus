@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import hashlib
 import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
-from uuid import uuid4
+from typing import Any
+from uuid import UUID, uuid4
 
 import psycopg
 import pytest
@@ -16,6 +18,7 @@ from paca_service.adapters import AdapterRouter
 from paca_service.app import create_app
 from paca_service.auth import Principal
 from paca_service.config import Settings
+from paca_service.evidence_vault import EvidenceVault
 from paca_service.security import canonical_digest
 from paca_service.store import (
     AlertVersionConflict,
@@ -2124,6 +2127,281 @@ class TestPostgresStoreIntegration:
             )
 
 
+    def test_risk_mitigation_evidence_is_versioned_reviewed_tenant_scoped_and_write_fenced(self):
+        application = self.store.create_ai_application(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="mitigation-app-" + uuid4().hex,
+            workload_subject="mitigation-workload-" + uuid4().hex,
+            name="Risk Mitigation Integration AI",
+            owner_subject=self.principal_id,
+            department_id="test-department",
+            provider="test-provider",
+            model="test-model",
+            purpose="Exercise persisted risk mitigation and evidence controls.",
+            environment="test",
+            data_scopes=["synthetic"],
+        )
+        risk = self.store.create_ai_risk(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="mitigation-risk-" + uuid4().hex,
+            risk_id=uuid4(),
+            application_id=application["application_id"],
+            category="data_exposure",
+            title="Workload may exceed its approved data scope",
+            description="A workload could attempt access to records outside its reviewed scope.",
+            likelihood=4,
+            impact=5,
+            mitigation_plan="Enforce resource-side scope tags and retain independent verification.",
+            owner_subject="risk-owner",
+            review_due_at=None,
+        )
+        mitigation_id = uuid4()
+        mitigation = self.store.create_ai_risk_mitigation(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="mitigation-create-" + uuid4().hex,
+            risk_id=risk["risk_id"],
+            mitigation_id=mitigation_id,
+            title="Enforce tenant and department data-scope checks",
+            description="Add explicit negative regression cases and inspect deny decisions.",
+            owner_subject="risk-owner",
+            due_at=None,
+        )
+        assert mitigation is not None
+        assert mitigation["status"] == "open"
+        assert mitigation["version"] == 1
+
+        evidence_id = uuid4()
+        evidence = self.store.submit_ai_risk_mitigation_evidence(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="mitigation-evidence-" + uuid4().hex,
+            risk_id=risk["risk_id"],
+            mitigation_id=mitigation_id,
+            evidence_id=evidence_id,
+            evidence_type="test_run",
+            evidence_reference="ci-run-" + uuid4().hex,
+            sha256="c" * 64,
+            description="Synthetic regression evidence reference for independent review.",
+        )
+        assert evidence is not None
+        assert evidence["verification_status"] == "pending"
+        assert evidence["version"] == 1
+
+        with pytest.raises(ValueError, match="invalid_mitigation_update"):
+            self.store.update_ai_risk_mitigation(
+                tenant_id=self.tenant_id,
+                actor_subject=self.principal_id,
+                request_id="mitigation-premature-complete-" + uuid4().hex,
+                risk_id=risk["risk_id"],
+                mitigation_id=mitigation_id,
+                expected_version=1,
+                title=mitigation["title"],
+                description=mitigation["description"],
+                owner_subject=mitigation["owner_subject"],
+                due_at=None,
+                status="completed",
+                rationale="Completion must be blocked until evidence is accepted.",
+            )
+
+        with pytest.raises(ValueError, match="invalid_risk_update"):
+            self.store.update_ai_risk(
+                tenant_id=self.tenant_id,
+                actor_subject=self.principal_id,
+                request_id="mitigation-premature-close-" + uuid4().hex,
+                risk_id=risk["risk_id"],
+                expected_version=1,
+                category="data_exposure",
+                title="Workload may exceed its approved data scope",
+                description="A workload could attempt access to records outside its reviewed scope.",
+                likelihood=4,
+                impact=5,
+                mitigation_plan="Enforce resource-side scope tags and retain independent verification.",
+                owner_subject="risk-owner",
+                review_due_at=None,
+                status="closed",
+                residual_likelihood=1,
+                residual_impact=2,
+                rationale="Risk closure waits for task completion and independent evidence review.",
+            )
+
+        with pytest.raises(InsufficientPrivilege):
+            self.store.verify_ai_risk_mitigation_evidence(
+                tenant_id=self.tenant_id,
+                actor_subject=self.principal_id,
+                request_id="mitigation-self-review-" + uuid4().hex,
+                risk_id=risk["risk_id"],
+                mitigation_id=mitigation_id,
+                evidence_id=evidence_id,
+                expected_version=1,
+                decision="accepted",
+                rationale="A submitter cannot verify evidence they submitted themselves.",
+            )
+
+        reviewer = "independent-reviewer-" + uuid4().hex
+        verified = self.store.verify_ai_risk_mitigation_evidence(
+            tenant_id=self.tenant_id,
+            actor_subject=reviewer,
+            request_id="mitigation-independent-review-" + uuid4().hex,
+            risk_id=risk["risk_id"],
+            mitigation_id=mitigation_id,
+            evidence_id=evidence_id,
+            expected_version=1,
+            decision="accepted",
+            rationale="Independent reviewer inspected the referenced synthetic test result.",
+        )
+        assert verified is not None
+        assert verified["verification_status"] == "accepted"
+        assert verified["submitted_by"] == self.principal_id
+        assert verified["verified_by"] == reviewer
+        assert verified["version"] == 2
+
+        completed = self.store.update_ai_risk_mitigation(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="mitigation-complete-" + uuid4().hex,
+            risk_id=risk["risk_id"],
+            mitigation_id=mitigation_id,
+            expected_version=1,
+            title=mitigation["title"],
+            description=mitigation["description"],
+            owner_subject=mitigation["owner_subject"],
+            due_at=None,
+            status="completed",
+            rationale="Independent evidence accepted and the control is implemented.",
+        )
+        assert completed is not None and completed["status"] == "completed"
+        assert completed["version"] == 2
+
+        closed = self.store.update_ai_risk(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="mitigation-risk-close-" + uuid4().hex,
+            risk_id=risk["risk_id"],
+            expected_version=1,
+            category="data_exposure",
+            title="Workload may exceed its approved data scope",
+            description="A workload could attempt access to records outside its reviewed scope.",
+            likelihood=4,
+            impact=5,
+            mitigation_plan="Enforce resource-side scope tags and retain independent verification.",
+            owner_subject="risk-owner",
+            review_due_at=None,
+            status="closed",
+            residual_likelihood=1,
+            residual_impact=2,
+            rationale="Mitigation complete and evidence independently accepted.",
+        )
+        assert closed is not None and closed["status"] == "closed"
+
+        task_history = self.store.list_ai_risk_mitigation_history(
+            self.tenant_id, self.principal_id, risk["risk_id"], mitigation_id
+        )
+        evidence_history = self.store.list_ai_risk_mitigation_evidence_history(
+            self.tenant_id, self.principal_id, risk["risk_id"], mitigation_id, evidence_id
+        )
+        assert [row["event_type"] for row in reversed(task_history)] == ["created", "status_changed"]
+        assert [row["event_type"] for row in reversed(evidence_history)] == ["submitted", "verified"]
+
+        other_tenant = self.tenant_id + "-other"
+        other_principal = self.principal_id + "-other"
+        other_application = self.store.create_ai_application(
+            tenant_id=other_tenant,
+            actor_subject=other_principal,
+            request_id="mitigation-other-app-" + uuid4().hex,
+            workload_subject="mitigation-other-workload-" + uuid4().hex,
+            name="Other Tenant Mitigation AI",
+            owner_subject=other_principal,
+            department_id=None,
+            provider="test-provider",
+            model="test-model",
+            purpose="Prove mitigation task row-level tenant isolation.",
+            environment="test",
+            data_scopes=[],
+        )
+        other_risk = self.store.create_ai_risk(
+            tenant_id=other_tenant,
+            actor_subject=other_principal,
+            request_id="mitigation-other-risk-" + uuid4().hex,
+            risk_id=uuid4(),
+            application_id=other_application["application_id"],
+            category="data_exposure",
+            title="Other tenant mitigation risk",
+            description="This risk and its mitigation are invisible to the current tenant.",
+            likelihood=2,
+            impact=2,
+            mitigation_plan="Keep all related records tenant-scoped.",
+            owner_subject=other_principal,
+            review_due_at=None,
+        )
+        self.store.create_ai_risk_mitigation(
+            tenant_id=other_tenant,
+            actor_subject=other_principal,
+            request_id="mitigation-other-task-" + uuid4().hex,
+            risk_id=other_risk["risk_id"],
+            mitigation_id=uuid4(),
+            title="Other tenant-only task",
+            description="This row must not be visible under the first tenant context.",
+            owner_subject=other_principal,
+            due_at=None,
+        )
+        assert self.store.list_ai_risk_mitigations(
+            self.tenant_id, self.principal_id, other_risk["risk_id"]
+        ) == []
+
+        with self.store.pool.connection() as conn, conn.transaction():
+            self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
+            privileges = conn.execute(
+                """
+                SELECT
+                    has_table_privilege(current_user, 'public.ai_risk_mitigations', 'SELECT') AS can_read_tasks,
+                    has_table_privilege(current_user, 'public.ai_risk_mitigations', 'INSERT') AS can_insert_tasks,
+                    has_table_privilege(current_user, 'public.ai_risk_mitigations', 'UPDATE') AS can_update_tasks,
+                    has_table_privilege(current_user, 'public.ai_risk_mitigation_history', 'SELECT') AS can_read_task_history,
+                    has_table_privilege(current_user, 'public.ai_risk_mitigation_evidence', 'SELECT') AS can_read_evidence,
+                    has_table_privilege(current_user, 'public.ai_risk_mitigation_evidence', 'UPDATE') AS can_update_evidence,
+                    has_table_privilege(current_user, 'public.ai_risk_mitigation_evidence_history', 'SELECT') AS can_read_evidence_history,
+                    has_function_privilege(current_user, 'public.paca_create_ai_risk_mitigation(text,text,text,uuid,uuid,text,text,text,timestamptz)', 'EXECUTE') AS can_create_task,
+                    has_function_privilege(current_user, 'public.paca_update_ai_risk_mitigation(text,text,text,uuid,uuid,integer,text,text,text,timestamptz,text,text)', 'EXECUTE') AS can_update_task,
+                    has_function_privilege(current_user, 'public.paca_submit_ai_risk_mitigation_evidence(text,text,text,uuid,uuid,uuid,text,text,text,text)', 'EXECUTE') AS can_submit_evidence,
+                    has_function_privilege(current_user, 'public.paca_verify_ai_risk_mitigation_evidence(text,text,text,uuid,uuid,uuid,integer,text,text)', 'EXECUTE') AS can_verify_evidence
+                """
+            ).fetchone()
+            hidden_other_tenant = conn.execute(
+                "SELECT count(*) AS n FROM public.ai_risk_mitigations WHERE tenant_id = %s",
+                (other_tenant,),
+            ).fetchone()["n"]
+        assert hidden_other_tenant == 0
+        assert privileges["can_read_tasks"] is True
+        assert privileges["can_insert_tasks"] is False
+        assert privileges["can_update_tasks"] is False
+        assert privileges["can_read_task_history"] is True
+        assert privileges["can_read_evidence"] is True
+        assert privileges["can_update_evidence"] is False
+        assert privileges["can_read_evidence_history"] is True
+        assert privileges["can_create_task"] is True
+        assert privileges["can_update_task"] is True
+        assert privileges["can_submit_evidence"] is True
+        assert privileges["can_verify_evidence"] is True
+
+        with pytest.raises(InsufficientPrivilege), self.store.pool.connection() as conn:
+            conn.execute(
+                "UPDATE public.ai_risk_mitigation_evidence SET description = 'runtime bypass' "
+                "WHERE tenant_id = %s AND evidence_id = %s",
+                (self.tenant_id, evidence_id),
+            )
+
+        with pytest.raises(InsufficientPrivilege), self.store.pool.connection() as conn:
+            conn.execute(
+                "INSERT INTO public.ai_risk_mitigation_history "
+                "(tenant_id, risk_id, mitigation_id, actor_subject, event_type, rationale, new_state) "
+                "VALUES (%s, %s, %s, %s, 'updated', 'forged history', '{}'::jsonb)",
+                (self.tenant_id, risk["risk_id"], mitigation_id, self.principal_id),
+            )
+
+
     def test_ai_risk_database_function_binds_actor_to_signed_context(self):
         application = self.store.create_ai_application(
             tenant_id=self.tenant_id,
@@ -2156,6 +2434,576 @@ class TestPostgresStoreIntegration:
                 ),
             )
 
+
+    def test_tenant_directory_enforces_active_risk_mitigation_and_incident_owners(self):
+        application = self.store.create_ai_application(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="directory-app-create-" + uuid4().hex,
+            workload_subject="directory-workload-" + uuid4().hex,
+            name="Directory validation workload",
+            owner_subject="application-owner",
+            department_id="security",
+            provider="synthetic",
+            model="synthetic-v1",
+            purpose="Exercise tenant directory assignment validation.",
+            environment="test",
+            data_scopes=[],
+        )
+        approved = self.store.review_ai_application(
+            tenant_id=self.tenant_id,
+            reviewer_subject="directory-app-reviewer",
+            request_id="directory-app-review-" + uuid4().hex,
+            application_id=application["application_id"],
+            new_status="approved",
+            rationale="Approve the synthetic workload for directory validation.",
+            conditions={},
+        )
+        assert approved is not None and approved["status"] == "approved"
+
+        for subject in ("risk-owner", "mitigation-owner", "incident-responder"):
+            self.store.upsert_tenant_directory_member(
+                tenant_id=self.tenant_id,
+                actor_subject=self.principal_id,
+                request_id="directory-member-" + uuid4().hex,
+                subject=subject,
+                display_name=subject.replace("-", " ").title(),
+                department_id="security",
+                status="active",
+            )
+        self.store.upsert_tenant_directory_member(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="directory-inactive-member-" + uuid4().hex,
+            subject="inactive-member",
+            display_name="Inactive Member",
+            department_id="security",
+            status="inactive",
+        )
+
+        legacy_risk = self.store.create_ai_risk(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="directory-legacy-risk-" + uuid4().hex,
+            risk_id=uuid4(),
+            application_id=application["application_id"],
+            category="data_protection",
+            title="Legacy owner validation risk",
+            description="This pre-existing assignment must be reconciled before enforcement.",
+            likelihood=2,
+            impact=3,
+            mitigation_plan="Register the accountable owner before enabling validation.",
+            owner_subject="legacy-risk-owner",
+            review_due_at=None,
+        )
+        assert legacy_risk is not None
+        with pytest.raises(
+            ValueError, match="directory_existing_assignments_not_covered"
+        ):
+            self.store.set_tenant_directory_enforcement(
+                tenant_id=self.tenant_id,
+                actor_subject=self.principal_id,
+                request_id="directory-enable-denied-" + uuid4().hex,
+                enabled=True,
+            )
+        self.store.upsert_tenant_directory_member(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="directory-legacy-owner-" + uuid4().hex,
+            subject="legacy-risk-owner",
+            display_name="Legacy Risk Owner",
+            department_id="security",
+            status="active",
+        )
+
+        settings = self.store.set_tenant_directory_enforcement(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="directory-enable-" + uuid4().hex,
+            enabled=True,
+        )
+        assert settings["enforcement_enabled"] is True
+
+        def create_risk(owner: str):
+            return self.store.create_ai_risk(
+                tenant_id=self.tenant_id,
+                actor_subject=self.principal_id,
+                request_id="directory-risk-" + uuid4().hex,
+                risk_id=uuid4(),
+                application_id=application["application_id"],
+                category="data_protection",
+                title="Directory validation risk",
+                description="Synthetic risk for testing directory owner checks.",
+                likelihood=2,
+                impact=3,
+                mitigation_plan="Assign the accountable risk owner from the tenant roster.",
+                owner_subject=owner,
+                review_due_at=None,
+            )
+
+        with pytest.raises(psycopg.Error) as missing_owner:
+            create_risk("not-in-directory")
+        assert missing_owner.value.sqlstate == "23514"
+
+        risk = create_risk("risk-owner")
+        risk_id = risk["risk_id"]
+
+        with pytest.raises(psycopg.Error) as inactive_mitigation_owner:
+            self.store.create_ai_risk_mitigation(
+                tenant_id=self.tenant_id,
+                actor_subject=self.principal_id,
+                request_id="directory-mitigation-denied-" + uuid4().hex,
+                risk_id=risk_id,
+                mitigation_id=uuid4(),
+                title="Inactive owner rejected",
+                description="An inactive directory member cannot be assigned a new task.",
+                owner_subject="inactive-member",
+                due_at=None,
+            )
+        assert inactive_mitigation_owner.value.sqlstate == "23514"
+
+        mitigation = self.store.create_ai_risk_mitigation(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="directory-mitigation-" + uuid4().hex,
+            risk_id=risk_id,
+            mitigation_id=uuid4(),
+            title="Valid mitigation owner",
+            description="This task is assigned to an active directory member.",
+            owner_subject="mitigation-owner",
+            due_at=None,
+        )
+        assert mitigation is not None
+
+        with pytest.raises(psycopg.Error) as missing_assignee:
+            self.store.create_security_incident(
+                tenant_id=self.tenant_id,
+                actor_subject=self.principal_id,
+                request_id="directory-incident-denied-" + uuid4().hex,
+                incident_id=uuid4(),
+                application_id=application["application_id"],
+                alert_id=None,
+                severity="medium",
+                title="Unknown assignee rejected",
+                description="An incident cannot be assigned outside the active tenant roster.",
+                assigned_to="unknown-responder",
+            )
+        assert missing_assignee.value.sqlstate == "23514"
+
+        incident = self.store.create_security_incident(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="directory-incident-" + uuid4().hex,
+            incident_id=uuid4(),
+            application_id=application["application_id"],
+            alert_id=None,
+            severity="medium",
+            title="Valid directory assignee",
+            description="This incident is assigned to an active tenant directory member.",
+            assigned_to="incident-responder",
+        )
+        assert incident["assigned_to"] == "incident-responder"
+
+        # Deactivation is refused while any active governance assignment depends
+        # on the member. The same tenant lock serializes these checks with writes.
+        for subject in (
+            "legacy-risk-owner",
+            "risk-owner",
+            "mitigation-owner",
+            "incident-responder",
+        ):
+            with pytest.raises(ValueError, match="directory_member_has_active_assignments"):
+                self.store.upsert_tenant_directory_member(
+                    tenant_id=self.tenant_id,
+                    actor_subject=self.principal_id,
+                    request_id="directory-deactivate-" + uuid4().hex,
+                    subject=subject,
+                    display_name=subject.replace("-", " ").title(),
+                    department_id="security",
+                    status="inactive",
+                )
+        with self.store.pool.connection() as conn, conn.transaction():
+            self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
+            visible = conn.execute(
+                "SELECT count(*) AS n FROM public.ai_tenant_directory_members WHERE tenant_id = %s",
+                (self.tenant_id,),
+            ).fetchone()["n"]
+            cross_tenant = conn.execute(
+                "SELECT count(*) AS n FROM public.ai_tenant_directory_members WHERE tenant_id = %s",
+                (self.tenant_id + "-other",),
+            ).fetchone()["n"]
+        # Three initial active members, one inactive member, and the legacy
+        # risk owner added before enforcement was enabled.
+        assert visible == 5
+        assert cross_tenant == 0
+
+        with pytest.raises(InsufficientPrivilege), self.store.pool.connection() as conn:
+            conn.execute(
+                "UPDATE public.ai_tenant_directory_history SET rationale='tampered'"
+            )
+
+    def test_directory_assignment_trigger_holds_tenant_lock_until_assignment_commit(self):
+        application = self.store.create_ai_application(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="directory-lock-app-" + uuid4().hex,
+            workload_subject="directory-lock-workload-" + uuid4().hex,
+            name="Directory lock validation workload",
+            owner_subject="application-owner",
+            department_id="security",
+            provider="synthetic",
+            model="synthetic-v1",
+            purpose="Verify tenant-directory lock serialization.",
+            environment="test",
+            data_scopes=[],
+        )
+        approved = self.store.review_ai_application(
+            tenant_id=self.tenant_id,
+            reviewer_subject="directory-lock-reviewer",
+            request_id="directory-lock-review-" + uuid4().hex,
+            application_id=application["application_id"],
+            new_status="approved",
+            rationale="Approve the synthetic workload for directory lock testing.",
+            conditions={},
+        )
+        assert approved is not None and approved["status"] == "approved"
+
+        owner_subject = "directory-lock-owner"
+        self.store.upsert_tenant_directory_member(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="directory-lock-member-" + uuid4().hex,
+            subject=owner_subject,
+            display_name="Directory Lock Owner",
+            department_id="security",
+            status="active",
+        )
+        enabled = self.store.set_tenant_directory_enforcement(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="directory-lock-enable-" + uuid4().hex,
+            enabled=True,
+        )
+        assert enabled["enforcement_enabled"] is True
+
+        risk_id = uuid4()
+        with self.store.pool.connection() as assignment_conn, assignment_conn.transaction():
+            self.store._set_tenant_context(
+                assignment_conn, self.tenant_id, self.principal_id
+            )
+            created = assignment_conn.execute(
+                """
+                SELECT * FROM public.paca_create_ai_risk(
+                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                )
+                """,
+                (
+                    self.tenant_id,
+                    self.principal_id,
+                    "directory-lock-risk-" + uuid4().hex,
+                    risk_id,
+                    application["application_id"],
+                    "data_protection",
+                    "Directory owner lock serialization",
+                    "Verify the assignment trigger holds the tenant directory lock.",
+                    2,
+                    3,
+                    "Preserve active directory ownership during concurrent updates.",
+                    owner_subject,
+                    None,
+                ),
+            ).fetchone()
+            assert created is not None
+
+            # The row trigger and the roster administrator must use the same
+            # transaction-scoped tenant lock; a second connection cannot acquire it
+            # until the risk assignment transaction commits.
+            with self.store.pool.connection() as contender, contender.transaction():
+                acquired = contender.execute(
+                    """
+                    SELECT pg_try_advisory_xact_lock(
+                        hashtextextended('paca-tenant-directory:' || %s, 0)
+                    ) AS acquired
+                    """,
+                    (self.tenant_id,),
+                ).fetchone()["acquired"]
+                assert acquired is False
+
+        with self.store.pool.connection() as contender, contender.transaction():
+            acquired_after_commit = contender.execute(
+                """
+                SELECT pg_try_advisory_xact_lock(
+                    hashtextextended('paca-tenant-directory:' || %s, 0)
+                ) AS acquired
+                """,
+                (self.tenant_id,),
+            ).fetchone()["acquired"]
+            assert acquired_after_commit is True
+
+        with pytest.raises(ValueError, match="directory_member_has_active_assignments"):
+            self.store.upsert_tenant_directory_member(
+                tenant_id=self.tenant_id,
+                actor_subject=self.principal_id,
+                request_id="directory-lock-deactivate-" + uuid4().hex,
+                subject=owner_subject,
+                display_name="Directory Lock Owner",
+                department_id="security",
+                status="inactive",
+            )
+
+    def test_evidence_blob_table_is_tenant_rls_and_runtime_write_fenced(self):
+        with self.store.pool.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT c.relrowsecurity, c.relforcerowsecurity,
+                       pg_get_userbyid(c.relowner) <> current_user AS not_runtime_owned,
+                       has_table_privilege(current_user, 'public.ai_risk_mitigation_evidence_blobs', 'SELECT') AS can_read,
+                       has_table_privilege(current_user, 'public.ai_risk_mitigation_evidence_blobs', 'INSERT') AS can_insert,
+                       has_table_privilege(current_user, 'public.ai_risk_mitigation_evidence_blobs', 'UPDATE') AS can_update,
+                       has_table_privilege(current_user, 'public.ai_risk_mitigation_evidence_blobs', 'DELETE') AS can_delete,
+                       has_function_privilege(current_user,
+                         'public.paca_store_ai_risk_mitigation_evidence_blob(text,text,text,uuid,uuid,uuid,text,text,integer,text,bytea,bytea)',
+                         'EXECUTE') AS can_store,
+                       has_function_privilege(current_user,
+                         'public.paca_reject_ai_risk_mitigation_evidence_blob_mutation()',
+                         'EXECUTE') AS can_call_guard
+                FROM pg_class c
+                WHERE c.oid = 'public.ai_risk_mitigation_evidence_blobs'::regclass
+                """
+            ).fetchone()
+            policies = conn.execute(
+                """
+                SELECT count(*) AS n FROM pg_policies
+                WHERE schemaname='public' AND tablename='ai_risk_mitigation_evidence_blobs'
+                  AND policyname='ai_risk_mitigation_evidence_blobs_tenant_isolation'
+                """
+            ).fetchone()["n"]
+        assert row["relrowsecurity"] is True
+        assert row["relforcerowsecurity"] is True
+        assert row["not_runtime_owned"] is True
+        assert row["can_read"] is True
+        assert row["can_insert"] is False
+        assert row["can_update"] is False
+        assert row["can_delete"] is False
+        assert row["can_store"] is True
+        assert row["can_call_guard"] is False
+        assert policies == 1
+
+    def test_tenant_directory_tables_are_rls_scoped_and_runtime_write_fenced(self):
+        with self.store.pool.connection() as conn:
+            tables = conn.execute(
+                """
+                SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity,
+                       (c.relowner <> r.oid) AS not_runtime_owned
+                FROM pg_class c
+                JOIN pg_namespace n ON n.oid = c.relnamespace
+                CROSS JOIN pg_roles r
+                WHERE n.nspname = 'public'
+                  AND r.rolname = current_user
+                  AND c.relname IN (
+                    'ai_tenant_directory_members',
+                    'ai_tenant_directory_settings',
+                    'ai_tenant_directory_history'
+                  )
+                """
+            ).fetchall()
+            privileges = conn.execute(
+                """
+                SELECT
+                    has_table_privilege(current_user, 'public.ai_tenant_directory_members', 'SELECT') AS can_read_members,
+                    has_table_privilege(current_user, 'public.ai_tenant_directory_members', 'INSERT') AS can_write_members,
+                    has_table_privilege(current_user, 'public.ai_tenant_directory_settings', 'SELECT') AS can_read_settings,
+                    has_table_privilege(current_user, 'public.ai_tenant_directory_settings', 'UPDATE') AS can_update_settings_table,
+                    has_table_privilege(current_user, 'public.ai_tenant_directory_history', 'SELECT') AS can_read_history,
+                    has_table_privilege(current_user, 'public.ai_tenant_directory_history', 'UPDATE') AS can_update_history,
+                    has_sequence_privilege(current_user, 'public.ai_tenant_directory_history_history_id_seq', 'USAGE') AS can_use_history_sequence,
+                    has_function_privilege(current_user, 'public.paca_upsert_ai_tenant_directory_member(text,text,text,text,text,text,text)', 'EXECUTE') AS can_upsert_member,
+                    has_function_privilege(current_user, 'public.paca_set_ai_tenant_directory_enforcement(text,text,text,boolean)', 'EXECUTE') AS can_set_enforcement,
+                    has_function_privilege(current_user, 'public.paca_require_active_directory_member()', 'EXECUTE') AS can_call_assignment_trigger,
+                    has_function_privilege(current_user, 'public.paca_reject_ai_tenant_directory_history_mutation()', 'EXECUTE') AS can_call_history_trigger
+                """
+            ).fetchone()
+            policies = conn.execute(
+                """
+                SELECT count(*) AS n
+                FROM pg_policies
+                WHERE schemaname = 'public'
+                  AND policyname IN (
+                    'ai_tenant_directory_members_tenant_isolation',
+                    'ai_tenant_directory_settings_tenant_isolation',
+                    'ai_tenant_directory_history_tenant_isolation'
+                  )
+                """
+            ).fetchone()["n"]
+        assert {row["relname"] for row in tables} == {
+            "ai_tenant_directory_members",
+            "ai_tenant_directory_settings",
+            "ai_tenant_directory_history",
+        }
+        assert all(row["relrowsecurity"] and row["relforcerowsecurity"] for row in tables)
+        assert all(row["not_runtime_owned"] for row in tables)
+        assert policies == 3
+        assert privileges["can_read_members"] is True
+        assert privileges["can_write_members"] is False
+        assert privileges["can_read_settings"] is True
+        assert privileges["can_update_settings_table"] is False
+        assert privileges["can_read_history"] is True
+        assert privileges["can_update_history"] is False
+        assert privileges["can_use_history_sequence"] is False
+        assert privileges["can_upsert_member"] is True
+        assert privileges["can_set_enforcement"] is True
+        assert privileges["can_call_assignment_trigger"] is False
+        assert privileges["can_call_history_trigger"] is False
+
+    def test_encrypted_evidence_artifact_blob_is_tenant_scoped_immutable_and_digest_bound(self):
+        application = self.store.create_ai_application(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="blob-app-create-" + uuid4().hex,
+            workload_subject="blob-workload-" + uuid4().hex,
+            name="Encrypted evidence workload",
+            owner_subject="application-owner",
+            department_id="security",
+            provider="synthetic",
+            model="synthetic-v1",
+            purpose="Exercise immutable encrypted evidence storage.",
+            environment="test",
+            data_scopes=[],
+        )
+        approved = self.store.review_ai_application(
+            tenant_id=self.tenant_id,
+            reviewer_subject="blob-app-reviewer",
+            request_id="blob-app-review-" + uuid4().hex,
+            application_id=application["application_id"],
+            new_status="approved",
+            rationale="Approve the evidence storage test workload.",
+            conditions={},
+        )
+        assert approved is not None and approved["status"] == "approved"
+        risk = self.store.create_ai_risk(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="blob-risk-" + uuid4().hex,
+            risk_id=uuid4(),
+            application_id=application["application_id"],
+            category="data_protection",
+            title="Encrypted evidence test risk",
+            description="A synthetic risk associated with an uploaded evidence artifact.",
+            likelihood=2,
+            impact=3,
+            mitigation_plan="Store an authenticated encrypted artifact.",
+            owner_subject="risk-owner",
+            review_due_at=None,
+        )
+        mitigation = self.store.create_ai_risk_mitigation(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="blob-mitigation-" + uuid4().hex,
+            risk_id=risk["risk_id"],
+            mitigation_id=uuid4(),
+            title="Store evidence artifact",
+            description="Attach an encrypted artifact to the mitigation.",
+            owner_subject="mitigation-owner",
+            due_at=None,
+        )
+        assert mitigation is not None
+
+        plaintext = b"synthetic evidence artifact for PostgreSQL integration"
+        vault = EvidenceVault(bytes.fromhex("33" * 32), "integration-key-v1")
+        evidence_id = uuid4()
+        encrypted = vault.encrypt(
+            tenant_id=self.tenant_id,
+            risk_id=str(risk["risk_id"]),
+            mitigation_id=str(mitigation["mitigation_id"]),
+            evidence_id=str(evidence_id),
+            plaintext=plaintext,
+            content_type="text/plain",
+        )
+        evidence = self.store.submit_ai_risk_mitigation_evidence(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="blob-evidence-" + uuid4().hex,
+            risk_id=risk["risk_id"],
+            mitigation_id=mitigation["mitigation_id"],
+            evidence_id=evidence_id,
+            evidence_type="test_run",
+            evidence_reference="synthetic-test-run-001",
+            sha256=encrypted.sha256,
+            description="Synthetic encrypted evidence artifact.",
+        )
+        assert evidence is not None
+
+        stored = self.store.store_ai_risk_mitigation_evidence_blob(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="blob-store-" + uuid4().hex,
+            risk_id=risk["risk_id"],
+            mitigation_id=mitigation["mitigation_id"],
+            evidence_id=evidence_id,
+            sha256=encrypted.sha256,
+            content_type=encrypted.content_type,
+            content_length=encrypted.content_length,
+            encryption_key_id=encrypted.encryption_key_id,
+            nonce=encrypted.nonce,
+            ciphertext=encrypted.ciphertext,
+        )
+        assert stored is not None
+        assert plaintext not in stored["ciphertext"]
+        restored = self.store.get_ai_risk_mitigation_evidence_blob(
+            self.tenant_id, self.principal_id, risk["risk_id"], mitigation["mitigation_id"], evidence_id
+        )
+        assert restored is not None
+        assert vault.decrypt(
+            tenant_id=self.tenant_id,
+            risk_id=str(risk["risk_id"]),
+            mitigation_id=str(mitigation["mitigation_id"]),
+            evidence_id=str(evidence_id),
+            sha256=restored["sha256"],
+            content_type=restored["content_type"],
+            content_length=restored["content_length"],
+            encryption_key_id=restored["encryption_key_id"],
+            nonce=restored["nonce"],
+            ciphertext=restored["ciphertext"],
+        ) == plaintext
+
+        assert self.store.get_ai_risk_mitigation_evidence_blob(
+            self.tenant_id + "-other", self.principal_id,
+            risk["risk_id"], mitigation["mitigation_id"], evidence_id
+        ) is None
+
+        with pytest.raises(psycopg.Error) as digest_mismatch:
+            self.store.store_ai_risk_mitigation_evidence_blob(
+                tenant_id=self.tenant_id,
+                actor_subject=self.principal_id,
+                request_id="blob-bad-digest-" + uuid4().hex,
+                risk_id=risk["risk_id"],
+                mitigation_id=mitigation["mitigation_id"],
+                evidence_id=evidence_id,
+                sha256=hashlib.sha256(b"different plaintext").hexdigest(),
+                content_type=encrypted.content_type,
+                content_length=encrypted.content_length,
+                encryption_key_id=encrypted.encryption_key_id,
+                nonce=encrypted.nonce,
+                ciphertext=encrypted.ciphertext,
+            )
+        assert digest_mismatch.value.sqlstate == "22023"
+
+        with pytest.raises(psycopg.Error) as duplicate:
+            self.store.store_ai_risk_mitigation_evidence_blob(
+                tenant_id=self.tenant_id,
+                actor_subject=self.principal_id,
+                request_id="blob-duplicate-" + uuid4().hex,
+                risk_id=risk["risk_id"],
+                mitigation_id=mitigation["mitigation_id"],
+                evidence_id=evidence_id,
+                sha256=encrypted.sha256,
+                content_type=encrypted.content_type,
+                content_length=encrypted.content_length,
+                encryption_key_id=encrypted.encryption_key_id,
+                nonce=encrypted.nonce,
+                ciphertext=encrypted.ciphertext,
+            )
+        assert duplicate.value.sqlstate == "23505"
 
     def test_security_monitoring_detects_repeated_denials_and_tracks_alert_lifecycle(self):
         request_ids = ["monitor-denial-" + uuid4().hex for _ in range(3)]
@@ -2759,6 +3607,222 @@ class TestPostgresStoreIntegration:
             old_policy_permit.permit_id, self.tenant_id, self.principal_id
         ).status == "revoked"
 
+    def test_policy_inheritance_precedence_fallback_and_fail_closed_behavior(self):
+        definition = {
+            "schema_version": 1,
+            "allowed_actions": ["file.read"],
+            "data_protection": [
+                {"detector": "email", "input_action": "redact", "output_action": "redact"},
+                {"detector": "phone", "input_action": "redact", "output_action": "redact"},
+                {"detector": "payment_card", "input_action": "block", "output_action": "block"},
+                {"detector": "credential", "input_action": "block", "output_action": "block"},
+                {"detector": "pan", "input_action": "block", "output_action": "block"},
+            ],
+        }
+        test_summary = {
+            "case_count": 3,
+            "outcomes": {"allow": 1, "redact": 1, "block": 1},
+            "detector_counts": {"email": 1, "payment_card": 1},
+            "failed_cases": 0,
+        }
+
+        def create_application(name: str, department: str, environment: str) -> dict[str, Any]:
+            app = self.store.create_ai_application(
+                tenant_id=self.tenant_id,
+                actor_subject=self.principal_id,
+                request_id="inherit-app-create-" + uuid4().hex,
+                workload_subject="inherit-workload-" + uuid4().hex,
+                name=name,
+                owner_subject="inherit-owner",
+                department_id=department,
+                provider="synthetic",
+                model="synthetic-v1",
+                purpose="Policy inheritance integration fixture.",
+                environment=environment,
+                data_scopes=["test-scope"],
+            )
+            reviewed = self.store.review_ai_application(
+                tenant_id=self.tenant_id,
+                reviewer_subject="inherit-app-reviewer",
+                request_id="inherit-app-review-" + uuid4().hex,
+                application_id=str(app["application_id"]),
+                new_status="approved",
+                rationale="Approve the synthetic workload used by inheritance tests.",
+                conditions={},
+            )
+            assert reviewed is not None and reviewed["status"] == "approved"
+            return app
+
+        def activate_policy(application_id: str) -> str:
+            version = self.store.create_ai_application_policy(
+                tenant_id=self.tenant_id,
+                actor_subject=self.principal_id,
+                request_id="inherit-policy-create-" + uuid4().hex,
+                application_id=application_id,
+                name="Inherited test policy",
+                definition=definition,
+            )
+            policy_id = str(version["policy_id"])
+            self.store.mark_ai_application_policy_tested(
+                tenant_id=self.tenant_id,
+                actor_subject=self.principal_id,
+                request_id="inherit-policy-test-" + uuid4().hex,
+                policy_id=policy_id,
+                version_number=1,
+                test_digest=canonical_digest({"inheritance": policy_id}),
+                test_summary=test_summary,
+            )
+            approved = self.store.review_ai_application_policy_version(
+                tenant_id=self.tenant_id,
+                reviewer_subject="inherit-policy-reviewer",
+                request_id="inherit-policy-review-" + uuid4().hex,
+                policy_id=policy_id,
+                version_number=1,
+                decision="approved",
+                rationale="Independently approve the tested inherited policy.",
+            )
+            assert approved is not None and approved["status"] == "approved"
+            active = self.store.activate_ai_application_policy_version(
+                tenant_id=self.tenant_id,
+                actor_subject="inherit-policy-operator",
+                request_id="inherit-policy-activate-" + uuid4().hex,
+                policy_id=policy_id,
+                version_number=1,
+                rationale="Activate the independently approved inherited policy.",
+            )
+            assert active is not None and active["status"] == "active"
+            return policy_id
+
+        department_source = create_application("Department source", "engineering", "dev")
+        environment_source = create_application("Environment source", "finance", "production")
+        tenant_source = create_application("Tenant source", "finance", "staging")
+        direct_target = create_application("Direct target", "engineering", "production")
+        department_target = create_application("Department target", "engineering", "production")
+        environment_target = create_application("Environment target", "support", "production")
+        tenant_target = create_application("Tenant target", "support", "staging")
+        no_fallback_target = create_application("Fail-closed target", "engineering", "production")
+
+        department_policy = activate_policy(str(department_source["application_id"]))
+        environment_policy = activate_policy(str(environment_source["application_id"]))
+        tenant_policy = activate_policy(str(tenant_source["application_id"]))
+        direct_policy = activate_policy(str(direct_target["application_id"]))
+
+        self.store.set_ai_policy_scope_assignment(
+            tenant_id=self.tenant_id, actor_subject=self.principal_id,
+            request_id="inherit-tenant-" + uuid4().hex,
+            scope_type="tenant", scope_value="*", policy_id=tenant_policy,
+        )
+        self.store.set_ai_policy_scope_assignment(
+            tenant_id=self.tenant_id, actor_subject=self.principal_id,
+            request_id="inherit-environment-" + uuid4().hex,
+            scope_type="environment", scope_value="production", policy_id=environment_policy,
+        )
+        self.store.set_ai_policy_scope_assignment(
+            tenant_id=self.tenant_id, actor_subject=self.principal_id,
+            request_id="inherit-department-" + uuid4().hex,
+            scope_type="department", scope_value="engineering", policy_id=department_policy,
+        )
+
+        # The resolver's shared scope lock must block changes to inherited
+        # assignments until the caller's transaction commits. Otherwise, an
+        # execution claim could validate a broader policy after a narrower
+        # assignment has committed.
+        with self.store.pool.connection() as contender, contender.transaction():
+            with self.store.pool.connection() as resolver_conn, resolver_conn.transaction():
+                self.store._set_tenant_context(
+                    resolver_conn, self.tenant_id, self.principal_id
+                )
+                resolved = resolver_conn.execute(
+                    """
+                    SELECT * FROM public.paca_lock_active_ai_application_policy(
+                        %s, %s, %s
+                    )
+                    """,
+                    (
+                        self.tenant_id, self.principal_id,
+                        UUID(str(department_target["application_id"])),
+                    ),
+                ).fetchone()
+                assert resolved is not None
+                scope_lock = contender.execute(
+                    """
+                    SELECT pg_try_advisory_xact_lock(
+                        hashtextextended('paca-policy-scope:' || %s, 0)
+                    ) AS acquired
+                    """,
+                    (self.tenant_id,),
+                ).fetchone()["acquired"]
+                assert scope_lock is False
+            scope_lock_after_resolver = contender.execute(
+                """
+                SELECT pg_try_advisory_xact_lock(
+                    hashtextextended('paca-policy-scope:' || %s, 0)
+                ) AS acquired
+                """,
+                (self.tenant_id,),
+            ).fetchone()["acquired"]
+            assert scope_lock_after_resolver is True
+
+        effective = self.store.fetch_active_ai_application_policy(
+            self.tenant_id, self.principal_id, str(department_target["application_id"])
+        )
+        assert effective is not None and effective["policy_id"] == department_policy
+        effective = self.store.fetch_active_ai_application_policy(
+            self.tenant_id, self.principal_id, str(environment_target["application_id"])
+        )
+        assert effective is not None and effective["policy_id"] == environment_policy
+        effective = self.store.fetch_active_ai_application_policy(
+            self.tenant_id, self.principal_id, str(tenant_target["application_id"])
+        )
+        assert effective is not None and effective["policy_id"] == tenant_policy
+
+        # A direct policy overrides every inherited scope.
+        effective = self.store.fetch_active_ai_application_policy(
+            self.tenant_id, self.principal_id, str(direct_target["application_id"])
+        )
+        assert effective is not None and effective["policy_id"] == direct_policy
+
+        assignments = self.store.list_ai_policy_scope_assignments(
+            self.tenant_id, self.principal_id
+        )
+        assert {(row["scope_type"], row["scope_value"]) for row in assignments} == {
+            ("tenant", "*"), ("environment", "production"), ("department", "engineering")
+        }
+
+        # Removing a specific assignment reveals the next broader scope.
+        assert self.store.remove_ai_policy_scope_assignment(
+            tenant_id=self.tenant_id, actor_subject=self.principal_id,
+            request_id="inherit-remove-department-" + uuid4().hex,
+            scope_type="department", scope_value="engineering",
+        )
+        effective = self.store.fetch_active_ai_application_policy(
+            self.tenant_id, self.principal_id, str(no_fallback_target["application_id"])
+        )
+        assert effective is not None and effective["policy_id"] == environment_policy
+
+        # Reinstall it, then deactivate its policy. The resolver must fail closed,
+        # not silently use the still-active environment or tenant policy.
+        self.store.set_ai_policy_scope_assignment(
+            tenant_id=self.tenant_id, actor_subject=self.principal_id,
+            request_id="inherit-restore-department-" + uuid4().hex,
+            scope_type="department", scope_value="engineering", policy_id=department_policy,
+        )
+        assert self.store.deactivate_ai_application_policy(
+            tenant_id=self.tenant_id, actor_subject=self.principal_id,
+            request_id="inherit-deactivate-department-policy-" + uuid4().hex,
+            policy_id=department_policy,
+            rationale="Deactivate the department policy to test fail-closed resolution.",
+        )
+        assert self.store.fetch_active_ai_application_policy(
+            self.tenant_id, self.principal_id, str(no_fallback_target["application_id"])
+        ) is None
+        # The direct application policy remains effective despite the inactive
+        # department policy because direct scope has the highest precedence.
+        effective = self.store.fetch_active_ai_application_policy(
+            self.tenant_id, self.principal_id, str(direct_target["application_id"])
+        )
+        assert effective is not None and effective["policy_id"] == direct_policy
+
     def test_enterprise_policy_tables_are_tenant_rls_and_runtime_write_fenced(self):
         with self.store.pool.connection() as conn:
             rows = conn.execute(
@@ -2773,7 +3837,8 @@ class TestPostgresStoreIntegration:
                   AND c.relname IN (
                       'ai_application_policies',
                       'ai_application_policy_versions',
-                      'ai_application_policy_history'
+                      'ai_application_policy_history',
+                      'ai_policy_scope_assignments'
                   )
                 """
             ).fetchall()
@@ -2786,6 +3851,12 @@ class TestPostgresStoreIntegration:
                     has_table_privilege(current_user, 'public.ai_application_policy_versions', 'INSERT') AS can_insert_versions,
                     has_table_privilege(current_user, 'public.ai_application_policy_versions', 'UPDATE') AS can_update_versions,
                     has_table_privilege(current_user, 'public.ai_application_policy_history', 'INSERT') AS can_insert_history,
+                    has_table_privilege(current_user, 'public.ai_policy_scope_assignments', 'SELECT') AS can_read_scope_assignments,
+                    has_table_privilege(current_user, 'public.ai_policy_scope_assignments', 'INSERT') AS can_insert_scope_assignments,
+                    has_table_privilege(current_user, 'public.ai_policy_scope_assignments', 'UPDATE') AS can_update_scope_assignments,
+                    has_table_privilege(current_user, 'public.ai_policy_scope_assignments', 'DELETE') AS can_delete_scope_assignments,
+                    has_function_privilege(current_user, 'public.paca_set_ai_policy_scope_assignment(text,text,text,uuid,text,text,uuid)', 'EXECUTE') AS can_set_scope_assignment,
+                    has_function_privilege(current_user, 'public.paca_remove_ai_policy_scope_assignment(text,text,text,text,text)', 'EXECUTE') AS can_remove_scope_assignment,
                     has_sequence_privilege(current_user, 'public.ai_application_policy_history_history_id_seq', 'USAGE') AS can_use_history_sequence,
                     has_function_privilege(current_user, 'public.paca_create_ai_application_policy(text,text,text,uuid,uuid,uuid,text,jsonb,text)', 'EXECUTE') AS can_create_policy,
                     has_function_privilege(current_user, 'public.paca_lock_active_ai_application_policy(text,text,uuid)', 'EXECUTE') AS can_lock_active_policy,
@@ -2796,6 +3867,7 @@ class TestPostgresStoreIntegration:
             "ai_application_policies",
             "ai_application_policy_versions",
             "ai_application_policy_history",
+            "ai_policy_scope_assignments",
         }
         assert all(row["relrowsecurity"] and row["relforcerowsecurity"] for row in rows)
         assert all(row["not_runtime_owned"] for row in rows)
@@ -2805,6 +3877,12 @@ class TestPostgresStoreIntegration:
         assert privileges["can_insert_versions"] is False
         assert privileges["can_update_versions"] is False
         assert privileges["can_insert_history"] is False
+        assert privileges["can_read_scope_assignments"] is True
+        assert privileges["can_insert_scope_assignments"] is False
+        assert privileges["can_update_scope_assignments"] is False
+        assert privileges["can_delete_scope_assignments"] is False
+        assert privileges["can_set_scope_assignment"] is True
+        assert privileges["can_remove_scope_assignment"] is True
         assert privileges["can_use_history_sequence"] is False
         assert privileges["can_create_policy"] is True
         assert privileges["can_lock_active_policy"] is True
@@ -3103,6 +4181,54 @@ class TestPostgresStoreIntegration:
             owner_subject="risk-owner",
             review_due_at=datetime.now(UTC) - timedelta(days=1),
         )
+        mitigation = self.store.create_ai_risk_mitigation(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="dashboard-mitigation-" + uuid4().hex,
+            risk_id=risk["risk_id"],
+            mitigation_id=uuid4(),
+            title="Restrict access to approved support data",
+            description="Private mitigation task text must not be exposed by the dashboard.",
+            owner_subject="mitigation-owner",
+            due_at=datetime.now(UTC) - timedelta(days=1),
+        )
+        mitigation = self.store.update_ai_risk_mitigation(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="dashboard-mitigation-start-" + uuid4().hex,
+            risk_id=risk["risk_id"],
+            mitigation_id=mitigation["mitigation_id"],
+            expected_version=1,
+            title=mitigation["title"],
+            description=mitigation["description"],
+            owner_subject=mitigation["owner_subject"],
+            due_at=mitigation["due_at"],
+            status="in_progress",
+            rationale="Work started and should appear in governance summary.",
+        )
+        evidence = self.store.submit_ai_risk_mitigation_evidence(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="dashboard-evidence-" + uuid4().hex,
+            risk_id=risk["risk_id"],
+            mitigation_id=mitigation["mitigation_id"],
+            evidence_id=uuid4(),
+            evidence_type="test_run",
+            evidence_reference="ci-run-snapshot-" + uuid4().hex[:12],
+            sha256="e" * 64,
+            description="Private evidence description must not appear in the snapshot.",
+        )
+        self.store.verify_ai_risk_mitigation_evidence(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id + "-independent-reviewer",
+            request_id="dashboard-evidence-review-" + uuid4().hex,
+            risk_id=risk["risk_id"],
+            mitigation_id=mitigation["mitigation_id"],
+            evidence_id=evidence["evidence_id"],
+            expected_version=1,
+            decision="accepted",
+            rationale="Independent reviewer checked the referenced synthetic test run.",
+        )
         self.store.record_audit(
             event_type="dashboard_fixture_event",
             tenant_id=self.tenant_id,
@@ -3130,7 +4256,7 @@ class TestPostgresStoreIntegration:
             environment="test",
             data_scopes=["synthetic"],
         )
-        self.store.create_ai_risk(
+        other_risk = self.store.create_ai_risk(
             tenant_id=other_tenant,
             actor_subject=other_principal,
             request_id="dashboard-other-risk-" + uuid4().hex,
@@ -3144,6 +4270,29 @@ class TestPostgresStoreIntegration:
             mitigation_plan="Other tenant private mitigation.",
             owner_subject="other-risk-owner",
             review_due_at=None,
+        )
+        other_mitigation = self.store.create_ai_risk_mitigation(
+            tenant_id=other_tenant,
+            actor_subject=other_principal,
+            request_id="dashboard-other-mitigation-" + uuid4().hex,
+            risk_id=other_risk["risk_id"],
+            mitigation_id=uuid4(),
+            title="Other tenant mitigation must not appear",
+            description="Other tenant private task text.",
+            owner_subject=other_principal,
+            due_at=None,
+        )
+        self.store.submit_ai_risk_mitigation_evidence(
+            tenant_id=other_tenant,
+            actor_subject=other_principal,
+            request_id="dashboard-other-evidence-" + uuid4().hex,
+            risk_id=other_risk["risk_id"],
+            mitigation_id=other_mitigation["mitigation_id"],
+            evidence_id=uuid4(),
+            evidence_type="document_reference",
+            evidence_reference="other-tenant-evidence",
+            sha256="f" * 64,
+            description="Other tenant evidence must not appear.",
         )
         self.store.record_audit(
             event_type="dashboard_other_tenant_event",
@@ -3163,6 +4312,11 @@ class TestPostgresStoreIntegration:
         assert snapshot["summary"]["risks"]["total"] == 1
         assert snapshot["summary"]["risks"]["by_severity"]["critical"] == 1
         assert snapshot["summary"]["risks"]["overdue_reviews"] == 1
+        assert snapshot["summary"]["mitigations"]["total"] == 1
+        assert snapshot["summary"]["mitigations"]["by_status"]["in_progress"] == 1
+        assert snapshot["summary"]["mitigations"]["overdue"] == 1
+        assert snapshot["summary"]["mitigation_evidence"]["total"] == 1
+        assert snapshot["summary"]["mitigation_evidence"]["by_verification_status"]["accepted"] == 1
         assert snapshot["summary"]["events"]["by_type"]["dashboard_fixture_event"] == 1
         assert "dashboard_other_tenant_event" not in snapshot["summary"]["events"]["by_type"]
         assert len(snapshot["items"]["applications"]) == 1
@@ -3174,6 +4328,19 @@ class TestPostgresStoreIntegration:
         assert str(risk_item["risk_id"]) == str(risk["risk_id"])
         assert "description" not in risk_item
         assert "mitigation_plan" not in risk_item
+        assert len(snapshot["items"]["mitigations"]) == 1
+        assert str(snapshot["items"]["mitigations"][0]["mitigation_id"]) == str(
+            mitigation["mitigation_id"]
+        )
+        assert snapshot["items"]["mitigations"][0]["status"] == "in_progress"
+        assert "description" not in snapshot["items"]["mitigations"][0]
+        assert len(snapshot["items"]["mitigation_evidence"]) == 1
+        evidence_item = snapshot["items"]["mitigation_evidence"][0]
+        assert str(evidence_item["evidence_id"]) == str(evidence["evidence_id"])
+        assert evidence_item["verification_status"] == "accepted"
+        assert evidence_item["evidence_reference"] == evidence["evidence_reference"]
+        assert evidence_item["sha256"] == "e" * 64
+        assert "description" not in evidence_item
         assert all(
             "details" not in event and event.get("tenant_id") is None
             for event in snapshot["items"]["events"]

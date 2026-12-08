@@ -135,7 +135,7 @@ export PACA_VERIFY_SAME_TENANT_NONOWNER_TOKEN='<short-lived same-tenant non-owne
 export PACA_VERIFY_OTHER_TENANT_TOKEN='<short-lived other-tenant access token>'
 export PACA_VERIFY_RESOURCE_ID='smoke-file-001'
 # Optional when .env is not available to this command:
-export PACA_VERIFY_EXPECTED_POLICY_REVISION='sha256:8b338a3134d18a65bcf72fce9d892a61f5c6734eeab082ff42ac101d7d2ec268'
+export PACA_VERIFY_EXPECTED_POLICY_REVISION='sha256:2c2a091a5826671d36938e7c800d1aa84bd3491316fe23e0103cb328d763062d'
 # Optional; non-loopback HTTP is rejected:
 export PACA_VERIFY_API_URL='http://127.0.0.1:8000'
 
@@ -168,14 +168,19 @@ operation JSON, model output or an untrusted profile field.
 
 ### Database migration and safe enablement
 
-The application registry, risk, monitoring, incident and enterprise-policy
-tables plus restricted grants are installed by the ordered SQL files:
+The application registry, risk, monitoring, incident, enterprise-policy,
+policy-inheritance and risk-mitigation/evidence tables plus restricted grants
+are installed by the ordered SQL files:
 
 1. `paca_service/schema.sql`
 2. `paca_service/security_monitoring.sql`
 3. `paca_service/incident_management.sql`
 4. `paca_service/enterprise_policy.sql`
-5. `paca_service/runtime_grants.sql`
+5. `paca_service/policy_inheritance.sql`
+6. `paca_service/risk_mitigation.sql`
+7. `paca_service/tenant_directory.sql`
+8. `paca_service/evidence_vault.sql`
+9. `paca_service/runtime_grants.sql`
 
 Apply every file using the trusted database migration administrator, in that
 order, before deploying this code to an existing database. Stop the existing
@@ -212,8 +217,8 @@ authorization tables; do not add operator policies or triggers to those tables.
 
 Keep both `PACA_ENFORCE_AI_APPLICATION_REGISTRY=false` and
 `PACA_ENFORCE_ENTERPRISE_POLICY=false` during migration and onboarding. The
-registry and policy APIs require their tables even when enforcement is
-disabled, so all five SQL files must be applied before deploying this package.
+registry, risk-treatment and policy APIs require their tables even when enforcement is
+disabled, so all nine SQL files must be applied before deploying this package.
 After migration, provision each intended workload through the registry API.
 Registration always creates a `pending` record; a separate `admin` or
 `security` reviewer must approve it. The registrant and declared owner cannot

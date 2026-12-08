@@ -20,7 +20,13 @@ ALTER TABLE public.ai_applications OWNER TO CURRENT_USER;
 ALTER TABLE public.ai_application_reviews OWNER TO CURRENT_USER;
 ALTER TABLE public.ai_risks OWNER TO CURRENT_USER;
 ALTER TABLE public.ai_risk_history OWNER TO CURRENT_USER;
+ALTER TABLE public.ai_risk_mitigations OWNER TO CURRENT_USER;
+ALTER TABLE public.ai_risk_mitigation_history OWNER TO CURRENT_USER;
+ALTER TABLE public.ai_risk_mitigation_evidence OWNER TO CURRENT_USER;
+ALTER TABLE public.ai_risk_mitigation_evidence_history OWNER TO CURRENT_USER;
 ALTER SEQUENCE public.ai_risk_history_history_id_seq OWNER TO CURRENT_USER;
+ALTER SEQUENCE public.ai_risk_mitigation_history_history_id_seq OWNER TO CURRENT_USER;
+ALTER SEQUENCE public.ai_risk_mitigation_evidence_history_history_id_seq OWNER TO CURRENT_USER;
 ALTER TABLE public.security_alerts OWNER TO CURRENT_USER;
 ALTER TABLE public.security_alert_history OWNER TO CURRENT_USER;
 ALTER SEQUENCE public.security_alert_history_history_id_seq OWNER TO CURRENT_USER;
@@ -34,6 +40,24 @@ ALTER TABLE public.security_incident_history OWNER TO CURRENT_USER;
 ALTER TABLE public.ai_application_policies OWNER TO CURRENT_USER;
 ALTER TABLE public.ai_application_policy_versions OWNER TO CURRENT_USER;
 ALTER TABLE public.ai_application_policy_history OWNER TO CURRENT_USER;
+ALTER TABLE public.ai_policy_scope_assignments OWNER TO CURRENT_USER;
+ALTER TABLE public.ai_tenant_directory_members OWNER TO CURRENT_USER;
+ALTER TABLE public.ai_tenant_directory_settings OWNER TO CURRENT_USER;
+ALTER TABLE public.ai_tenant_directory_history OWNER TO CURRENT_USER;
+ALTER TABLE public.ai_risk_mitigation_evidence_blobs OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_reject_ai_risk_mitigation_evidence_blob_mutation() OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_store_ai_risk_mitigation_evidence_blob(
+    text, text, text, uuid, uuid, uuid, text, text, integer, text, bytea, bytea
+) OWNER TO CURRENT_USER;
+ALTER SEQUENCE public.ai_tenant_directory_history_history_id_seq OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_reject_ai_tenant_directory_history_mutation() OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_require_active_directory_member() OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_upsert_ai_tenant_directory_member(
+    text, text, text, text, text, text, text
+) OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_set_ai_tenant_directory_enforcement(
+    text, text, text, boolean
+) OWNER TO CURRENT_USER;
 ALTER SEQUENCE public.ai_application_policy_history_history_id_seq OWNER TO CURRENT_USER;
 ALTER SEQUENCE public.security_incident_history_history_id_seq OWNER TO CURRENT_USER;
 ALTER FUNCTION public.paca_reject_security_incident_history_mutation() OWNER TO CURRENT_USER;
@@ -86,12 +110,34 @@ ALTER FUNCTION public.paca_activate_ai_application_policy_version(
 ALTER FUNCTION public.paca_deactivate_ai_application_policy(
     text, text, text, uuid, text
 ) OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_set_ai_policy_scope_assignment(
+    text, text, text, uuid, text, text, uuid
+) OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_remove_ai_policy_scope_assignment(
+    text, text, text, text, text
+) OWNER TO CURRENT_USER;
 ALTER FUNCTION public.paca_create_ai_risk(
     text, text, text, uuid, uuid, text, text, text, integer, integer, text, text, timestamptz
 ) OWNER TO CURRENT_USER;
 ALTER FUNCTION public.paca_update_ai_risk(
     text, text, text, uuid, integer, text, text, text, integer, integer, text, text,
     timestamptz, text, integer, integer, text
+) OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_reject_ai_risk_mitigation_history_mutation() OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_reject_ai_risk_mitigation_evidence_history_mutation() OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_guard_ai_risk_mitigation_evidence() OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_guard_ai_risk_close() OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_create_ai_risk_mitigation(
+    text, text, text, uuid, uuid, text, text, text, timestamptz
+) OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_update_ai_risk_mitigation(
+    text, text, text, uuid, uuid, integer, text, text, text, timestamptz, text, text
+) OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_submit_ai_risk_mitigation_evidence(
+    text, text, text, uuid, uuid, uuid, text, text, text, text
+) OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_verify_ai_risk_mitigation_evidence(
+    text, text, text, uuid, uuid, uuid, integer, text, text
 ) OWNER TO CURRENT_USER;
 ALTER FUNCTION public.paca_reject_execution_workload_rebind() OWNER TO CURRENT_USER;
 ALTER FUNCTION public.paca_reject_permit_workload_rebind() OWNER TO CURRENT_USER;
@@ -131,7 +177,17 @@ REVOKE ALL ON SEQUENCE public.audit_events_event_id_seq FROM PUBLIC, paca_runtim
 REVOKE ALL ON TABLE public.ai_applications, public.ai_application_reviews FROM PUBLIC, paca_runtime;
 REVOKE ALL ON SEQUENCE public.ai_application_reviews_review_id_seq FROM PUBLIC, paca_runtime;
 REVOKE ALL ON TABLE public.ai_risks, public.ai_risk_history FROM PUBLIC, paca_runtime;
-REVOKE ALL ON SEQUENCE public.ai_risk_history_history_id_seq FROM PUBLIC, paca_runtime;
+REVOKE ALL ON TABLE
+    public.ai_risk_mitigations,
+    public.ai_risk_mitigation_history,
+    public.ai_risk_mitigation_evidence,
+    public.ai_risk_mitigation_evidence_history
+FROM PUBLIC, paca_runtime;
+REVOKE ALL ON SEQUENCE
+    public.ai_risk_history_history_id_seq,
+    public.ai_risk_mitigation_history_history_id_seq,
+    public.ai_risk_mitigation_evidence_history_history_id_seq
+FROM PUBLIC, paca_runtime;
 REVOKE ALL ON TABLE public.security_alerts, public.security_alert_history FROM PUBLIC, paca_runtime;
 REVOKE ALL ON SEQUENCE public.security_alert_history_history_id_seq FROM PUBLIC, paca_runtime;
 REVOKE ALL ON FUNCTION public.paca_reject_security_alert_history_mutation() FROM PUBLIC, paca_runtime;
@@ -157,6 +213,25 @@ REVOKE ALL ON FUNCTION public.paca_contain_security_incident(
     text, text, text, uuid, integer, text
 ) FROM PUBLIC, paca_runtime;
 REVOKE ALL ON FUNCTION public.paca_reject_ai_risk_history_mutation() FROM PUBLIC, paca_runtime;
+REVOKE ALL ON TABLE public.ai_policy_scope_assignments FROM PUBLIC, paca_runtime;
+REVOKE ALL ON TABLE public.ai_tenant_directory_members,
+    public.ai_tenant_directory_settings, public.ai_tenant_directory_history
+FROM PUBLIC, paca_runtime;
+REVOKE ALL ON SEQUENCE public.ai_tenant_directory_history_history_id_seq FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_reject_ai_tenant_directory_history_mutation() FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_require_active_directory_member() FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_upsert_ai_tenant_directory_member(
+    text, text, text, text, text, text, text
+) FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_set_ai_tenant_directory_enforcement(
+    text, text, text, boolean
+) FROM PUBLIC, paca_runtime;
+REVOKE ALL ON TABLE public.ai_risk_mitigation_evidence_blobs FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_reject_ai_risk_mitigation_evidence_blob_mutation()
+    FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_store_ai_risk_mitigation_evidence_blob(
+    text, text, text, uuid, uuid, uuid, text, text, integer, text, bytea, bytea
+) FROM PUBLIC, paca_runtime;
 REVOKE ALL ON FUNCTION public.paca_lock_active_ai_application_policy(
     text, text, uuid
 ) FROM PUBLIC, paca_runtime;
@@ -182,12 +257,34 @@ REVOKE ALL ON FUNCTION public.paca_activate_ai_application_policy_version(
 REVOKE ALL ON FUNCTION public.paca_deactivate_ai_application_policy(
     text, text, text, uuid, text
 ) FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_set_ai_policy_scope_assignment(
+    text, text, text, uuid, text, text, uuid
+) FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_remove_ai_policy_scope_assignment(
+    text, text, text, text, text
+) FROM PUBLIC, paca_runtime;
 REVOKE ALL ON FUNCTION public.paca_create_ai_risk(
     text, text, text, uuid, uuid, text, text, text, integer, integer, text, text, timestamptz
 ) FROM PUBLIC, paca_runtime;
 REVOKE ALL ON FUNCTION public.paca_update_ai_risk(
     text, text, text, uuid, integer, text, text, text, integer, integer, text, text,
     timestamptz, text, integer, integer, text
+) FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_reject_ai_risk_mitigation_history_mutation() FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_reject_ai_risk_mitigation_evidence_history_mutation() FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_guard_ai_risk_mitigation_evidence() FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_guard_ai_risk_close() FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_create_ai_risk_mitigation(
+    text, text, text, uuid, uuid, text, text, text, timestamptz
+) FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_update_ai_risk_mitigation(
+    text, text, text, uuid, uuid, integer, text, text, text, timestamptz, text, text
+) FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_submit_ai_risk_mitigation_evidence(
+    text, text, text, uuid, uuid, uuid, text, text, text, text
+) FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_verify_ai_risk_mitigation_evidence(
+    text, text, text, uuid, uuid, uuid, integer, text, text
 ) FROM PUBLIC, paca_runtime;
 
 -- Older text-ID governance tables are preserved as read-only migration
@@ -357,6 +454,23 @@ GRANT EXECUTE ON FUNCTION public.paca_update_ai_risk(
     text, text, text, uuid, integer, text, text, text, integer, integer, text, text,
     timestamptz, text, integer, integer, text
 ) TO paca_runtime;
+-- Mitigation/evidence rows are tenant-readable. All mutations are routed
+-- through signed-context SECURITY DEFINER transitions below.
+GRANT SELECT ON public.ai_risk_mitigations, public.ai_risk_mitigation_history,
+    public.ai_risk_mitigation_evidence, public.ai_risk_mitigation_evidence_history
+TO paca_runtime;
+GRANT EXECUTE ON FUNCTION public.paca_create_ai_risk_mitigation(
+    text, text, text, uuid, uuid, text, text, text, timestamptz
+) TO paca_runtime;
+GRANT EXECUTE ON FUNCTION public.paca_update_ai_risk_mitigation(
+    text, text, text, uuid, uuid, integer, text, text, text, timestamptz, text, text
+) TO paca_runtime;
+GRANT EXECUTE ON FUNCTION public.paca_submit_ai_risk_mitigation_evidence(
+    text, text, text, uuid, uuid, uuid, text, text, text, text
+) TO paca_runtime;
+GRANT EXECUTE ON FUNCTION public.paca_verify_ai_risk_mitigation_evidence(
+    text, text, text, uuid, uuid, uuid, integer, text, text
+) TO paca_runtime;
 -- Monitoring reads are tenant-scoped; alert evaluation and state transitions are
 -- mediated by signed-context functions rather than direct table writes.
 GRANT SELECT ON public.security_alerts, public.security_alert_history TO paca_runtime;
@@ -372,6 +486,19 @@ GRANT SELECT ON public.security_incidents, public.security_incident_history TO p
 GRANT SELECT ON public.ai_application_policies,
     public.ai_application_policy_versions,
     public.ai_application_policy_history TO paca_runtime;
+GRANT SELECT ON public.ai_policy_scope_assignments TO paca_runtime;
+GRANT SELECT ON public.ai_tenant_directory_members,
+    public.ai_tenant_directory_settings, public.ai_tenant_directory_history TO paca_runtime;
+GRANT EXECUTE ON FUNCTION public.paca_upsert_ai_tenant_directory_member(
+    text, text, text, text, text, text, text
+) TO paca_runtime;
+GRANT EXECUTE ON FUNCTION public.paca_set_ai_tenant_directory_enforcement(
+    text, text, text, boolean
+) TO paca_runtime;
+GRANT SELECT ON public.ai_risk_mitigation_evidence_blobs TO paca_runtime;
+GRANT EXECUTE ON FUNCTION public.paca_store_ai_risk_mitigation_evidence_blob(
+    text, text, text, uuid, uuid, uuid, text, text, integer, text, bytea, bytea
+) TO paca_runtime;
 GRANT EXECUTE ON FUNCTION public.paca_lock_active_ai_application_policy(
     text, text, uuid
 ) TO paca_runtime;
@@ -392,6 +519,12 @@ GRANT EXECUTE ON FUNCTION public.paca_activate_ai_application_policy_version(
 ) TO paca_runtime;
 GRANT EXECUTE ON FUNCTION public.paca_deactivate_ai_application_policy(
     text, text, text, uuid, text
+) TO paca_runtime;
+GRANT EXECUTE ON FUNCTION public.paca_set_ai_policy_scope_assignment(
+    text, text, text, uuid, text, text, uuid
+) TO paca_runtime;
+GRANT EXECUTE ON FUNCTION public.paca_remove_ai_policy_scope_assignment(
+    text, text, text, text, text
 ) TO paca_runtime;
 GRANT EXECUTE ON FUNCTION public.paca_create_security_incident(
     text, text, text, uuid, uuid, uuid, text, text, text, text

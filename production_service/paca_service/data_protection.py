@@ -18,7 +18,7 @@ class DataProtectionError(RuntimeError):
     """A data-protection evaluation failed; callers must fail closed."""
 
 
-Detector = Literal["email", "phone", "payment_card", "credential", "pan"]
+Detector = Literal["email", "phone", "payment_card", "credential", "pan", "iban", "ssn", "cloud_key", "private_key"]
 DataAction = Literal["allow", "redact", "block"]
 Channel = Literal["input", "output"]
 
@@ -28,6 +28,10 @@ _DETECTOR_CLASSIFICATION = {
     "payment_card": "restricted",
     "credential": "restricted",
     "pan": "restricted",
+    "iban": "restricted",
+    "ssn": "restricted",
+    "cloud_key": "restricted",
+    "private_key": "restricted",
 }
 _ACTION_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.:-]{0,127}$")
 
@@ -42,6 +46,12 @@ _CREDENTIAL = re.compile(
     r"\b\s*[:=]\s*([^\s,;]{8,})"
 )
 _PAN = re.compile(r"(?<![A-Z0-9])[A-Z]{5}[0-9]{4}[A-Z](?![A-Z0-9])", re.IGNORECASE)
+_IBAN = re.compile(r"(?<![A-Z0-9])[A-Z]{2}[0-9]{2}(?:[ ]?[A-Z0-9]){11,30}(?![A-Z0-9])", re.IGNORECASE)
+_SSN = re.compile(r"(?<![0-9])(?:[0-9]{3})[- ]?(?:[0-9]{2})[- ]?(?:[0-9]{4})(?![0-9])")
+_CLOUD_KEY = re.compile(r"(?<![A-Z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Z0-9])")
+_PRIVATE_KEY = re.compile(
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]{1,65536}?-----END [A-Z ]*PRIVATE KEY-----"
+)
 
 _MAX_DEPTH = 16
 _MAX_NODES = 10_000
@@ -67,7 +77,7 @@ class EnterprisePolicyDefinition(BaseModel):
 
     schema_version: Literal[1] = 1
     allowed_actions: list[str] = Field(min_length=1, max_length=128)
-    data_protection: list[DataProtectionRule] = Field(min_length=5, max_length=5)
+    data_protection: list[DataProtectionRule] = Field(min_length=5, max_length=9)
 
     @field_validator("allowed_actions")
     @classmethod
@@ -81,8 +91,12 @@ class EnterprisePolicyDefinition(BaseModel):
     @model_validator(mode="after")
     def require_complete_detector_coverage(self) -> EnterprisePolicyDefinition:
         detectors = [rule.detector for rule in self.data_protection]
-        if len(detectors) != len(set(detectors)) or set(detectors) != set(_DETECTOR_CLASSIFICATION):
-            raise ValueError("data_protection must configure each supported detector exactly once")
+        required = {"email", "phone", "payment_card", "credential", "pan"}
+        if len(detectors) != len(set(detectors)) or not required.issubset(detectors):
+            raise ValueError(
+                "data_protection must configure each baseline detector exactly once; "
+                "optional detectors may be added once"
+            )
         return self
 
 
@@ -155,6 +169,31 @@ def _luhn_valid(value: str) -> bool:
     return checksum % 10 == 0
 
 
+def _iban_valid(value: str) -> bool:
+    """Validate an IBAN checksum (ISO 13616 mod-97); do not infer bank ownership."""
+    compact = re.sub(r"\s+", "", value).upper()
+    if not 15 <= len(compact) <= 34 or not re.fullmatch(r"[A-Z]{2}[0-9]{2}[A-Z0-9]+", compact):
+        return False
+    rearranged = compact[4:] + compact[:4]
+    remainder = 0
+    for character in rearranged:
+        digits = character if character.isdigit() else str(ord(character) - 55)
+        for digit in digits:
+            remainder = (remainder * 10 + int(digit)) % 97
+    return remainder == 1
+
+
+def _ssn_valid(value: str) -> bool:
+    digits = re.sub(r"[^0-9]", "", value)
+    return (
+        len(digits) == 9
+        and digits[:3] not in {"000", "666"}
+        and not digits[:3].startswith("9")
+        and digits[3:5] != "00"
+        and digits[5:] != "0000"
+    )
+
+
 def _matches(text: str) -> list[_Match]:
     found: list[_Match] = []
 
@@ -163,23 +202,55 @@ def _matches(text: str) -> list[_Match]:
         # the matched value in audit data or an enforcement response.
         found.append(_Match(match.start(), match.end(), "credential", match.start(1), match.end(1)))
 
+    iban_candidates = list(_IBAN.finditer(text))
+
+    def overlaps_iban_candidate(start: int, end: int) -> bool:
+        return any(start < candidate.end() and candidate.start() < end
+                   for candidate in iban_candidates)
+
     for match in _CARD.finditer(text):
-        if _luhn_valid(match.group(0)):
+        # Account-number digit groups inside an IBAN-shaped value are not a
+        # separate payment-card candidate, even when the IBAN checksum is bad.
+        if not overlaps_iban_candidate(match.start(), match.end()) and _luhn_valid(match.group(0)):
             found.append(_Match(match.start(), match.end(), "payment_card", match.start(), match.end()))
 
     for match in _PAN.finditer(text):
         found.append(_Match(match.start(), match.end(), "pan", match.start(), match.end()))
+
+    for match in iban_candidates:
+        if _iban_valid(match.group(0)):
+            found.append(_Match(match.start(), match.end(), "iban", match.start(), match.end()))
+
+    for match in _SSN.finditer(text):
+        if _ssn_valid(match.group(0)):
+            found.append(_Match(match.start(), match.end(), "ssn", match.start(), match.end()))
+
+    for match in _CLOUD_KEY.finditer(text):
+        found.append(_Match(match.start(), match.end(), "cloud_key", match.start(), match.end()))
+
+    for match in _PRIVATE_KEY.finditer(text):
+        found.append(_Match(match.start(), match.end(), "private_key", match.start(), match.end()))
 
     for match in _EMAIL.finditer(text):
         found.append(_Match(match.start(), match.end(), "email", match.start(), match.end()))
 
     for match in _PHONE.finditer(text):
         digits = sum(character.isdigit() for character in match.group(0))
-        if 8 <= digits <= 15:
+        if 8 <= digits <= 15 and not overlaps_iban_candidate(match.start(), match.end()):
             found.append(_Match(match.start(), match.end(), "phone", match.start(), match.end()))
 
     # Prefer credential/card/PAN/email spans if detector candidates overlap.
-    priority = {"credential": 0, "payment_card": 1, "pan": 2, "email": 3, "phone": 4}
+    priority = {
+        "private_key": 0,
+        "credential": 1,
+        "cloud_key": 2,
+        "payment_card": 3,
+        "pan": 4,
+        "iban": 5,
+        "ssn": 6,
+        "email": 7,
+        "phone": 8,
+    }
     found.sort(key=lambda item: (item.start, priority[item.detector], -(item.end - item.start)))
     selected: list[_Match] = []
     for candidate in found:
@@ -206,7 +277,11 @@ def _transform_string(
     blocked = False
 
     for match in matches:
-        rule = rules[match.detector]
+        # Optional detectors are opt-in. A policy that omits one must neither
+        # apply its action nor fail because the rule is absent.
+        rule = rules.get(match.detector)
+        if rule is None:
+            continue
         action = rule.input_action if channel == "input" else rule.output_action
         counts[(match.detector, _DETECTOR_CLASSIFICATION[match.detector], action)] += 1
         if action == "block":

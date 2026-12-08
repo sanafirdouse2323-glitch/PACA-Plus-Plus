@@ -15,7 +15,11 @@ services:
       - ./paca_service/security_monitoring.sql:/docker-entrypoint-initdb.d/0015-security-monitoring.sql:ro
       - ./paca_service/incident_management.sql:/docker-entrypoint-initdb.d/0016-incident-management.sql:ro
       - ./paca_service/enterprise_policy.sql:/docker-entrypoint-initdb.d/0017-enterprise-policy.sql:ro
-      - ./paca_service/runtime_grants.sql:/docker-entrypoint-initdb.d/002-runtime-grants.sql:ro
+      - ./paca_service/policy_inheritance.sql:/docker-entrypoint-initdb.d/00175-policy-inheritance.sql:ro
+      - ./paca_service/tenant_directory.sql:/docker-entrypoint-initdb.d/0019-tenant-directory.sql:ro
+      - ./paca_service/evidence_vault.sql:/docker-entrypoint-initdb.d/0020-evidence-vault.sql:ro
+      - ./paca_service/risk_mitigation.sql:/docker-entrypoint-initdb.d/0018-risk-mitigation.sql:ro
+      - ./paca_service/runtime_grants.sql:/docker-entrypoint-initdb.d/0021-runtime-grants.sql:ro
       - ./db-init/003-tenant-context-key.sh:/docker-entrypoint-initdb.d/003-tenant-context-key.sh:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U paca -d paca"]
@@ -65,6 +69,7 @@ services:
       PACA_JWT_JWKS_URL: ${PACA_JWT_JWKS_URL:?Set PACA_JWT_JWKS_URL in .env}
       PACA_JWT_TOKEN_USE_CLAIM: ${PACA_JWT_TOKEN_USE_CLAIM:-token_use}
       PACA_JWT_EXPECTED_TOKEN_USE: ${PACA_JWT_EXPECTED_TOKEN_USE:-access}
+      PACA_JWT_CLAIM_NAMESPACE: ${PACA_JWT_CLAIM_NAMESPACE:-}
       PACA_JWT_TIMEOUT_SECONDS: ${PACA_JWT_TIMEOUT_SECONDS:-5}
       PACA_PERMIT_TTL_SECONDS: ${PACA_PERMIT_TTL_SECONDS:-30}
       PACA_EXECUTION_TIMEOUT_SECONDS: ${PACA_EXECUTION_TIMEOUT_SECONDS:-10}
@@ -79,6 +84,11 @@ services:
       PACA_API_OAUTH_RESOURCE: ${PACA_API_OAUTH_RESOURCE:-}
       PACA_ENFORCE_AI_APPLICATION_REGISTRY: ${PACA_ENFORCE_AI_APPLICATION_REGISTRY:-false}
       PACA_ENFORCE_ENTERPRISE_POLICY: ${PACA_ENFORCE_ENTERPRISE_POLICY:-false}
+      PACA_DEMO_CONSOLE_ENABLED: ${PACA_DEMO_CONSOLE_ENABLED:-false}
+      PACA_SECURITY_ANALYST_API_URL: ${PACA_SECURITY_ANALYST_API_URL:-}
+      PACA_SECURITY_ANALYST_MODEL: ${PACA_SECURITY_ANALYST_MODEL:-}
+      PACA_SECURITY_ANALYST_API_KEY: ${PACA_SECURITY_ANALYST_API_KEY:-}
+      PACA_SECURITY_ANALYST_TIMEOUT_SECONDS: ${PACA_SECURITY_ANALYST_TIMEOUT_SECONDS:-8}
     ports:
       - "127.0.0.1:8000:8000"
     volumes:

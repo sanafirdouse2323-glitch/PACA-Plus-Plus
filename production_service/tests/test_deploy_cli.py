@@ -47,7 +47,7 @@ def test_policy_revision_is_content_addressed_and_revision_field_is_excluded(tmp
     shutil.copytree(paca_deploy.POLICY_DATA.parent, copied_opa)
 
     expected = paca_deploy.compute_policy_revision(copied_opa)
-    assert expected == "sha256:8b338a3134d18a65bcf72fce9d892a61f5c6734eeab082ff42ac101d7d2ec268"
+    assert expected == "sha256:2c2a091a5826671d36938e7c800d1aa84bd3491316fe23e0103cb328d763062d"
 
     data_path = copied_opa / "data.json"
     policy_data = json.loads(data_path.read_text(encoding="utf-8"))
@@ -89,7 +89,7 @@ def test_policy_revision_changes_when_application_policy_data_changes(tmp_path):
 
 
 def test_policy_check_cli_does_not_require_environment_or_docker(monkeypatch, capsys):
-    revision = "sha256:8b338a3134d18a65bcf72fce9d892a61f5c6734eeab082ff42ac101d7d2ec268"
+    revision = "sha256:2c2a091a5826671d36938e7c800d1aa84bd3491316fe23e0103cb328d763062d"
     monkeypatch.setattr(paca_deploy, "verify_policy_revision", lambda: revision)
 
     assert paca_deploy.main(["policy-check"]) == 0
@@ -231,3 +231,15 @@ def test_compose_forwards_oauth_resource_indicators():
 
     assert "PACA_OPA_OAUTH_RESOURCE: ${PACA_OPA_OAUTH_RESOURCE:-}" in compose_text
     assert "PACA_API_OAUTH_RESOURCE: ${PACA_API_OAUTH_RESOURCE:-}" in compose_text
+
+
+def test_compose_forwards_optional_ai_analyst_jwt_namespace_and_demo_console_settings():
+    compose_text = (paca_deploy.SERVICE_DIR / "compose.yaml").read_text(encoding="utf-8")
+
+    assert "PACA_JWT_CLAIM_NAMESPACE: ${PACA_JWT_CLAIM_NAMESPACE:-}" in compose_text
+    assert "PACA_DEMO_CONSOLE_ENABLED: ${PACA_DEMO_CONSOLE_ENABLED:-false}" in compose_text
+    assert "PACA_SECURITY_ANALYST_API_URL: ${PACA_SECURITY_ANALYST_API_URL:-}" in compose_text
+    assert "PACA_SECURITY_ANALYST_MODEL: ${PACA_SECURITY_ANALYST_MODEL:-}" in compose_text
+    assert "PACA_SECURITY_ANALYST_API_KEY: ${PACA_SECURITY_ANALYST_API_KEY:-}" in compose_text
+    assert "PACA_SECURITY_ANALYST_TIMEOUT_SECONDS: ${PACA_SECURITY_ANALYST_TIMEOUT_SECONDS:-8}" in compose_text
+

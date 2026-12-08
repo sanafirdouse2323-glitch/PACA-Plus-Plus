@@ -89,7 +89,7 @@
     <div>
       <div class="eyebrow">Enterprise AI Security · Governance</div>
       <h1>PACA++</h1>
-      <p class="subtitle">A tenant-scoped operational view of registered AI applications, risk records, security alerts, incidents and audit metadata.</p>
+      <p class="subtitle">A tenant-scoped operational view of AI applications, risks, mitigation tasks, evidence-review status, alerts, incidents and audit metadata.</p>
     </div>
     <section class="connection" aria-label="API connection">
       <label for="token">Short-lived OIDC access token</label>
@@ -159,6 +159,16 @@
         <p class="description">Contained incidents remain active until resolved or closed.</p>
         <div id="incidentCounts" class="countlist"><div class="empty">No data loaded.</div></div>
       </section>
+      <section class="panel">
+        <h2>Mitigation task status</h2>
+        <p class="description">Tenant-wide counts; task descriptions and full plans are not shown.</p>
+        <div id="mitigationCounts" class="countlist"><div class="empty">No data loaded.</div></div>
+      </section>
+      <section class="panel">
+        <h2>Evidence review status</h2>
+        <p class="description">Tenant-wide counts for submitted evidence metadata; source artefacts remain external.</p>
+        <div id="evidenceCounts" class="countlist"><div class="empty">No data loaded.</div></div>
+      </section>
     </div>
   </section>
 
@@ -173,8 +183,18 @@
   <section id="view-risks" class="view" hidden>
     <section class="panel">
       <h2>AI risk register</h2>
-      <p class="description">The dashboard returns a bounded risk summary. Full descriptions and mitigation plans are intentionally excluded from this overview.</p>
+      <p class="description">The dashboard returns bounded risk metadata. Full descriptions and mitigation plans are intentionally excluded.</p>
       <div class="tablewrap"><table><thead><tr><th>Risk</th><th>Category</th><th>Inherent score</th><th>Severity</th><th>Owner reference</th><th>Review due</th><th>Status</th></tr></thead><tbody id="risksBody"><tr><td colspan="7" class="empty">Connect to load risks.</td></tr></tbody></table></div>
+    </section>
+    <section class="panel">
+      <h2>Mitigation tasks</h2>
+      <p class="description">Read-only task metadata. Owner values are identity references, not directory-validated names.</p>
+      <div class="tablewrap"><table><thead><tr><th>Task</th><th>Task ID</th><th>Risk ID</th><th>Owner reference</th><th>Due</th><th>Status</th><th>Version</th></tr></thead><tbody id="mitigationsBody"><tr><td colspan="7" class="empty">Connect to load mitigation tasks.</td></tr></tbody></table></div>
+    </section>
+    <section class="panel">
+      <h2>Mitigation evidence</h2>
+      <p class="description">Read-only reference and review metadata. PACA does not fetch or validate the external artefact; reviewers inspect it in its source system.</p>
+      <div class="tablewrap"><table><thead><tr><th>Evidence ID</th><th>Type</th><th>Source reference</th><th>SHA-256</th><th>Risk ID</th><th>Task ID</th><th>Submitted by</th><th>Review status</th><th>Reviewed by</th><th>Verified</th></tr></thead><tbody id="mitigationEvidenceBody"><tr><td colspan="10" class="empty">Connect to load evidence metadata.</td></tr></tbody></table></div>
     </section>
   </section>
 
@@ -216,7 +236,7 @@
   <section class="panel">
     <h2>Prototype capability boundaries</h2>
     <p class="description">This interface exposes only capabilities backed by the current production-service APIs.</p>
-    <div class="boundary"><strong>Not implemented in this interface/repository scope yet:</strong> enterprise policy authoring and lifecycle administration, policy assignment by department/environment, general-purpose data classification and loss prevention, enterprise user/department administration, mitigation task/evidence workflow, automatic incident creation from alerts, continuous scheduled alerting, and a full compliance evidence package. Do not infer these features from the inventory, audit or dashboard records.</div>
+    <div class="boundary"><strong>Not available in this console:</strong> policy authoring and lifecycle administration, policy assignment by department/environment, general-purpose data classification and loss prevention, enterprise user/department administration, automatic incident creation from alerts, continuous scheduled alerting, and a full compliance evidence package. <strong>Backend/API boundary:</strong> mitigation tasks and evidence can be created, updated and independently reviewed through authenticated APIs. This console displays read-only metadata only; it does not change tasks, verify evidence or retrieve source artefacts.</div>
   </section>
   <footer id="footer">PACA++ prototype · Use synthetic test identities and data. A successful dashboard response is not a security certification or production-readiness assessment.</footer>
 </main>
@@ -255,15 +275,15 @@
       "metricApplications","metricApproved","metricRisks","metricIncidents",
       "metricAlerts","metricCritical","metricOverdue","metricEvents"
     ]) setText(id, "—");
-    for (const id of ["applicationCounts","riskCounts","alertCounts","incidentCounts"]) {
+    for (const id of ["applicationCounts","riskCounts","alertCounts","incidentCounts","mitigationCounts","evidenceCounts"]) {
       const empty = document.createElement("div");
       empty.className = "empty";
       empty.textContent = "No data loaded.";
       $(id).replaceChildren(empty);
     }
     const tables = [
-      ["applicationsBody", 6], ["risksBody", 7], ["alertsBody", 6],
-      ["incidentsBody", 6], ["eventsBody", 6]
+      ["applicationsBody", 6], ["risksBody", 7], ["mitigationsBody", 7],
+      ["mitigationEvidenceBody", 10], ["alertsBody", 6], ["incidentsBody", 6], ["eventsBody", 6]
     ];
     for (const [id, span] of tables) {
       const row = document.createElement("tr");
@@ -347,6 +367,8 @@
     const risks = summary.risks || {};
     const alerts = summary.alerts || {};
     const incidents = summary.incidents || {};
+    const mitigations = summary.mitigations || {};
+    const mitigationEvidence = summary.mitigation_evidence || {};
     const events = summary.events || {};
 
     setText("metricApplications", apps.total || 0);
@@ -362,6 +384,8 @@
     renderCounts("riskCounts", risks.by_severity);
     renderCounts("alertCounts", alerts.by_status);
     renderCounts("incidentCounts", incidents.by_status);
+    renderCounts("mitigationCounts", mitigations.by_status);
+    renderCounts("evidenceCounts", mitigationEvidence.by_verification_status);
 
     const items = snapshot.items || {};
     const triageSelect = $("triageAlertSelect");
@@ -391,6 +415,16 @@
       {key:"title"}, {key:"category"}, {value:r => Number(r.likelihood) * Number(r.impact)},
       {key:"severity",pill:true}, {key:"owner_subject"},
       {value:r => formatDate(r.review_due_at)}, {key:"status",pill:true}
+    ]);
+    renderTable("mitigationsBody", items.mitigations, [
+      {key:"title"}, {key:"mitigation_id"}, {key:"risk_id"}, {key:"owner_subject"},
+      {value:r => formatDate(r.due_at)}, {key:"status",pill:true}, {key:"version"}
+    ]);
+    renderTable("mitigationEvidenceBody", items.mitigation_evidence, [
+      {key:"evidence_id"}, {key:"evidence_type"}, {key:"evidence_reference"}, {key:"sha256"},
+      {key:"risk_id"}, {key:"mitigation_id"}, {key:"submitted_by"},
+      {key:"verification_status",pill:true}, {key:"verified_by"},
+      {value:r => formatDate(r.verified_at)}
     ]);
     renderTable("alertsBody", items.alerts, [
       {key:"title"}, {key:"severity",pill:true}, {key:"status",pill:true},

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import hashlib
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -122,8 +124,16 @@ class FakeStore:
         self.ai_application_policy_by_application: dict[tuple[str, str], str] = {}
         self.ai_application_policy_versions: dict[tuple[str, str, int], dict[str, Any]] = {}
         self.ai_application_policy_history: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        self.ai_policy_scope_assignments: dict[tuple[str, str, str], dict[str, Any]] = {}
+        self.tenant_directory_members: dict[tuple[str, str], dict[str, Any]] = {}
+        self.tenant_directory_enforcement: dict[str, bool] = {}
         self.ai_risks: dict[tuple[str, str], dict[str, Any]] = {}
         self.ai_risk_history: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        self.ai_risk_mitigations: dict[tuple[str, str, str], dict[str, Any]] = {}
+        self.ai_risk_mitigation_history: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+        self.ai_risk_mitigation_evidence: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+        self.ai_risk_mitigation_evidence_history: dict[tuple[str, str, str, str], list[dict[str, Any]]] = {}
+        self.ai_risk_mitigation_evidence_blobs: dict[tuple[str, str, str, str], dict[str, Any]] = {}
         self.security_incidents: dict[tuple[str, str], dict[str, Any]] = {}
         self.security_incident_history: dict[tuple[str, str], list[dict[str, Any]]] = {}
         self.idempotency: dict[tuple[str, str, str], str] = {}
@@ -139,6 +149,97 @@ class FakeStore:
     def ping(self) -> None:
         return None
 
+    def _require_directory_subject(self, tenant_id: str, subject: str | None) -> None:
+        if not self.tenant_directory_enforcement.get(tenant_id, False) or subject is None:
+            return
+        member = self.tenant_directory_members.get((tenant_id, subject))
+        if member is None or member["status"] != "active":
+            error = ValueError("directory_member_not_active")
+            error.sqlstate = "23514"
+            raise error
+
+    def upsert_tenant_directory_member(self, **kwargs: Any) -> dict[str, Any]:
+        key = (kwargs["tenant_id"], kwargs["subject"])
+        previous = self.tenant_directory_members.get(key)
+        row = {
+            "tenant_id": kwargs["tenant_id"],
+            "subject": kwargs["subject"],
+            "display_name": kwargs["display_name"],
+            "department_id": kwargs["department_id"],
+            "status": kwargs["status"],
+            "created_by": previous["created_by"] if previous else kwargs["actor_subject"],
+            "updated_by": kwargs["actor_subject"],
+            "created_at": previous["created_at"] if previous else datetime.now(UTC),
+            "updated_at": datetime.now(UTC),
+        }
+        self.tenant_directory_members[key] = row
+        self.record_audit(
+            tenant_id=kwargs["tenant_id"], principal_id=kwargs["actor_subject"],
+            request_id=kwargs["request_id"], event_type="tenant_directory_member_upserted",
+            action="directory.member.upsert", resource_id=kwargs["subject"],
+            reason_code="directory_member_updated",
+            details={"subject": kwargs["subject"], "status": kwargs["status"]},
+        )
+        return dict(row)
+
+    def list_tenant_directory_members(self, tenant_id: str, principal_id: str, *, limit: int = 250):
+        return [
+            dict(row) for (tenant, _), row in sorted(self.tenant_directory_members.items())
+            if tenant == tenant_id
+        ][:limit]
+
+    def get_tenant_directory_settings(self, tenant_id: str, principal_id: str):
+        return {
+            "tenant_id": tenant_id,
+            "enforcement_enabled": self.tenant_directory_enforcement.get(tenant_id, False),
+            "updated_by": None,
+            "updated_at": None,
+        }
+
+    def set_tenant_directory_enforcement(self, **kwargs: Any):
+        tenant_id = kwargs["tenant_id"]
+        enabled = kwargs["enabled"]
+        active_subjects = {
+            subject for (tenant, subject), member in self.tenant_directory_members.items()
+            if tenant == tenant_id and member["status"] == "active"
+        }
+        if enabled and not active_subjects:
+            raise ValueError("directory_enforcement_requires_active_member")
+        if enabled:
+            has_uncovered_risk = any(
+                row["tenant_id"] == tenant_id
+                and row["status"] not in {"accepted", "closed"}
+                and row["owner_subject"] is not None
+                and row["owner_subject"] not in active_subjects
+                for row in self.ai_risks.values()
+            )
+            has_uncovered_mitigation = any(
+                row["tenant_id"] == tenant_id
+                and row["status"] in {"open", "in_progress"}
+                and row["owner_subject"] is not None
+                and row["owner_subject"] not in active_subjects
+                for row in self.ai_risk_mitigations.values()
+            )
+            has_uncovered_incident = any(
+                row["tenant_id"] == tenant_id
+                and row["status"] not in {"resolved", "closed"}
+                and row["assigned_to"] is not None
+                and row["assigned_to"] not in active_subjects
+                for row in self.security_incidents.values()
+            )
+            if has_uncovered_risk or has_uncovered_mitigation or has_uncovered_incident:
+                raise ValueError("directory_existing_assignments_not_covered")
+        self.tenant_directory_enforcement[tenant_id] = enabled
+        self.record_audit(
+            tenant_id=kwargs["tenant_id"], principal_id=kwargs["actor_subject"],
+            request_id=kwargs["request_id"], event_type="tenant_directory_enforcement_changed",
+            action="directory.enforcement.set",
+            reason_code="directory_enforcement_enabled" if enabled else "directory_enforcement_disabled",
+            details={"enabled": enabled},
+        )
+        return {"tenant_id": kwargs["tenant_id"], "enforcement_enabled": enabled,
+                "updated_by": kwargs["actor_subject"], "updated_at": datetime.now(UTC)}
+
     def get_governance_snapshot(
         self, tenant_id: str, principal_id: str, *, limit: int = 100
     ) -> dict[str, Any]:
@@ -152,6 +253,14 @@ class FakeStore:
         ]
         risks = [
             dict(row) for (tenant, _), row in self.ai_risks.items()
+            if tenant == tenant_id
+        ]
+        mitigations = [
+            dict(row) for (tenant, _, _), row in self.ai_risk_mitigations.items()
+            if tenant == tenant_id
+        ]
+        mitigation_evidence = [
+            dict(row) for (tenant, _, _, _), row in self.ai_risk_mitigation_evidence.items()
             if tenant == tenant_id
         ]
         alerts = [
@@ -179,6 +288,8 @@ class FakeStore:
 
         application_statuses = ("pending", "approved", "suspended", "revoked")
         risk_statuses = ("open", "mitigating", "accepted", "closed")
+        mitigation_statuses = ("open", "in_progress", "completed", "cancelled")
+        evidence_statuses = ("pending", "accepted", "rejected")
         alert_statuses = ("open", "acknowledged", "resolved")
         incident_statuses = ("open", "investigating", "contained", "resolved", "closed")
         severities = ("low", "medium", "high", "critical")
@@ -203,9 +314,17 @@ class FakeStore:
             and row["review_due_at"] <= now
             and row["status"] not in {"accepted", "closed"}
         )
+        overdue_mitigations = sum(
+            1 for row in mitigations
+            if row.get("due_at") is not None
+            and row["due_at"] <= now
+            and row["status"] in {"open", "in_progress"}
+        )
 
         applications.sort(key=lambda row: row["updated_at"], reverse=True)
         risks.sort(key=lambda row: row["updated_at"], reverse=True)
+        mitigations.sort(key=lambda row: row["updated_at"], reverse=True)
+        mitigation_evidence.sort(key=lambda row: row["created_at"], reverse=True)
         alerts.sort(key=lambda row: row["updated_at"], reverse=True)
         incidents.sort(key=lambda row: row["updated_at"], reverse=True)
         events.sort(key=lambda row: row["event_id"], reverse=True)
@@ -223,6 +342,17 @@ class FakeStore:
                     "by_status": bucket(risks, "status", risk_statuses),
                     "by_severity": bucket(risks, "severity", severities),
                     "overdue_reviews": overdue,
+                },
+                "mitigations": {
+                    "total": len(mitigations),
+                    "by_status": bucket(mitigations, "status", mitigation_statuses),
+                    "overdue": overdue_mitigations,
+                },
+                "mitigation_evidence": {
+                    "total": len(mitigation_evidence),
+                    "by_verification_status": bucket(
+                        mitigation_evidence, "verification_status", evidence_statuses
+                    ),
                 },
                 "alerts": {
                     "total": len(alerts),
@@ -263,6 +393,26 @@ class FakeStore:
                         )
                     }
                     for row in risks[:limit]
+                ],
+                "mitigations": [
+                    {
+                        key: row[key] for key in (
+                            "mitigation_id", "risk_id", "title", "owner_subject", "due_at",
+                            "status", "version", "created_at", "updated_at",
+                        )
+                    }
+                    for row in mitigations[:limit]
+                ],
+                "mitigation_evidence": [
+                    {
+                        key: row[key] for key in (
+                            "evidence_id", "risk_id", "mitigation_id", "evidence_type",
+                            "evidence_reference", "sha256", "submitted_by",
+                            "verification_status", "version", "verified_by",
+                            "verified_at", "created_at",
+                        )
+                    }
+                    for row in mitigation_evidence[:limit]
                 ],
                 "alerts": [
                     {
@@ -357,6 +507,106 @@ class FakeStore:
     ):
         rows = self.ai_application_policy_history.get((tenant_id, str(policy_id)), [])
         return [dict(row) for row in reversed(rows[-limit:])]
+
+    def set_ai_policy_scope_assignment(self, **kwargs: Any) -> dict[str, Any]:
+        tenant_id = kwargs["tenant_id"]
+        scope_type = kwargs["scope_type"]
+        scope_value = kwargs["scope_value"]
+        policy_id = str(kwargs["policy_id"])
+        policy = self.ai_application_policies.get((tenant_id, policy_id))
+        if policy is None:
+            raise EnterprisePolicyTransitionError("policy_not_found")
+        source_application = self.ai_applications.get(
+            (tenant_id, str(policy["application_id"]))
+        )
+        active = next(
+            (
+                row for (tenant, candidate_policy, _), row
+                in self.ai_application_policy_versions.items()
+                if tenant == tenant_id and candidate_policy == policy_id
+                and row["status"] == "active"
+            ),
+            None,
+        )
+        if source_application is None or source_application["status"] != "approved" or active is None:
+            raise EnterprisePolicyTransitionError("policy_scope_assignment_not_permitted")
+        if scope_type == "department":
+            exists = any(
+                tenant == tenant_id and row.get("department_id") == scope_value
+                for (tenant, _), row in self.ai_applications.items()
+            )
+            if not exists:
+                raise EnterprisePolicyTransitionError("policy_scope_not_found")
+        elif scope_type == "environment":
+            exists = any(
+                tenant == tenant_id and row.get("environment") == scope_value
+                for (tenant, _), row in self.ai_applications.items()
+            )
+            if not exists:
+                raise EnterprisePolicyTransitionError("policy_scope_not_found")
+        elif scope_type != "tenant" or scope_value != "*":
+            raise EnterprisePolicyTransitionError("policy_scope_assignment_not_permitted")
+        key = (tenant_id, scope_type, scope_value)
+        previous = self.ai_policy_scope_assignments.get(key)
+        row = {
+            "assignment_id": previous["assignment_id"] if previous else str(uuid4()),
+            "tenant_id": tenant_id,
+            "scope_type": scope_type,
+            "scope_value": scope_value,
+            "policy_id": policy_id,
+            "created_by": previous["created_by"] if previous else kwargs["actor_subject"],
+            "updated_by": kwargs["actor_subject"],
+            "created_at": previous["created_at"] if previous else datetime.now(UTC),
+            "updated_at": datetime.now(UTC),
+        }
+        self.ai_policy_scope_assignments[key] = row
+        self.record_audit(
+            tenant_id=tenant_id,
+            principal_id=kwargs["actor_subject"],
+            request_id=kwargs["request_id"],
+            event_type="enterprise_policy_scope_assigned",
+            action="policy.scope.assign",
+            resource_id=row["assignment_id"],
+            reason_code="scope_policy_assigned",
+            details={"scope_type": scope_type, "scope_value": scope_value, "policy_id": policy_id},
+        )
+        return dict(row)
+
+    def list_ai_policy_scope_assignments(
+        self, tenant_id: str, principal_id: str
+    ) -> list[dict[str, Any]]:
+        rows = [
+            dict(row) for (tenant, _, _), row in self.ai_policy_scope_assignments.items()
+            if tenant == tenant_id
+        ]
+        rows.sort(
+            key=lambda row: (
+                {"department": 1, "environment": 2, "tenant": 3}[row["scope_type"]],
+                row["scope_value"],
+            )
+        )
+        return rows
+
+    def remove_ai_policy_scope_assignment(self, **kwargs: Any) -> bool:
+        key = (kwargs["tenant_id"], kwargs["scope_type"], kwargs["scope_value"])
+        row = self.ai_policy_scope_assignments.pop(key, None)
+        if row is None:
+            return False
+        self.record_audit(
+            tenant_id=kwargs["tenant_id"],
+            principal_id=kwargs["actor_subject"],
+            request_id=kwargs["request_id"],
+            event_type="enterprise_policy_scope_removed",
+            action="policy.scope.remove",
+            resource_id=row["assignment_id"],
+            reason_code="scope_policy_removed",
+            details={
+                "scope_type": row["scope_type"],
+                "scope_value": row["scope_value"],
+                "policy_id": row["policy_id"],
+            },
+        )
+        return True
 
     def create_ai_application_policy(self, **kwargs: Any) -> dict[str, Any]:
         tenant_id = kwargs["tenant_id"]
@@ -667,6 +917,7 @@ class FakeStore:
         return dict(row)
 
     def create_security_incident(self, **kwargs: Any) -> dict[str, Any]:
+        self._require_directory_subject(kwargs["tenant_id"], kwargs["assigned_to"])
         app_key = (kwargs["tenant_id"], str(kwargs["application_id"]))
         if app_key not in self.ai_applications:
             raise ValueError("application_not_found")
@@ -888,6 +1139,7 @@ class FakeStore:
             self.audits.append({"event_type": "permit_revoked", "reason_code": reason})
 
     def create_ai_risk(self, **kwargs: Any) -> dict[str, Any]:
+        self._require_directory_subject(kwargs["tenant_id"], kwargs["owner_subject"])
         application_key = (kwargs["tenant_id"], str(kwargs["application_id"]))
         if application_key not in self.ai_applications:
             raise ValueError("application_not_found")
@@ -954,6 +1206,7 @@ class FakeStore:
         return [dict(row) for row in reversed(rows[-limit:])]
 
     def update_ai_risk(self, **kwargs: Any):
+        self._require_directory_subject(kwargs["tenant_id"], kwargs["owner_subject"])
         key = (kwargs["tenant_id"], str(kwargs["risk_id"]))
         row = self.ai_risks.get(key)
         if row is None:
@@ -962,6 +1215,21 @@ class FakeStore:
             raise RiskVersionConflict("risk_version_conflict")
         if row["status"] == "closed":
             raise RiskUpdateError("closed_risk_terminal")
+        if kwargs["status"] == "closed":
+            active_tasks = any(
+                item["tenant_id"] == kwargs["tenant_id"]
+                and item["risk_id"] == str(kwargs["risk_id"])
+                and item["status"] in {"open", "in_progress"}
+                for item in self.ai_risk_mitigations.values()
+            )
+            pending_evidence = any(
+                item["tenant_id"] == kwargs["tenant_id"]
+                and item["risk_id"] == str(kwargs["risk_id"])
+                and item["verification_status"] == "pending"
+                for item in self.ai_risk_mitigation_evidence.values()
+            )
+            if active_tasks or pending_evidence:
+                raise RiskUpdateError("risk_mitigations_or_evidence_unresolved")
         now = datetime.now(UTC)
         previous = dict(row)
         row.update({
@@ -993,6 +1261,265 @@ class FakeStore:
             "event_type": "ai_risk_updated", "tenant_id": kwargs["tenant_id"],
             "principal_id": kwargs["actor_subject"], "request_id": kwargs["request_id"],
             "details": {"risk_id": str(kwargs["risk_id"]), "version": row["version"]},
+        })
+        return dict(row)
+
+    def create_ai_risk_mitigation(self, **kwargs: Any) -> dict[str, Any] | None:
+        self._require_directory_subject(kwargs["tenant_id"], kwargs["owner_subject"])
+        risk_key = (kwargs["tenant_id"], str(kwargs["risk_id"]))
+        risk = self.ai_risks.get(risk_key)
+        if risk is None:
+            return None
+        if risk["status"] not in {"open", "mitigating"}:
+            raise RiskUpdateError("risk_not_open_for_mitigation")
+        mitigation_id = str(kwargs["mitigation_id"])
+        key = (kwargs["tenant_id"], str(kwargs["risk_id"]), mitigation_id)
+        if key in self.ai_risk_mitigations:
+            raise ValueError("mitigation_already_exists")
+        now = datetime.now(UTC)
+        row = {
+            "tenant_id": kwargs["tenant_id"], "risk_id": str(kwargs["risk_id"]),
+            "mitigation_id": mitigation_id, "title": kwargs["title"],
+            "description": kwargs["description"], "owner_subject": kwargs["owner_subject"],
+            "due_at": kwargs["due_at"], "status": "open", "version": 1,
+            "created_by": kwargs["actor_subject"], "created_at": now, "updated_at": now,
+        }
+        self.ai_risk_mitigations[key] = row
+        self.ai_risk_mitigation_history[key] = [{
+            "history_id": 1, "tenant_id": kwargs["tenant_id"], "risk_id": str(kwargs["risk_id"]),
+            "mitigation_id": mitigation_id, "actor_subject": kwargs["actor_subject"],
+            "event_type": "created", "rationale": "Initial mitigation task assignment",
+            "previous_state": None, "new_state": dict(row), "occurred_at": now,
+        }]
+        self.audits.append({
+            "event_type": "ai_risk_mitigation_created", "tenant_id": kwargs["tenant_id"],
+            "principal_id": kwargs["actor_subject"], "request_id": kwargs["request_id"],
+            "details": {"risk_id": str(kwargs["risk_id"]), "mitigation_id": mitigation_id},
+        })
+        return dict(row)
+
+    def list_ai_risk_mitigations(self, tenant_id, principal_id, risk_id, *, limit=100):
+        rows = [
+            dict(row) for (tenant, risk, _), row in self.ai_risk_mitigations.items()
+            if tenant == tenant_id and risk == str(risk_id)
+        ]
+        rows.sort(key=lambda row: row["updated_at"], reverse=True)
+        return rows[:limit]
+
+    def get_ai_risk_mitigation(self, tenant_id, principal_id, risk_id, mitigation_id):
+        row = self.ai_risk_mitigations.get((tenant_id, str(risk_id), str(mitigation_id)))
+        return dict(row) if row else None
+
+    def list_ai_risk_mitigation_history(
+        self, tenant_id, principal_id, risk_id, mitigation_id, *, limit=100
+    ):
+        rows = self.ai_risk_mitigation_history.get(
+            (tenant_id, str(risk_id), str(mitigation_id)), []
+        )
+        return [dict(row) for row in reversed(rows[-limit:])]
+
+    def update_ai_risk_mitigation(self, **kwargs):
+        self._require_directory_subject(kwargs["tenant_id"], kwargs["owner_subject"])
+        key = (kwargs["tenant_id"], str(kwargs["risk_id"]), str(kwargs["mitigation_id"]))
+        row = self.ai_risk_mitigations.get(key)
+        if row is None:
+            return None
+        if row["version"] != kwargs["expected_version"]:
+            raise RiskVersionConflict("mitigation_version_conflict")
+        if row["status"] in {"completed", "cancelled"}:
+            raise RiskUpdateError("mitigation_task_terminal")
+        allowed = (
+            row["status"] == kwargs["status"]
+            or row["status"] == "open" and kwargs["status"] in {"in_progress", "completed", "cancelled"}
+            or row["status"] == "in_progress" and kwargs["status"] in {"open", "completed", "cancelled"}
+        )
+        if not allowed:
+            raise RiskUpdateError("invalid_mitigation_transition")
+        evidence = [
+            item for (tenant, risk, mitigation, _), item in self.ai_risk_mitigation_evidence.items()
+            if (tenant, risk, mitigation) == key
+        ]
+        if kwargs["status"] == "completed" and (
+            not any(item["verification_status"] == "accepted" for item in evidence)
+            or any(item["verification_status"] == "pending" for item in evidence)
+        ):
+            raise RiskUpdateError("mitigation_completion_requires_accepted_evidence")
+        before = dict(row)
+        now = datetime.now(UTC)
+        row.update({
+            "title": kwargs["title"], "description": kwargs["description"],
+            "owner_subject": kwargs["owner_subject"], "due_at": kwargs["due_at"],
+            "status": kwargs["status"], "version": row["version"] + 1, "updated_at": now,
+        })
+        event_type = "status_changed" if before["status"] != row["status"] else "updated"
+        history = self.ai_risk_mitigation_history[key]
+        history.append({
+            "history_id": len(history) + 1, "tenant_id": kwargs["tenant_id"],
+            "risk_id": str(kwargs["risk_id"]), "mitigation_id": str(kwargs["mitigation_id"]),
+            "actor_subject": kwargs["actor_subject"], "event_type": event_type,
+            "rationale": kwargs["rationale"], "previous_state": before,
+            "new_state": dict(row), "occurred_at": now,
+        })
+        self.audits.append({
+            "event_type": "ai_risk_mitigation_updated", "tenant_id": kwargs["tenant_id"],
+            "principal_id": kwargs["actor_subject"], "request_id": kwargs["request_id"],
+            "details": {"risk_id": str(kwargs["risk_id"]), "mitigation_id": str(kwargs["mitigation_id"]),
+                        "status": row["status"], "version": row["version"]},
+        })
+        return dict(row)
+
+    def submit_ai_risk_mitigation_evidence(self, **kwargs):
+        task_key = (kwargs["tenant_id"], str(kwargs["risk_id"]), str(kwargs["mitigation_id"]))
+        risk = self.ai_risks.get((kwargs["tenant_id"], str(kwargs["risk_id"])))
+        task = self.ai_risk_mitigations.get(task_key)
+        if risk is None or task is None:
+            return None
+        if risk["status"] not in {"open", "mitigating"} or task["status"] not in {"open", "in_progress"}:
+            raise RiskUpdateError("evidence_submission_not_allowed")
+        evidence_id = str(kwargs["evidence_id"])
+        key = (*task_key, evidence_id)
+        if key in self.ai_risk_mitigation_evidence:
+            raise ValueError("evidence_already_exists")
+        now = datetime.now(UTC)
+        row = {
+            "tenant_id": kwargs["tenant_id"], "risk_id": str(kwargs["risk_id"]),
+            "mitigation_id": str(kwargs["mitigation_id"]), "evidence_id": evidence_id,
+            "evidence_type": kwargs["evidence_type"], "evidence_reference": kwargs["evidence_reference"],
+            "sha256": kwargs["sha256"], "description": kwargs["description"],
+            "submitted_by": kwargs["actor_subject"], "verification_status": "pending",
+            "version": 1, "verified_by": None, "verification_rationale": None,
+            "verified_at": None, "created_at": now,
+        }
+        self.ai_risk_mitigation_evidence[key] = row
+        self.ai_risk_mitigation_evidence_history[key] = [{
+            "history_id": 1, "tenant_id": kwargs["tenant_id"], "risk_id": str(kwargs["risk_id"]),
+            "mitigation_id": str(kwargs["mitigation_id"]), "evidence_id": evidence_id,
+            "actor_subject": kwargs["actor_subject"], "event_type": "submitted",
+            "rationale": "Evidence submitted for independent review", "previous_state": None,
+            "new_state": dict(row), "occurred_at": now,
+        }]
+        self.audits.append({
+            "event_type": "ai_risk_mitigation_evidence_submitted", "tenant_id": kwargs["tenant_id"],
+            "principal_id": kwargs["actor_subject"], "request_id": kwargs["request_id"],
+            "details": {"risk_id": str(kwargs["risk_id"]), "mitigation_id": str(kwargs["mitigation_id"]),
+                        "evidence_id": evidence_id, "evidence_type": kwargs["evidence_type"]},
+        })
+        return dict(row)
+
+    def store_ai_risk_mitigation_evidence_blob(self, **kwargs: Any):
+        key = (
+            kwargs["tenant_id"], str(kwargs["risk_id"]),
+            str(kwargs["mitigation_id"]), str(kwargs["evidence_id"]),
+        )
+        if key in self.ai_risk_mitigation_evidence_blobs:
+            error = ValueError("evidence_artifact_already_exists")
+            error.sqlstate = "23505"
+            raise error
+        evidence = self.ai_risk_mitigation_evidence.get(key)
+        if evidence is None or evidence["verification_status"] != "pending":
+            error = ValueError("evidence_artifact_upload_not_permitted")
+            error.sqlstate = "22023"
+            raise error
+        if evidence["sha256"] != kwargs["sha256"]:
+            error = ValueError("evidence_artifact_digest_mismatch")
+            error.sqlstate = "22023"
+            raise error
+        now = datetime.now(UTC)
+        row = {
+            **{name: kwargs[name] for name in (
+                "tenant_id", "risk_id", "mitigation_id", "evidence_id", "sha256",
+                "content_type", "content_length", "encryption_key_id", "nonce", "ciphertext",
+            )},
+            "uploaded_by": kwargs["actor_subject"],
+            "uploaded_at": now,
+        }
+        self.ai_risk_mitigation_evidence_blobs[key] = row
+        self.record_audit(
+            tenant_id=kwargs["tenant_id"],
+            principal_id=kwargs["actor_subject"],
+            request_id=kwargs["request_id"],
+            event_type="ai_risk_evidence_artifact_uploaded",
+            action="ai_risk_evidence.artifact.upload",
+            resource_id=str(kwargs["evidence_id"]),
+            reason_code="encrypted_artifact_stored",
+            details={
+                "sha256": kwargs["sha256"],
+                "content_type": kwargs["content_type"],
+                "content_length": kwargs["content_length"],
+            },
+        )
+        return dict(row)
+
+    def get_ai_risk_mitigation_evidence_blob(
+        self, tenant_id: str, principal_id: str,
+        risk_id: Any, mitigation_id: Any, evidence_id: Any,
+    ):
+        row = self.ai_risk_mitigation_evidence_blobs.get(
+            (tenant_id, str(risk_id), str(mitigation_id), str(evidence_id))
+        )
+        return dict(row) if row else None
+
+    def list_ai_risk_mitigation_evidence(
+        self, tenant_id, principal_id, risk_id, mitigation_id, *, limit=100
+    ):
+        rows = [
+            dict(row) for (tenant, risk, mitigation, _), row in self.ai_risk_mitigation_evidence.items()
+            if (tenant, risk, mitigation) == (tenant_id, str(risk_id), str(mitigation_id))
+        ]
+        rows.sort(key=lambda row: row["created_at"], reverse=True)
+        return rows[:limit]
+
+    def get_ai_risk_mitigation_evidence(
+        self, tenant_id, principal_id, risk_id, mitigation_id, evidence_id
+    ):
+        row = self.ai_risk_mitigation_evidence.get(
+            (tenant_id, str(risk_id), str(mitigation_id), str(evidence_id))
+        )
+        return dict(row) if row else None
+
+    def list_ai_risk_mitigation_evidence_history(
+        self, tenant_id, principal_id, risk_id, mitigation_id, evidence_id, *, limit=100
+    ):
+        rows = self.ai_risk_mitigation_evidence_history.get(
+            (tenant_id, str(risk_id), str(mitigation_id), str(evidence_id)), []
+        )
+        return [dict(row) for row in reversed(rows[-limit:])]
+
+    def verify_ai_risk_mitigation_evidence(self, **kwargs):
+        key = (
+            kwargs["tenant_id"], str(kwargs["risk_id"]),
+            str(kwargs["mitigation_id"]), str(kwargs["evidence_id"]),
+        )
+        risk = self.ai_risks.get((kwargs["tenant_id"], str(kwargs["risk_id"])))
+        row = self.ai_risk_mitigation_evidence.get(key)
+        if risk is None or row is None:
+            return None
+        if risk["status"] == "closed" or row["verification_status"] != "pending":
+            raise RiskUpdateError("evidence_not_pending")
+        if row["version"] != kwargs["expected_version"]:
+            raise RiskVersionConflict("evidence_version_conflict")
+        if row["submitted_by"] == kwargs["actor_subject"]:
+            raise RiskUpdateError("evidence_submitter_cannot_verify")
+        before = dict(row)
+        now = datetime.now(UTC)
+        row.update({
+            "verification_status": kwargs["decision"], "version": row["version"] + 1,
+            "verified_by": kwargs["actor_subject"], "verification_rationale": kwargs["rationale"],
+            "verified_at": now,
+        })
+        history = self.ai_risk_mitigation_evidence_history[key]
+        history.append({
+            "history_id": len(history) + 1, "tenant_id": kwargs["tenant_id"],
+            "risk_id": str(kwargs["risk_id"]), "mitigation_id": str(kwargs["mitigation_id"]),
+            "evidence_id": str(kwargs["evidence_id"]), "actor_subject": kwargs["actor_subject"],
+            "event_type": "verified", "rationale": kwargs["rationale"],
+            "previous_state": before, "new_state": dict(row), "occurred_at": now,
+        })
+        self.audits.append({
+            "event_type": "ai_risk_mitigation_evidence_verified", "tenant_id": kwargs["tenant_id"],
+            "principal_id": kwargs["actor_subject"], "request_id": kwargs["request_id"],
+            "details": {"risk_id": str(kwargs["risk_id"]), "mitigation_id": str(kwargs["mitigation_id"]),
+                        "evidence_id": str(kwargs["evidence_id"]), "version": row["version"]},
         })
         return dict(row)
 
@@ -1342,6 +1869,8 @@ def make_settings(
         api_routes={},
         api_bearer_token=None,
         file_root=None,
+        evidence_encryption_key=bytes.fromhex("22" * 32),
+        evidence_encryption_key_id="test-evidence-v1",
         enforce_ai_application_registry=enforce_ai_application_registry,
         enforce_enterprise_policy=enforce_enterprise_policy,
     )
@@ -1358,11 +1887,12 @@ def make_client(
     store = store or FakeStore()
     opa = opa or FakeOPA()
     adapter = adapter or RecordingAdapter()
+    settings = make_settings(
+        enforce_ai_application_registry=enforce_ai_application_registry,
+        enforce_enterprise_policy=enforce_enterprise_policy,
+    )
     app = create_app(
-        settings=make_settings(
-            enforce_ai_application_registry=enforce_ai_application_registry,
-            enforce_enterprise_policy=enforce_enterprise_policy,
-        ),
+        settings=settings,
         store=store,
         opa=opa,  # type: ignore[arg-type]
         authenticator=FakeAuthenticator(),  # type: ignore[arg-type]
@@ -2182,6 +2712,231 @@ def test_ai_risk_update_rejects_invalid_residual_and_status_payloads():
         assert response.status_code == 422
 
 
+def test_ai_risk_mitigation_requires_independent_evidence_and_resolved_work_before_closure():
+    app, store, _, _ = make_client()
+    with TestClient(app) as client:
+        application = register_test_application(client)
+        risk_payload = {
+            "application_id": application["application_id"],
+            "category": "data_exposure",
+            "title": "Sensitive data may reach an unauthorized AI workload",
+            "description": "The approved workload could expose data outside its declared scope.",
+            "likelihood": 4,
+            "impact": 5,
+            "mitigation_plan": "Limit access to approved support records and preserve review evidence.",
+            "owner_subject": "security-owner",
+        }
+        risk_response = client.post(
+            "/v1/risks", headers=auth_headers("signed-by-admin"), json=risk_payload
+        )
+        assert risk_response.status_code == 201, risk_response.text
+        risk_id = risk_response.json()["risk_id"]
+
+        task_payload = {
+            "title": "Restrict workload access to approved support data",
+            "description": "Apply and test the approved resource/data-scope allow-list.",
+            "owner_subject": "security-owner",
+        }
+        ordinary_task_write = client.post(
+            f"/v1/risks/{risk_id}/mitigations",
+            headers=auth_headers("signed-by-test-idp"),
+            json=task_payload,
+        )
+        assert ordinary_task_write.status_code == 403
+
+        created_task = client.post(
+            f"/v1/risks/{risk_id}/mitigations",
+            headers=auth_headers("signed-by-security"),
+            json=task_payload,
+        )
+        assert created_task.status_code == 201, created_task.text
+        task = created_task.json()
+        assert task["status"] == "open"
+        assert task["version"] == 1
+        mitigation_id = task["mitigation_id"]
+
+        evidence_payload = {
+            "evidence_type": "test_run",
+            "evidence_reference": "ci-run-47978715302",
+            "sha256": "a" * 64,
+            "description": "Regression run proves unauthorized cross-scope requests are denied.",
+        }
+        submitted = client.post(
+            f"/v1/risks/{risk_id}/mitigations/{mitigation_id}/evidence",
+            headers=auth_headers("signed-by-security"),
+            json=evidence_payload,
+        )
+        assert submitted.status_code == 201, submitted.text
+        evidence = submitted.json()
+        assert evidence["verification_status"] == "pending"
+        assert evidence["submitted_by"] == "security-1"
+        assert evidence["sha256"] == evidence_payload["sha256"]
+
+        completed_before_review = client.patch(
+            f"/v1/risks/{risk_id}/mitigations/{mitigation_id}",
+            headers=auth_headers("signed-by-security"),
+            json={
+                **task_payload,
+                "expected_version": 1,
+                "status": "completed",
+                "rationale": "Attempt to complete before independent evidence review.",
+            },
+        )
+        assert completed_before_review.status_code == 422
+        assert completed_before_review.json()["detail"]["code"] == "invalid_mitigation_update"
+
+        closed_before_review = client.patch(
+            f"/v1/risks/{risk_id}",
+            headers=auth_headers("signed-by-admin"),
+            json={
+                **{key: value for key, value in risk_payload.items() if key != "application_id"},
+                "expected_version": 1,
+                "status": "closed",
+                "residual_likelihood": 2,
+                "residual_impact": 2,
+                "rationale": "Cannot close while mitigation and evidence review are outstanding.",
+            },
+        )
+        assert closed_before_review.status_code == 422
+
+        self_review = client.post(
+            f"/v1/risks/{risk_id}/mitigations/{mitigation_id}/evidence/{evidence['evidence_id']}/verify",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "expected_version": 1,
+                "decision": "accepted",
+                "rationale": "The submitter must not approve their own evidence.",
+            },
+        )
+        assert self_review.status_code == 403
+        assert self_review.json()["detail"]["code"] == "evidence_submitter_cannot_verify"
+
+        independently_verified = client.post(
+            f"/v1/risks/{risk_id}/mitigations/{mitigation_id}/evidence/{evidence['evidence_id']}/verify",
+            headers=auth_headers("signed-by-admin"),
+            json={
+                "expected_version": 1,
+                "decision": "accepted",
+                "rationale": "Independent reviewer checked the referenced test evidence.",
+            },
+        )
+        assert independently_verified.status_code == 200, independently_verified.text
+        assert independently_verified.json()["verification_status"] == "accepted"
+        assert independently_verified.json()["verified_by"] == "admin-1"
+        assert independently_verified.json()["version"] == 2
+
+        completed = client.patch(
+            f"/v1/risks/{risk_id}/mitigations/{mitigation_id}",
+            headers=auth_headers("signed-by-security"),
+            json={
+                **task_payload,
+                "expected_version": 1,
+                "status": "completed",
+                "rationale": "Independent evidence was accepted and the control is implemented.",
+            },
+        )
+        assert completed.status_code == 200, completed.text
+        assert completed.json()["status"] == "completed"
+        assert completed.json()["version"] == 2
+
+        task_history = client.get(
+            f"/v1/risks/{risk_id}/mitigations/{mitigation_id}/history",
+            headers=auth_headers("signed-by-auditor"),
+        )
+        evidence_history = client.get(
+            f"/v1/risks/{risk_id}/mitigations/{mitigation_id}/evidence/{evidence['evidence_id']}/history",
+            headers=auth_headers("signed-by-auditor"),
+        )
+        assert task_history.status_code == 200
+        assert [item["event_type"] for item in reversed(task_history.json()["items"])] == [
+            "created", "status_changed"
+        ]
+        assert evidence_history.status_code == 200
+        assert [item["event_type"] for item in reversed(evidence_history.json()["items"])] == [
+            "submitted", "verified"
+        ]
+
+        closed = client.patch(
+            f"/v1/risks/{risk_id}",
+            headers=auth_headers("signed-by-admin"),
+            json={
+                **{key: value for key, value in risk_payload.items() if key != "application_id"},
+                "expected_version": 1,
+                "status": "closed",
+                "residual_likelihood": 2,
+                "residual_impact": 2,
+                "rationale": "Mitigation task complete and supporting evidence independently accepted.",
+            },
+        )
+        assert closed.status_code == 200, closed.text
+        assert closed.json()["status"] == "closed"
+
+        other_tenant = client.get(
+            f"/v1/risks/{risk_id}/mitigations",
+            headers=auth_headers("signed-by-other-tenant-admin"),
+        )
+        assert other_tenant.status_code == 404
+
+        safe_audit = [
+            event for event in store.audits
+            if event.get("event_type") == "ai_risk_mitigation_evidence_submitted"
+        ]
+        assert len(safe_audit) == 1
+        assert evidence_payload["description"] not in str(safe_audit[0])
+        assert evidence_payload["sha256"] not in str(safe_audit[0])
+
+
+def test_ai_risk_mitigation_evidence_rejects_external_urls_and_invalid_digests():
+    app, _store, _, _ = make_client()
+    with TestClient(app) as client:
+        application = register_test_application(client)
+        risk = client.post(
+            "/v1/risks",
+            headers=auth_headers("signed-by-admin"),
+            json={
+                "application_id": application["application_id"],
+                "category": "data_exposure",
+                "title": "Evidence must be referenced, not fetched",
+                "description": "Evidence references are identifiers only and are never dereferenced.",
+                "likelihood": 2,
+                "impact": 3,
+                "mitigation_plan": "Retain a reviewer-verifiable identifier and digest.",
+                "owner_subject": "security-owner",
+            },
+        ).json()
+        task = client.post(
+            f"/v1/risks/{risk['risk_id']}/mitigations",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "title": "Validate evidence reference handling",
+                "description": "Ensure evidence references cannot become arbitrary network fetch targets.",
+                "owner_subject": "security-owner",
+            },
+        ).json()
+        invalid_reference = client.post(
+            f"/v1/risks/{risk['risk_id']}/mitigations/{task['mitigation_id']}/evidence",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "evidence_type": "document_reference",
+                "evidence_reference": "https://example.test/private",
+                "sha256": "b" * 64,
+                "description": "Invalid URL-shaped reference.",
+            },
+        )
+        invalid_digest = client.post(
+            f"/v1/risks/{risk['risk_id']}/mitigations/{task['mitigation_id']}/evidence",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "evidence_type": "document_reference",
+                "evidence_reference": "ticket-123",
+                "sha256": "not-a-digest",
+                "description": "Invalid digest format.",
+            },
+        )
+        assert invalid_reference.status_code == 422
+        assert invalid_digest.status_code == 422
+
+
 def test_security_event_feed_is_governance_role_protected_and_tenant_scoped():
     app, store, _, _ = make_client()
     store.record_audit(
@@ -2513,7 +3268,7 @@ def test_governance_dashboard_and_reports_are_role_protected_and_csv_safe():
         store.ai_applications[("tenant-1", application_id)]["name"] = (
             '=HYPERLINK("https://attacker.invalid","open")'
         )
-        store.create_ai_risk(
+        risk = store.create_ai_risk(
             tenant_id="tenant-1",
             actor_subject="security-1",
             request_id="dashboard-risk-create",
@@ -2527,6 +3282,54 @@ def test_governance_dashboard_and_reports_are_role_protected_and_csv_safe():
             mitigation_plan="PRIVATE_MITIGATION_PLAN_MUST_NOT_BE_EXPORTED",
             owner_subject="risk-owner",
             review_due_at=datetime.now(UTC) - timedelta(days=1),
+        )
+        mitigation = store.create_ai_risk_mitigation(
+            tenant_id="tenant-1",
+            actor_subject="security-1",
+            request_id="dashboard-mitigation-create",
+            risk_id=risk["risk_id"],
+            mitigation_id=uuid4(),
+            title="Restrict workload to approved data",
+            description="PRIVATE_MITIGATION_TASK_DESCRIPTION_MUST_NOT_BE_EXPORTED",
+            owner_subject="risk-owner",
+            due_at=datetime.now(UTC) - timedelta(days=1),
+        )
+        mitigation = store.update_ai_risk_mitigation(
+            tenant_id="tenant-1",
+            actor_subject="security-1",
+            request_id="dashboard-mitigation-start",
+            risk_id=risk["risk_id"],
+            mitigation_id=mitigation["mitigation_id"],
+            expected_version=1,
+            title=mitigation["title"],
+            description=mitigation["description"],
+            owner_subject=mitigation["owner_subject"],
+            due_at=mitigation["due_at"],
+            status="in_progress",
+            rationale="Work began and needs tracking in the governance view.",
+        )
+        evidence = store.submit_ai_risk_mitigation_evidence(
+            tenant_id="tenant-1",
+            actor_subject="security-1",
+            request_id="dashboard-evidence-submit",
+            risk_id=risk["risk_id"],
+            mitigation_id=mitigation["mitigation_id"],
+            evidence_id=uuid4(),
+            evidence_type="test_run",
+            evidence_reference="ci-run-dashboard-001",
+            sha256="d" * 64,
+            description="PRIVATE_EVIDENCE_DESCRIPTION_MUST_NOT_BE_EXPORTED",
+        )
+        store.verify_ai_risk_mitigation_evidence(
+            tenant_id="tenant-1",
+            actor_subject="admin-1",
+            request_id="dashboard-evidence-verify",
+            risk_id=risk["risk_id"],
+            mitigation_id=mitigation["mitigation_id"],
+            evidence_id=evidence["evidence_id"],
+            expected_version=1,
+            decision="accepted",
+            rationale="Independent reviewer checked the referenced CI evidence.",
         )
         store.record_audit(
             event_type="authorization_denied",
@@ -2606,6 +3409,11 @@ def test_governance_dashboard_and_reports_are_role_protected_and_csv_safe():
         assert data["summary"]["risks"]["total"] == 1
         assert data["summary"]["risks"]["by_severity"]["critical"] == 1
         assert data["summary"]["risks"]["overdue_reviews"] == 1
+        assert data["summary"]["mitigations"]["total"] == 1
+        assert data["summary"]["mitigations"]["by_status"]["in_progress"] == 1
+        assert data["summary"]["mitigations"]["overdue"] == 1
+        assert data["summary"]["mitigation_evidence"]["total"] == 1
+        assert data["summary"]["mitigation_evidence"]["by_verification_status"]["accepted"] == 1
         assert data["summary"]["alerts"]["total"] == 1
         assert data["summary"]["alerts"]["active_by_severity"]["medium"] == 1
         assert data["summary"]["incidents"]["total"] == 1
@@ -2620,6 +3428,14 @@ def test_governance_dashboard_and_reports_are_role_protected_and_csv_safe():
         assert "description" not in data["items"]["risks"][0]
         assert "description" not in data["items"]["incidents"][0]
         assert "mitigation_plan" not in data["items"]["risks"][0]
+        assert len(data["items"]["mitigations"]) == 1
+        assert data["items"]["mitigations"][0]["status"] == "in_progress"
+        assert "description" not in data["items"]["mitigations"][0]
+        assert len(data["items"]["mitigation_evidence"]) == 1
+        assert data["items"]["mitigation_evidence"][0]["verification_status"] == "accepted"
+        assert data["items"]["mitigation_evidence"][0]["evidence_reference"] == "ci-run-dashboard-001"
+        assert data["items"]["mitigation_evidence"][0]["sha256"] == "d" * 64
+        assert "description" not in data["items"]["mitigation_evidence"][0]
         assert data["items"]["applications"][0]["name"].startswith("=HYPERLINK")
 
         json_report = client.get(
@@ -2642,6 +3458,12 @@ def test_governance_dashboard_and_reports_are_role_protected_and_csv_safe():
         assert csv_report.status_code == 200
         assert "alert," in csv_report.text
         assert "incident," in csv_report.text
+        assert "mitigation," in csv_report.text
+        assert "mitigation_evidence," in csv_report.text
+        assert "ci-run-dashboard-001" in csv_report.text
+        assert f"sha256:{'d' * 64}" in csv_report.text
+        assert "PRIVATE_MITIGATION_TASK_DESCRIPTION_MUST_NOT_BE_EXPORTED" not in csv_report.text
+        assert "PRIVATE_EVIDENCE_DESCRIPTION_MUST_NOT_BE_EXPORTED" not in csv_report.text
         assert csv_report.headers["content-type"].startswith("text/csv")
         assert csv_report.headers["content-disposition"].endswith(
             'filename="paca-governance-report.csv"'
@@ -3246,3 +4068,351 @@ def test_ai_security_triage_is_grounded_audited_and_never_executes_recommendatio
     )
     assert "assessment" not in audit["details"]
     assert audit["details"]["analysis_mode"] == "rules_fallback"
+
+
+
+def test_policy_scope_assignment_routes_require_governance_roles_and_are_tenant_scoped():
+    app, store, _, _ = make_client(
+        enforce_ai_application_registry=True,
+        enforce_enterprise_policy=True,
+    )
+    with TestClient(app) as client:
+        denied = client.post(
+            f"/v1/policies/{uuid4()}/assignments",
+            headers=auth_headers("signed-by-auditor"),
+            json={"scope_type": "tenant", "scope_value": "*"},
+        )
+        assert denied.status_code == 403
+
+        application = register_test_application(client)
+        approved = review_test_application(
+            client, application["application_id"], "approved", "signed-by-security"
+        )
+        assert approved.status_code == 200
+        policy_id = activate_test_policy(
+            client, application["application_id"], enterprise_policy_definition()
+        )
+
+        created = client.post(
+            f"/v1/policies/{policy_id}/assignments",
+            headers=auth_headers("signed-by-security"),
+            json={"scope_type": "department", "scope_value": "customer-service"},
+        )
+        assert created.status_code == 201, created.text
+        assert created.json()["scope_type"] == "department"
+        assert created.json()["scope_value"] == "customer-service"
+
+        listed = client.get(
+            "/v1/policies/assignments", headers=auth_headers("signed-by-auditor")
+        )
+        assert listed.status_code == 200
+        assert len(listed.json()["items"]) == 1
+        assert listed.json()["items"][0]["policy_id"] == policy_id
+
+        invalid_tenant_scope = client.post(
+            f"/v1/policies/{policy_id}/assignments",
+            headers=auth_headers("signed-by-security"),
+            json={"scope_type": "tenant", "scope_value": "support"},
+        )
+        invalid_department = client.post(
+            f"/v1/policies/{policy_id}/assignments",
+            headers=auth_headers("signed-by-security"),
+            json={"scope_type": "department", "scope_value": "unknown-department"},
+        )
+        assert invalid_tenant_scope.status_code == 422
+        assert invalid_department.status_code == 409
+
+        removed = client.request(
+            "DELETE",
+            "/v1/policies/assignments",
+            headers=auth_headers("signed-by-security"),
+            json={"scope_type": "department", "scope_value": "customer-service"},
+        )
+        assert removed.status_code == 200, removed.text
+        assert removed.json()["removed"] is True
+        assert store.list_ai_policy_scope_assignments("tenant-1", "security-1") == []
+
+
+def test_tenant_directory_routes_and_owner_assignment_validation():
+    app, store, _, _ = make_client(enforce_ai_application_registry=True)
+    with TestClient(app) as client:
+        denied_write = client.put(
+            "/v1/directory/members/risk-owner",
+            headers=auth_headers("signed-by-auditor"),
+            json={"display_name": "Risk Owner", "department_id": "risk", "status": "active"},
+        )
+        assert denied_write.status_code == 403
+
+        app_record = register_test_application(client)
+        approved = review_test_application(
+            client, app_record["application_id"], "approved", "signed-by-security"
+        )
+        assert approved.status_code == 200
+
+        for subject, display_name, status in (
+            ("risk-owner", "Risk Owner", "active"),
+            ("mitigation-owner", "Mitigation Owner", "active"),
+            ("incident-responder", "Incident Responder", "active"),
+            ("inactive-member", "Inactive Member", "inactive"),
+        ):
+            added = client.put(
+                f"/v1/directory/members/{subject}",
+                headers=auth_headers("signed-by-security"),
+                json={"display_name": display_name, "department_id": "security", "status": status},
+            )
+            assert added.status_code == 200, added.text
+
+        roster = client.get("/v1/directory", headers=auth_headers("signed-by-auditor"))
+        assert roster.status_code == 200
+        assert len(roster.json()["items"]) == 4
+        assert roster.json()["settings"]["enforcement_enabled"] is False
+
+        enabled = client.put(
+            "/v1/directory/enforcement",
+            headers=auth_headers("signed-by-security"),
+            json={"enabled": True},
+        )
+        assert enabled.status_code == 200
+        assert enabled.json()["enforcement_enabled"] is True
+
+        risk_body = {
+            "application_id": app_record["application_id"],
+            "category": "data_protection",
+            "title": "Directory validation test risk",
+            "description": "A synthetic risk used to test tenant directory validation.",
+            "likelihood": 2,
+            "impact": 3,
+            "mitigation_plan": "Assign only to active directory members.",
+            "owner_subject": "not-in-directory",
+            "review_due_at": None,
+        }
+        denied_risk = client.post(
+            "/v1/risks", headers=auth_headers("signed-by-security"), json=risk_body
+        )
+        assert denied_risk.status_code == 422
+        assert denied_risk.json()["detail"]["code"] == "directory_member_not_active"
+
+        risk_body["owner_subject"] = "risk-owner"
+        created_risk = client.post(
+            "/v1/risks", headers=auth_headers("signed-by-security"), json=risk_body
+        )
+        assert created_risk.status_code == 201, created_risk.text
+        risk_id = created_risk.json()["risk_id"]
+
+        mitigation_body = {
+            "title": "Validate mitigation owner",
+            "description": "A task whose owner must be in the tenant directory.",
+            "owner_subject": "inactive-member",
+            "due_at": None,
+        }
+        denied_mitigation = client.post(
+            f"/v1/risks/{risk_id}/mitigations",
+            headers=auth_headers("signed-by-security"),
+            json=mitigation_body,
+        )
+        assert denied_mitigation.status_code == 422
+        assert denied_mitigation.json()["detail"]["code"] == "directory_member_not_active"
+
+        mitigation_body["owner_subject"] = "mitigation-owner"
+        created_mitigation = client.post(
+            f"/v1/risks/{risk_id}/mitigations",
+            headers=auth_headers("signed-by-security"),
+            json=mitigation_body,
+        )
+        assert created_mitigation.status_code == 201, created_mitigation.text
+
+        incident_body = {
+            "application_id": app_record["application_id"],
+            "severity": "medium",
+            "title": "Directory assignee validation",
+            "description": "A synthetic incident to validate the assigned responder.",
+            "assigned_to": "unknown-responder",
+        }
+        denied_incident = client.post(
+            "/v1/incidents", headers=auth_headers("signed-by-security"), json=incident_body
+        )
+        assert denied_incident.status_code == 422
+        assert denied_incident.json()["detail"]["code"] == "directory_member_not_active"
+
+        incident_body["assigned_to"] = "incident-responder"
+        created_incident = client.post(
+            "/v1/incidents", headers=auth_headers("signed-by-security"), json=incident_body
+        )
+        assert created_incident.status_code == 201, created_incident.text
+
+        audit_types = [row["event_type"] for row in store.audit_events]
+        assert "tenant_directory_member_upserted" in audit_types
+        assert "tenant_directory_enforcement_changed" in audit_types
+
+
+def test_encrypted_evidence_artifact_upload_download_and_digest_verification():
+    app, store, _, _ = make_client()
+    artifact = b"Synthetic reviewer evidence: test-run-2026-12-08"
+    digest = hashlib.sha256(artifact).hexdigest()
+    with TestClient(app) as client:
+        application = register_test_application(client)
+        approved = review_test_application(
+            client, application["application_id"], "approved", "signed-by-security"
+        )
+        assert approved.status_code == 200
+
+        risk_response = client.post(
+            "/v1/risks",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "application_id": application["application_id"],
+                "category": "data_protection",
+                "title": "Evidence artifact test risk",
+                "description": "Synthetic risk for testing encrypted artifact storage.",
+                "likelihood": 2,
+                "impact": 3,
+                "mitigation_plan": "Upload and verify a bounded encrypted test artifact.",
+                "owner_subject": "risk-owner",
+                "review_due_at": None,
+            },
+        )
+        assert risk_response.status_code == 201, risk_response.text
+        risk_id = risk_response.json()["risk_id"]
+
+        mitigation_response = client.post(
+            f"/v1/risks/{risk_id}/mitigations",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "title": "Upload test artifact",
+                "description": "Attach a small synthetic test file.",
+                "owner_subject": "mitigation-owner",
+                "due_at": None,
+            },
+        )
+        assert mitigation_response.status_code == 201, mitigation_response.text
+        mitigation_id = mitigation_response.json()["mitigation_id"]
+
+        evidence_response = client.post(
+            f"/v1/risks/{risk_id}/mitigations/{mitigation_id}/evidence",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "evidence_type": "test_run",
+                "evidence_reference": "ci-run-20261208",
+                "sha256": digest,
+                "description": "Synthetic reviewer evidence uploaded to the PACA vault.",
+            },
+        )
+        assert evidence_response.status_code == 201, evidence_response.text
+        evidence_id = evidence_response.json()["evidence_id"]
+        artifact_url = (
+            f"/v1/risks/{risk_id}/mitigations/{mitigation_id}/evidence/{evidence_id}/artifact"
+        )
+
+        denied = client.post(
+            artifact_url,
+            headers=auth_headers("signed-by-auditor"),
+            json={
+                "content_type": "text/plain",
+                "content_base64": base64.b64encode(artifact).decode("ascii"),
+            },
+        )
+        assert denied.status_code == 403
+
+        mismatch = client.post(
+            artifact_url,
+            headers=auth_headers("signed-by-security"),
+            json={
+                "content_type": "text/plain",
+                "content_base64": base64.b64encode(b"different content").decode("ascii"),
+            },
+        )
+        assert mismatch.status_code == 409
+        assert mismatch.json()["detail"]["code"] == "evidence_artifact_digest_mismatch"
+
+        uploaded = client.post(
+            artifact_url,
+            headers=auth_headers("signed-by-security"),
+            json={
+                "content_type": "text/plain",
+                "content_base64": base64.b64encode(artifact).decode("ascii"),
+            },
+        )
+        assert uploaded.status_code == 201, uploaded.text
+        assert uploaded.json()["encrypted"] is True
+        assert uploaded.json()["sha256"] == digest
+        stored = store.get_ai_risk_mitigation_evidence_blob(
+            "tenant-1", "security-1", risk_id, mitigation_id, evidence_id
+        )
+        assert stored is not None
+        assert artifact not in stored["ciphertext"]
+
+        downloaded = client.get(artifact_url, headers=auth_headers("signed-by-auditor"))
+        assert downloaded.status_code == 200
+        assert downloaded.content == artifact
+        assert downloaded.headers["content-type"] == "application/octet-stream"
+        assert downloaded.headers["cache-control"] == "no-store"
+        assert downloaded.headers["x-content-type-options"] == "nosniff"
+        assert "attachment;" in downloaded.headers["content-disposition"]
+
+        cross_tenant = client.get(
+            artifact_url, headers=auth_headers("signed-by-other-tenant-admin")
+        )
+        assert cross_tenant.status_code == 404
+
+        key = ("tenant-1", risk_id, mitigation_id, evidence_id)
+        stored["ciphertext"] = stored["ciphertext"][:-1] + bytes([stored["ciphertext"][-1] ^ 1])
+        store.ai_risk_mitigation_evidence_blobs[key] = stored
+        tampered = client.get(artifact_url, headers=auth_headers("signed-by-security"))
+        assert tampered.status_code == 503
+        assert tampered.json()["detail"]["code"] == "evidence_artifact_integrity_failure"
+
+
+def test_directory_enforcement_returns_conflict_for_unregistered_legacy_owners():
+    app, _store, _, _ = make_client()
+    with TestClient(app) as client:
+        application = register_test_application(client)
+        approved = review_test_application(
+            client, application["application_id"], "approved", "signed-by-security"
+        )
+        assert approved.status_code == 200
+
+        legacy_risk = client.post(
+            "/v1/risks",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "application_id": application["application_id"],
+                "category": "data_protection",
+                "title": "Legacy owner reconciliation",
+                "description": "Existing assignments must be reconciled before directory enforcement.",
+                "likelihood": 2,
+                "impact": 3,
+                "mitigation_plan": "Add the legacy owner to the roster.",
+                "owner_subject": "legacy-owner",
+                "review_due_at": None,
+            },
+        )
+        assert legacy_risk.status_code == 201, legacy_risk.text
+
+        added = client.put(
+            "/v1/directory/members/ordinary-member",
+            headers=auth_headers("signed-by-security"),
+            json={"display_name": "Ordinary Member", "department_id": "security", "status": "active"},
+        )
+        assert added.status_code == 200, added.text
+
+        rejected = client.put(
+            "/v1/directory/enforcement",
+            headers=auth_headers("signed-by-security"),
+            json={"enabled": True},
+        )
+        assert rejected.status_code == 409
+        assert rejected.json()["detail"]["code"] == "directory_existing_assignments_not_covered"
+
+        reconciled = client.put(
+            "/v1/directory/members/legacy-owner",
+            headers=auth_headers("signed-by-security"),
+            json={"display_name": "Legacy Owner", "department_id": "security", "status": "active"},
+        )
+        assert reconciled.status_code == 200, reconciled.text
+        enabled = client.put(
+            "/v1/directory/enforcement",
+            headers=auth_headers("signed-by-security"),
+            json={"enabled": True},
+        )
+        assert enabled.status_code == 200, enabled.text
+        assert enabled.json()["enforcement_enabled"] is True

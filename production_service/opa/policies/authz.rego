@@ -30,20 +30,33 @@ resource_department_allowed if {
   attributes := object.get(input.resource, "attributes", {})
   department_id := object.get(attributes, "department_id", null)
   department_id != null
-  input.workload.department_id == department_id
+  is_string(department_id)
+  department_id != ""
+  workload := object.get(input, "workload", {})
+  is_object(workload)
+  workload_department := object.get(workload, "department_id", null)
+  is_string(workload_department)
+  workload_department == department_id
 }
 
 resource_data_scopes_allowed if {
   attributes := object.get(input.resource, "attributes", {})
   required_scopes := object.get(attributes, "data_scopes", [])
-  count(required_scopes) == 0
+  required_scopes == []
 }
 resource_data_scopes_allowed if {
   attributes := object.get(input.resource, "attributes", {})
   required_scopes := object.get(attributes, "data_scopes", [])
+  is_array(required_scopes)
   count(required_scopes) > 0
+  workload := object.get(input, "workload", {})
+  is_object(workload)
+  workload_scopes := object.get(workload, "data_scopes", null)
+  is_array(workload_scopes)
   every required_scope in required_scopes {
-    required_scope in input.workload.data_scopes
+    is_string(required_scope)
+    required_scope != ""
+    required_scope in workload_scopes
   }
 }
 

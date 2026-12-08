@@ -133,6 +133,66 @@ test_tagged_resource_denies_when_registry_context_is_missing if {
   result.reason == "default_deny"
 }
 
+test_untagged_resource_retains_legacy_owner_access_without_workload_context if {
+  result := authz.decision with input as {
+    "principal": {"id": "alice", "tenant_id": "t1", "roles": [], "scopes": ["file:read"], "tools": []},
+    "action": "file.read",
+    "resource": {"id": "r1", "tenant_id": "t1", "owner_id": "alice", "kind": "file",
+                 "status": "active", "attributes": {}},
+    "arguments": {},
+  }
+  result.allow == true
+  result.reason == "file_read_allowed"
+}
+
+test_tagged_department_denies_missing_or_empty_workload_department if {
+  missing := authz.decision with input as {
+    "principal": {"id": "alice", "tenant_id": "t1", "roles": [], "scopes": ["file:read"], "tools": []},
+    "action": "file.read",
+    "resource": {"id": "r1", "tenant_id": "t1", "owner_id": "alice", "kind": "file", "status": "active",
+                 "attributes": {"department_id": "support"}},
+    "arguments": {},
+  }
+  empty := authz.decision with input as {
+    "principal": {"id": "alice", "tenant_id": "t1", "roles": [], "scopes": ["file:read"], "tools": []},
+    "action": "file.read",
+    "resource": {"id": "r1", "tenant_id": "t1", "owner_id": "alice", "kind": "file", "status": "active",
+                 "attributes": {"department_id": "support"}},
+    "workload": {"department_id": "", "data_scopes": ["support-records"]},
+    "arguments": {},
+  }
+  missing.allow == false
+  empty.allow == false
+  missing.reason == "default_deny"
+  empty.reason == "default_deny"
+}
+
+test_malformed_trusted_scope_metadata_fails_closed if {
+  result := authz.decision with input as {
+    "principal": {"id": "alice", "tenant_id": "t1", "roles": [], "scopes": ["file:read"], "tools": []},
+    "action": "file.read",
+    "resource": {"id": "r1", "tenant_id": "t1", "owner_id": "alice", "kind": "file", "status": "active",
+                 "attributes": {"department_id": "support", "data_scopes": "support-records"}},
+    "workload": {"department_id": "support", "data_scopes": ["support-records"]},
+    "arguments": {},
+  }
+  result.allow == false
+  result.reason == "default_deny"
+}
+
+test_malformed_workload_scopes_fail_closed_for_tagged_resource if {
+  result := authz.decision with input as {
+    "principal": {"id": "alice", "tenant_id": "t1", "roles": [], "scopes": ["file:read"], "tools": []},
+    "action": "file.read",
+    "resource": {"id": "r1", "tenant_id": "t1", "owner_id": "alice", "kind": "file", "status": "active",
+                 "attributes": {"department_id": "support", "data_scopes": ["support-records"]}},
+    "workload": {"department_id": "support", "data_scopes": "support-records"},
+    "arguments": {},
+  }
+  result.allow == false
+  result.reason == "default_deny"
+}
+
 test_active_enterprise_policy_restricts_action_allowlist if {
   result := authz.decision with input as {
     "principal": {"id": "alice", "tenant_id": "t1", "roles": [], "scopes": ["document:read"], "tools": []},

@@ -401,6 +401,101 @@ class PostgresStore:
             )
         return dict(updated)
 
+    def upsert_tenant_directory_member(
+        self, *, tenant_id: str, actor_subject: str, request_id: str | None,
+        subject: str, display_name: str, department_id: str | None, status: str,
+    ) -> dict[str, Any]:
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, actor_subject)
+            try:
+                row = conn.execute(
+                    """
+                    SELECT * FROM public.paca_upsert_ai_tenant_directory_member(
+                        %s, %s, %s, %s, %s, %s, %s
+                    )
+                    """,
+                    (
+                        tenant_id, actor_subject, request_id, subject,
+                        display_name, department_id, status,
+                    ),
+                ).fetchone()
+            except psycopg.Error as exc:
+                if exc.sqlstate == "22023":
+                    raise ValueError("invalid_directory_member") from exc
+                if exc.sqlstate == "23514":
+                    raise ValueError("directory_member_has_active_assignments") from exc
+                raise
+        if row is None:
+            raise StoreError("tenant directory member upsert returned no row")
+        return dict(row)
+
+    def list_tenant_directory_members(
+        self, tenant_id: str, principal_id: str, *, limit: int = 250
+    ) -> list[dict[str, Any]]:
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 250:
+            raise ValueError("tenant directory list limit must be between 1 and 250")
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            rows = conn.execute(
+                """
+                SELECT tenant_id, subject, display_name, department_id, status,
+                       created_by, updated_by, created_at, updated_at
+                FROM public.ai_tenant_directory_members
+                WHERE tenant_id = %s
+                ORDER BY status, department_id NULLS LAST, subject
+                LIMIT %s
+                """,
+                (tenant_id, limit),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_tenant_directory_settings(
+        self, tenant_id: str, principal_id: str
+    ) -> dict[str, Any]:
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            row = conn.execute(
+                """
+                SELECT tenant_id, enforcement_enabled, updated_by, updated_at
+                FROM public.ai_tenant_directory_settings
+                WHERE tenant_id = %s
+                """,
+                (tenant_id,),
+            ).fetchone()
+        if row is None:
+            return {
+                "tenant_id": tenant_id,
+                "enforcement_enabled": False,
+                "updated_by": None,
+                "updated_at": None,
+            }
+        return dict(row)
+
+    def set_tenant_directory_enforcement(
+        self, *, tenant_id: str, actor_subject: str, request_id: str | None,
+        enabled: bool,
+    ) -> dict[str, Any]:
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, actor_subject)
+            try:
+                row = conn.execute(
+                    """
+                    SELECT * FROM public.paca_set_ai_tenant_directory_enforcement(
+                        %s, %s, %s, %s
+                    )
+                    """,
+                    (tenant_id, actor_subject, request_id, enabled),
+                ).fetchone()
+            except psycopg.Error as exc:
+                if exc.sqlstate == "22023":
+                    raise ValueError("directory_enforcement_requires_active_member") from exc
+                if exc.sqlstate == "23514":
+                    raise ValueError("directory_existing_assignments_not_covered") from exc
+                raise
+        if row is None:
+            raise StoreError("tenant directory settings update returned no row")
+        return dict(row)
+
     def create_ai_application_policy(self, *, tenant_id: str, actor_subject: str,
                                       request_id: str | None, application_id: UUID | str,
                                       name: str, definition: dict[str, Any]) -> dict[str, Any]:
@@ -429,6 +524,84 @@ class PostgresStore:
             if row is None:
                 raise StoreError("policy creation returned no version")
         return dict(row)
+
+    def set_ai_policy_scope_assignment(
+        self, *, tenant_id: str, actor_subject: str, request_id: str | None,
+        scope_type: str, scope_value: str, policy_id: UUID | str,
+    ) -> dict[str, Any]:
+        assignment_id = uuid4()
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, actor_subject)
+            try:
+                row = conn.execute(
+                    """
+                    SELECT * FROM public.paca_set_ai_policy_scope_assignment(
+                        %s, %s, %s, %s, %s, %s, %s
+                    )
+                    """,
+                    (
+                        tenant_id, actor_subject, request_id, assignment_id,
+                        scope_type, scope_value, UUID(str(policy_id)),
+                    ),
+                ).fetchone()
+            except psycopg.Error as exc:
+                if exc.sqlstate == "P0002":
+                    raise EnterprisePolicyTransitionError("policy_scope_not_found") from exc
+                if exc.sqlstate == "22023":
+                    raise EnterprisePolicyTransitionError("policy_scope_assignment_not_permitted") from exc
+                raise
+            if row is None:
+                raise StoreError("policy scope assignment returned no row")
+        result = dict(row)
+        for field in ("assignment_id", "policy_id"):
+            result[field] = str(result[field])
+        return result
+
+    def list_ai_policy_scope_assignments(
+        self, tenant_id: str, principal_id: str
+    ) -> list[dict[str, Any]]:
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            rows = conn.execute(
+                """
+                SELECT assignment_id, tenant_id, scope_type, scope_value, policy_id,
+                       created_by, updated_by, created_at, updated_at
+                FROM public.ai_policy_scope_assignments
+                WHERE tenant_id = %s
+                ORDER BY CASE scope_type
+                    WHEN 'department' THEN 1 WHEN 'environment' THEN 2 ELSE 3 END,
+                    scope_value
+                """,
+                (tenant_id,),
+            ).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["assignment_id"] = str(item["assignment_id"])
+            item["policy_id"] = str(item["policy_id"])
+            result.append(item)
+        return result
+
+    def remove_ai_policy_scope_assignment(
+        self, *, tenant_id: str, actor_subject: str, request_id: str | None,
+        scope_type: str, scope_value: str,
+    ) -> bool:
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, actor_subject)
+            try:
+                row = conn.execute(
+                    """
+                    SELECT public.paca_remove_ai_policy_scope_assignment(
+                        %s, %s, %s, %s, %s
+                    ) AS changed
+                    """,
+                    (tenant_id, actor_subject, request_id, scope_type, scope_value),
+                ).fetchone()
+            except psycopg.Error as exc:
+                if exc.sqlstate == "22023":
+                    raise EnterprisePolicyTransitionError("invalid_policy_scope") from exc
+                raise
+        return bool(row["changed"]) if row else False
 
     def create_ai_application_policy_version(self, *, tenant_id: str, actor_subject: str,
                                              request_id: str | None, policy_id: UUID | str,
@@ -641,17 +814,19 @@ class PostgresStore:
 
     def fetch_active_ai_application_policy(self, tenant_id: str, principal_id: str,
                                            application_id: str) -> dict[str, Any] | None:
+        """Resolve the effective policy using application > department > environment > tenant."""
         with self.pool.connection() as conn, conn.transaction():
             self._set_tenant_context(conn, tenant_id, principal_id)
             row = conn.execute(
-                """SELECT p.policy_id, p.application_id, p.name,
-                          v.policy_version_id, v.version_number,
-                          v.definition, v.definition_digest
-                   FROM public.ai_application_policies p
-                   JOIN public.ai_application_policy_versions v
-                     ON v.tenant_id=p.tenant_id AND v.policy_id=p.policy_id
-                   WHERE p.tenant_id=%s AND p.application_id=%s AND v.status='active'""",
-                (tenant_id, UUID(str(application_id))),
+                """
+                SELECT p.policy_id, p.application_id, p.name,
+                       v.policy_version_id, v.version_number,
+                       v.definition, v.definition_digest
+                FROM public.paca_lock_active_ai_application_policy(%s, %s, %s) v
+                JOIN public.ai_application_policies p
+                  ON p.tenant_id = v.tenant_id AND p.policy_id = v.policy_id
+                """,
+                (tenant_id, principal_id, UUID(str(application_id))),
             ).fetchone()
         if row is None:
             return None
@@ -785,6 +960,280 @@ class PostgresStore:
                 raise RiskVersionConflict("risk_version_conflict") from exc
             if exc.sqlstate == "22023":
                 raise RiskUpdateError("invalid_risk_update") from exc
+            raise
+        return dict(row) if row else None
+
+    def create_ai_risk_mitigation(
+        self, *, tenant_id: str, actor_subject: str, request_id: str | None,
+        risk_id: UUID | str, mitigation_id: UUID | str, title: str,
+        description: str, owner_subject: str, due_at: datetime | None,
+    ) -> dict[str, Any] | None:
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, actor_subject)
+            row = conn.execute(
+                """
+                SELECT * FROM public.paca_create_ai_risk_mitigation(
+                    %s, %s, %s, %s, %s, %s, %s, %s, %s
+                )
+                """,
+                (
+                    tenant_id, actor_subject, request_id, UUID(str(risk_id)),
+                    UUID(str(mitigation_id)), title, description, owner_subject, due_at,
+                ),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def list_ai_risk_mitigations(
+        self, tenant_id: str, principal_id: str, risk_id: UUID | str, *, limit: int = 100
+    ) -> list[dict[str, Any]]:
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 250:
+            raise ValueError("risk mitigation list limit must be between 1 and 250")
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            rows = conn.execute(
+                """
+                SELECT tenant_id, risk_id, mitigation_id, title, description,
+                       owner_subject, due_at, status, version, created_by,
+                       created_at, updated_at
+                FROM public.ai_risk_mitigations
+                WHERE tenant_id = %s AND risk_id = %s
+                ORDER BY updated_at DESC, mitigation_id
+                LIMIT %s
+                """,
+                (tenant_id, UUID(str(risk_id)), limit),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_ai_risk_mitigation(
+        self, tenant_id: str, principal_id: str,
+        risk_id: UUID | str, mitigation_id: UUID | str,
+    ) -> dict[str, Any] | None:
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            row = conn.execute(
+                """
+                SELECT tenant_id, risk_id, mitigation_id, title, description,
+                       owner_subject, due_at, status, version, created_by,
+                       created_at, updated_at
+                FROM public.ai_risk_mitigations
+                WHERE tenant_id = %s AND risk_id = %s AND mitigation_id = %s
+                """,
+                (tenant_id, UUID(str(risk_id)), UUID(str(mitigation_id))),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def list_ai_risk_mitigation_history(
+        self, tenant_id: str, principal_id: str,
+        risk_id: UUID | str, mitigation_id: UUID | str, *, limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 250:
+            raise ValueError("risk mitigation history limit must be between 1 and 250")
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            rows = conn.execute(
+                """
+                SELECT history_id, tenant_id, risk_id, mitigation_id, actor_subject,
+                       event_type, rationale, previous_state, new_state, occurred_at
+                FROM public.ai_risk_mitigation_history
+                WHERE tenant_id = %s AND risk_id = %s AND mitigation_id = %s
+                ORDER BY occurred_at DESC, history_id DESC
+                LIMIT %s
+                """,
+                (tenant_id, UUID(str(risk_id)), UUID(str(mitigation_id)), limit),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def update_ai_risk_mitigation(
+        self, *, tenant_id: str, actor_subject: str, request_id: str | None,
+        risk_id: UUID | str, mitigation_id: UUID | str, expected_version: int,
+        title: str, description: str, owner_subject: str, due_at: datetime | None,
+        status: str, rationale: str,
+    ) -> dict[str, Any] | None:
+        try:
+            with self.pool.connection() as conn, conn.transaction():
+                self._set_tenant_context(conn, tenant_id, actor_subject)
+                row = conn.execute(
+                    """
+                    SELECT * FROM public.paca_update_ai_risk_mitigation(
+                        %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                    )
+                    """,
+                    (
+                        tenant_id, actor_subject, request_id, UUID(str(risk_id)),
+                        UUID(str(mitigation_id)), expected_version, title, description,
+                        owner_subject, due_at, status, rationale,
+                    ),
+                ).fetchone()
+        except psycopg.Error as exc:
+            if exc.sqlstate == "40001":
+                raise RiskVersionConflict("mitigation_version_conflict") from exc
+            if exc.sqlstate == "22023":
+                raise RiskUpdateError("invalid_mitigation_update") from exc
+            raise
+        return dict(row) if row else None
+
+    def submit_ai_risk_mitigation_evidence(
+        self, *, tenant_id: str, actor_subject: str, request_id: str | None,
+        risk_id: UUID | str, mitigation_id: UUID | str, evidence_id: UUID | str,
+        evidence_type: str, evidence_reference: str, sha256: str, description: str,
+    ) -> dict[str, Any] | None:
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, actor_subject)
+            row = conn.execute(
+                """
+                SELECT * FROM public.paca_submit_ai_risk_mitigation_evidence(
+                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                )
+                """,
+                (
+                    tenant_id, actor_subject, request_id, UUID(str(risk_id)),
+                    UUID(str(mitigation_id)), UUID(str(evidence_id)), evidence_type,
+                    evidence_reference, sha256, description,
+                ),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def store_ai_risk_mitigation_evidence_blob(
+        self, *, tenant_id: str, actor_subject: str, request_id: str | None,
+        risk_id: UUID | str, mitigation_id: UUID | str, evidence_id: UUID | str,
+        sha256: str, content_type: str, content_length: int, encryption_key_id: str,
+        nonce: bytes, ciphertext: bytes,
+    ) -> dict[str, Any] | None:
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, actor_subject)
+            row = conn.execute(
+                """
+                SELECT * FROM public.paca_store_ai_risk_mitigation_evidence_blob(
+                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                )
+                """,
+                (
+                    tenant_id, actor_subject, request_id, UUID(str(risk_id)),
+                    UUID(str(mitigation_id)), UUID(str(evidence_id)), sha256,
+                    content_type, content_length, encryption_key_id, nonce, ciphertext,
+                ),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def get_ai_risk_mitigation_evidence_blob(
+        self, tenant_id: str, principal_id: str,
+        risk_id: UUID | str, mitigation_id: UUID | str, evidence_id: UUID | str,
+    ) -> dict[str, Any] | None:
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            row = conn.execute(
+                """
+                SELECT tenant_id, risk_id, mitigation_id, evidence_id, sha256,
+                       content_type, content_length, encryption_key_id, nonce,
+                       ciphertext, uploaded_by, uploaded_at
+                FROM public.ai_risk_mitigation_evidence_blobs
+                WHERE tenant_id = %s AND risk_id = %s
+                  AND mitigation_id = %s AND evidence_id = %s
+                """,
+                (
+                    tenant_id, UUID(str(risk_id)), UUID(str(mitigation_id)),
+                    UUID(str(evidence_id)),
+                ),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def list_ai_risk_mitigation_evidence(
+        self, tenant_id: str, principal_id: str, risk_id: UUID | str,
+        mitigation_id: UUID | str, *, limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 250:
+            raise ValueError("risk evidence list limit must be between 1 and 250")
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            rows = conn.execute(
+                """
+                SELECT tenant_id, risk_id, mitigation_id, evidence_id, evidence_type,
+                       evidence_reference, sha256, description, submitted_by,
+                       verification_status, version, verified_by,
+                       verification_rationale, verified_at, created_at
+                FROM public.ai_risk_mitigation_evidence
+                WHERE tenant_id = %s AND risk_id = %s AND mitigation_id = %s
+                ORDER BY created_at DESC, evidence_id
+                LIMIT %s
+                """,
+                (tenant_id, UUID(str(risk_id)), UUID(str(mitigation_id)), limit),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_ai_risk_mitigation_evidence(
+        self, tenant_id: str, principal_id: str, risk_id: UUID | str,
+        mitigation_id: UUID | str, evidence_id: UUID | str,
+    ) -> dict[str, Any] | None:
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            row = conn.execute(
+                """
+                SELECT tenant_id, risk_id, mitigation_id, evidence_id, evidence_type,
+                       evidence_reference, sha256, description, submitted_by,
+                       verification_status, version, verified_by,
+                       verification_rationale, verified_at, created_at
+                FROM public.ai_risk_mitigation_evidence
+                WHERE tenant_id = %s AND risk_id = %s
+                  AND mitigation_id = %s AND evidence_id = %s
+                """,
+                (
+                    tenant_id, UUID(str(risk_id)), UUID(str(mitigation_id)),
+                    UUID(str(evidence_id)),
+                ),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def list_ai_risk_mitigation_evidence_history(
+        self, tenant_id: str, principal_id: str, risk_id: UUID | str,
+        mitigation_id: UUID | str, evidence_id: UUID | str, *, limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 250:
+            raise ValueError("risk evidence history limit must be between 1 and 250")
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            rows = conn.execute(
+                """
+                SELECT history_id, tenant_id, risk_id, mitigation_id, evidence_id,
+                       actor_subject, event_type, rationale, previous_state,
+                       new_state, occurred_at
+                FROM public.ai_risk_mitigation_evidence_history
+                WHERE tenant_id = %s AND risk_id = %s
+                  AND mitigation_id = %s AND evidence_id = %s
+                ORDER BY occurred_at DESC, history_id DESC
+                LIMIT %s
+                """,
+                (
+                    tenant_id, UUID(str(risk_id)), UUID(str(mitigation_id)),
+                    UUID(str(evidence_id)), limit,
+                ),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def verify_ai_risk_mitigation_evidence(
+        self, *, tenant_id: str, actor_subject: str, request_id: str | None,
+        risk_id: UUID | str, mitigation_id: UUID | str, evidence_id: UUID | str,
+        expected_version: int, decision: str, rationale: str,
+    ) -> dict[str, Any] | None:
+        try:
+            with self.pool.connection() as conn, conn.transaction():
+                self._set_tenant_context(conn, tenant_id, actor_subject)
+                row = conn.execute(
+                    """
+                    SELECT * FROM public.paca_verify_ai_risk_mitigation_evidence(
+                        %s, %s, %s, %s, %s, %s, %s, %s, %s
+                    )
+                    """,
+                    (
+                        tenant_id, actor_subject, request_id, UUID(str(risk_id)),
+                        UUID(str(mitigation_id)), UUID(str(evidence_id)), expected_version,
+                        decision, rationale,
+                    ),
+                ).fetchone()
+        except psycopg.Error as exc:
+            if exc.sqlstate == "40001":
+                raise RiskVersionConflict("evidence_version_conflict") from exc
+            if exc.sqlstate == "22023":
+                raise RiskUpdateError("invalid_evidence_verification") from exc
             raise
         return dict(row) if row else None
 
@@ -1185,6 +1634,35 @@ class PostgresStore:
                 """,
                 (tenant_id,),
             ).fetchone()
+            mitigation_counts = conn.execute(
+                """
+                SELECT status, count(*)::INTEGER AS total
+                FROM public.ai_risk_mitigations
+                WHERE tenant_id = %s
+                GROUP BY status
+                """,
+                (tenant_id,),
+            ).fetchall()
+            overdue_mitigations = conn.execute(
+                """
+                SELECT count(*)::INTEGER AS total
+                FROM public.ai_risk_mitigations
+                WHERE tenant_id = %s
+                  AND due_at IS NOT NULL
+                  AND due_at <= now()
+                  AND status IN ('open', 'in_progress')
+                """,
+                (tenant_id,),
+            ).fetchone()
+            mitigation_evidence_counts = conn.execute(
+                """
+                SELECT verification_status, count(*)::INTEGER AS total
+                FROM public.ai_risk_mitigation_evidence
+                WHERE tenant_id = %s
+                GROUP BY verification_status
+                """,
+                (tenant_id,),
+            ).fetchall()
 
             alert_counts = conn.execute(
                 """
@@ -1276,6 +1754,29 @@ class PostgresStore:
                 """,
                 (tenant_id, limit),
             ).fetchall()
+            mitigations = conn.execute(
+                """
+                SELECT mitigation_id, risk_id, title, owner_subject, due_at,
+                       status, version, created_at, updated_at
+                FROM public.ai_risk_mitigations
+                WHERE tenant_id = %s
+                ORDER BY updated_at DESC, mitigation_id
+                LIMIT %s
+                """,
+                (tenant_id, limit),
+            ).fetchall()
+            mitigation_evidence = conn.execute(
+                """
+                SELECT evidence_id, risk_id, mitigation_id, evidence_type,
+                       evidence_reference, sha256, submitted_by,
+                       verification_status, version, verified_by, verified_at, created_at
+                FROM public.ai_risk_mitigation_evidence
+                WHERE tenant_id = %s
+                ORDER BY created_at DESC, evidence_id
+                LIMIT %s
+                """,
+                (tenant_id, limit),
+            ).fetchall()
             alerts = conn.execute(
                 """
                 SELECT alert_id, rule_id, severity, status, title, principal_id,
@@ -1328,6 +1829,12 @@ class PostgresStore:
         alert_by_severity = counts(alert_severity_counts, "severity", severities)
         incident_by_status = counts(incident_counts, "status", incident_statuses)
         incident_by_severity = counts(incident_severity_counts, "severity", severities)
+        mitigation_statuses = ("open", "in_progress", "completed", "cancelled")
+        evidence_statuses = ("pending", "accepted", "rejected")
+        mitigation_by_status = counts(mitigation_counts, "status", mitigation_statuses)
+        evidence_by_status = counts(
+            mitigation_evidence_counts, "verification_status", evidence_statuses
+        )
 
         return {
             "generated_at": datetime.now(UTC),
@@ -1342,6 +1849,15 @@ class PostgresStore:
                     "by_status": risk_by_status,
                     "by_severity": risk_by_severity,
                     "overdue_reviews": int(overdue_risks["total"]),
+                },
+                "mitigations": {
+                    "total": sum(mitigation_by_status.values()),
+                    "by_status": mitigation_by_status,
+                    "overdue": int(overdue_mitigations["total"]),
+                },
+                "mitigation_evidence": {
+                    "total": sum(evidence_by_status.values()),
+                    "by_verification_status": evidence_by_status,
                 },
                 "alerts": {
                     "total": sum(alert_by_status.values()),
@@ -1363,6 +1879,8 @@ class PostgresStore:
             "items": {
                 "applications": [dict(row) for row in applications],
                 "risks": [dict(row) for row in risks],
+                "mitigations": [dict(row) for row in mitigations],
+                "mitigation_evidence": [dict(row) for row in mitigation_evidence],
                 "alerts": [dict(row) for row in alerts],
                 "incidents": [dict(row) for row in incidents],
                 "events": [dict(row) for row in events],

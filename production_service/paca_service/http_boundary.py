@@ -1,12 +1,19 @@
 """Reject ambiguous HTTP headers and bound request-body consumption at the ASGI boundary."""
 from __future__ import annotations
 
+import re
 from collections import Counter
 
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 MAX_REQUEST_BYTES = 1_048_576
+# Base64 expands a 1 MiB artifact to 1,398,104 bytes before JSON framing.
+# This larger cap is used only on the single artifact-upload route.
+MAX_EVIDENCE_ARTIFACT_REQUEST_BYTES = 1_450_000
+_EVIDENCE_ARTIFACT_UPLOAD_PATH = re.compile(
+    r"^/v1/risks/[^/]+/mitigations/[^/]+/evidence/[^/]+/artifact$"
+)
 _CRITICAL_HEADERS = frozenset({
     b"authorization",
     b"idempotency-key",
@@ -64,6 +71,13 @@ class RequestBoundaryMiddleware:
             )(scope, receive, send)
             return
 
+        request_limit = self.max_body_bytes
+        if (
+            scope.get("method") == "POST"
+            and _EVIDENCE_ARTIFACT_UPLOAD_PATH.fullmatch(scope.get("path", ""))
+        ):
+            request_limit = max(request_limit, MAX_EVIDENCE_ARTIFACT_REQUEST_BYTES)
+
         expected_length: int | None = None
         if raw_length is not None:
             try:
@@ -77,7 +91,7 @@ class RequestBoundaryMiddleware:
                     content={"detail": {"code": "invalid_content_length"}},
                 )(scope, receive, send)
                 return
-            if expected_length > self.max_body_bytes:
+            if expected_length > request_limit:
                 await JSONResponse(
                     status_code=413,
                     content={"detail": {"code": "request_body_too_large"}},
@@ -92,7 +106,7 @@ class RequestBoundaryMiddleware:
             message = await receive()
             if message["type"] == "http.request":
                 received += len(message.get("body", b""))
-                if received > self.max_body_bytes:
+                if received > request_limit:
                     raise _RequestBodyTooLarge
             return message
 

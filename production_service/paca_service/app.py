@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import binascii
 import csv
 import io
 import logging
@@ -38,6 +40,13 @@ from .data_protection import (
     policy_definition_document,
 )
 from .demo_console import create_demo_console_router
+from .evidence_vault import (
+    MAX_EVIDENCE_BYTES,
+    EvidenceVault,
+    EvidenceVaultIntegrityError,
+    EvidenceVaultUnavailable,
+    EvidenceVaultValidationError,
+)
 from .governance_console import create_governance_console_router
 from .http_boundary import RequestBoundaryMiddleware
 from .opa import OPAClient, PolicyEngineUnavailable
@@ -188,6 +197,49 @@ class AIApplicationPolicyCreateRequest(BaseModel):
             return document
         except PolicyDefinitionError as exc:
             raise ValueError("invalid enterprise policy definition") from exc
+
+
+class TenantDirectoryMemberRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    display_name: str = Field(min_length=1, max_length=160)
+    department_id: str | None = Field(default=None, min_length=1, max_length=128)
+    status: Literal["active", "inactive"] = "active"
+
+    @field_validator("display_name", "department_id")
+    @classmethod
+    def clean_directory_member_text(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if value != value.strip() or not value or chr(0) in value:
+            raise ValueError("directory member text must be non-empty trimmed text without NUL")
+        return value
+
+
+class TenantDirectoryEnforcementRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool
+
+
+class AIPolicyScopeAssignmentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    scope_type: Literal["tenant", "department", "environment"]
+    scope_value: str = Field(min_length=1, max_length=128)
+
+    @field_validator("scope_value")
+    @classmethod
+    def clean_scope_value(cls, value: str) -> str:
+        if value != value.strip() or not value or chr(0) in value:
+            raise ValueError("scope_value must be non-empty trimmed text without NUL")
+        return value
+
+    @model_validator(mode="after")
+    def validate_scope_key(self) -> AIPolicyScopeAssignmentRequest:
+        if (self.scope_type == "tenant") != (self.scope_value == "*"):
+            raise ValueError("tenant scope must use '*' and other scopes must use a concrete value")
+        return self
 
 
 class AIApplicationPolicyVersionCreateRequest(BaseModel):
@@ -470,6 +522,100 @@ class AIRiskUpdateRequest(AIRiskFields):
         return self
 
 
+class AIRiskMitigationFields(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(min_length=1, max_length=200)
+    description: str = Field(min_length=1, max_length=2000)
+    owner_subject: str = Field(min_length=1, max_length=256)
+    due_at: datetime | None = None
+
+    @field_validator("title", "description", "owner_subject")
+    @classmethod
+    def clean_mitigation_text(cls, value: str) -> str:
+        if value != value.strip() or not value or chr(0) in value:
+            raise ValueError("mitigation text must be non-empty trimmed text without NUL")
+        return value
+
+    @field_validator("due_at")
+    @classmethod
+    def require_timezone_for_due_date(cls, value: datetime | None) -> datetime | None:
+        if value is not None and (value.tzinfo is None or value.utcoffset() is None):
+            raise ValueError("due_at must include a timezone")
+        return value
+
+
+class AIRiskMitigationCreateRequest(AIRiskMitigationFields):
+    pass
+
+
+class AIRiskMitigationUpdateRequest(AIRiskMitigationFields):
+    expected_version: int = Field(ge=1)
+    status: Literal["open", "in_progress", "completed", "cancelled"]
+    rationale: str = Field(min_length=12, max_length=1000)
+
+    @field_validator("rationale")
+    @classmethod
+    def clean_rationale(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 12 or chr(0) in value:
+            raise ValueError("rationale must contain at least 12 non-NUL characters")
+        return value
+
+
+class AIRiskMitigationEvidenceCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    evidence_type: Literal["test_run", "change_ticket", "policy_review", "document_reference", "other"]
+    evidence_reference: str = Field(min_length=1, max_length=256, pattern=r"^[A-Za-z0-9][A-Za-z0-9._#-]{0,255}$")
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    description: str = Field(min_length=1, max_length=2000)
+
+    @field_validator("description")
+    @classmethod
+    def clean_evidence_description(cls, value: str) -> str:
+        if value != value.strip() or not value or chr(0) in value:
+            raise ValueError("evidence description must be non-empty trimmed text without NUL")
+        return value
+
+
+class AIRiskMitigationEvidenceArtifactUploadRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    content_type: Literal[
+        "application/pdf", "application/json", "text/plain",
+        "image/png", "application/octet-stream"
+    ]
+    content_base64: str = Field(max_length=1_398_104)
+
+    @field_validator("content_base64")
+    @classmethod
+    def validate_artifact_base64(cls, value: str) -> str:
+        try:
+            decoded = base64.b64decode(value, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise ValueError("content_base64 must be valid standard base64") from exc
+        if not 1 <= len(decoded) <= MAX_EVIDENCE_BYTES:
+            raise ValueError("evidence artifact must be between 1 byte and 1 MiB")
+        return value
+
+
+class AIRiskMitigationEvidenceVerifyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_version: int = Field(ge=1)
+    decision: Literal["accepted", "rejected"]
+    rationale: str = Field(min_length=12, max_length=1000)
+
+    @field_validator("rationale")
+    @classmethod
+    def clean_rationale(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 12 or chr(0) in value:
+            raise ValueError("rationale must contain at least 12 non-NUL characters")
+        return value
+
+
 def _risk_payload(row: dict[str, Any]) -> dict[str, Any]:
     payload = dict(row)
     for field in ("risk_id", "application_id"):
@@ -505,6 +651,48 @@ def _risk_history_payload(row: dict[str, Any]) -> dict[str, Any]:
     payload = dict(row)
     if "risk_id" in payload:
         payload["risk_id"] = str(payload["risk_id"])
+    if payload.get("occurred_at") is not None:
+        payload["occurred_at"] = payload["occurred_at"].isoformat()
+    return payload
+
+
+def _risk_mitigation_payload(row: dict[str, Any]) -> dict[str, Any]:
+    payload = dict(row)
+    for field in ("risk_id", "mitigation_id"):
+        if field in payload:
+            payload[field] = str(payload[field])
+    for field in ("due_at", "created_at", "updated_at"):
+        if payload.get(field) is not None:
+            payload[field] = payload[field].isoformat()
+    return payload
+
+
+def _risk_mitigation_history_payload(row: dict[str, Any]) -> dict[str, Any]:
+    payload = dict(row)
+    for field in ("risk_id", "mitigation_id"):
+        if field in payload:
+            payload[field] = str(payload[field])
+    if payload.get("occurred_at") is not None:
+        payload["occurred_at"] = payload["occurred_at"].isoformat()
+    return payload
+
+
+def _risk_mitigation_evidence_payload(row: dict[str, Any]) -> dict[str, Any]:
+    payload = dict(row)
+    for field in ("risk_id", "mitigation_id", "evidence_id"):
+        if field in payload:
+            payload[field] = str(payload[field])
+    for field in ("created_at", "verified_at"):
+        if payload.get(field) is not None:
+            payload[field] = payload[field].isoformat()
+    return payload
+
+
+def _risk_mitigation_evidence_history_payload(row: dict[str, Any]) -> dict[str, Any]:
+    payload = dict(row)
+    for field in ("risk_id", "mitigation_id", "evidence_id"):
+        if field in payload:
+            payload[field] = str(payload[field])
     if payload.get("occurred_at") is not None:
         payload["occurred_at"] = payload["occurred_at"].isoformat()
     return payload
@@ -590,6 +778,20 @@ def _governance_csv(snapshot: dict[str, Any]) -> str:
             row["review_due_at"] or row["updated_at"],
             int(row["likelihood"]) * int(row["impact"]), "",
         )
+    for row in items.get("mitigations", []):
+        write_row(
+            "mitigation", row["mitigation_id"], row["status"], "", row["title"],
+            row["owner_subject"], "", row["risk_id"],
+            row["due_at"] or row["updated_at"], row["version"], "",
+        )
+    for row in items.get("mitigation_evidence", []):
+        write_row(
+            "mitigation_evidence", row["evidence_id"], row["verification_status"], "",
+            row["evidence_type"], row["submitted_by"], "",
+            f"{row['risk_id']}:{row['mitigation_id']}:{row['evidence_reference']}",
+            row["verified_at"] or row["created_at"], row["version"],
+            f"sha256:{row['sha256']}",
+        )
     for row in items["alerts"]:
         write_row(
             "alert", row["alert_id"], row["status"], row["severity"], row["title"],
@@ -628,6 +830,9 @@ def create_app(
                 timeout_seconds=settings.security_analyst_timeout_seconds,
             )
         )
+    evidence_vault = EvidenceVault(
+        settings.evidence_encryption_key, settings.evidence_encryption_key_id
+    )
     if context_provider is None:
         context_provider = AuthorizationContextProvider(
             store,
@@ -1309,6 +1514,152 @@ def create_app(
             )
         return {"policy_id": str(policy_id), "deactivated": True}
 
+    @app.get("/v1/policies/assignments")
+    def list_ai_policy_scope_assignments(
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal)
+        try:
+            rows = store.list_ai_policy_scope_assignments(
+                principal.tenant_id, principal.subject
+            )
+        except Exception as exc:
+            logger.exception("AI policy scope assignment listing failed")
+            raise HTTPException(
+                status_code=503, detail={"code": "policy_assignment_store_unavailable"}
+            ) from exc
+        return {"items": rows}
+
+    @app.post("/v1/policies/{policy_id}/assignments", status_code=201)
+    def set_ai_policy_scope_assignment(
+        policy_id: UUID,
+        payload: AIPolicyScopeAssignmentRequest,
+        request: Request,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal, write=True)
+        try:
+            row = store.set_ai_policy_scope_assignment(
+                tenant_id=principal.tenant_id,
+                actor_subject=principal.subject,
+                request_id=request_id(request),
+                scope_type=payload.scope_type,
+                scope_value=payload.scope_value,
+                policy_id=policy_id,
+            )
+        except EnterprisePolicyTransitionError as exc:
+            raise HTTPException(status_code=409, detail={"code": exc.reason_code}) from exc
+        except Exception as exc:
+            logger.exception("AI policy scope assignment failed")
+            raise HTTPException(
+                status_code=503, detail={"code": "policy_assignment_store_unavailable"}
+            ) from exc
+        return row
+
+    @app.delete("/v1/policies/assignments")
+    def remove_ai_policy_scope_assignment(
+        payload: AIPolicyScopeAssignmentRequest,
+        request: Request,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal, write=True)
+        try:
+            changed = store.remove_ai_policy_scope_assignment(
+                tenant_id=principal.tenant_id,
+                actor_subject=principal.subject,
+                request_id=request_id(request),
+                scope_type=payload.scope_type,
+                scope_value=payload.scope_value,
+            )
+        except EnterprisePolicyTransitionError as exc:
+            raise HTTPException(status_code=422, detail={"code": exc.reason_code}) from exc
+        except Exception as exc:
+            logger.exception("AI policy scope assignment removal failed")
+            raise HTTPException(
+                status_code=503, detail={"code": "policy_assignment_store_unavailable"}
+            ) from exc
+        if not changed:
+            raise HTTPException(status_code=404, detail={"code": "policy_assignment_not_found"})
+        return {"removed": True, "scope_type": payload.scope_type, "scope_value": payload.scope_value}
+
+    @app.get("/v1/directory")
+    def get_tenant_directory(
+        limit: int = 250,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal)
+        if not 1 <= limit <= 250:
+            raise HTTPException(status_code=422, detail={"code": "invalid_directory_list_limit"})
+        try:
+            members = store.list_tenant_directory_members(
+                principal.tenant_id, principal.subject, limit=limit
+            )
+            settings = store.get_tenant_directory_settings(
+                principal.tenant_id, principal.subject
+            )
+        except Exception as exc:
+            logger.exception("tenant directory lookup failed")
+            raise HTTPException(status_code=503, detail={"code": "tenant_directory_unavailable"}) from exc
+        return {"items": jsonable_encoder(members), "settings": jsonable_encoder(settings), "limit": limit}
+
+    @app.put("/v1/directory/members/{subject}")
+    def upsert_tenant_directory_member(
+        subject: str,
+        payload: TenantDirectoryMemberRequest,
+        request: Request,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal, write=True)
+        if not subject or subject != subject.strip() or len(subject) > 256 or chr(0) in subject:
+            raise HTTPException(status_code=422, detail={"code": "invalid_directory_subject"})
+        try:
+            row = store.upsert_tenant_directory_member(
+                tenant_id=principal.tenant_id,
+                actor_subject=principal.subject,
+                request_id=request_id(request),
+                subject=subject,
+                display_name=payload.display_name,
+                department_id=payload.department_id,
+                status=payload.status,
+            )
+        except ValueError as exc:
+            if str(exc) == "directory_member_has_active_assignments":
+                raise HTTPException(
+                    status_code=409, detail={"code": "directory_member_has_active_assignments"}
+                ) from exc
+            raise HTTPException(status_code=422, detail={"code": "invalid_directory_member"}) from exc
+        except Exception as exc:
+            logger.exception("tenant directory member upsert failed")
+            raise HTTPException(status_code=503, detail={"code": "tenant_directory_unavailable"}) from exc
+        return jsonable_encoder(row)
+
+    @app.put("/v1/directory/enforcement")
+    def set_tenant_directory_enforcement(
+        payload: TenantDirectoryEnforcementRequest,
+        request: Request,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal, write=True)
+        try:
+            row = store.set_tenant_directory_enforcement(
+                tenant_id=principal.tenant_id,
+                actor_subject=principal.subject,
+                request_id=request_id(request),
+                enabled=payload.enabled,
+            )
+        except ValueError as exc:
+            code = str(exc)
+            if code not in {
+                "directory_enforcement_requires_active_member",
+                "directory_existing_assignments_not_covered",
+            }:
+                code = "directory_enforcement_invalid"
+            raise HTTPException(status_code=409, detail={"code": code}) from exc
+        except Exception as exc:
+            logger.exception("tenant directory enforcement update failed")
+            raise HTTPException(status_code=503, detail={"code": "tenant_directory_unavailable"}) from exc
+        return jsonable_encoder(row)
+
     @app.post("/v1/incidents", status_code=201)
     def create_security_incident(
         payload: SecurityIncidentCreateRequest,
@@ -1330,6 +1681,8 @@ def create_app(
                 assigned_to=payload.assigned_to,
             )
         except Exception as exc:
+            if getattr(exc, "sqlstate", None) == "23514":
+                raise HTTPException(status_code=422, detail={"code": "directory_member_not_active"}) from exc
             if getattr(exc, "sqlstate", None) == "23503":
                 raise HTTPException(status_code=404, detail={"code": "incident_reference_not_found"}) from exc
             if getattr(exc, "sqlstate", None) == "23505":
@@ -1443,6 +1796,8 @@ def create_app(
         except HTTPException:
             raise
         except Exception as exc:
+            if getattr(exc, "sqlstate", None) == "23514":
+                raise HTTPException(status_code=422, detail={"code": "directory_member_not_active"}) from exc
             logger.exception("security incident update failed")
             raise HTTPException(status_code=503, detail={"code": "incident_store_unavailable"}) from exc
         if row is None:
@@ -1791,6 +2146,8 @@ def create_app(
                 review_due_at=payload.review_due_at,
             )
         except Exception as exc:
+            if getattr(exc, "sqlstate", None) == "23514":
+                raise HTTPException(status_code=422, detail={"code": "directory_member_not_active"}) from exc
             if getattr(exc, "sqlstate", None) == "23503":
                 raise HTTPException(status_code=404, detail={"code": "application_not_found"}) from exc
             if getattr(exc, "sqlstate", None) == "23505":
@@ -1890,11 +2247,392 @@ def create_app(
         except RiskUpdateError as exc:
             raise HTTPException(status_code=422, detail={"code": "invalid_risk_update"}) from exc
         except Exception as exc:
+            if getattr(exc, "sqlstate", None) == "23514":
+                raise HTTPException(status_code=422, detail={"code": "directory_member_not_active"}) from exc
             logger.exception("AI risk update failed")
             raise HTTPException(status_code=503, detail={"code": "risk_registry_unavailable"}) from exc
         if row is None:
             raise HTTPException(status_code=404, detail={"code": "risk_not_found"})
         return _risk_payload(row)
+
+    @app.post("/v1/risks/{risk_id}/mitigations", status_code=201)
+    def create_ai_risk_mitigation(
+        risk_id: UUID,
+        payload: AIRiskMitigationCreateRequest,
+        request: Request,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal, write=True)
+        try:
+            row = store.create_ai_risk_mitigation(
+                tenant_id=principal.tenant_id,
+                actor_subject=principal.subject,
+                request_id=request_id(request),
+                risk_id=risk_id,
+                mitigation_id=uuid4(),
+                title=payload.title,
+                description=payload.description,
+                owner_subject=payload.owner_subject,
+                due_at=payload.due_at,
+            )
+        except Exception as exc:
+            if getattr(exc, "sqlstate", None) == "23514":
+                raise HTTPException(status_code=422, detail={"code": "directory_member_not_active"}) from exc
+            if getattr(exc, "sqlstate", None) == "23503":
+                raise HTTPException(status_code=404, detail={"code": "risk_or_application_not_found"}) from exc
+            if getattr(exc, "sqlstate", None) == "23505":
+                raise HTTPException(status_code=409, detail={"code": "mitigation_already_exists"}) from exc
+            if getattr(exc, "sqlstate", None) == "22023":
+                raise HTTPException(status_code=422, detail={"code": "invalid_mitigation_create"}) from exc
+            logger.exception("AI risk mitigation creation failed")
+            raise HTTPException(status_code=503, detail={"code": "risk_mitigation_unavailable"}) from exc
+        if row is None:
+            raise HTTPException(status_code=404, detail={"code": "risk_not_found"})
+        return _risk_mitigation_payload(row)
+
+    @app.get("/v1/risks/{risk_id}/mitigations")
+    def list_ai_risk_mitigations(
+        risk_id: UUID,
+        limit: int = 100,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal)
+        if not 1 <= limit <= 250:
+            raise HTTPException(status_code=422, detail={"code": "invalid_mitigation_list_limit"})
+        try:
+            risk = store.get_ai_risk(principal.tenant_id, principal.subject, risk_id)
+            if risk is None:
+                raise HTTPException(status_code=404, detail={"code": "risk_not_found"})
+            rows = store.list_ai_risk_mitigations(
+                principal.tenant_id, principal.subject, risk_id, limit=limit
+            )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.exception("AI risk mitigation lookup failed")
+            raise HTTPException(status_code=503, detail={"code": "risk_mitigation_unavailable"}) from exc
+        return {"items": [_risk_mitigation_payload(row) for row in rows], "limit": limit}
+
+    @app.get("/v1/risks/{risk_id}/mitigations/{mitigation_id}/history")
+    def list_ai_risk_mitigation_history(
+        risk_id: UUID,
+        mitigation_id: UUID,
+        limit: int = 100,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal)
+        if not 1 <= limit <= 250:
+            raise HTTPException(status_code=422, detail={"code": "invalid_mitigation_history_limit"})
+        try:
+            mitigation = store.get_ai_risk_mitigation(
+                principal.tenant_id, principal.subject, risk_id, mitigation_id
+            )
+            if mitigation is None:
+                raise HTTPException(status_code=404, detail={"code": "mitigation_not_found"})
+            rows = store.list_ai_risk_mitigation_history(
+                principal.tenant_id, principal.subject, risk_id, mitigation_id, limit=limit
+            )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.exception("AI risk mitigation history lookup failed")
+            raise HTTPException(status_code=503, detail={"code": "risk_mitigation_unavailable"}) from exc
+        return {"items": [_risk_mitigation_history_payload(row) for row in rows], "limit": limit}
+
+    @app.patch("/v1/risks/{risk_id}/mitigations/{mitigation_id}")
+    def update_ai_risk_mitigation(
+        risk_id: UUID,
+        mitigation_id: UUID,
+        payload: AIRiskMitigationUpdateRequest,
+        request: Request,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal, write=True)
+        try:
+            row = store.update_ai_risk_mitigation(
+                tenant_id=principal.tenant_id,
+                actor_subject=principal.subject,
+                request_id=request_id(request),
+                risk_id=risk_id,
+                mitigation_id=mitigation_id,
+                expected_version=payload.expected_version,
+                title=payload.title,
+                description=payload.description,
+                owner_subject=payload.owner_subject,
+                due_at=payload.due_at,
+                status=payload.status,
+                rationale=payload.rationale,
+            )
+        except RiskVersionConflict as exc:
+            raise HTTPException(status_code=409, detail={"code": "mitigation_version_conflict"}) from exc
+        except RiskUpdateError as exc:
+            raise HTTPException(status_code=422, detail={"code": "invalid_mitigation_update"}) from exc
+        except Exception as exc:
+            if getattr(exc, "sqlstate", None) == "23514":
+                raise HTTPException(status_code=422, detail={"code": "directory_member_not_active"}) from exc
+            if getattr(exc, "sqlstate", None) == "23503":
+                raise HTTPException(status_code=404, detail={"code": "risk_or_mitigation_not_found"}) from exc
+            logger.exception("AI risk mitigation update failed")
+            raise HTTPException(status_code=503, detail={"code": "risk_mitigation_unavailable"}) from exc
+        if row is None:
+            raise HTTPException(status_code=404, detail={"code": "mitigation_not_found"})
+        return _risk_mitigation_payload(row)
+
+    @app.post("/v1/risks/{risk_id}/mitigations/{mitigation_id}/evidence", status_code=201)
+    def submit_ai_risk_mitigation_evidence(
+        risk_id: UUID,
+        mitigation_id: UUID,
+        payload: AIRiskMitigationEvidenceCreateRequest,
+        request: Request,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal, write=True)
+        try:
+            row = store.submit_ai_risk_mitigation_evidence(
+                tenant_id=principal.tenant_id,
+                actor_subject=principal.subject,
+                request_id=request_id(request),
+                risk_id=risk_id,
+                mitigation_id=mitigation_id,
+                evidence_id=uuid4(),
+                evidence_type=payload.evidence_type,
+                evidence_reference=payload.evidence_reference,
+                sha256=payload.sha256,
+                description=payload.description,
+            )
+        except Exception as exc:
+            if getattr(exc, "sqlstate", None) == "23503":
+                raise HTTPException(status_code=404, detail={"code": "risk_or_mitigation_not_found"}) from exc
+            if getattr(exc, "sqlstate", None) == "23505":
+                raise HTTPException(status_code=409, detail={"code": "evidence_already_exists"}) from exc
+            if getattr(exc, "sqlstate", None) == "22023":
+                raise HTTPException(status_code=422, detail={"code": "invalid_evidence_submission"}) from exc
+            logger.exception("AI risk mitigation evidence submission failed")
+            raise HTTPException(status_code=503, detail={"code": "risk_evidence_unavailable"}) from exc
+        if row is None:
+            raise HTTPException(status_code=404, detail={"code": "mitigation_not_found"})
+        return _risk_mitigation_evidence_payload(row)
+
+    @app.get("/v1/risks/{risk_id}/mitigations/{mitigation_id}/evidence")
+    def list_ai_risk_mitigation_evidence(
+        risk_id: UUID,
+        mitigation_id: UUID,
+        limit: int = 100,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal)
+        if not 1 <= limit <= 250:
+            raise HTTPException(status_code=422, detail={"code": "invalid_evidence_list_limit"})
+        try:
+            mitigation = store.get_ai_risk_mitigation(
+                principal.tenant_id, principal.subject, risk_id, mitigation_id
+            )
+            if mitigation is None:
+                raise HTTPException(status_code=404, detail={"code": "mitigation_not_found"})
+            rows = store.list_ai_risk_mitigation_evidence(
+                principal.tenant_id, principal.subject, risk_id, mitigation_id, limit=limit
+            )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.exception("AI risk mitigation evidence lookup failed")
+            raise HTTPException(status_code=503, detail={"code": "risk_evidence_unavailable"}) from exc
+        return {"items": [_risk_mitigation_evidence_payload(row) for row in rows], "limit": limit}
+
+    @app.get("/v1/risks/{risk_id}/mitigations/{mitigation_id}/evidence/{evidence_id}/history")
+    def list_ai_risk_mitigation_evidence_history(
+        risk_id: UUID,
+        mitigation_id: UUID,
+        evidence_id: UUID,
+        limit: int = 100,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal)
+        if not 1 <= limit <= 250:
+            raise HTTPException(status_code=422, detail={"code": "invalid_evidence_history_limit"})
+        try:
+            evidence = store.get_ai_risk_mitigation_evidence(
+                principal.tenant_id, principal.subject, risk_id, mitigation_id, evidence_id
+            )
+            if evidence is None:
+                raise HTTPException(status_code=404, detail={"code": "evidence_not_found"})
+            rows = store.list_ai_risk_mitigation_evidence_history(
+                principal.tenant_id, principal.subject, risk_id, mitigation_id, evidence_id, limit=limit
+            )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.exception("AI risk mitigation evidence history lookup failed")
+            raise HTTPException(status_code=503, detail={"code": "risk_evidence_unavailable"}) from exc
+        return {"items": [_risk_mitigation_evidence_history_payload(row) for row in rows], "limit": limit}
+
+    @app.post(
+        "/v1/risks/{risk_id}/mitigations/{mitigation_id}/evidence/{evidence_id}/artifact",
+        status_code=201,
+    )
+    def upload_ai_risk_mitigation_evidence_artifact(
+        risk_id: UUID,
+        mitigation_id: UUID,
+        evidence_id: UUID,
+        payload: AIRiskMitigationEvidenceArtifactUploadRequest,
+        request: Request,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal, write=True)
+        if not evidence_vault.enabled:
+            raise HTTPException(
+                status_code=503, detail={"code": "evidence_vault_not_configured"}
+            )
+        try:
+            evidence = store.get_ai_risk_mitigation_evidence(
+                principal.tenant_id, principal.subject, risk_id, mitigation_id, evidence_id
+            )
+            if evidence is None:
+                raise HTTPException(status_code=404, detail={"code": "evidence_not_found"})
+            if evidence["verification_status"] != "pending":
+                raise HTTPException(status_code=409, detail={"code": "evidence_already_verified"})
+            plaintext = base64.b64decode(payload.content_base64, validate=True)
+            digest = evidence_vault.digest(plaintext)
+            if digest != evidence["sha256"]:
+                raise HTTPException(status_code=409, detail={"code": "evidence_artifact_digest_mismatch"})
+            encrypted = evidence_vault.encrypt(
+                tenant_id=principal.tenant_id,
+                risk_id=str(risk_id),
+                mitigation_id=str(mitigation_id),
+                evidence_id=str(evidence_id),
+                plaintext=plaintext,
+                content_type=payload.content_type,
+            )
+            stored = store.store_ai_risk_mitigation_evidence_blob(
+                tenant_id=principal.tenant_id,
+                actor_subject=principal.subject,
+                request_id=request_id(request),
+                risk_id=risk_id,
+                mitigation_id=mitigation_id,
+                evidence_id=evidence_id,
+                sha256=encrypted.sha256,
+                content_type=encrypted.content_type,
+                content_length=encrypted.content_length,
+                encryption_key_id=encrypted.encryption_key_id,
+                nonce=encrypted.nonce,
+                ciphertext=encrypted.ciphertext,
+            )
+        except HTTPException:
+            raise
+        except EvidenceVaultValidationError as exc:
+            raise HTTPException(status_code=422, detail={"code": "invalid_evidence_artifact"}) from exc
+        except Exception as exc:
+            if getattr(exc, "sqlstate", None) == "23505":
+                raise HTTPException(status_code=409, detail={"code": "evidence_artifact_already_exists"}) from exc
+            if getattr(exc, "sqlstate", None) == "22023":
+                raise HTTPException(status_code=409, detail={"code": "evidence_artifact_upload_not_permitted"}) from exc
+            logger.exception("encrypted evidence artifact upload failed")
+            raise HTTPException(status_code=503, detail={"code": "evidence_artifact_store_unavailable"}) from exc
+        if stored is None:
+            raise HTTPException(status_code=404, detail={"code": "evidence_not_found"})
+        return {
+            "evidence_id": str(evidence_id),
+            "sha256": encrypted.sha256,
+            "content_type": encrypted.content_type,
+            "content_length": encrypted.content_length,
+            "encrypted": True,
+            "uploaded_at": stored["uploaded_at"].isoformat(),
+        }
+
+    @app.get(
+        "/v1/risks/{risk_id}/mitigations/{mitigation_id}/evidence/{evidence_id}/artifact"
+    )
+    def download_ai_risk_mitigation_evidence_artifact(
+        risk_id: UUID,
+        mitigation_id: UUID,
+        evidence_id: UUID,
+        principal: Principal = Depends(current_principal),
+    ) -> Response:
+        require_governance_role(principal)
+        if not evidence_vault.enabled:
+            raise HTTPException(
+                status_code=503, detail={"code": "evidence_vault_not_configured"}
+            )
+        try:
+            blob = store.get_ai_risk_mitigation_evidence_blob(
+                principal.tenant_id, principal.subject, risk_id, mitigation_id, evidence_id
+            )
+            if blob is None:
+                raise HTTPException(status_code=404, detail={"code": "evidence_artifact_not_found"})
+            plaintext = evidence_vault.decrypt(
+                tenant_id=principal.tenant_id,
+                risk_id=str(risk_id),
+                mitigation_id=str(mitigation_id),
+                evidence_id=str(evidence_id),
+                sha256=blob["sha256"],
+                content_type=blob["content_type"],
+                content_length=blob["content_length"],
+                encryption_key_id=blob["encryption_key_id"],
+                nonce=blob["nonce"],
+                ciphertext=blob["ciphertext"],
+            )
+        except HTTPException:
+            raise
+        except EvidenceVaultUnavailable as exc:
+            logger.error("evidence decryption key unavailable")
+            raise HTTPException(status_code=503, detail={"code": "evidence_vault_key_unavailable"}) from exc
+        except EvidenceVaultIntegrityError as exc:
+            logger.error("stored evidence artifact failed authentication or digest verification")
+            raise HTTPException(status_code=503, detail={"code": "evidence_artifact_integrity_failure"}) from exc
+        except Exception as exc:
+            logger.exception("encrypted evidence artifact retrieval failed")
+            raise HTTPException(status_code=503, detail={"code": "evidence_artifact_store_unavailable"}) from exc
+        return Response(
+            content=plaintext,
+            media_type="application/octet-stream",
+            headers={
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+                "Content-Disposition": f'attachment; filename="evidence-{evidence_id}.bin"',
+            },
+        )
+
+    @app.post("/v1/risks/{risk_id}/mitigations/{mitigation_id}/evidence/{evidence_id}/verify")
+    def verify_ai_risk_mitigation_evidence(
+        risk_id: UUID,
+        mitigation_id: UUID,
+        evidence_id: UUID,
+        payload: AIRiskMitigationEvidenceVerifyRequest,
+        request: Request,
+        principal: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_governance_role(principal, write=True)
+        try:
+            evidence = store.get_ai_risk_mitigation_evidence(
+                principal.tenant_id, principal.subject, risk_id, mitigation_id, evidence_id
+            )
+            if evidence is None:
+                raise HTTPException(status_code=404, detail={"code": "evidence_not_found"})
+            if evidence["submitted_by"] == principal.subject:
+                raise HTTPException(status_code=403, detail={"code": "evidence_submitter_cannot_verify"})
+            row = store.verify_ai_risk_mitigation_evidence(
+                tenant_id=principal.tenant_id,
+                actor_subject=principal.subject,
+                request_id=request_id(request),
+                risk_id=risk_id,
+                mitigation_id=mitigation_id,
+                evidence_id=evidence_id,
+                expected_version=payload.expected_version,
+                decision=payload.decision,
+                rationale=payload.rationale,
+            )
+        except HTTPException:
+            raise
+        except RiskVersionConflict as exc:
+            raise HTTPException(status_code=409, detail={"code": "evidence_version_conflict"}) from exc
+        except RiskUpdateError as exc:
+            raise HTTPException(status_code=422, detail={"code": "invalid_evidence_verification"}) from exc
+        except Exception as exc:
+            logger.exception("AI risk mitigation evidence verification failed")
+            raise HTTPException(status_code=503, detail={"code": "risk_evidence_unavailable"}) from exc
+        if row is None:
+            raise HTTPException(status_code=404, detail={"code": "evidence_not_found"})
+        return _risk_mitigation_evidence_payload(row)
 
     @app.post("/v1/authorizations", status_code=201)
     def authorize_operation(

@@ -223,6 +223,8 @@ class Settings:
     security_analyst_model: str | None = None
     security_analyst_api_key: str | None = field(default=None, repr=False)
     security_analyst_timeout_seconds: float = 8.0
+    evidence_encryption_key: bytes | None = field(default=None, repr=False)
+    evidence_encryption_key_id: str = "v1"
 
     enforce_ai_application_registry: bool = False
     enforce_enterprise_policy: bool = False
@@ -469,6 +471,17 @@ class Settings:
         analyst_timeout = _positive_float(
             env, "PACA_SECURITY_ANALYST_TIMEOUT_SECONDS", "8", 30
         )
+        raw_evidence_key = env.get("PACA_EVIDENCE_ENCRYPTION_KEY_HEX", "").strip()
+        evidence_key_id = env.get("PACA_EVIDENCE_ENCRYPTION_KEY_ID", "v1").strip()
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", evidence_key_id):
+            raise ConfigurationError("PACA_EVIDENCE_ENCRYPTION_KEY_ID must be a safe identifier.")
+        evidence_key: bytes | None = None
+        if raw_evidence_key:
+            if not re.fullmatch(r"[0-9a-fA-F]{64}", raw_evidence_key):
+                raise ConfigurationError(
+                    "PACA_EVIDENCE_ENCRYPTION_KEY_HEX must be exactly 32 bytes of hexadecimal."
+                )
+            evidence_key = bytes.fromhex(raw_evidence_key)
 
         return cls(
             database_url=database_url,
@@ -508,6 +521,8 @@ class Settings:
             security_analyst_model=analyst_model,
             security_analyst_api_key=analyst_key,
             security_analyst_timeout_seconds=analyst_timeout,
+            evidence_encryption_key=evidence_key,
+            evidence_encryption_key_id=evidence_key_id,
             enforce_ai_application_registry=enforce_ai_application_registry,
             enforce_enterprise_policy=enforce_enterprise_policy,
         )

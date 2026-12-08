@@ -23,13 +23,21 @@ def policy(*, email: str = "redact", phone: str = "redact",
             {"detector": "payment_card", "input_action": payment_card, "output_action": payment_card},
             {"detector": "credential", "input_action": credential, "output_action": credential},
             {"detector": "pan", "input_action": pan, "output_action": pan},
+            {"detector": "iban", "input_action": "block", "output_action": "block"},
+            {"detector": "ssn", "input_action": "block", "output_action": "block"},
+            {"detector": "cloud_key", "input_action": "block", "output_action": "block"},
+            {"detector": "private_key", "input_action": "block", "output_action": "block"},
         ],
     }
 
 
 def test_policy_requires_exact_detector_coverage_and_unique_actions():
+    incomplete = policy()
+    incomplete["data_protection"] = [
+        rule for rule in incomplete["data_protection"] if rule["detector"] != "pan"
+    ]
     with pytest.raises(PolicyDefinitionError):
-        validate_policy_definition({**policy(), "data_protection": policy()["data_protection"][:-1]})
+        validate_policy_definition(incomplete)
     invalid = policy()
     invalid["allowed_actions"] = ["file.read", "file.read"]
     with pytest.raises(PolicyDefinitionError):
@@ -160,3 +168,57 @@ def test_sensitive_identifiers_in_json_object_keys_are_redacted_or_blocked():
     )
     assert blocked.outcome == "block"
     assert blocked.value is None
+
+
+def test_valid_iban_is_detected_but_invalid_checksum_is_not():
+    valid = inspect_and_transform(
+        policy(), {"body": "Use IBAN GB82 WEST 1234 5698 7654 32"},
+        channel="input", action="file.read"
+    )
+    invalid = inspect_and_transform(
+        policy(), {"body": "Use IBAN GB82 WEST 1234 5698 7654 33"},
+        channel="input", action="file.read"
+    )
+    assert valid.outcome == "block"
+    assert any(item["detector"] == "iban" for item in valid.findings)
+    assert invalid.outcome == "allow"
+    assert not any(item["detector"] == "iban" for item in invalid.findings)
+
+
+def test_ssn_and_cloud_access_key_patterns_are_detected_without_logging_values():
+    ssn = "078-05-1120"
+    cloud_key = "AKIAIOSFODNN7EXAMPLE"
+    result = inspect_and_transform(
+        policy(), {"ssn": ssn, "cloud_key": cloud_key},
+        channel="output", action="file.read"
+    )
+    assert result.outcome == "block"
+    assert {item["detector"] for item in result.findings} >= {"ssn", "cloud_key"}
+    assert ssn not in repr(result.audit_summary(channel="output"))
+    assert cloud_key not in repr(result.audit_summary(channel="output"))
+
+
+def test_private_key_block_covers_the_full_pem_block():
+    pem = (
+        "-----BEGIN PRIVATE KEY-----\\n"
+        "SYNTHETIC-PRIVATE-KEY-MATERIAL\\n"
+        "-----END PRIVATE KEY-----"
+    )
+    result = inspect_and_transform(
+        policy(), {"payload": pem}, channel="input", action="file.read"
+    )
+    assert result.outcome == "block"
+    assert any(item["detector"] == "private_key" for item in result.findings)
+    assert pem not in repr(result.audit_summary(channel="input"))
+
+
+def test_optional_dlp_detectors_are_opt_in_per_policy():
+    definition = policy()
+    definition["data_protection"] = [
+        rule for rule in definition["data_protection"] if rule["detector"] != "iban"
+    ]
+    result = inspect_and_transform(
+        definition, {"body": "IBAN GB82 WEST 1234 5698 7654 32"},
+        channel="input", action="file.read"
+    )
+    assert result.outcome == "allow"

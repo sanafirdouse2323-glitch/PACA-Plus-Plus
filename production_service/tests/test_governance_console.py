@@ -53,6 +53,18 @@ def test_governance_console_is_same_origin_no_store_and_nonce_protected():
     assert '"/v1/governance/report?format="' in html
     assert 'id="triageAlertSelect"' in html
     assert 'id="triageButton"' in html
+    assert 'id="mitigationsBody"' in html
+    assert 'id="mitigationEvidenceBody"' in html
+    assert '<th>Task ID</th>' in html
+    assert '<th>Evidence ID</th>' in html
+    assert '<th>SHA-256</th>' in html
+    assert 'renderTable("mitigationsBody", items.mitigations' in html
+    assert '{key:"mitigation_id"}' in html
+    assert 'renderTable("mitigationEvidenceBody", items.mitigation_evidence' in html
+    assert '{key:"evidence_id"}' in html
+    assert '{key:"sha256"}' in html
+    assert 'renderCounts("mitigationCounts", mitigations.by_status)' in html
+    assert 'renderCounts("evidenceCounts", mitigationEvidence.by_verification_status)' in html
     assert '"/v1/alerts/" + encodeURIComponent(alertId) + "/triage"' in html
     assert "No response action was performed." in html
     assert '"Authorization": "Bearer " + state.token' in html
@@ -64,4 +76,6 @@ def test_governance_console_is_same_origin_no_store_and_nonce_protected():
     assert "textContent" in html
     assert "function clearSnapshotView()" in html
     assert "if (nextToken !== state.token) clearSnapshotView()" in html
-    assert "Not implemented in this interface/repository scope yet" in html
+    assert "Not available in this console:" in html
+    assert "This console displays read-only metadata only" in html
+    assert "it does not change tasks, verify evidence or retrieve source artefacts" in html

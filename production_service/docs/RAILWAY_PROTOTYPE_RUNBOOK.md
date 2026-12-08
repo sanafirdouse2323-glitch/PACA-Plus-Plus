@@ -8,17 +8,24 @@ database administrator, identity-provider, or incident-response controls.
 
 The prototype uses three separate Railway services:
 
-- `paca-api`: PACA FastAPI gateway from the repository `main` branch.
-- `paca-opa`: pinned OPA image and reviewed bundle from the `railway-opa`
-  branch. The service listens on Railway's HTTP port (`8080`).
+- `paca-api`: PACA FastAPI gateway from the repository `main` branch, rooted at `production_service/`.
+- `paca-opa`: pinned OPA 1.21.3 image from the dedicated `codex/paca-plus-plus-opa-ai-security` branch. The OPA service builds from that branch's root `Dockerfile` and listens on Railway's HTTP port (`8080`).
 - `Postgres`: Railway PostgreSQL with a persistent volume.
 
-Do not merge the `railway-opa` branch into `main`; it is intentionally isolated
+Do not merge the dedicated OPA branch into `main`; it is intentionally isolated
 so the policy service cannot accidentally build the API image.
+
+**The OPA Dockerfile copies the branch-root `data.json` and `policies/` directory.**
+Those root-level files are the deployed policy bundle. Keep them byte-for-byte
+synchronized with the reviewed candidate files
+`production_service/opa/data.json` and
+`production_service/opa/policies/authz.rego` in the same `main` candidate.
+Changing only the nested `production_service/opa/` copy does not change the
+bundle that this dedicated OPA Dockerfile builds.
 
 ## OPA bundle and API revision must match
 
-The API and OPA are deployed from separate sources in this Railway project. The API checks the policy revision returned by OPA against its configured `PACA_EXPECTED_POLICY_REVISION`. Before an API release, run `python paca_deploy.py policy-check` from the exact candidate `production_service/` tree and record the resulting digest. The OPA bundle deployed to Railway must contain the matching `opa/data.json` revision marker and the policies from that same reviewed source state.
+The API and OPA are deployed from separate sources in this Railway project. The API checks the policy revision returned by OPA against its configured `PACA_EXPECTED_POLICY_REVISION`. Before an API release, run `python paca_deploy.py policy-check` from the exact candidate `production_service/` tree and record the resulting digest. Update the dedicated OPA branch's root `data.json` and `policies/authz.rego` from that same candidate, then verify that the root-level content matches exactly. The OPA service must return that revision marker before the API/OPA pair is considered compatible. A mismatch is fail-closed and can make the API unready.
 
 Do not update the API source or expected-revision variable by itself. A revision mismatch makes policy decisions fail closed and can make the API unready. Stage and review a matched API/OPA release, verify OPA returns the candidate digest using a synthetic decision, then verify API `/readyz` and the documented synthetic authorization/execution smoke checks. Coordinate the API and OPA cutover with the database migration and maintenance window. Keep a known-good, mutually compatible API/OPA pair available for rollback; do not roll back only one side.
 
@@ -35,10 +42,10 @@ Do not update the API source or expected-revision variable by itself. A revision
    logs, and command history.
 4. Take a verified PostgreSQL backup. Stop `paca-api` and every other
    service or worker using the `paca_runtime` database credentials. Keep them
-   stopped throughout role bootstrap, all five SQL migrations and HMAC-key provisioning.
+   stopped throughout role bootstrap, all nine SQL migrations and HMAC-key provisioning.
    From a trusted migration host, run
    `production_service/db-init/000-runtime-role.sh` as the database
-   administrator before any of the five SQL migration files. Set `PACA_RUNTIME_PASSWORD` to the
+   administrator before any of the nine SQL migration files. Set `PACA_RUNTIME_PASSWORD` to the
    exact password currently configured in the API's `PACA_DATABASE_URL`;
    do not rotate it unless the API secret is coordinated before restart. The
    bootstrap resets the role's elevated attributes, removes its direct role
@@ -47,9 +54,14 @@ Do not update the API source or expected-revision variable by itself. A revision
    Then apply, as the same trusted database administrator identity throughout, `paca_service/schema.sql`,
    `paca_service/security_monitoring.sql`,
    `paca_service/incident_management.sql`,
-   `paca_service/enterprise_policy.sql`, and finally
-   `paca_service/runtime_grants.sql`. The schema, monitoring, incident and
-   enterprise-policy migrations create tenant-scoped application/risk/alert/
+   `paca_service/enterprise_policy.sql`, then
+   `paca_service/policy_inheritance.sql`, then
+   `paca_service/risk_mitigation.sql`, then
+   `paca_service/tenant_directory.sql`, then
+   `paca_service/evidence_vault.sql`, and finally
+   `paca_service/runtime_grants.sql`. The schema, monitoring, incident,
+   enterprise-policy, policy-inheritance and risk-mitigation migrations create tenant-scoped
+   application/risk/alert/
    incident/policy objects and restore trusted ownership; the grants migration
    restores only the reviewed runtime capabilities. If role
    bootstrap, any migration or key provisioning fails, leave runtime
@@ -167,18 +179,26 @@ look cleaner.
 
 The repository implements partial tenant-scoped registry and approval, risk
 records, manual alert evaluation, manual incident workflows, transactional
-containment, a read-only governance console, and (on the enterprise-policy
-candidate branch) per-application policy lifecycle APIs plus bounded
-deterministic input/output data-protection actions. These features are limited
-and require the documented schema, grants, configuration, synthetic workload
-onboarding and verification before use.
+containment and a read-only governance console. The PR #102 candidate branch
+adds application/department/environment/tenant policy assignment, optional
+PACA-local roster validation for active risk/mitigation/incident assignments,
+expanded bounded DLP heuristics and a separate AES-256-GCM evidence-artifact
+API (1 MiB plaintext maximum). These are limited prototype capabilities; they
+require the documented ordered migrations, grants, configuration, workload
+onboarding and verification before use. The evidence vault does not establish
+external source authenticity or provide key rotation; the roster is not an
+external IdP/SCIM directory.
 
 This is not a complete enterprise governance product. It does not provide
 workload credential issuance/rotation, full IAM/department administration,
 general-purpose data-scope enforcement, automated discovery, continuous alert
 analytics or notification, automated alert-to-incident creation, a policy/DLP
-authoring dashboard, SIEM integration, a complete three-application lifecycle,
-independent security assessment, or production certification. See the
+authoring dashboard, SIEM integration, external identity or evidence-source
+connectors, a complete enterprise user/department lifecycle, independent
+security assessment, or production certification. The separate synthetic
+three-workload reviewer demonstration is documented in
+[THREE_WORKLOAD_DEMO.md](../../docs/THREE_WORKLOAD_DEMO.md) and is exercised in
+CI; it is not a live Railway deployment. See the
 [enterprise prototype roadmap](../../docs/ENTERPRISE_PROTOTYPE_ROADMAP.md) for
 the 14 acceptance gates and their current partial status.
 

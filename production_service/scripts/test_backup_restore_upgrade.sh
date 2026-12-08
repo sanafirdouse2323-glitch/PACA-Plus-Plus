@@ -188,6 +188,10 @@ admin_psql "$RESTORE_DB" --file production_service/paca_service/schema.sql
 admin_psql "$RESTORE_DB" --file production_service/paca_service/security_monitoring.sql
 admin_psql "$RESTORE_DB" --file production_service/paca_service/incident_management.sql
 admin_psql "$RESTORE_DB" --file production_service/paca_service/enterprise_policy.sql
+admin_psql "$RESTORE_DB" --file production_service/paca_service/policy_inheritance.sql
+admin_psql "$RESTORE_DB" --file production_service/paca_service/risk_mitigation.sql
+admin_psql "$RESTORE_DB" --file production_service/paca_service/tenant_directory.sql
+admin_psql "$RESTORE_DB" --file production_service/paca_service/evidence_vault.sql
 
 # The schema transaction must itself remove legacy runtime ownership and
 # access before the separate grants transaction can restore the approved API
@@ -205,7 +209,8 @@ admin_psql "$RESTORE_DB" --tuples-only --no-align \
 admin_psql "$RESTORE_DB" --file production_service/paca_service/runtime_grants.sql
 
 # Verify the old state survived, its FK is still validated, ownership/ACLs were
-# repaired, the signing key remains, and the new active registry is UUID-backed.
+# repaired, the signing key remains, the new registry is UUID-backed, and the
+# mitigation/evidence tables, RLS policies, guards and least-privilege grants exist.
 admin_psql "$RESTORE_DB" --set=context_key_id="$PACA_TENANT_CONTEXT_KEY_ID" \
   --set=context_key="$PACA_TENANT_CONTEXT_HMAC_KEY" --tuples-only --no-align <<'SQL' | grep -qx t
 SELECT
@@ -265,7 +270,157 @@ SELECT
       AND has_function_privilege('paca_runtime','public.paca_lock_active_ai_application_policy(text,text,uuid)','EXECUTE')
       AND has_function_privilege('paca_runtime','public.paca_create_ai_application_policy(text,text,text,uuid,uuid,uuid,text,jsonb,text)','EXECUTE')
       AND NOT has_function_privilege('paca_runtime','public.paca_reject_ai_application_policy_history_mutation()','EXECUTE'))
- AND (SELECT NOT rolbypassrls AND NOT rolreplication FROM pg_roles WHERE rolname='paca_runtime');
+
+ AND (SELECT count(*)=4
+      FROM pg_class c
+      JOIN pg_namespace n ON n.oid=c.relnamespace
+      WHERE n.nspname='public'
+        AND c.relname IN (
+          'ai_risk_mitigations',
+          'ai_risk_mitigation_history',
+          'ai_risk_mitigation_evidence',
+          'ai_risk_mitigation_evidence_history'
+        )
+        AND c.relrowsecurity AND c.relforcerowsecurity
+        AND pg_get_userbyid(c.relowner)<>'paca_runtime'
+        AND has_table_privilege('paca_runtime',c.oid,'SELECT')
+        AND NOT has_table_privilege('paca_runtime',c.oid,'INSERT')
+        AND NOT has_table_privilege('paca_runtime',c.oid,'UPDATE')
+        AND NOT has_table_privilege('paca_runtime',c.oid,'DELETE')
+        AND NOT has_table_privilege('paca_runtime',c.oid,'TRUNCATE')
+        AND NOT has_table_privilege('paca_runtime',c.oid,'REFERENCES')
+        AND NOT has_table_privilege('paca_runtime',c.oid,'TRIGGER'))
+ AND (SELECT count(*)=4
+      FROM pg_policies
+      WHERE schemaname='public'
+        AND policyname IN (
+          'ai_risk_mitigations_tenant_isolation',
+          'ai_risk_mitigation_history_tenant_isolation',
+          'ai_risk_mitigation_evidence_tenant_isolation',
+          'ai_risk_mitigation_evidence_history_tenant_isolation'
+        ))
+ AND (SELECT count(*)=4
+      FROM pg_trigger t
+      JOIN pg_class c ON c.oid=t.tgrelid
+      JOIN pg_namespace n ON n.oid=c.relnamespace
+      WHERE n.nspname='public'
+        AND NOT t.tgisinternal
+        AND t.tgname IN (
+          'ai_risk_mitigation_history_no_mutation',
+          'ai_risk_mitigation_evidence_history_no_mutation',
+          'ai_risk_mitigation_evidence_guard',
+          'ai_risk_close_requires_mitigations_resolved'
+        ))
+ AND (SELECT NOT has_sequence_privilege('paca_runtime','public.ai_risk_mitigation_history_history_id_seq','USAGE')
+      AND NOT has_sequence_privilege('paca_runtime','public.ai_risk_mitigation_history_history_id_seq','SELECT')
+      AND NOT has_sequence_privilege('paca_runtime','public.ai_risk_mitigation_history_history_id_seq','UPDATE')
+      AND NOT has_sequence_privilege('paca_runtime','public.ai_risk_mitigation_evidence_history_history_id_seq','USAGE')
+      AND NOT has_sequence_privilege('paca_runtime','public.ai_risk_mitigation_evidence_history_history_id_seq','SELECT')
+      AND NOT has_sequence_privilege('paca_runtime','public.ai_risk_mitigation_evidence_history_history_id_seq','UPDATE'))
+ AND (SELECT
+      has_function_privilege('paca_runtime','public.paca_create_ai_risk_mitigation(text,text,text,uuid,uuid,text,text,text,timestamp with time zone)','EXECUTE')
+      AND has_function_privilege('paca_runtime','public.paca_update_ai_risk_mitigation(text,text,text,uuid,uuid,integer,text,text,text,timestamp with time zone,text,text)','EXECUTE')
+      AND has_function_privilege('paca_runtime','public.paca_submit_ai_risk_mitigation_evidence(text,text,text,uuid,uuid,uuid,text,text,text,text)','EXECUTE')
+      AND has_function_privilege('paca_runtime','public.paca_verify_ai_risk_mitigation_evidence(text,text,text,uuid,uuid,uuid,integer,text,text)','EXECUTE')
+      AND NOT has_function_privilege('paca_runtime','public.paca_reject_ai_risk_mitigation_history_mutation()','EXECUTE')
+      AND NOT has_function_privilege('paca_runtime','public.paca_reject_ai_risk_mitigation_evidence_history_mutation()','EXECUTE')
+      AND NOT has_function_privilege('paca_runtime','public.paca_guard_ai_risk_mitigation_evidence()','EXECUTE')
+      AND NOT has_function_privilege('paca_runtime','public.paca_guard_ai_risk_close()','EXECUTE'))
+ AND (SELECT count(*)=0
+      FROM pg_proc p
+      JOIN pg_namespace n ON n.oid=p.pronamespace
+      JOIN pg_roles r ON r.oid=p.proowner
+      WHERE n.nspname='public'
+        AND p.proname IN (
+          'paca_reject_ai_risk_mitigation_history_mutation',
+          'paca_reject_ai_risk_mitigation_evidence_history_mutation',
+          'paca_guard_ai_risk_mitigation_evidence',
+          'paca_guard_ai_risk_close',
+          'paca_create_ai_risk_mitigation',
+          'paca_update_ai_risk_mitigation',
+          'paca_submit_ai_risk_mitigation_evidence',
+          'paca_verify_ai_risk_mitigation_evidence'
+        )
+        AND r.rolname='paca_runtime')
+ AND (SELECT count(*)=1
+      FROM pg_class c
+      JOIN pg_namespace n ON n.oid=c.relnamespace
+      WHERE n.nspname='public' AND c.relname='ai_policy_scope_assignments'
+        AND c.relrowsecurity AND c.relforcerowsecurity
+        AND pg_get_userbyid(c.relowner)<>'paca_runtime'
+        AND has_table_privilege('paca_runtime',c.oid,'SELECT')
+        AND NOT has_table_privilege('paca_runtime',c.oid,'INSERT')
+        AND NOT has_table_privilege('paca_runtime',c.oid,'UPDATE')
+        AND NOT has_table_privilege('paca_runtime',c.oid,'DELETE')
+        AND NOT has_table_privilege('paca_runtime',c.oid,'TRUNCATE')
+        AND NOT has_table_privilege('paca_runtime',c.oid,'REFERENCES')
+        AND NOT has_table_privilege('paca_runtime',c.oid,'TRIGGER'))
+ AND (SELECT count(*)=1 FROM pg_policies
+      WHERE schemaname='public' AND tablename='ai_policy_scope_assignments'
+        AND policyname='ai_policy_scope_assignments_tenant_isolation')
+ AND (SELECT has_function_privilege('paca_runtime',
+      'public.paca_set_ai_policy_scope_assignment(text,text,text,uuid,text,text,uuid)','EXECUTE')
+      AND has_function_privilege('paca_runtime',
+      'public.paca_remove_ai_policy_scope_assignment(text,text,text,text,text)','EXECUTE'))
+ AND (SELECT NOT has_function_privilege('paca_runtime',
+      'public.paca_reject_ai_application_policy_version_mutation()','EXECUTE')
+      AND NOT has_function_privilege('paca_runtime',
+      'public.paca_reject_ai_application_policy_history_mutation()','EXECUTE')
+      AND NOT has_function_privilege('paca_runtime',
+      'public.paca_reject_ai_risk_history_mutation()','EXECUTE'))
+ AND (SELECT count(*)=3
+      FROM pg_class c
+      JOIN pg_namespace n ON n.oid=c.relnamespace
+      WHERE n.nspname='public'
+        AND c.relname IN (
+          'ai_tenant_directory_members',
+          'ai_tenant_directory_settings',
+          'ai_tenant_directory_history'
+        )
+        AND c.relrowsecurity AND c.relforcerowsecurity
+        AND pg_get_userbyid(c.relowner)<>'paca_runtime'
+        AND has_table_privilege('paca_runtime',c.oid,'SELECT')
+        AND NOT has_table_privilege('paca_runtime',c.oid,'INSERT')
+        AND NOT has_table_privilege('paca_runtime',c.oid,'UPDATE')
+        AND NOT has_table_privilege('paca_runtime',c.oid,'DELETE')
+        AND NOT has_table_privilege('paca_runtime',c.oid,'TRUNCATE')
+        AND NOT has_table_privilege('paca_runtime',c.oid,'REFERENCES')
+        AND NOT has_table_privilege('paca_runtime',c.oid,'TRIGGER'))
+ AND (SELECT count(*)=3 FROM pg_policies
+      WHERE schemaname='public'
+        AND policyname IN (
+          'ai_tenant_directory_members_tenant_isolation',
+          'ai_tenant_directory_settings_tenant_isolation',
+          'ai_tenant_directory_history_tenant_isolation'
+        ))
+ AND (SELECT has_function_privilege('paca_runtime',
+      'public.paca_upsert_ai_tenant_directory_member(text,text,text,text,text,text,text)','EXECUTE')
+      AND has_function_privilege('paca_runtime',
+      'public.paca_set_ai_tenant_directory_enforcement(text,text,text,boolean)','EXECUTE')
+      AND NOT has_function_privilege('paca_runtime',
+      'public.paca_require_active_directory_member()','EXECUTE')
+      AND NOT has_function_privilege('paca_runtime',
+      'public.paca_reject_ai_tenant_directory_history_mutation()','EXECUTE'))
+ AND (SELECT count(*)=1
+      FROM pg_class c
+      JOIN pg_namespace n ON n.oid=c.relnamespace
+      WHERE n.nspname='public' AND c.relname='ai_risk_mitigation_evidence_blobs'
+        AND c.relrowsecurity AND c.relforcerowsecurity
+        AND pg_get_userbyid(c.relowner)<>'paca_runtime'
+        AND has_table_privilege('paca_runtime',c.oid,'SELECT')
+        AND NOT has_table_privilege('paca_runtime',c.oid,'INSERT')
+        AND NOT has_table_privilege('paca_runtime',c.oid,'UPDATE')
+        AND NOT has_table_privilege('paca_runtime',c.oid,'DELETE')
+        AND NOT has_table_privilege('paca_runtime',c.oid,'TRUNCATE')
+        AND NOT has_table_privilege('paca_runtime',c.oid,'REFERENCES')
+        AND NOT has_table_privilege('paca_runtime',c.oid,'TRIGGER'))
+ AND (SELECT count(*)=1 FROM pg_policies
+      WHERE schemaname='public' AND tablename='ai_risk_mitigation_evidence_blobs'
+        AND policyname='ai_risk_mitigation_evidence_blobs_tenant_isolation')
+ AND (SELECT has_function_privilege('paca_runtime',
+      'public.paca_store_ai_risk_mitigation_evidence_blob(text,text,text,uuid,uuid,uuid,text,text,integer,text,bytea,bytea)','EXECUTE')
+      AND NOT has_function_privilege('paca_runtime',
+      'public.paca_reject_ai_risk_mitigation_evidence_blob_mutation()','EXECUTE'));
 SQL
 
 echo "PASS: synthetic pre-upgrade PACA++ database backup restored and migrated with seeded data, legacy registry history/FK, and signing key preserved."

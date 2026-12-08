@@ -932,6 +932,30 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                     )
                     assert out_of_scope.status_code == 403, out_of_scope.text
                     assert out_of_scope.json()["detail"]["code"] == "authorization_denied"
+                    # Caller-supplied arguments are not trusted department/scope metadata.
+                    # A workload cannot grant itself "payroll" by asserting tags in the request.
+                    spoofed_boundary = enterprise_client.post(
+                        "/v1/authorizations",
+                        headers=workload_headers,
+                        json={
+                            "action": "file.read",
+                            "resource_id": resource_id,
+                            "arguments": {
+                                "department_id": "support",
+                                "data_scopes": ["support-records"],
+                            },
+                        },
+                    )
+                    assert spoofed_boundary.status_code == 403, spoofed_boundary.text
+                    assert spoofed_boundary.json()["detail"]["code"] == "authorization_denied"
+                    with psycopg.connect(ADMIN_DATABASE_URL) as admin:
+                        trusted_attributes = admin.execute(
+                            "SELECT attributes FROM protected_resources "
+                            "WHERE tenant_id = %s AND resource_id = %s",
+                            (principal.tenant_id, resource_id),
+                        ).fetchone()[0]
+                    assert trusted_attributes["data_scopes"] == ["payroll"]
+
                     with psycopg.connect(ADMIN_DATABASE_URL) as admin:
                         admin.execute(
                             "UPDATE protected_resources SET attributes = attributes || %s "
@@ -1050,6 +1074,182 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                     assert triage_result["ai_workload"]["active_policy_version"] == 1
                     assert triage_result["ai_workload"]["allowed_actions"] == ["file.read"]
 
+                    risk_create = enterprise_client.post(
+                        "/v1/risks",
+                        headers=registrar_headers,
+                        json={
+                            "application_id": application_id,
+                            "category": "data_exposure",
+                            "title": "Support workload may access out-of-scope records",
+                            "description": (
+                                "A workload might try to access records beyond its reviewed support scope."
+                            ),
+                            "likelihood": 3,
+                            "impact": 5,
+                            "mitigation_plan": (
+                                "Enforce resource-side department and data-scope tags and verify denied access."
+                            ),
+                            "owner_subject": registrar_principal.subject,
+                        },
+                    )
+                    assert risk_create.status_code == 201, risk_create.text
+                    risk_id = risk_create.json()["risk_id"]
+                    mitigation_create = enterprise_client.post(
+                        f"/v1/risks/{risk_id}/mitigations",
+                        headers=registrar_headers,
+                        json={
+                            "title": "Enforce support data-scope boundaries",
+                            "description": (
+                                "Maintain trusted resource tags and regression-test cross-scope denials."
+                            ),
+                            "owner_subject": registrar_principal.subject,
+                        },
+                    )
+                    assert mitigation_create.status_code == 201, mitigation_create.text
+                    mitigation_id = mitigation_create.json()["mitigation_id"]
+
+                    evidence_create = enterprise_client.post(
+                        f"/v1/risks/{risk_id}/mitigations/{mitigation_id}/evidence",
+                        headers=registrar_headers,
+                        json={
+                            "evidence_type": "test_run",
+                            "evidence_reference": "ci-run-47978715302",
+                            "sha256": "a" * 64,
+                            "description": (
+                                "Synthetic CI evidence identifier for the trusted-scope regression scenario."
+                            ),
+                        },
+                    )
+                    assert evidence_create.status_code == 201, evidence_create.text
+                    evidence_id = evidence_create.json()["evidence_id"]
+                    assert evidence_create.json()["verification_status"] == "pending"
+
+                    self_verification = enterprise_client.post(
+                        f"/v1/risks/{risk_id}/mitigations/{mitigation_id}/evidence/{evidence_id}/verify",
+                        headers=registrar_headers,
+                        json={
+                            "expected_version": 1,
+                            "decision": "accepted",
+                            "rationale": "The submitting registrar cannot approve this same evidence.",
+                        },
+                    )
+                    assert self_verification.status_code == 403, self_verification.text
+                    assert (
+                        self_verification.json()["detail"]["code"]
+                        == "evidence_submitter_cannot_verify"
+                    )
+
+                    premature_completion = enterprise_client.patch(
+                        f"/v1/risks/{risk_id}/mitigations/{mitigation_id}",
+                        headers=registrar_headers,
+                        json={
+                            "title": "Enforce support data-scope boundaries",
+                            "description": (
+                                "Maintain trusted resource tags and regression-test cross-scope denials."
+                            ),
+                            "owner_subject": registrar_principal.subject,
+                            "expected_version": 1,
+                            "status": "completed",
+                            "rationale": "This completion attempt must fail before independent evidence review.",
+                        },
+                    )
+                    assert premature_completion.status_code == 422, premature_completion.text
+
+                    premature_risk_close = enterprise_client.patch(
+                        f"/v1/risks/{risk_id}",
+                        headers=registrar_headers,
+                        json={
+                            "category": "data_exposure",
+                            "title": "Support workload may access out-of-scope records",
+                            "description": (
+                                "A workload might try to access records beyond its reviewed support scope."
+                            ),
+                            "likelihood": 3,
+                            "impact": 5,
+                            "mitigation_plan": (
+                                "Enforce resource-side department and data-scope tags and verify denied access."
+                            ),
+                            "owner_subject": registrar_principal.subject,
+                            "expected_version": 1,
+                            "status": "closed",
+                            "residual_likelihood": 1,
+                            "residual_impact": 2,
+                            "rationale": "Risk closure must wait until mitigation and evidence review finish.",
+                        },
+                    )
+                    assert premature_risk_close.status_code == 422, premature_risk_close.text
+
+                    evidence_verification = enterprise_client.post(
+                        f"/v1/risks/{risk_id}/mitigations/{mitigation_id}/evidence/{evidence_id}/verify",
+                        headers=reviewer_headers,
+                        json={
+                            "expected_version": 1,
+                            "decision": "accepted",
+                            "rationale": "Independent reviewer verified the synthetic regression evidence.",
+                        },
+                    )
+                    assert evidence_verification.status_code == 200, evidence_verification.text
+                    assert evidence_verification.json()["verification_status"] == "accepted"
+                    assert evidence_verification.json()["verified_by"] == reviewer_principal.subject
+
+                    mitigation_completion = enterprise_client.patch(
+                        f"/v1/risks/{risk_id}/mitigations/{mitigation_id}",
+                        headers=registrar_headers,
+                        json={
+                            "title": "Enforce support data-scope boundaries",
+                            "description": (
+                                "Maintain trusted resource tags and regression-test cross-scope denials."
+                            ),
+                            "owner_subject": registrar_principal.subject,
+                            "expected_version": 1,
+                            "status": "completed",
+                            "rationale": "The independent reviewer accepted the mitigation evidence.",
+                        },
+                    )
+                    assert mitigation_completion.status_code == 200, mitigation_completion.text
+                    assert mitigation_completion.json()["status"] == "completed"
+
+                    risk_closed = enterprise_client.patch(
+                        f"/v1/risks/{risk_id}",
+                        headers=registrar_headers,
+                        json={
+                            "category": "data_exposure",
+                            "title": "Support workload may access out-of-scope records",
+                            "description": (
+                                "A workload might try to access records beyond its reviewed support scope."
+                            ),
+                            "likelihood": 3,
+                            "impact": 5,
+                            "mitigation_plan": (
+                                "Enforce resource-side department and data-scope tags and verify denied access."
+                            ),
+                            "owner_subject": registrar_principal.subject,
+                            "expected_version": 1,
+                            "status": "closed",
+                            "residual_likelihood": 1,
+                            "residual_impact": 2,
+                            "rationale": "Mitigation complete and evidence independently accepted.",
+                        },
+                    )
+                    assert risk_closed.status_code == 200, risk_closed.text
+                    assert risk_closed.json()["status"] == "closed"
+                    task_history = enterprise_client.get(
+                        f"/v1/risks/{risk_id}/mitigations/{mitigation_id}/history",
+                        headers=reviewer_headers,
+                    )
+                    evidence_history = enterprise_client.get(
+                        f"/v1/risks/{risk_id}/mitigations/{mitigation_id}/evidence/{evidence_id}/history",
+                        headers=reviewer_headers,
+                    )
+                    assert task_history.status_code == 200, task_history.text
+                    assert evidence_history.status_code == 200, evidence_history.text
+                    assert [item["event_type"] for item in reversed(task_history.json()["items"])] == [
+                        "created", "status_changed"
+                    ]
+                    assert [item["event_type"] for item in reversed(evidence_history.json()["items"])] == [
+                        "submitted", "verified"
+                    ]
+
                     dashboard = enterprise_client.get(
                         "/v1/governance/dashboard", headers=reviewer_headers
                     )
@@ -1136,6 +1336,21 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                     assert (
                         final_dashboard.json()["summary"]["incidents"]["by_status"]["contained"]
                         >= 1
+                    )
+                    final_data = final_dashboard.json()
+                    assert final_data["summary"]["risks"]["total"] >= 1
+                    assert final_data["summary"]["mitigations"]["by_status"]["completed"] >= 1
+                    assert (
+                        final_data["summary"]["mitigation_evidence"]["by_verification_status"]["accepted"]
+                        >= 1
+                    )
+                    assert any(
+                        str(item["mitigation_id"]) == str(mitigation_id)
+                        for item in final_data["items"]["mitigations"]
+                    )
+                    assert any(
+                        str(item["evidence_id"]) == str(evidence_id)
+                        for item in final_data["items"]["mitigation_evidence"]
                     )
 
                 report = benchmark.report()
