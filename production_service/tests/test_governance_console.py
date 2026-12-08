@@ -55,8 +55,14 @@ def test_governance_console_is_same_origin_no_store_and_nonce_protected():
     assert 'id="triageButton"' in html
     assert 'id="mitigationsBody"' in html
     assert 'id="mitigationEvidenceBody"' in html
+    assert '<th>Task ID</th>' in html
+    assert '<th>Evidence ID</th>' in html
+    assert '<th>SHA-256</th>' in html
     assert 'renderTable("mitigationsBody", items.mitigations' in html
+    assert '{key:"mitigation_id"}' in html
     assert 'renderTable("mitigationEvidenceBody", items.mitigation_evidence' in html
+    assert '{key:"evidence_id"}' in html
+    assert '{key:"sha256"}' in html
     assert 'renderCounts("mitigationCounts", mitigations.by_status)' in html
     assert 'renderCounts("evidenceCounts", mitigationEvidence.by_verification_status)' in html
     assert '"/v1/alerts/" + encodeURIComponent(alertId) + "/triage"' in html

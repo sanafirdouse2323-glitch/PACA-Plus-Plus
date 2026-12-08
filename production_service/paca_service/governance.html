@@ -189,12 +189,12 @@
     <section class="panel">
       <h2>Mitigation tasks</h2>
       <p class="description">Read-only task metadata. Owner values are identity references, not directory-validated names.</p>
-      <div class="tablewrap"><table><thead><tr><th>Task</th><th>Risk ID</th><th>Owner reference</th><th>Due</th><th>Status</th><th>Version</th></tr></thead><tbody id="mitigationsBody"><tr><td colspan="6" class="empty">Connect to load mitigation tasks.</td></tr></tbody></table></div>
+      <div class="tablewrap"><table><thead><tr><th>Task</th><th>Task ID</th><th>Risk ID</th><th>Owner reference</th><th>Due</th><th>Status</th><th>Version</th></tr></thead><tbody id="mitigationsBody"><tr><td colspan="7" class="empty">Connect to load mitigation tasks.</td></tr></tbody></table></div>
     </section>
     <section class="panel">
       <h2>Mitigation evidence</h2>
       <p class="description">Read-only reference and review metadata. PACA does not fetch or validate the external artefact; reviewers inspect it in its source system.</p>
-      <div class="tablewrap"><table><thead><tr><th>Type</th><th>Source reference</th><th>Risk ID</th><th>Task ID</th><th>Submitted by</th><th>Review status</th><th>Reviewed by</th><th>Verified</th></tr></thead><tbody id="mitigationEvidenceBody"><tr><td colspan="8" class="empty">Connect to load evidence metadata.</td></tr></tbody></table></div>
+      <div class="tablewrap"><table><thead><tr><th>Evidence ID</th><th>Type</th><th>Source reference</th><th>SHA-256</th><th>Risk ID</th><th>Task ID</th><th>Submitted by</th><th>Review status</th><th>Reviewed by</th><th>Verified</th></tr></thead><tbody id="mitigationEvidenceBody"><tr><td colspan="10" class="empty">Connect to load evidence metadata.</td></tr></tbody></table></div>
     </section>
   </section>
 
@@ -282,8 +282,8 @@
       $(id).replaceChildren(empty);
     }
     const tables = [
-      ["applicationsBody", 6], ["risksBody", 7], ["mitigationsBody", 6],
-      ["mitigationEvidenceBody", 8], ["alertsBody", 6], ["incidentsBody", 6], ["eventsBody", 6]
+      ["applicationsBody", 6], ["risksBody", 7], ["mitigationsBody", 7],
+      ["mitigationEvidenceBody", 10], ["alertsBody", 6], ["incidentsBody", 6], ["eventsBody", 6]
     ];
     for (const [id, span] of tables) {
       const row = document.createElement("tr");
@@ -417,13 +417,14 @@
       {value:r => formatDate(r.review_due_at)}, {key:"status",pill:true}
     ]);
     renderTable("mitigationsBody", items.mitigations, [
-      {key:"title"}, {key:"risk_id"}, {key:"owner_subject"},
+      {key:"title"}, {key:"mitigation_id"}, {key:"risk_id"}, {key:"owner_subject"},
       {value:r => formatDate(r.due_at)}, {key:"status",pill:true}, {key:"version"}
     ]);
     renderTable("mitigationEvidenceBody", items.mitigation_evidence, [
-      {key:"evidence_type"}, {key:"evidence_reference"}, {key:"risk_id"},
-      {key:"mitigation_id"}, {key:"submitted_by"}, {key:"verification_status",pill:true},
-      {key:"verified_by"}, {value:r => formatDate(r.verified_at)}
+      {key:"evidence_id"}, {key:"evidence_type"}, {key:"evidence_reference"}, {key:"sha256"},
+      {key:"risk_id"}, {key:"mitigation_id"}, {key:"submitted_by"},
+      {key:"verification_status",pill:true}, {key:"verified_by"},
+      {value:r => formatDate(r.verified_at)}
     ]);
     renderTable("alertsBody", items.alerts, [
       {key:"title"}, {key:"severity",pill:true}, {key:"status",pill:true},
