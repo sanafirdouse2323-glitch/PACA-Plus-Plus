@@ -430,6 +430,84 @@ class PostgresStore:
                 raise StoreError("policy creation returned no version")
         return dict(row)
 
+    def set_ai_policy_scope_assignment(
+        self, *, tenant_id: str, actor_subject: str, request_id: str | None,
+        scope_type: str, scope_value: str, policy_id: UUID | str,
+    ) -> dict[str, Any]:
+        assignment_id = uuid4()
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, actor_subject)
+            try:
+                row = conn.execute(
+                    """
+                    SELECT * FROM public.paca_set_ai_policy_scope_assignment(
+                        %s, %s, %s, %s, %s, %s, %s
+                    )
+                    """,
+                    (
+                        tenant_id, actor_subject, request_id, assignment_id,
+                        scope_type, scope_value, UUID(str(policy_id)),
+                    ),
+                ).fetchone()
+            except psycopg.Error as exc:
+                if exc.sqlstate == "P0002":
+                    raise EnterprisePolicyTransitionError("policy_scope_not_found") from exc
+                if exc.sqlstate == "22023":
+                    raise EnterprisePolicyTransitionError("policy_scope_assignment_not_permitted") from exc
+                raise
+            if row is None:
+                raise StoreError("policy scope assignment returned no row")
+        result = dict(row)
+        for field in ("assignment_id", "policy_id"):
+            result[field] = str(result[field])
+        return result
+
+    def list_ai_policy_scope_assignments(
+        self, tenant_id: str, principal_id: str
+    ) -> list[dict[str, Any]]:
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            rows = conn.execute(
+                """
+                SELECT assignment_id, tenant_id, scope_type, scope_value, policy_id,
+                       created_by, updated_by, created_at, updated_at
+                FROM public.ai_policy_scope_assignments
+                WHERE tenant_id = %s
+                ORDER BY CASE scope_type
+                    WHEN 'department' THEN 1 WHEN 'environment' THEN 2 ELSE 3 END,
+                    scope_value
+                """,
+                (tenant_id,),
+            ).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["assignment_id"] = str(item["assignment_id"])
+            item["policy_id"] = str(item["policy_id"])
+            result.append(item)
+        return result
+
+    def remove_ai_policy_scope_assignment(
+        self, *, tenant_id: str, actor_subject: str, request_id: str | None,
+        scope_type: str, scope_value: str,
+    ) -> bool:
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, actor_subject)
+            try:
+                row = conn.execute(
+                    """
+                    SELECT public.paca_remove_ai_policy_scope_assignment(
+                        %s, %s, %s, %s, %s
+                    ) AS changed
+                    """,
+                    (tenant_id, actor_subject, request_id, scope_type, scope_value),
+                ).fetchone()
+            except psycopg.Error as exc:
+                if exc.sqlstate == "22023":
+                    raise EnterprisePolicyTransitionError("invalid_policy_scope") from exc
+                raise
+        return bool(row["changed"]) if row else False
+
     def create_ai_application_policy_version(self, *, tenant_id: str, actor_subject: str,
                                              request_id: str | None, policy_id: UUID | str,
                                              definition: dict[str, Any]) -> dict[str, Any] | None:
@@ -641,17 +719,19 @@ class PostgresStore:
 
     def fetch_active_ai_application_policy(self, tenant_id: str, principal_id: str,
                                            application_id: str) -> dict[str, Any] | None:
+        """Resolve the effective policy using application > department > environment > tenant."""
         with self.pool.connection() as conn, conn.transaction():
             self._set_tenant_context(conn, tenant_id, principal_id)
             row = conn.execute(
-                """SELECT p.policy_id, p.application_id, p.name,
-                          v.policy_version_id, v.version_number,
-                          v.definition, v.definition_digest
-                   FROM public.ai_application_policies p
-                   JOIN public.ai_application_policy_versions v
-                     ON v.tenant_id=p.tenant_id AND v.policy_id=p.policy_id
-                   WHERE p.tenant_id=%s AND p.application_id=%s AND v.status='active'""",
-                (tenant_id, UUID(str(application_id))),
+                """
+                SELECT p.policy_id, p.application_id, p.name,
+                       v.policy_version_id, v.version_number,
+                       v.definition, v.definition_digest
+                FROM public.paca_lock_active_ai_application_policy(%s, %s, %s) v
+                JOIN public.ai_application_policies p
+                  ON p.tenant_id = v.tenant_id AND p.policy_id = v.policy_id
+                """,
+                (tenant_id, principal_id, UUID(str(application_id))),
             ).fetchone()
         if row is None:
             return None
