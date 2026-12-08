@@ -422,6 +422,8 @@ class PostgresStore:
             except psycopg.Error as exc:
                 if exc.sqlstate == "22023":
                     raise ValueError("invalid_directory_member") from exc
+                if exc.sqlstate == "23514":
+                    raise ValueError("directory_member_has_active_assignments") from exc
                 raise
         if row is None:
             raise StoreError("tenant directory member upsert returned no row")
