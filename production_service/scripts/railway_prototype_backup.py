@@ -513,7 +513,7 @@ def backup_key_challenge_proof(key: bytes, challenge_hex: str) -> str:
     if not re.fullmatch(r"[0-9a-fA-F]{64}", challenge_hex):
         raise RuntimeError("backup escrow challenge must be exactly 32 bytes of hexadecimal")
     challenge = bytes.fromhex(challenge_hex)
-    message = b"PACA-BACKUP-ESCROW-CHECK-V1\\x00" + challenge
+    message = b"PACA-BACKUP-ESCROW-CHECK-V1\x00" + challenge
     return hmac.new(key, message, hashlib.sha256).hexdigest()
 
 
