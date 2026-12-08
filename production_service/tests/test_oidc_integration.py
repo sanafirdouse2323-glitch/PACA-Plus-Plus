@@ -932,6 +932,30 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                     )
                     assert out_of_scope.status_code == 403, out_of_scope.text
                     assert out_of_scope.json()["detail"]["code"] == "authorization_denied"
+                    # Caller-supplied arguments are not trusted department/scope metadata.
+                    # A workload cannot grant itself "payroll" by asserting tags in the request.
+                    spoofed_boundary = enterprise_client.post(
+                        "/v1/authorizations",
+                        headers=workload_headers,
+                        json={
+                            "action": "file.read",
+                            "resource_id": resource_id,
+                            "arguments": {
+                                "department_id": "support",
+                                "data_scopes": ["support-records"],
+                            },
+                        },
+                    )
+                    assert spoofed_boundary.status_code == 403, spoofed_boundary.text
+                    assert spoofed_boundary.json()["detail"]["code"] == "authorization_denied"
+                    with psycopg.connect(ADMIN_DATABASE_URL) as admin:
+                        trusted_attributes = admin.execute(
+                            "SELECT attributes FROM protected_resources "
+                            "WHERE tenant_id = %s AND resource_id = %s",
+                            (principal.tenant_id, resource_id),
+                        ).fetchone()["attributes"]
+                    assert trusted_attributes["data_scopes"] == ["payroll"]
+
                     with psycopg.connect(ADMIN_DATABASE_URL) as admin:
                         admin.execute(
                             "UPDATE protected_resources SET attributes = attributes || %s "
