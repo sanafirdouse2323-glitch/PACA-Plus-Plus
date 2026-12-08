@@ -340,7 +340,32 @@ SELECT
           'paca_verify_ai_risk_mitigation_evidence'
         )
         AND r.rolname='paca_runtime')
- AND (SELECT NOT rolbypassrls AND NOT rolreplication FROM pg_roles WHERE rolname='paca_runtime');
+ AND (SELECT count(*)=1
+      FROM pg_class c
+      JOIN pg_namespace n ON n.oid=c.relnamespace
+      WHERE n.nspname='public' AND c.relname='ai_policy_scope_assignments'
+        AND c.relrowsecurity AND c.relforcerowsecurity
+        AND pg_get_userbyid(c.relowner)<>'paca_runtime'
+        AND has_table_privilege('paca_runtime',c.oid,'SELECT')
+        AND NOT has_table_privilege('paca_runtime',c.oid,'INSERT')
+        AND NOT has_table_privilege('paca_runtime',c.oid,'UPDATE')
+        AND NOT has_table_privilege('paca_runtime',c.oid,'DELETE')
+        AND NOT has_table_privilege('paca_runtime',c.oid,'TRUNCATE')
+        AND NOT has_table_privilege('paca_runtime',c.oid,'REFERENCES')
+        AND NOT has_table_privilege('paca_runtime',c.oid,'TRIGGER'))
+ AND (SELECT count(*)=1 FROM pg_policies
+      WHERE schemaname='public' AND tablename='ai_policy_scope_assignments'
+        AND policyname='ai_policy_scope_assignments_tenant_isolation')
+ AND (SELECT has_function_privilege('paca_runtime',
+      'public.paca_set_ai_policy_scope_assignment(text,text,text,uuid,text,text,uuid)','EXECUTE')
+      AND has_function_privilege('paca_runtime',
+      'public.paca_remove_ai_policy_scope_assignment(text,text,text,text,text)','EXECUTE'))
+ AND (SELECT NOT has_function_privilege('paca_runtime',
+      'public.paca_reject_ai_application_policy_version_mutation()','EXECUTE')
+      AND NOT has_function_privilege('paca_runtime',
+      'public.paca_reject_ai_application_policy_history_mutation()','EXECUTE')
+      AND NOT has_function_privilege('paca_runtime',
+      'public.paca_reject_ai_risk_history_mutation()','EXECUTE'));
 SQL
 
 echo "PASS: synthetic pre-upgrade PACA++ database backup restored and migrated with seeded data, legacy registry history/FK, and signing key preserved."
