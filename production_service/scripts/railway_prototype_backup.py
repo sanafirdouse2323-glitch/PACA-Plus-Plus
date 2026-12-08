@@ -13,7 +13,7 @@ import tarfile
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
-from urllib.parse import quote, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
 import boto3
 from botocore.config import Config
@@ -31,10 +31,13 @@ def required(name: str) -> str:
     return value
 
 
-def run(args: list[str], *, stdout=None) -> subprocess.CompletedProcess:
+def run(args: list[str], *, stdout=None, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    process_env = os.environ.copy()
+    if env is not None:
+        process_env.update(env)
     return subprocess.run(
         args, check=True, stdout=stdout if stdout is not None else subprocess.PIPE,
-        stderr=subprocess.PIPE, text=stdout is None, env=os.environ.copy(),
+        stderr=subprocess.PIPE, text=stdout is None, env=process_env,
     )
 
 
@@ -52,22 +55,34 @@ def postgres_os_command(args: list[str]) -> list[str]:
     return args
 
 
-def database_uri(base_url: str, database: str) -> str:
+def secure_database_uri(base_url: str, ca_path: str) -> str:
     parts = urlsplit(base_url)
     if parts.scheme not in {"postgres", "postgresql"} or not parts.hostname:
         raise RuntimeError("DATABASE_URL is not a valid PostgreSQL URI")
+    query = [
+        (key, value)
+        for key, value in parse_qsl(parts.query, keep_blank_values=True)
+        if key.lower() not in {"sslmode", "sslrootcert"}
+    ]
+    query.extend([("sslmode", "verify-full"), ("sslrootcert", ca_path)])
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), ""))
+
+
+def database_uri(base_url: str, database: str, ca_path: str) -> str:
+    secure_url = secure_database_uri(base_url, ca_path)
+    parts = urlsplit(secure_url)
     return urlunsplit((parts.scheme, parts.netloc, "/" + quote(database, safe=""), parts.query, ""))
 
 
-def scalar(db_url: str, sql: str) -> str:
+def scalar(db_url: str, sql: str, *, env: dict[str, str] | None = None) -> str:
     result = run([
         "psql", "--no-psqlrc", "--tuples-only", "--no-align",
         "--set=ON_ERROR_STOP=1", "--dbname", db_url, "-c", sql,
-    ])
+    ], env=env)
     return result.stdout.strip()
 
 
-def object_count(db_url: str) -> int:
+def object_count(db_url: str, *, env: dict[str, str] | None = None) -> int:
     return int(scalar(db_url, """
         SELECT count(*)
         FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
@@ -78,6 +93,11 @@ def object_count(db_url: str) -> int:
 
 
 def restore_test(bundle_dir: Path, manifest: dict) -> dict:
+    # The temporary restore runs over a private Unix socket, not the remote
+    # Railway endpoint. Do not inherit the source database's TLS requirements.
+    restore_env = os.environ.copy()
+    restore_env.pop("PGSSLMODE", None)
+    restore_env.pop("PGSSLROOTCERT", None)
     root = Path(tempfile.mkdtemp(prefix="paca-restore-test-"))
     data_dir, socket_dir = root / "data", root / "socket"
     data_dir.mkdir(mode=0o700)
@@ -92,27 +112,27 @@ def restore_test(bundle_dir: Path, manifest: dict) -> dict:
     started = False
     try:
         run(postgres_os_command(["initdb", "-D", str(data_dir), "--username=paca_restore_admin",
-             "--auth-local=trust", "--auth-host=reject", "--no-instructions"]))
+             "--auth-local=trust", "--auth-host=reject", "--no-instructions"]), env=restore_env)
         run(postgres_os_command(["pg_ctl", "-D", str(data_dir), "-o",
-             f"-h '' -p {port} -k {socket_dir} -F", "-w", "start"]))
+             f"-h '' -p {port} -k {socket_dir} -F", "-w", "start"]), env=restore_env)
         started = True
         run(["psql", "--no-psqlrc", "--set=ON_ERROR_STOP=1",
              "--host", str(socket_dir), "--port", str(port),
              "--username", "paca_restore_admin", "--dbname", "postgres",
-             "--file", str(bundle_dir / "globals.sql")])
+             "--file", str(bundle_dir / "globals.sql")], env=restore_env)
         restored = []
         for index, entry in enumerate(manifest["databases"]):
             target = f"paca_restore_{index:03d}"
             run(["createdb", "--host", str(socket_dir), "--port", str(port),
-                 "--username", "paca_restore_admin", target])
+                 "--username", "paca_restore_admin", target], env=restore_env)
             run(["pg_restore", "--exit-on-error",
                  "--host", str(socket_dir), "--port", str(port), "--username",
-                 "paca_restore_admin", "--dbname", target, str(bundle_dir / entry["archive"])])
+                 "paca_restore_admin", "--dbname", target, str(bundle_dir / entry["archive"])], env=restore_env)
             target_url = (
                 f"postgresql://paca_restore_admin@/{target}?host="
-                f"{quote(str(socket_dir), safe='')}&port={port}"
+                f"{quote(str(socket_dir), safe='')}&port={port}&sslmode=disable"
             )
-            restored_count = object_count(target_url)
+            restored_count = object_count(target_url, env=restore_env)
             if restored_count != entry["user_object_count"]:
                 raise RuntimeError("restored object inventory differs from source")
             restored.append({"database": entry["name"], "user_objects": restored_count})
@@ -122,26 +142,42 @@ def restore_test(bundle_dir: Path, manifest: dict) -> dict:
     finally:
         if started:
             subprocess.run(postgres_os_command(["pg_ctl", "-D", str(data_dir), "-m", "immediate", "-w", "stop"]),
-                           check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                           check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           env=restore_env)
         shutil.rmtree(root, ignore_errors=True)
 
 
 def main() -> None:
-    database_url = required("DATABASE_URL")
-    bucket, endpoint = required("S3_BUCKET"), required("S3_ENDPOINT")
-    access_key, secret_key = required("AWS_ACCESS_KEY_ID"), required("AWS_SECRET_ACCESS_KEY")
-    key_hex = required("PACA_BACKUP_EXPORT_KEY_HEX")
+    # The encryption key is deliberately stored as a Railway service secret,
+    # separately from the S3 backup object. Never print or archive the key.
+    key_hex = required("PACA_BACKUP_ENCRYPTION_KEY_HEX")
     if not re.fullmatch(r"[0-9a-fA-F]{64}", key_hex):
         raise RuntimeError("backup encryption key must be 64 hexadecimal characters")
     key = bytes.fromhex(key_hex)
+
+    ca_pem = required("DB_CA_PEM")
+    if not re.search(
+        rb"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----",
+        ca_pem.encode("utf-8"),
+        flags=re.DOTALL,
+    ):
+        raise RuntimeError("DB_CA_PEM must contain a PEM-encoded CA certificate")
+    database_url = required("DATABASE_URL")
+    bucket, endpoint = required("S3_BUCKET"), required("S3_ENDPOINT")
+    access_key, secret_key = required("AWS_ACCESS_KEY_ID"), required("AWS_SECRET_ACCESS_KEY")
 
     for binary in ("pg_dump", "pg_dumpall", "psql", "pg_restore", "initdb", "pg_ctl", "createdb"):
         require_binary(binary)
 
     timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     object_key = f"paca-prototype/postgres-{timestamp}.pacaenc"
+    evidence_key = f"{object_key}.evidence.pacaenc"
     work = Path(tempfile.mkdtemp(prefix="paca-encrypted-backup-"))
-    uploaded = False
+    ca_path = work / "railway-postgres-ca.pem"
+    ca_path.write_text(ca_pem, encoding="utf-8")
+    os.chmod(ca_path, 0o600)
+    database_url = secure_database_uri(database_url, str(ca_path))
+    uploaded_keys: list[str] = []
     s3 = boto3.client(
         "s3", endpoint_url=endpoint,
         region_name=os.environ.get("AWS_DEFAULT_REGION") or "auto",
@@ -162,7 +198,7 @@ def main() -> None:
         databases = []
         for index, name in enumerate(names):
             archive = f"database-{index:03d}.dump"
-            source_url = database_uri(database_url, name)
+            source_url = database_uri(database_url, name, str(ca_path))
             run(["pg_dump", "--format=custom", "--compress=0", "--file",
                  str(work / archive), "--dbname", source_url])
             databases.append({
@@ -207,7 +243,7 @@ def main() -> None:
                       ContentType="application/octet-stream",
                       Metadata={"paca-format": "aes-256-gcm-v1",
                                 "sha256": encrypted_sha, "created-at": timestamp})
-        uploaded = True
+        uploaded_keys.append(object_key)
         downloaded = s3.get_object(Bucket=bucket, Key=object_key)["Body"].read()
         if hashlib.sha256(downloaded).hexdigest() != encrypted_sha or not downloaded.startswith(MAGIC):
             raise RuntimeError("downloaded encrypted object checksum/envelope check failed")
@@ -230,29 +266,71 @@ def main() -> None:
             bundle.extractall(restore_dir, filter="data")
         verified_manifest = json.loads((restore_dir / "manifest.json").read_text(encoding="utf-8"))
         restore_result = restore_test(restore_dir, verified_manifest)
+        evidence = {
+            "event": "PACA_PROTOTYPE_BACKUP_RESTORE_PASS",
+            "object_key": object_key,
+            "encrypted_sha256": encrypted_sha,
+            "plaintext_archive_sha256": plaintext_sha,
+            "database_count": len(databases),
+            "databases": [
+                {"name": entry["name"], "user_object_count": entry["user_object_count"]}
+                for entry in databases
+            ],
+            "server_version": manifest["server_version"],
+            "downloaded_and_decrypted": True,
+            "restore_test": restore_result,
+            "verified_at": datetime.now(UTC).isoformat(),
+        }
+        evidence_plain = json.dumps(
+            evidence, separators=(",", ":"), sort_keys=True,
+        ).encode("utf-8")
+        evidence_nonce = os.urandom(12)
+        evidence_encrypted = MAGIC + evidence_nonce + AESGCM(key).encrypt(
+            evidence_nonce, evidence_plain,
+            AAD_PREFIX + evidence_key.encode("utf-8"),
+        )
+        evidence_sha = hashlib.sha256(evidence_encrypted).hexdigest()
+        s3.put_object(
+            Bucket=bucket, Key=evidence_key, Body=evidence_encrypted,
+            ContentType="application/octet-stream",
+            Metadata={"paca-format": "aes-256-gcm-evidence-v1", "sha256": evidence_sha},
+        )
+        uploaded_keys.append(evidence_key)
+        evidence_downloaded = s3.get_object(
+            Bucket=bucket, Key=evidence_key,
+        )["Body"].read()
+        if hashlib.sha256(evidence_downloaded).hexdigest() != evidence_sha:
+            raise RuntimeError("recovery evidence object checksum mismatch")
+        evidence_nonce_check = evidence_downloaded[len(MAGIC):len(MAGIC) + 12]
+        evidence_plain_check = AESGCM(key).decrypt(
+            evidence_nonce_check, evidence_downloaded[len(MAGIC) + 12:],
+            AAD_PREFIX + evidence_key.encode("utf-8"),
+        )
+        if evidence_plain_check != evidence_plain:
+            raise RuntimeError("downloaded recovery evidence authentication failed")
         download_url = s3.generate_presigned_url(
             "get_object", Params={"Bucket": bucket, "Key": object_key}, ExpiresIn=900,
         )
+        evidence_url = s3.generate_presigned_url(
+            "get_object", Params={"Bucket": bucket, "Key": evidence_key}, ExpiresIn=900,
+        )
         print(json.dumps({
-            "event": "PACA_PROTOTYPE_BACKUP_RESTORE_PASS",
-            "object_key": object_key,
-            "database_count": len(databases),
+            **evidence,
             "encrypted_bytes": len(encrypted),
-            "encrypted_sha256": encrypted_sha,
-            "plaintext_archive_sha256": plaintext_sha,
-            "downloaded_and_decrypted": True,
-            "restore_test": restore_result,
-            "presigned_download_url": download_url,
+            "evidence_object_key": evidence_key,
+            "evidence_encrypted_sha256": evidence_sha,
+            "backup_presigned_download_url": download_url,
+            "evidence_presigned_download_url": evidence_url,
             "url_expires_seconds": 900,
         }, separators=(",", ":"), sort_keys=True), flush=True)
     except Exception as exc:
         delete_error_type = None
-        object_removed = not uploaded
-        if uploaded:
+        object_removed = not uploaded_keys
+        for uploaded_key in reversed(uploaded_keys):
             try:
-                s3.delete_object(Bucket=bucket, Key=object_key)
-                object_removed = True
+                s3.delete_object(Bucket=bucket, Key=uploaded_key)
             except (BotoCoreError, ClientError) as cleanup_error:
+                object_removed = False
                 delete_error_type = type(cleanup_error).__name__
         print(json.dumps({
             "event": "PACA_PROTOTYPE_BACKUP_RESTORE_FAILED",
