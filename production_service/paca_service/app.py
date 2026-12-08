@@ -705,6 +705,20 @@ def _governance_csv(snapshot: dict[str, Any]) -> str:
             row["review_due_at"] or row["updated_at"],
             int(row["likelihood"]) * int(row["impact"]), "",
         )
+    for row in items.get("mitigations", []):
+        write_row(
+            "mitigation", row["mitigation_id"], row["status"], "", row["title"],
+            row["owner_subject"], "", row["risk_id"],
+            row["due_at"] or row["updated_at"], row["version"], "",
+        )
+    for row in items.get("mitigation_evidence", []):
+        write_row(
+            "mitigation_evidence", row["evidence_id"], row["verification_status"], "",
+            row["evidence_type"], row["submitted_by"], "",
+            f"{row['risk_id']}:{row['mitigation_id']}:{row['evidence_reference']}",
+            row["verified_at"] or row["created_at"], row["version"],
+            f"sha256:{row['sha256']}",
+        )
     for row in items["alerts"]:
         write_row(
             "alert", row["alert_id"], row["status"], row["severity"], row["title"],
