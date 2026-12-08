@@ -8,6 +8,7 @@ import io
 import json
 import tarfile
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 import pytest
@@ -394,3 +395,42 @@ def test_backup_key_escrow_rejects_short_rsa_keys() -> None:
     ).decode("ascii")
     with pytest.raises(RuntimeError, match="at least 3072 bits"):
         backup.wrap_backup_encryption_key(bytes.fromhex("ab" * 32), public_pem)
+
+def test_database_audit_query_is_read_only_and_never_selects_hmac_material() -> None:
+    sql = backup.DATABASE_AUDIT_SQL
+    assert sql.lstrip().startswith("BEGIN READ ONLY;")
+    assert "SET LOCAL statement_timeout" in sql
+    assert "tenant_context_keys" in sql
+    assert "key_material" not in sql
+    assert "has_table_privilege" in sql
+    assert "relrowsecurity" in sql
+
+
+def test_database_audit_uses_verified_tls_and_parses_only_catalog_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, object] = {}
+    expected = {"database": "railway", "runtime_role": {"exists": True}}
+
+    def fake_run(args: list[str], *, stdout=None, env=None):
+        captured["args"] = args
+        return SimpleNamespace(stdout=json.dumps(expected) + "\\n")
+
+    monkeypatch.setattr(backup, "run", fake_run)
+    ca_pem = (
+        "-----BEGIN CERTIFICATE-----\\n"
+        "ZmFrZS1jZXJ0aWZpY2F0ZS1kYXRh\\n"
+        "-----END CERTIFICATE-----\\n"
+    )
+    report = backup.audit_database_read_only(
+        "postgresql://admin:secret@db.example:5432/railway", ca_pem
+    )
+
+    args = captured["args"]
+    database_uri_arg = args[args.index("--dbname") + 1]
+    assert "sslmode=verify-full" in database_uri_arg
+    assert "sslrootcert=" in database_uri_arg
+    assert report["event"] == "PACA_PROTOTYPE_DATABASE_READONLY_AUDIT"
+    assert report["sensitive_key_material_returned"] is False
+    assert report["runtime_role"]["exists"] is True
+    assert "secret" not in json.dumps(report)
