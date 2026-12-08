@@ -121,7 +121,7 @@ def object_count(db_url: str, *, env: dict[str, str] | None = None) -> int:
         WHERE n.nspname <> 'information_schema'
           AND n.nspname NOT LIKE 'pg_%'
           AND c.relkind IN ('r','p','v','m','S','f')
-    """), env=env)
+    """, env=env))
 
 
 def restore_test(bundle_dir: Path, manifest: dict) -> dict:
