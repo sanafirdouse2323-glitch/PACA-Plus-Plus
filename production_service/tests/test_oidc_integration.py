@@ -1337,6 +1337,21 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                         final_dashboard.json()["summary"]["incidents"]["by_status"]["contained"]
                         >= 1
                     )
+                    final_data = final_dashboard.json()
+                    assert final_data["summary"]["risks"]["total"] >= 1
+                    assert final_data["summary"]["mitigations"]["by_status"]["completed"] >= 1
+                    assert (
+                        final_data["summary"]["mitigation_evidence"]["by_verification_status"]["accepted"]
+                        >= 1
+                    )
+                    assert any(
+                        str(item["mitigation_id"]) == str(mitigation_id)
+                        for item in final_data["items"]["mitigations"]
+                    )
+                    assert any(
+                        str(item["evidence_id"]) == str(evidence_id)
+                        for item in final_data["items"]["mitigation_evidence"]
+                    )
 
                 report = benchmark.report()
                 assert report["paca_plus_plus"]["attack_attempts"] == 8
