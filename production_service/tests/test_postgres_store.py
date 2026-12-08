@@ -3613,6 +3613,46 @@ class TestPostgresStoreIntegration:
             scope_type="department", scope_value="engineering", policy_id=department_policy,
         )
 
+        # The resolver's shared scope lock must block changes to inherited
+        # assignments until the caller's transaction commits. Otherwise, an
+        # execution claim could validate a broader policy after a narrower
+        # assignment has committed.
+        with self.store.pool.connection() as contender, contender.transaction():
+            with self.store.pool.connection() as resolver_conn, resolver_conn.transaction():
+                self.store._set_tenant_context(
+                    resolver_conn, self.tenant_id, self.principal_id
+                )
+                resolved = resolver_conn.execute(
+                    """
+                    SELECT * FROM public.paca_lock_active_ai_application_policy(
+                        %s, %s, %s
+                    )
+                    """,
+                    (
+                        self.tenant_id, self.principal_id,
+                        UUID(str(department_target["application_id"])),
+                    ),
+                ).fetchone()
+                assert resolved is not None
+                scope_lock = contender.execute(
+                    """
+                    SELECT pg_try_advisory_xact_lock(
+                        hashtextextended('paca-policy-scope:' || %s, 0)
+                    ) AS acquired
+                    """,
+                    (self.tenant_id,),
+                ).fetchone()["acquired"]
+                assert scope_lock is False
+            scope_lock_after_resolver = contender.execute(
+                """
+                SELECT pg_try_advisory_xact_lock(
+                    hashtextextended('paca-policy-scope:' || %s, 0)
+                ) AS acquired
+                """,
+                (self.tenant_id,),
+            ).fetchone()["acquired"]
+            assert scope_lock_after_resolver is True
+
         effective = self.store.fetch_active_ai_application_policy(
             self.tenant_id, self.principal_id, str(department_target["application_id"])
         )
