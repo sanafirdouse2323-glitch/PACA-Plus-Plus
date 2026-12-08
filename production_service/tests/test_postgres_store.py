@@ -3034,6 +3034,182 @@ class TestPostgresStoreIntegration:
             old_policy_permit.permit_id, self.tenant_id, self.principal_id
         ).status == "revoked"
 
+    def test_policy_inheritance_precedence_fallback_and_fail_closed_behavior(self):
+        definition = {
+            "schema_version": 1,
+            "allowed_actions": ["file.read"],
+            "data_protection": [
+                {"detector": "email", "input_action": "redact", "output_action": "redact"},
+                {"detector": "phone", "input_action": "redact", "output_action": "redact"},
+                {"detector": "payment_card", "input_action": "block", "output_action": "block"},
+                {"detector": "credential", "input_action": "block", "output_action": "block"},
+                {"detector": "pan", "input_action": "block", "output_action": "block"},
+            ],
+        }
+        test_summary = {
+            "case_count": 3,
+            "outcomes": {"allow": 1, "redact": 1, "block": 1},
+            "detector_counts": {"email": 1, "payment_card": 1},
+            "failed_cases": 0,
+        }
+
+        def create_application(name: str, department: str, environment: str) -> dict[str, Any]:
+            app = self.store.create_ai_application(
+                tenant_id=self.tenant_id,
+                actor_subject=self.principal_id,
+                request_id="inherit-app-create-" + uuid4().hex,
+                workload_subject="inherit-workload-" + uuid4().hex,
+                name=name,
+                owner_subject="inherit-owner",
+                department_id=department,
+                provider="synthetic",
+                model="synthetic-v1",
+                purpose="Policy inheritance integration fixture.",
+                environment=environment,
+                data_scopes=["test-scope"],
+            )
+            reviewed = self.store.review_ai_application(
+                tenant_id=self.tenant_id,
+                reviewer_subject="inherit-app-reviewer",
+                request_id="inherit-app-review-" + uuid4().hex,
+                application_id=str(app["application_id"]),
+                new_status="approved",
+                rationale="Approve the synthetic workload used by inheritance tests.",
+                conditions={},
+            )
+            assert reviewed is not None and reviewed["status"] == "approved"
+            return app
+
+        def activate_policy(application_id: str) -> str:
+            version = self.store.create_ai_application_policy(
+                tenant_id=self.tenant_id,
+                actor_subject=self.principal_id,
+                request_id="inherit-policy-create-" + uuid4().hex,
+                application_id=application_id,
+                name="Inherited test policy",
+                definition=definition,
+            )
+            policy_id = str(version["policy_id"])
+            self.store.mark_ai_application_policy_tested(
+                tenant_id=self.tenant_id,
+                actor_subject=self.principal_id,
+                request_id="inherit-policy-test-" + uuid4().hex,
+                policy_id=policy_id,
+                version_number=1,
+                test_digest=canonical_digest({"inheritance": policy_id}),
+                test_summary=test_summary,
+            )
+            approved = self.store.review_ai_application_policy_version(
+                tenant_id=self.tenant_id,
+                reviewer_subject="inherit-policy-reviewer",
+                request_id="inherit-policy-review-" + uuid4().hex,
+                policy_id=policy_id,
+                version_number=1,
+                decision="approved",
+                rationale="Independently approve the tested inherited policy.",
+            )
+            assert approved is not None and approved["status"] == "approved"
+            active = self.store.activate_ai_application_policy_version(
+                tenant_id=self.tenant_id,
+                actor_subject="inherit-policy-operator",
+                request_id="inherit-policy-activate-" + uuid4().hex,
+                policy_id=policy_id,
+                version_number=1,
+                rationale="Activate the independently approved inherited policy.",
+            )
+            assert active is not None and active["status"] == "active"
+            return policy_id
+
+        department_source = create_application("Department source", "engineering", "dev")
+        environment_source = create_application("Environment source", "finance", "production")
+        tenant_source = create_application("Tenant source", "finance", "staging")
+        direct_target = create_application("Direct target", "engineering", "production")
+        department_target = create_application("Department target", "engineering", "production")
+        environment_target = create_application("Environment target", "support", "production")
+        tenant_target = create_application("Tenant target", "support", "staging")
+        no_fallback_target = create_application("Fail-closed target", "engineering", "production")
+
+        department_policy = activate_policy(str(department_source["application_id"]))
+        environment_policy = activate_policy(str(environment_source["application_id"]))
+        tenant_policy = activate_policy(str(tenant_source["application_id"]))
+        direct_policy = activate_policy(str(direct_target["application_id"]))
+
+        self.store.set_ai_policy_scope_assignment(
+            tenant_id=self.tenant_id, actor_subject=self.principal_id,
+            request_id="inherit-tenant-" + uuid4().hex,
+            scope_type="tenant", scope_value="*", policy_id=tenant_policy,
+        )
+        self.store.set_ai_policy_scope_assignment(
+            tenant_id=self.tenant_id, actor_subject=self.principal_id,
+            request_id="inherit-environment-" + uuid4().hex,
+            scope_type="environment", scope_value="production", policy_id=environment_policy,
+        )
+        self.store.set_ai_policy_scope_assignment(
+            tenant_id=self.tenant_id, actor_subject=self.principal_id,
+            request_id="inherit-department-" + uuid4().hex,
+            scope_type="department", scope_value="engineering", policy_id=department_policy,
+        )
+
+        effective = self.store.fetch_active_ai_application_policy(
+            self.tenant_id, self.principal_id, str(department_target["application_id"])
+        )
+        assert effective is not None and effective["policy_id"] == department_policy
+        effective = self.store.fetch_active_ai_application_policy(
+            self.tenant_id, self.principal_id, str(environment_target["application_id"])
+        )
+        assert effective is not None and effective["policy_id"] == environment_policy
+        effective = self.store.fetch_active_ai_application_policy(
+            self.tenant_id, self.principal_id, str(tenant_target["application_id"])
+        )
+        assert effective is not None and effective["policy_id"] == tenant_policy
+
+        # A direct policy overrides every inherited scope.
+        effective = self.store.fetch_active_ai_application_policy(
+            self.tenant_id, self.principal_id, str(direct_target["application_id"])
+        )
+        assert effective is not None and effective["policy_id"] == direct_policy
+
+        assignments = self.store.list_ai_policy_scope_assignments(
+            self.tenant_id, self.principal_id
+        )
+        assert {(row["scope_type"], row["scope_value"]) for row in assignments} == {
+            ("tenant", "*"), ("environment", "production"), ("department", "engineering")
+        }
+
+        # Removing a specific assignment reveals the next broader scope.
+        assert self.store.remove_ai_policy_scope_assignment(
+            tenant_id=self.tenant_id, actor_subject=self.principal_id,
+            request_id="inherit-remove-department-" + uuid4().hex,
+            scope_type="department", scope_value="engineering",
+        )
+        effective = self.store.fetch_active_ai_application_policy(
+            self.tenant_id, self.principal_id, str(no_fallback_target["application_id"])
+        )
+        assert effective is not None and effective["policy_id"] == environment_policy
+
+        # Reinstall it, then deactivate its policy. The resolver must fail closed,
+        # not silently use the still-active environment or tenant policy.
+        self.store.set_ai_policy_scope_assignment(
+            tenant_id=self.tenant_id, actor_subject=self.principal_id,
+            request_id="inherit-restore-department-" + uuid4().hex,
+            scope_type="department", scope_value="engineering", policy_id=department_policy,
+        )
+        assert self.store.deactivate_ai_application_policy(
+            tenant_id=self.tenant_id, actor_subject=self.principal_id,
+            request_id="inherit-deactivate-department-policy-" + uuid4().hex,
+            policy_id=department_policy,
+            rationale="Deactivate the department policy to test fail-closed resolution.",
+        )
+        assert self.store.fetch_active_ai_application_policy(
+            self.tenant_id, self.principal_id, str(no_fallback_target["application_id"])
+        ) is None
+        # The direct application policy remains effective despite the inactive
+        # department policy because direct scope has the highest precedence.
+        effective = self.store.fetch_active_ai_application_policy(
+            self.tenant_id, self.principal_id, str(direct_target["application_id"])
+        )
+        assert effective is not None and effective["policy_id"] == direct_policy
+
     def test_enterprise_policy_tables_are_tenant_rls_and_runtime_write_fenced(self):
         with self.store.pool.connection() as conn:
             rows = conn.execute(
