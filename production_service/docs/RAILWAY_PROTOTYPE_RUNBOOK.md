@@ -35,10 +35,10 @@ Do not update the API source or expected-revision variable by itself. A revision
    logs, and command history.
 4. Take a verified PostgreSQL backup. Stop `paca-api` and every other
    service or worker using the `paca_runtime` database credentials. Keep them
-   stopped throughout role bootstrap, all five SQL migrations and HMAC-key provisioning.
+   stopped throughout role bootstrap, all six SQL migrations and HMAC-key provisioning.
    From a trusted migration host, run
    `production_service/db-init/000-runtime-role.sh` as the database
-   administrator before any of the five SQL migration files. Set `PACA_RUNTIME_PASSWORD` to the
+   administrator before any of the six SQL migration files. Set `PACA_RUNTIME_PASSWORD` to the
    exact password currently configured in the API's `PACA_DATABASE_URL`;
    do not rotate it unless the API secret is coordinated before restart. The
    bootstrap resets the role's elevated attributes, removes its direct role
@@ -47,9 +47,11 @@ Do not update the API source or expected-revision variable by itself. A revision
    Then apply, as the same trusted database administrator identity throughout, `paca_service/schema.sql`,
    `paca_service/security_monitoring.sql`,
    `paca_service/incident_management.sql`,
-   `paca_service/enterprise_policy.sql`, and finally
-   `paca_service/runtime_grants.sql`. The schema, monitoring, incident and
-   enterprise-policy migrations create tenant-scoped application/risk/alert/
+   `paca_service/enterprise_policy.sql`, then
+   `paca_service/risk_mitigation.sql`, and finally
+   `paca_service/runtime_grants.sql`. The schema, monitoring, incident,
+   enterprise-policy and risk-mitigation migrations create tenant-scoped
+   application/risk/alert/
    incident/policy objects and restore trusted ownership; the grants migration
    restores only the reviewed runtime capabilities. If role
    bootstrap, any migration or key provisioning fails, leave runtime
