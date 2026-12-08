@@ -4126,7 +4126,7 @@ def test_policy_scope_assignment_routes_require_governance_roles_and_are_tenant_
             "DELETE",
             "/v1/policies/assignments",
             headers=auth_headers("signed-by-security"),
-            json={"scope_type": "department", "scope_value": "support"},
+            json={"scope_type": "department", "scope_value": "customer-service"},
         )
         assert removed.status_code == 200, removed.text
         assert removed.json()["removed"] is True
