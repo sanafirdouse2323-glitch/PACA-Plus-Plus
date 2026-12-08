@@ -79,6 +79,10 @@ agent/langgraph_tests/test_langgraph_adapter.py
 agent/requirements-langgraph.txt
 ```
 
+**Required thread-ownership contract:** `build_paca_langgraph_agent` requires a `thread_identity_resolver`. The host must authenticate the request using a server-side session, look up the requested conversation, verify that the authenticated principal owns it, and return `(verified_tenant_id, verified_principal_id, server_controlled_thread_id)`. Do not derive these values from model arguments or trust caller-supplied tenant/principal fields in `RunnableConfig`. The adapter derives a tenant/principal/thread-scoped checkpoint key before reading history, discards caller-selected checkpoint namespace/ID values, and rejects a PACA authorization response whose tenant/principal differs from the resolved owner. Resolver failure is fail-closed.
+
+The built-in graph does not use the supplied `BaseStore`; custom host nodes must independently namespace all long-term-store access. Every host entry point—including state inspection, history, updates, streaming and resume—must use the wrapped graph returned by the builder, never an unwrapped `CompiledStateGraph` or raw checkpointer. Host-side integration still needs its own authorization and bypass tests.
+
 This is a real LangGraph `StateGraph` integration, separate from the prototype's vendor-neutral
 `GuardedAgentRuntime`. The model is bound only to a host-configured allowlist of
 `PACAOperation` tools. Each tool fixes its PACA action in host configuration, accepts a

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from uuid import UUID
+import hashlib
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
@@ -93,7 +94,13 @@ def operation():
     )
 
 
-def build_graph(model, client, *, checkpointer=None, store=None, operation_ledger=None):
+def build_graph(
+    model, client, *, checkpointer=None, store=None, operation_ledger=None,
+    thread_identity_resolver=None,
+):
+    resolver = thread_identity_resolver or (
+        lambda config: (client.tenant_id, client.principal_id, config["configurable"]["thread_id"])
+    )
     return build_paca_langgraph_agent(
         model=model,
         paca_client=client,
@@ -101,6 +108,7 @@ def build_graph(model, client, *, checkpointer=None, store=None, operation_ledge
         checkpointer=checkpointer or InMemorySaver(),
         store=store or InMemoryStore(),
         operation_ledger=operation_ledger or InMemoryOperationLedger(),
+        thread_identity_resolver=resolver,
     )
 
 
@@ -292,6 +300,55 @@ def test_permit_is_not_refreshed_after_dispatch_may_have_started():
     assert renewed.dispatch_started is True
     assert renewed.permit_id == PERMIT_ID
 
+
+def test_checkpoint_state_isolated_when_external_thread_id_is_reused_across_identities():
+    checkpointer = InMemorySaver()
+    store = InMemoryStore()
+    config = {"configurable": {
+        "thread_id": "caller-visible-shared-thread",
+        "checkpoint_id": "attacker-selected-history",
+        "checkpoint_ns": "untrusted-namespace",
+        "_paca_verified_tenant_id": "caller-forged-tenant",
+        "_paca_verified_principal_id": "caller-forged-principal",
+    }}
+    client_a = FakePACAClient(tenant_id="tenant-a", principal_id="alice")
+    graph_a = build_graph(
+        FakeModel([tool_call(), AIMessage(content="tenant-a-private-history")]), client_a,
+        checkpointer=checkpointer, store=store,
+        thread_identity_resolver=lambda _cfg: ("tenant-a", "alice", "server-thread-17"),
+    )
+    graph_a.invoke({"messages": [HumanMessage(content="Tenant A request")]}, config)
+
+    client_b = FakePACAClient(tenant_id="tenant-b", principal_id="bob")
+    model_b = FakeModel([tool_call(), AIMessage(content="tenant-b-response")])
+    graph_b = build_graph(
+        model_b, client_b, checkpointer=checkpointer, store=store,
+        thread_identity_resolver=lambda _cfg: ("tenant-b", "bob", "server-thread-17"),
+    )
+    result = graph_b.invoke({"messages": [HumanMessage(content="Tenant B request")]}, config)
+    assert result["messages"][-1].content == "tenant-b-response"
+    assert len(model_b.messages_seen[0]) == 1
+    assert all(getattr(message, "content", None) != "tenant-a-private-history"
+               for message in model_b.messages_seen[0])
+    assert client_b.executions
+
+
+def test_gateway_identity_must_match_resolved_checkpoint_owner_before_journal_write():
+    client = FakePACAClient(tenant_id="tenant-b", principal_id="bob")
+    model = FakeModel([tool_call()])
+    ledger = InMemoryOperationLedger()
+    graph = build_graph(
+        model, client, operation_ledger=ledger,
+        thread_identity_resolver=lambda _cfg: ("tenant-a", "alice", "server-thread-9"),
+    )
+    with pytest.raises(PACAFrameworkError, match="paca_gateway_identity_does_not_match_host_thread_owner"):
+        graph.invoke({"messages": [HumanMessage(content="Read report-1.")]},
+                     {"configurable": {"thread_id": "conversation-9"}})
+    checkpoint_id = "paca-lg-" + hashlib.sha256(
+        b"paca-langgraph-checkpoint-v1\0tenant-a\0alice\0server-thread-9"
+    ).hexdigest()
+    assert client.executions == []
+    assert ledger.get("tenant-b", "bob", checkpoint_id, "call-001") is None
 
 def test_gateway_unknown_outcome_is_not_converted_to_model_retry_instruction():
     client = FakePACAClient([
