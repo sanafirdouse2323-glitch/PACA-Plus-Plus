@@ -1,8 +1,8 @@
 """Reject ambiguous HTTP headers and bound request-body consumption at the ASGI boundary."""
 from __future__ import annotations
 
-from collections import Counter
 import re
+from collections import Counter
 
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
