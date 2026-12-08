@@ -42,7 +42,6 @@ from .data_protection import (
 from .demo_console import create_demo_console_router
 from .governance_console import create_governance_console_router
 from .evidence_vault import (
-    ALLOWED_CONTENT_TYPES,
     MAX_EVIDENCE_BYTES,
     EvidenceVault,
     EvidenceVaultIntegrityError,
