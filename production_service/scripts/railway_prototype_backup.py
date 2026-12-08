@@ -28,6 +28,201 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 MAGIC = b"PACAENC1"
 AAD_PREFIX = b"PACA-PROTOTYPE-POSTGRES-BACKUP-V1\x00"
 
+DATABASE_AUDIT_SQL = r"""
+BEGIN READ ONLY;
+SET LOCAL statement_timeout = '10s';
+SELECT jsonb_build_object(
+    'database', current_database(),
+    'server_version_num', current_setting('server_version_num'),
+    'current_user', current_user,
+    'runtime_role', COALESCE(
+        (
+            SELECT jsonb_build_object(
+                'exists', TRUE,
+                'login', rolcanlogin,
+                'superuser', rolsuper,
+                'create_role', rolcreaterole,
+                'create_database', rolcreatedb,
+                'inherit', rolinherit,
+                'bypass_rls', rolbypassrls,
+                'replication', rolreplication,
+                'valid_until', rolvaliduntil
+            )
+            FROM pg_roles
+            WHERE rolname = 'paca_runtime'
+        ),
+        jsonb_build_object('exists', FALSE)
+    ),
+    'runtime_memberships', (
+        SELECT COALESCE(
+            jsonb_agg(parent.rolname ORDER BY parent.rolname),
+            '[]'::jsonb
+        )
+        FROM pg_auth_members AS membership
+        JOIN pg_roles AS member ON member.oid = membership.member
+        JOIN pg_roles AS parent ON parent.oid = membership.roleid
+        WHERE member.rolname = 'paca_runtime'
+    ),
+    'runtime_database_privileges', jsonb_build_object(
+        'connect', CASE WHEN to_regrole('paca_runtime') IS NOT NULL
+            THEN has_database_privilege('paca_runtime', current_database(), 'CONNECT')
+            ELSE FALSE END,
+        'create', CASE WHEN to_regrole('paca_runtime') IS NOT NULL
+            THEN has_database_privilege('paca_runtime', current_database(), 'CREATE')
+            ELSE FALSE END,
+        'temporary', CASE WHEN to_regrole('paca_runtime') IS NOT NULL
+            THEN has_database_privilege('paca_runtime', current_database(), 'TEMP')
+            ELSE FALSE END
+    ),
+    'schemas', (
+        SELECT COALESCE(
+            jsonb_agg(
+                jsonb_build_object(
+                    'name', requested.name,
+                    'exists', ns.oid IS NOT NULL,
+                    'owner', CASE WHEN ns.oid IS NOT NULL
+                        THEN pg_get_userbyid(ns.nspowner) ELSE NULL END,
+                    'runtime_usage', CASE
+                        WHEN ns.oid IS NOT NULL AND to_regrole('paca_runtime') IS NOT NULL
+                        THEN has_schema_privilege('paca_runtime', ns.oid, 'USAGE')
+                        ELSE FALSE END,
+                    'runtime_create', CASE
+                        WHEN ns.oid IS NOT NULL AND to_regrole('paca_runtime') IS NOT NULL
+                        THEN has_schema_privilege('paca_runtime', ns.oid, 'CREATE')
+                        ELSE FALSE END
+                )
+                ORDER BY requested.name
+            ),
+            '[]'::jsonb
+        )
+        FROM (VALUES ('public'), ('paca_private')) AS requested(name)
+        LEFT JOIN pg_namespace AS ns ON ns.nspname = requested.name
+    ),
+    'required_tables', (
+        SELECT COALESCE(
+            jsonb_object_agg(
+                requested.name,
+                to_regclass(format('public.%I', requested.name)) IS NOT NULL
+            ),
+            '{}'::jsonb
+        )
+        FROM unnest(ARRAY[
+            'protected_resources',
+            'authz_permits',
+            'authz_executions',
+            'audit_events',
+            'ai_applications',
+            'ai_application_reviews',
+            'ai_risks',
+            'ai_risk_history',
+            'ai_risk_mitigations',
+            'ai_risk_mitigation_history',
+            'ai_risk_mitigation_evidence',
+            'ai_risk_mitigation_evidence_history',
+            'security_alerts',
+            'security_alert_history',
+            'security_incidents',
+            'security_incident_history',
+            'ai_application_policies',
+            'ai_application_policy_versions',
+            'ai_application_policy_history'
+        ]::text[]) AS requested(name)
+    ),
+    'tables', (
+        SELECT COALESCE(
+            jsonb_agg(
+                jsonb_build_object(
+                    'schema', n.nspname,
+                    'name', c.relname,
+                    'owner', pg_get_userbyid(c.relowner),
+                    'rls_enabled', c.relrowsecurity,
+                    'rls_forced', c.relforcerowsecurity,
+                    'runtime_select', CASE WHEN to_regrole('paca_runtime') IS NOT NULL
+                        THEN has_table_privilege('paca_runtime', c.oid, 'SELECT')
+                        ELSE FALSE END,
+                    'runtime_insert', CASE WHEN to_regrole('paca_runtime') IS NOT NULL
+                        THEN has_table_privilege('paca_runtime', c.oid, 'INSERT')
+                        ELSE FALSE END,
+                    'runtime_update', CASE WHEN to_regrole('paca_runtime') IS NOT NULL
+                        THEN has_table_privilege('paca_runtime', c.oid, 'UPDATE')
+                        ELSE FALSE END,
+                    'runtime_delete', CASE WHEN to_regrole('paca_runtime') IS NOT NULL
+                        THEN has_table_privilege('paca_runtime', c.oid, 'DELETE')
+                        ELSE FALSE END,
+                    'runtime_truncate', CASE WHEN to_regrole('paca_runtime') IS NOT NULL
+                        THEN has_table_privilege('paca_runtime', c.oid, 'TRUNCATE')
+                        ELSE FALSE END
+                )
+                ORDER BY n.nspname, c.relname
+            ),
+            '[]'::jsonb
+        )
+        FROM pg_class AS c
+        JOIN pg_namespace AS n ON n.oid = c.relnamespace
+        WHERE n.nspname IN ('public', 'paca_private')
+          AND c.relkind IN ('r', 'p')
+    ),
+    'tenant_context_key_store', jsonb_build_object(
+        'exists', to_regclass('paca_private.tenant_context_keys') IS NOT NULL,
+        'row_count', (
+            SELECT count(*) FROM paca_private.tenant_context_keys
+        ),
+        'enabled_count', (
+            SELECT count(*) FROM paca_private.tenant_context_keys WHERE enabled
+        ),
+        'key_ids', (
+            SELECT COALESCE(jsonb_agg(key_id ORDER BY key_id), '[]'::jsonb)
+            FROM paca_private.tenant_context_keys
+        ),
+        'runtime_can_select', CASE WHEN to_regrole('paca_runtime') IS NOT NULL
+            THEN has_table_privilege('paca_runtime', 'paca_private.tenant_context_keys', 'SELECT')
+            ELSE FALSE END
+    ),
+    'functions', (
+        SELECT COALESCE(
+            jsonb_agg(
+                jsonb_build_object(
+                    'name', p.proname,
+                    'arguments', pg_get_function_identity_arguments(p.oid),
+                    'owner', pg_get_userbyid(p.proowner),
+                    'security_definer', p.prosecdef,
+                    'runtime_execute', CASE WHEN to_regrole('paca_runtime') IS NOT NULL
+                        THEN has_function_privilege('paca_runtime', p.oid, 'EXECUTE')
+                        ELSE FALSE END
+                )
+                ORDER BY p.proname, pg_get_function_identity_arguments(p.oid)
+            ),
+            '[]'::jsonb
+        )
+        FROM pg_proc AS p
+        JOIN pg_namespace AS n ON n.oid = p.pronamespace
+        WHERE n.nspname = 'public'
+          AND p.proname LIKE 'paca_%'
+    ),
+    'row_security_policy_counts', (
+        SELECT COALESCE(
+            jsonb_object_agg(policy_counts.tablename, policy_counts.policy_count),
+            '{}'::jsonb
+        )
+        FROM (
+            SELECT tablename, count(*) AS policy_count
+            FROM pg_policies
+            WHERE schemaname = 'public'
+            GROUP BY tablename
+        ) AS policy_counts
+    ),
+    'extensions', (
+        SELECT COALESCE(
+            jsonb_agg(jsonb_build_object('name', extname, 'version', extversion) ORDER BY extname),
+            '[]'::jsonb
+        )
+        FROM pg_extension
+        WHERE extname IN ('pgcrypto')
+    )
+)::text;
+COMMIT;
+"""
+
 
 def terminate_for_cleanup(signum: int, _frame) -> None:
     """Turn orchestrator termination into a catchable cleanup path."""
@@ -133,6 +328,28 @@ def object_count(db_url: str, *, env: dict[str, str] | None = None) -> int:
           AND c.relkind IN ('r','p','v','m','S','f')
     """, env=env))
 
+
+def audit_database_read_only(database_url: str, ca_pem: str) -> dict:
+    """Inspect database roles, ownership, grants and RLS without changing state."""
+    with tempfile.TemporaryDirectory(prefix="paca-db-audit-") as temporary:
+        ca_path = write_ca_certificate(ca_pem, Path(temporary) / "railway-postgres-ca.pem")
+        secure_url = secure_database_uri(database_url, str(ca_path))
+        result = run([
+            "psql", "--no-psqlrc", "--tuples-only", "--no-align",
+            "--set=ON_ERROR_STOP=1", "--dbname", secure_url, "-c", DATABASE_AUDIT_SQL,
+        ])
+        output = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+        if len(output) != 1:
+            raise RuntimeError("read-only database audit returned an unexpected result shape")
+        try:
+            report = json.loads(output[0])
+        except json.JSONDecodeError:
+            raise RuntimeError("read-only database audit returned invalid JSON") from None
+        if not isinstance(report, dict):
+            raise RuntimeError("read-only database audit returned an invalid document")
+        report["event"] = "PACA_PROTOTYPE_DATABASE_READONLY_AUDIT"
+        report["sensitive_key_material_returned"] = False
+        return report
 
 def wrap_backup_encryption_key(key: bytes, public_key_pem: str) -> dict:
     """Wrap the existing backup key to a separately held RSA private key."""
@@ -419,6 +636,14 @@ def restore_test(bundle_dir: Path, manifest: dict) -> dict:
 def main() -> None:
     # Ensure a normal Railway stop takes the backup cleanup path.
     signal.signal(signal.SIGTERM, terminate_for_cleanup)
+    database_audit_only = os.environ.get("PACA_DATABASE_AUDIT_ONLY", "").strip().lower()
+    if database_audit_only == "true":
+        database_audit = audit_database_read_only(required("DATABASE_URL"), required("DB_CA_PEM"))
+        print(json.dumps(database_audit, separators=(",", ":"), sort_keys=True), flush=True)
+        return
+    if database_audit_only not in {"", "false"}:
+        raise RuntimeError("PACA_DATABASE_AUDIT_ONLY must be true or false")
+
     # The encryption key is deliberately stored as a Railway service secret,
     # separately from the S3 backup object. Never print or archive the key.
     key = load_encryption_key(required("PACA_BACKUP_ENCRYPTION_KEY_HEX"))
