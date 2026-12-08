@@ -2432,6 +2432,159 @@ class TestPostgresStoreIntegration:
             )
 
 
+    def test_tenant_directory_enforces_active_risk_mitigation_and_incident_owners(self):
+        application = self.store.create_ai_application(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="directory-app-create-" + uuid4().hex,
+            workload_subject="directory-workload-" + uuid4().hex,
+            name="Directory validation workload",
+            owner_subject="application-owner",
+            department_id="security",
+            provider="synthetic",
+            model="synthetic-v1",
+            purpose="Exercise tenant directory assignment validation.",
+            environment="test",
+            data_scopes=[],
+        )
+        approved = self.store.review_ai_application(
+            tenant_id=self.tenant_id,
+            reviewer_subject="directory-app-reviewer",
+            request_id="directory-app-review-" + uuid4().hex,
+            application_id=application["application_id"],
+            new_status="approved",
+            rationale="Approve the synthetic workload for directory validation.",
+            conditions={},
+        )
+        assert approved is not None and approved["status"] == "approved"
+
+        for subject in ("risk-owner", "mitigation-owner", "incident-responder"):
+            self.store.upsert_tenant_directory_member(
+                tenant_id=self.tenant_id,
+                actor_subject=self.principal_id,
+                request_id="directory-member-" + uuid4().hex,
+                subject=subject,
+                display_name=subject.replace("-", " ").title(),
+                department_id="security",
+                status="active",
+            )
+        self.store.upsert_tenant_directory_member(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="directory-inactive-member-" + uuid4().hex,
+            subject="inactive-member",
+            display_name="Inactive Member",
+            department_id="security",
+            status="inactive",
+        )
+
+        settings = self.store.set_tenant_directory_enforcement(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="directory-enable-" + uuid4().hex,
+            enabled=True,
+        )
+        assert settings["enforcement_enabled"] is True
+
+        def create_risk(owner: str):
+            return self.store.create_ai_risk(
+                tenant_id=self.tenant_id,
+                actor_subject=self.principal_id,
+                request_id="directory-risk-" + uuid4().hex,
+                risk_id=uuid4(),
+                application_id=application["application_id"],
+                category="data_protection",
+                title="Directory validation risk",
+                description="Synthetic risk for testing directory owner checks.",
+                likelihood=2,
+                impact=3,
+                mitigation_plan="Assign the accountable risk owner from the tenant roster.",
+                owner_subject=owner,
+                review_due_at=None,
+            )
+
+        with pytest.raises(psycopg.Error) as missing_owner:
+            create_risk("not-in-directory")
+        assert missing_owner.value.sqlstate == "23514"
+
+        risk = create_risk("risk-owner")
+        risk_id = risk["risk_id"]
+
+        with pytest.raises(psycopg.Error) as inactive_mitigation_owner:
+            self.store.create_ai_risk_mitigation(
+                tenant_id=self.tenant_id,
+                actor_subject=self.principal_id,
+                request_id="directory-mitigation-denied-" + uuid4().hex,
+                risk_id=risk_id,
+                mitigation_id=uuid4(),
+                title="Inactive owner rejected",
+                description="An inactive directory member cannot be assigned a new task.",
+                owner_subject="inactive-member",
+                due_at=None,
+            )
+        assert inactive_mitigation_owner.value.sqlstate == "23514"
+
+        mitigation = self.store.create_ai_risk_mitigation(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="directory-mitigation-" + uuid4().hex,
+            risk_id=risk_id,
+            mitigation_id=uuid4(),
+            title="Valid mitigation owner",
+            description="This task is assigned to an active directory member.",
+            owner_subject="mitigation-owner",
+            due_at=None,
+        )
+        assert mitigation is not None
+
+        with pytest.raises(psycopg.Error) as missing_assignee:
+            self.store.create_security_incident(
+                tenant_id=self.tenant_id,
+                actor_subject=self.principal_id,
+                request_id="directory-incident-denied-" + uuid4().hex,
+                incident_id=uuid4(),
+                application_id=application["application_id"],
+                alert_id=None,
+                severity="medium",
+                title="Unknown assignee rejected",
+                description="An incident cannot be assigned outside the active tenant roster.",
+                assigned_to="unknown-responder",
+            )
+        assert missing_assignee.value.sqlstate == "23514"
+
+        incident = self.store.create_security_incident(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="directory-incident-" + uuid4().hex,
+            incident_id=uuid4(),
+            application_id=application["application_id"],
+            alert_id=None,
+            severity="medium",
+            title="Valid directory assignee",
+            description="This incident is assigned to an active tenant directory member.",
+            assigned_to="incident-responder",
+        )
+        assert incident["assigned_to"] == "incident-responder"
+
+        with self.store.pool.connection() as conn, conn.transaction():
+            self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
+            visible = conn.execute(
+                "SELECT count(*) AS n FROM public.ai_tenant_directory_members WHERE tenant_id = %s",
+                (self.tenant_id,),
+            ).fetchone()["n"]
+            cross_tenant = conn.execute(
+                "SELECT count(*) AS n FROM public.ai_tenant_directory_members WHERE tenant_id = %s",
+                (self.tenant_id + "-other",),
+            ).fetchone()["n"]
+        assert visible == 4
+        assert cross_tenant == 0
+
+        with pytest.raises(InsufficientPrivilege):
+            with self.store.pool.connection() as conn:
+                conn.execute(
+                    "UPDATE public.ai_tenant_directory_history SET rationale='tampered'"
+                )
+
     def test_security_monitoring_detects_repeated_denials_and_tracks_alert_lifecycle(self):
         request_ids = ["monitor-denial-" + uuid4().hex for _ in range(3)]
         for request_id in request_ids:
