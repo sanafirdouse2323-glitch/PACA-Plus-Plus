@@ -36,6 +36,67 @@ def test_backup_object_keys_are_unique_and_keep_evidence_sidecar_paired() -> Non
     assert second_evidence_key == second_backup_key + ".evidence.pacaenc"
 
 
+def test_postgres_children_receive_minimal_environment_without_backup_secrets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, object] = {}
+
+    def fake_run(args, **kwargs):
+        captured["args"] = args
+        captured["env"] = kwargs["env"]
+        return SimpleNamespace(stdout="", returncode=0)
+
+    monkeypatch.setattr(backup.subprocess, "run", fake_run)
+    parent_env = {
+        "PATH": "/usr/bin",
+        "HOME": "/tmp",
+        "LANG": "C.UTF-8",
+        "PGPASSWORD": "db-password",
+        "AWS_ACCESS_KEY_ID": "object-access-key",
+        "AWS_SECRET_ACCESS_KEY": "object-secret-key",
+        "AWS_SESSION_TOKEN": "object-session-token",
+        "AWS_DEFAULT_REGION": "example-region",
+        "PACA_BACKUP_ENCRYPTION_KEY_HEX": "ab" * 32,
+        "PACA_BACKUP_EXPORT_KEY_HEX": "cd" * 32,
+        "PACA_TENANT_CONTEXT_HMAC_KEY": "ef" * 32,
+        "PACA_RUNTIME_DATABASE_URL": "postgresql://runtime:secret@db.example.test/paca",
+        "DATABASE_URL": "postgresql://admin:secret@db.example.test/paca",
+        "DB_CA_PEM": "private certificate material",
+        "PGPASSFILE": "/tmp/untrusted-pgpass",
+    }
+
+    backup.run(
+        [
+            "psql",
+            "--dbname",
+            "postgresql://runtime:db-password@db.example.test/paca",
+        ],
+        env=parent_env,
+    )
+
+    child_env = captured["env"]
+    assert isinstance(child_env, dict)
+    assert child_env["PATH"] == "/usr/bin"
+    assert child_env["HOME"] == "/tmp"
+    assert child_env["PGPASSWORD"] == "db-password"
+    assert set(child_env).issubset(backup._SUBPROCESS_ENV_KEYS)
+    for secret_name in (
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+        "AWS_DEFAULT_REGION",
+        "PACA_BACKUP_ENCRYPTION_KEY_HEX",
+        "PACA_BACKUP_EXPORT_KEY_HEX",
+        "PACA_TENANT_CONTEXT_HMAC_KEY",
+        "PACA_RUNTIME_DATABASE_URL",
+        "DATABASE_URL",
+        "DB_CA_PEM",
+        "PGPASSFILE",
+    ):
+        assert secret_name not in child_env
+    assert all("db-password" not in str(argument) for argument in captured["args"])
+
+
 def test_backup_failure_report_preserves_recovery_references_without_deletion() -> None:
     backup_key = "paca-prototype/postgres-test-unique.pacaenc"
     evidence_key = backup_key + ".evidence.pacaenc"
