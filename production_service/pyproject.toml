@@ -39,6 +39,7 @@ paca_service = [
   "security_monitoring.sql",
   "incident_management.sql",
   "enterprise_policy.sql",
+  "policy_inheritance.sql",
   "risk_mitigation.sql",
   "runtime_grants.sql",
   "audit_export.sql",
