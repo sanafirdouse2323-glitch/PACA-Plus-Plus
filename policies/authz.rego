@@ -7,32 +7,75 @@ import rego.v1
 default allowed := false
 default reason := "default_deny"
 
+# A workload policy is loaded by the gateway from the tenant-scoped,
+# independently reviewed registry. Its definition is part of the permit-bound
+# trusted context. Unassigned legacy workloads retain the existing OPA rules
+# only while enterprise-policy enforcement is not enabled at the gateway.
+enterprise_policy := object.get(input, "enterprise_policy", null)
+
+enterprise_policy_allows if enterprise_policy == null
+enterprise_policy_allows if {
+  input.action in enterprise_policy.definition.allowed_actions
+}
+
+# Department and data-scope tags are trusted resource attributes loaded from PostgreSQL.
+# Untagged resources keep existing behavior. Tagged resources fail closed unless the
+# approved OIDC workload registry context matches every required boundary.
+resource_department_allowed if {
+  attributes := object.get(input.resource, "attributes", {})
+  department_id := object.get(attributes, "department_id", null)
+  department_id == null
+}
+resource_department_allowed if {
+  attributes := object.get(input.resource, "attributes", {})
+  department_id := object.get(attributes, "department_id", null)
+  department_id != null
+  is_string(department_id)
+  department_id != ""
+  workload := object.get(input, "workload", {})
+  is_object(workload)
+  workload_department := object.get(workload, "department_id", null)
+  is_string(workload_department)
+  workload_department == department_id
+}
+
+resource_data_scopes_allowed if {
+  attributes := object.get(input.resource, "attributes", {})
+  required_scopes := object.get(attributes, "data_scopes", [])
+  required_scopes == []
+}
+resource_data_scopes_allowed if {
+  attributes := object.get(input.resource, "attributes", {})
+  required_scopes := object.get(attributes, "data_scopes", [])
+  is_array(required_scopes)
+  count(required_scopes) > 0
+  workload := object.get(input, "workload", {})
+  is_object(workload)
+  workload_scopes := object.get(workload, "data_scopes", null)
+  is_array(workload_scopes)
+  every required_scope in required_scopes {
+    is_string(required_scope)
+    required_scope != ""
+    required_scope in workload_scopes
+  }
+}
+
+resource_boundary_allowed if {
+  resource_department_allowed
+  resource_data_scopes_allowed
+}
+
 owner_or_admin if input.principal.id == input.resource.owner_id
 owner_or_admin if "admin" in input.principal.roles
-
-# Department scope comes only from the verified identity token and trusted
-# resource attributes. Legacy resources without a department retain their
-# existing authorization behavior; department-tagged resources fail closed
-# when the caller has no matching trusted department claim.
-department_scope_allowed if {
-  object.get(input.resource.attributes, "department_id", null) == null
-}
-department_scope_allowed if {
-  "admin" in input.principal.roles
-}
-department_scope_allowed if {
-  input.principal.department_id != null
-  input.principal.department_id == input.resource.attributes.department_id
-}
 
 document_read_allowed if {
   input.action == "document.read"
   input.resource.kind == "document"
   input.resource.status == "active"
   input.principal.tenant_id == input.resource.tenant_id
-  department_scope_allowed
   "document:read" in input.principal.scopes
   owner_or_admin
+  resource_boundary_allowed
 }
 
 document_update_allowed if {
@@ -40,9 +83,9 @@ document_update_allowed if {
   input.resource.kind == "document"
   input.resource.status == "active"
   input.principal.tenant_id == input.resource.tenant_id
-  department_scope_allowed
   "document:write" in input.principal.scopes
   owner_or_admin
+  resource_boundary_allowed
 }
 
 file_read_allowed if {
@@ -50,9 +93,9 @@ file_read_allowed if {
   input.resource.status == "active"
   input.resource.tenant_id == input.principal.tenant_id
   input.resource.kind == "file"
-  department_scope_allowed
   "file:read" in input.principal.scopes
   owner_or_admin
+  resource_boundary_allowed
 }
 
 file_create_allowed if {
@@ -60,9 +103,9 @@ file_create_allowed if {
   input.resource.status == "active"
   input.resource.tenant_id == input.principal.tenant_id
   input.resource.kind == "file"
-  department_scope_allowed
   "file:create" in input.principal.scopes
   owner_or_admin
+  resource_boundary_allowed
 }
 
 registered_tool_allowed if {
@@ -70,27 +113,55 @@ registered_tool_allowed if {
   input.resource.status == "active"
   input.resource.kind == "tool"
   input.resource.tenant_id == input.principal.tenant_id
-  department_scope_allowed
   "tool:invoke" in input.principal.scopes
   tool_name := input.arguments.name
   tool_name in input.principal.tools
+  resource_boundary_allowed
 }
 
-allowed if document_read_allowed
-allowed if document_update_allowed
-allowed if file_read_allowed
-allowed if file_create_allowed
-allowed if registered_tool_allowed
+allowed if {
+  document_read_allowed; enterprise_policy_allows
+}
+allowed if {
+  document_update_allowed; enterprise_policy_allows
+}
+allowed if {
+  file_read_allowed; enterprise_policy_allows
+}
+allowed if {
+  file_create_allowed; enterprise_policy_allows
+}
+allowed if {
+  registered_tool_allowed; enterprise_policy_allows
+}
 
-reason := "document_read_allowed" if document_read_allowed
-reason := "document_update_allowed" if document_update_allowed
-reason := "file_read_allowed" if file_read_allowed
-reason := "file_create_allowed" if file_create_allowed
-reason := "registered_tool_allowed" if registered_tool_allowed
+reason := "document_read_allowed" if {
+  document_read_allowed
+  enterprise_policy_allows
+}
+reason := "document_update_allowed" if {
+  document_update_allowed
+  enterprise_policy_allows
+}
+reason := "file_read_allowed" if {
+  file_read_allowed
+  enterprise_policy_allows
+}
+reason := "file_create_allowed" if {
+  file_create_allowed
+  enterprise_policy_allows
+}
+reason := "registered_tool_allowed" if {
+  registered_tool_allowed
+  enterprise_policy_allows
+}
+reason := "enterprise_policy_action_denied" if {
+  enterprise_policy != null
+  not enterprise_policy_allows
+}
 
 decision := {
   "allow": allowed,
   "reason": reason,
   "policy_revision": data.paca.meta.revision,
 }
-
