@@ -44,6 +44,24 @@ def test_write_ca_certificate_rejects_non_certificate_pem(pem: str, tmp_path: Pa
     assert not (tmp_path / "db-ca.pem").exists()
 
 
+def test_object_count_passes_the_selected_subprocess_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, object] = {}
+
+    def fake_scalar(db_url: str, sql: str, *, env: dict[str, str] | None = None) -> str:
+        captured["db_url"] = db_url
+        captured["sql"] = sql
+        captured["env"] = env
+        return "17"
+
+    monkeypatch.setattr(backup, "scalar", fake_scalar)
+    selected_env = {"PATH": "/usr/bin", "HOME": "/tmp"}
+
+    assert backup.object_count("postgresql://local/paca", env=selected_env) == 17
+    assert captured["db_url"] == "postgresql://local/paca"
+    assert captured["env"] == selected_env
+    assert "pg_class" in str(captured["sql"])
+
+
 def test_isolated_restore_environment_does_not_inherit_backup_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DATABASE_URL", "postgresql://user:secret@db.example/paca")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "s3-secret")
