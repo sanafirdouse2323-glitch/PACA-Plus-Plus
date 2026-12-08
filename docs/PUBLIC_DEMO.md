@@ -4,7 +4,7 @@ The public interactive walkthrough is a static, browser-local demonstration of t
 
 ## Public link
 
-Target URL: the Render static-site hostname assigned to `paca-plus-plus-interactive-demo` after its first successful deploy. The service is created separately from the API, OPA and PostgreSQL, and tracks the `main` branch for automatic static redeploys.
+Public URL: https://paca-plus-plus-interactive-demo.onrender.com. Render reported the first deployment as `live` on main commit `679440dea8bd36aedf2e3638bd11d0afdbf87587`. The service is created separately from the API, OPA and PostgreSQL, and tracks the `main` branch for automatic static redeploys.
 
 Share the public URL only after Render reports the initial deploy as live and the page has been opened successfully. The site is configured as a static site (not a web service); Render documents static sites as always free to deploy. Static hosting still counts toward the workspace's included bandwidth and build-pipeline usage.
 
