@@ -71,6 +71,22 @@ def write_ca_certificate(pem: str, path: Path) -> Path:
     return path
 
 
+def isolated_restore_environment() -> dict[str, str]:
+    # Do not pass the source database DSN, S3 credentials, or encryption key
+    # into the temporary local PostgreSQL processes.
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),
+        "HOME": os.environ.get("HOME", "/tmp"),
+    }
+    for name in ("LANG", "LC_ALL", "LC_CTYPE", "TZ"):
+        if name in os.environ:
+            env[name] = os.environ[name]
+    if os.geteuid() == 0:
+        postgres = pwd.getpwnam("postgres")
+        env.update({"HOME": postgres.pw_dir, "USER": "postgres", "LOGNAME": "postgres"})
+    return env
+
+
 def secure_database_uri(base_url: str, ca_path: str) -> str:
     parts = urlsplit(base_url)
     if parts.scheme not in {"postgres", "postgresql"} or not parts.hostname:
@@ -111,9 +127,7 @@ def object_count(db_url: str, *, env: dict[str, str] | None = None) -> int:
 def restore_test(bundle_dir: Path, manifest: dict) -> dict:
     # The temporary restore runs over a private Unix socket, not the remote
     # Railway endpoint. Do not inherit the source database's TLS requirements.
-    restore_env = os.environ.copy()
-    restore_env.pop("PGSSLMODE", None)
-    restore_env.pop("PGSSLROOTCERT", None)
+    restore_env = isolated_restore_environment()
     root = Path(tempfile.mkdtemp(prefix="paca-restore-test-"))
     data_dir, socket_dir = root / "data", root / "socket"
     data_dir.mkdir(mode=0o700)
