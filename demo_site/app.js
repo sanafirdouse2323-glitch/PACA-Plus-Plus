@@ -371,7 +371,9 @@ function runAuthorization() {
   let allow = true;
   let reason = "The synthetic workload is approved, its policy is active, and the requested action is allowed for this caller context.";
   const policy = workload ? activePolicy(workload.id) : null;
-  if (!argumentsValid) {allow=false;reason="Operation arguments must be a valid JSON object before authorization can continue.";}\n  else if (!workload) {allow=false;reason="The workload does not exist in this synthetic registry.";}\n  else if (workload.status !== "Approved") {allow=false;reason="The workload is not approved. Pending, suspended and revoked workloads fail closed.";}
+  if (!argumentsValid) {allow=false;reason="Operation arguments must be a valid JSON object before authorization can continue.";}
+  else if (!workload) {allow=false;reason="The workload does not exist in this synthetic registry.";}
+  else if (workload.status !== "Approved") {allow=false;reason="The workload is not approved. Pending, suspended and revoked workloads fail closed.";}
   else if (!policy || !policy.state) {allow=false;reason="No active policy is available for this workload; the request is denied.";}
   else if (caller === "other") {allow=false;reason="Tenant context does not match the resource tenant; cross-tenant access is denied.";}
   else if (caller === "peer" && resource === "owned") {allow=false;reason="The same-tenant caller is not the resource owner and has no demonstrated shared-resource grant.";}
