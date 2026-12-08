@@ -180,7 +180,7 @@ def main() -> None:
 
         manifest = {
             "format": "paca-postgresql-prototype-backup-v1",
-            "created_at": datetime.now(timezone.utc).isoformat(),
+            "created_at": datetime.now(UTC).isoformat(),
             "server_version": scalar(database_url, "SHOW server_version"),
             "databases": databases,
             "globals_file": "globals.sql",
