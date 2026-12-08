@@ -131,6 +131,7 @@ class FakeStore:
         self.ai_risk_mitigation_history: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
         self.ai_risk_mitigation_evidence: dict[tuple[str, str, str, str], dict[str, Any]] = {}
         self.ai_risk_mitigation_evidence_history: dict[tuple[str, str, str, str], list[dict[str, Any]]] = {}
+        self.ai_risk_mitigation_evidence_blobs: dict[tuple[str, str, str, str], dict[str, Any]] = {}
         self.security_incidents: dict[tuple[str, str], dict[str, Any]] = {}
         self.security_incident_history: dict[tuple[str, str], list[dict[str, Any]]] = {}
         self.idempotency: dict[tuple[str, str, str], str] = {}
@@ -1377,6 +1378,59 @@ class FakeStore:
         })
         return dict(row)
 
+    def store_ai_risk_mitigation_evidence_blob(self, **kwargs: Any):
+        key = (
+            kwargs["tenant_id"], str(kwargs["risk_id"]),
+            str(kwargs["mitigation_id"]), str(kwargs["evidence_id"]),
+        )
+        if key in self.ai_risk_mitigation_evidence_blobs:
+            error = ValueError("evidence_artifact_already_exists")
+            error.sqlstate = "23505"
+            raise error
+        evidence = self.ai_risk_mitigation_evidence.get(key)
+        if evidence is None or evidence["verification_status"] != "pending":
+            error = ValueError("evidence_artifact_upload_not_permitted")
+            error.sqlstate = "22023"
+            raise error
+        if evidence["sha256"] != kwargs["sha256"]:
+            error = ValueError("evidence_artifact_digest_mismatch")
+            error.sqlstate = "22023"
+            raise error
+        now = datetime.now(UTC)
+        row = {
+            **{name: kwargs[name] for name in (
+                "tenant_id", "risk_id", "mitigation_id", "evidence_id", "sha256",
+                "content_type", "content_length", "encryption_key_id", "nonce", "ciphertext",
+            )},
+            "uploaded_by": kwargs["actor_subject"],
+            "uploaded_at": now,
+        }
+        self.ai_risk_mitigation_evidence_blobs[key] = row
+        self.record_audit(
+            tenant_id=kwargs["tenant_id"],
+            principal_id=kwargs["actor_subject"],
+            request_id=kwargs["request_id"],
+            event_type="ai_risk_evidence_artifact_uploaded",
+            action="ai_risk_evidence.artifact.upload",
+            resource_id=str(kwargs["evidence_id"]),
+            reason_code="encrypted_artifact_stored",
+            details={
+                "sha256": kwargs["sha256"],
+                "content_type": kwargs["content_type"],
+                "content_length": kwargs["content_length"],
+            },
+        )
+        return dict(row)
+
+    def get_ai_risk_mitigation_evidence_blob(
+        self, tenant_id: str, principal_id: str,
+        risk_id: Any, mitigation_id: Any, evidence_id: Any,
+    ):
+        row = self.ai_risk_mitigation_evidence_blobs.get(
+            (tenant_id, str(risk_id), str(mitigation_id), str(evidence_id))
+        )
+        return dict(row) if row else None
+
     def list_ai_risk_mitigation_evidence(
         self, tenant_id, principal_id, risk_id, mitigation_id, *, limit=100
     ):
@@ -1803,11 +1857,14 @@ def make_client(
     store = store or FakeStore()
     opa = opa or FakeOPA()
     adapter = adapter or RecordingAdapter()
+    settings = make_settings(
+        enforce_ai_application_registry=enforce_ai_application_registry,
+        enforce_enterprise_policy=enforce_enterprise_policy,
+    )
+    settings.evidence_encryption_key = bytes.fromhex("22" * 32)
+    settings.evidence_encryption_key_id = "test-evidence-v1"
     app = create_app(
-        settings=make_settings(
-            enforce_ai_application_registry=enforce_ai_application_registry,
-            enforce_enterprise_policy=enforce_enterprise_policy,
-        ),
+        settings=settings,
         store=store,
         opa=opa,  # type: ignore[arg-type]
         authenticator=FakeAuthenticator(),  # type: ignore[arg-type]
@@ -4158,3 +4215,120 @@ def test_tenant_directory_routes_and_owner_assignment_validation():
         audit_types = [row["event_type"] for row in store.audit_events]
         assert "tenant_directory_member_upserted" in audit_types
         assert "tenant_directory_enforcement_changed" in audit_types
+
+
+def test_encrypted_evidence_artifact_upload_download_and_digest_verification():
+    app, store, _, _ = make_client()
+    artifact = b"Synthetic reviewer evidence: test-run-2026-12-08"
+    digest = hashlib.sha256(artifact).hexdigest()
+    with TestClient(app) as client:
+        application = register_test_application(client)
+        approved = review_test_application(
+            client, application["application_id"], "approved", "signed-by-security"
+        )
+        assert approved.status_code == 200
+
+        risk_response = client.post(
+            "/v1/risks",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "application_id": application["application_id"],
+                "category": "data_protection",
+                "title": "Evidence artifact test risk",
+                "description": "Synthetic risk for testing encrypted artifact storage.",
+                "likelihood": 2,
+                "impact": 3,
+                "mitigation_plan": "Upload and verify a bounded encrypted test artifact.",
+                "owner_subject": "risk-owner",
+                "review_due_at": None,
+            },
+        )
+        assert risk_response.status_code == 201, risk_response.text
+        risk_id = risk_response.json()["risk_id"]
+
+        mitigation_response = client.post(
+            f"/v1/risks/{risk_id}/mitigations",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "title": "Upload test artifact",
+                "description": "Attach a small synthetic test file.",
+                "owner_subject": "mitigation-owner",
+                "due_at": None,
+            },
+        )
+        assert mitigation_response.status_code == 201, mitigation_response.text
+        mitigation_id = mitigation_response.json()["mitigation_id"]
+
+        evidence_response = client.post(
+            f"/v1/risks/{risk_id}/mitigations/{mitigation_id}/evidence",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "evidence_type": "test_run",
+                "evidence_reference": "ci-run-20261208",
+                "sha256": digest,
+                "description": "Synthetic reviewer evidence uploaded to the PACA vault.",
+            },
+        )
+        assert evidence_response.status_code == 201, evidence_response.text
+        evidence_id = evidence_response.json()["evidence_id"]
+        artifact_url = (
+            f"/v1/risks/{risk_id}/mitigations/{mitigation_id}/evidence/{evidence_id}/artifact"
+        )
+
+        denied = client.post(
+            artifact_url,
+            headers=auth_headers("signed-by-auditor"),
+            json={
+                "content_type": "text/plain",
+                "content_base64": base64.b64encode(artifact).decode("ascii"),
+            },
+        )
+        assert denied.status_code == 403
+
+        mismatch = client.post(
+            artifact_url,
+            headers=auth_headers("signed-by-security"),
+            json={
+                "content_type": "text/plain",
+                "content_base64": base64.b64encode(b"different content").decode("ascii"),
+            },
+        )
+        assert mismatch.status_code == 409
+        assert mismatch.json()["detail"]["code"] == "evidence_artifact_digest_mismatch"
+
+        uploaded = client.post(
+            artifact_url,
+            headers=auth_headers("signed-by-security"),
+            json={
+                "content_type": "text/plain",
+                "content_base64": base64.b64encode(artifact).decode("ascii"),
+            },
+        )
+        assert uploaded.status_code == 201, uploaded.text
+        assert uploaded.json()["encrypted"] is True
+        assert uploaded.json()["sha256"] == digest
+        stored = store.get_ai_risk_mitigation_evidence_blob(
+            "tenant-1", "security-1", risk_id, mitigation_id, evidence_id
+        )
+        assert stored is not None
+        assert artifact not in stored["ciphertext"]
+
+        downloaded = client.get(artifact_url, headers=auth_headers("signed-by-auditor"))
+        assert downloaded.status_code == 200
+        assert downloaded.content == artifact
+        assert downloaded.headers["content-type"] == "application/octet-stream"
+        assert downloaded.headers["cache-control"] == "no-store"
+        assert downloaded.headers["x-content-type-options"] == "nosniff"
+        assert "attachment;" in downloaded.headers["content-disposition"]
+
+        cross_tenant = client.get(
+            artifact_url, headers=auth_headers("signed-by-other-tenant")
+        )
+        assert cross_tenant.status_code == 404
+
+        key = ("tenant-1", risk_id, mitigation_id, evidence_id)
+        stored["ciphertext"] = stored["ciphertext"][:-1] + bytes([stored["ciphertext"][-1] ^ 1])
+        store.ai_risk_mitigation_evidence_blobs[key] = stored
+        tampered = client.get(artifact_url, headers=auth_headers("signed-by-security"))
+        assert tampered.status_code == 503
+        assert tampered.json()["detail"]["code"] == "evidence_artifact_integrity_failure"
