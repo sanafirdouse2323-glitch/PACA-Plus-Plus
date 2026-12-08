@@ -2642,6 +2642,115 @@ class TestPostgresStoreIntegration:
                 "UPDATE public.ai_tenant_directory_history SET rationale='tampered'"
             )
 
+    def test_directory_assignment_trigger_holds_tenant_lock_until_assignment_commit(self):
+        application = self.store.create_ai_application(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="directory-lock-app-" + uuid4().hex,
+            workload_subject="directory-lock-workload-" + uuid4().hex,
+            name="Directory lock validation workload",
+            owner_subject="application-owner",
+            department_id="security",
+            provider="synthetic",
+            model="synthetic-v1",
+            purpose="Verify tenant-directory lock serialization.",
+            environment="test",
+            data_scopes=[],
+        )
+        approved = self.store.review_ai_application(
+            tenant_id=self.tenant_id,
+            reviewer_subject="directory-lock-reviewer",
+            request_id="directory-lock-review-" + uuid4().hex,
+            application_id=application["application_id"],
+            new_status="approved",
+            rationale="Approve the synthetic workload for directory lock testing.",
+            conditions={},
+        )
+        assert approved is not None and approved["status"] == "approved"
+
+        owner_subject = "directory-lock-owner"
+        self.store.upsert_tenant_directory_member(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="directory-lock-member-" + uuid4().hex,
+            subject=owner_subject,
+            display_name="Directory Lock Owner",
+            department_id="security",
+            status="active",
+        )
+        enabled = self.store.set_tenant_directory_enforcement(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="directory-lock-enable-" + uuid4().hex,
+            enabled=True,
+        )
+        assert enabled["enforcement_enabled"] is True
+
+        risk_id = uuid4()
+        with self.store.pool.connection() as assignment_conn, assignment_conn.transaction():
+            self.store._set_tenant_context(
+                assignment_conn, self.tenant_id, self.principal_id
+            )
+            created = assignment_conn.execute(
+                """
+                SELECT * FROM public.paca_create_ai_risk(
+                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                )
+                """,
+                (
+                    self.tenant_id,
+                    self.principal_id,
+                    "directory-lock-risk-" + uuid4().hex,
+                    risk_id,
+                    application["application_id"],
+                    "data_protection",
+                    "Directory owner lock serialization",
+                    "Verify the assignment trigger holds the tenant directory lock.",
+                    2,
+                    3,
+                    "Preserve active directory ownership during concurrent updates.",
+                    owner_subject,
+                    None,
+                ),
+            ).fetchone()
+            assert created is not None
+
+            # The row trigger and the roster administrator must use the same
+            # transaction-scoped tenant lock; a second connection cannot acquire it
+            # until the risk assignment transaction commits.
+            with self.store.pool.connection() as contender, contender.transaction():
+                acquired = contender.execute(
+                    """
+                    SELECT pg_try_advisory_xact_lock(
+                        hashtextextended('paca-tenant-directory:' || %s, 0)
+                    ) AS acquired
+                    """,
+                    (self.tenant_id,),
+                ).fetchone()["acquired"]
+                assert acquired is False
+
+        with self.store.pool.connection() as contender, contender.transaction():
+            acquired_after_commit = contender.execute(
+                """
+                SELECT pg_try_advisory_xact_lock(
+                    hashtextextended('paca-tenant-directory:' || %s, 0)
+                ) AS acquired
+                """,
+                (self.tenant_id,),
+            ).fetchone()["acquired"]
+            assert acquired_after_commit is True
+
+        with pytest.raises(ValueError, match="directory_member_has_active_assignments"):
+            self.store.upsert_tenant_directory_member(
+                tenant_id=self.tenant_id,
+                actor_subject=self.principal_id,
+                request_id="directory-lock-deactivate-" + uuid4().hex,
+                subject=owner_subject,
+                display_name="Directory Lock Owner",
+                department_id="security",
+                status="inactive",
+            )
+
     def test_evidence_blob_table_is_tenant_rls_and_runtime_write_fenced(self):
         with self.store.pool.connection() as conn:
             row = conn.execute(
