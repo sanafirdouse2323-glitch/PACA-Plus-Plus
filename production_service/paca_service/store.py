@@ -1415,6 +1415,35 @@ class PostgresStore:
                 """,
                 (tenant_id,),
             ).fetchone()
+            mitigation_counts = conn.execute(
+                """
+                SELECT status, count(*)::INTEGER AS total
+                FROM public.ai_risk_mitigations
+                WHERE tenant_id = %s
+                GROUP BY status
+                """,
+                (tenant_id,),
+            ).fetchall()
+            overdue_mitigations = conn.execute(
+                """
+                SELECT count(*)::INTEGER AS total
+                FROM public.ai_risk_mitigations
+                WHERE tenant_id = %s
+                  AND due_at IS NOT NULL
+                  AND due_at <= now()
+                  AND status IN ('open', 'in_progress')
+                """,
+                (tenant_id,),
+            ).fetchone()
+            mitigation_evidence_counts = conn.execute(
+                """
+                SELECT verification_status, count(*)::INTEGER AS total
+                FROM public.ai_risk_mitigation_evidence
+                WHERE tenant_id = %s
+                GROUP BY verification_status
+                """,
+                (tenant_id,),
+            ).fetchall()
 
             alert_counts = conn.execute(
                 """
@@ -1506,6 +1535,29 @@ class PostgresStore:
                 """,
                 (tenant_id, limit),
             ).fetchall()
+            mitigations = conn.execute(
+                """
+                SELECT mitigation_id, risk_id, title, owner_subject, due_at,
+                       status, version, created_at, updated_at
+                FROM public.ai_risk_mitigations
+                WHERE tenant_id = %s
+                ORDER BY updated_at DESC, mitigation_id
+                LIMIT %s
+                """,
+                (tenant_id, limit),
+            ).fetchall()
+            mitigation_evidence = conn.execute(
+                """
+                SELECT evidence_id, risk_id, mitigation_id, evidence_type,
+                       evidence_reference, sha256, submitted_by,
+                       verification_status, version, verified_by, verified_at, created_at
+                FROM public.ai_risk_mitigation_evidence
+                WHERE tenant_id = %s
+                ORDER BY created_at DESC, evidence_id
+                LIMIT %s
+                """,
+                (tenant_id, limit),
+            ).fetchall()
             alerts = conn.execute(
                 """
                 SELECT alert_id, rule_id, severity, status, title, principal_id,
@@ -1558,6 +1610,12 @@ class PostgresStore:
         alert_by_severity = counts(alert_severity_counts, "severity", severities)
         incident_by_status = counts(incident_counts, "status", incident_statuses)
         incident_by_severity = counts(incident_severity_counts, "severity", severities)
+        mitigation_statuses = ("open", "in_progress", "completed", "cancelled")
+        evidence_statuses = ("pending", "accepted", "rejected")
+        mitigation_by_status = counts(mitigation_counts, "status", mitigation_statuses)
+        evidence_by_status = counts(
+            mitigation_evidence_counts, "verification_status", evidence_statuses
+        )
 
         return {
             "generated_at": datetime.now(UTC),
@@ -1572,6 +1630,15 @@ class PostgresStore:
                     "by_status": risk_by_status,
                     "by_severity": risk_by_severity,
                     "overdue_reviews": int(overdue_risks["total"]),
+                },
+                "mitigations": {
+                    "total": sum(mitigation_by_status.values()),
+                    "by_status": mitigation_by_status,
+                    "overdue": int(overdue_mitigations["total"]),
+                },
+                "mitigation_evidence": {
+                    "total": sum(evidence_by_status.values()),
+                    "by_verification_status": evidence_by_status,
                 },
                 "alerts": {
                     "total": sum(alert_by_status.values()),
@@ -1593,6 +1660,8 @@ class PostgresStore:
             "items": {
                 "applications": [dict(row) for row in applications],
                 "risks": [dict(row) for row in risks],
+                "mitigations": [dict(row) for row in mitigations],
+                "mitigation_evidence": [dict(row) for row in mitigation_evidence],
                 "alerts": [dict(row) for row in alerts],
                 "incidents": [dict(row) for row in incidents],
                 "events": [dict(row) for row in events],
