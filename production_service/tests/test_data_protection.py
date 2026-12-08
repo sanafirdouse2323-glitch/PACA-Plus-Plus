@@ -32,8 +32,12 @@ def policy(*, email: str = "redact", phone: str = "redact",
 
 
 def test_policy_requires_exact_detector_coverage_and_unique_actions():
+    incomplete = policy()
+    incomplete["data_protection"] = [
+        rule for rule in incomplete["data_protection"] if rule["detector"] != "pan"
+    ]
     with pytest.raises(PolicyDefinitionError):
-        validate_policy_definition({**policy(), "data_protection": policy()["data_protection"][:-1]})
+        validate_policy_definition(incomplete)
     invalid = policy()
     invalid["allowed_actions"] = ["file.read", "file.read"]
     with pytest.raises(PolicyDefinitionError):
