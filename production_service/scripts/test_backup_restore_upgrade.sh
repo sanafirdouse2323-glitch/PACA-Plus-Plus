@@ -189,8 +189,8 @@ admin_psql "$RESTORE_DB" --file production_service/paca_service/security_monitor
 admin_psql "$RESTORE_DB" --file production_service/paca_service/incident_management.sql
 admin_psql "$RESTORE_DB" --file production_service/paca_service/enterprise_policy.sql
 admin_psql "$RESTORE_DB" --file production_service/paca_service/policy_inheritance.sql
-admin_psql "$RESTORE_DB" --file production_service/paca_service/tenant_directory.sql
 admin_psql "$RESTORE_DB" --file production_service/paca_service/risk_mitigation.sql
+admin_psql "$RESTORE_DB" --file production_service/paca_service/tenant_directory.sql
 
 # The schema transaction must itself remove legacy runtime ownership and
 # access before the separate grants transaction can restore the approved API
