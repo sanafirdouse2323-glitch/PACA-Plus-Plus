@@ -788,6 +788,236 @@ class PostgresStore:
             raise
         return dict(row) if row else None
 
+    def create_ai_risk_mitigation(
+        self, *, tenant_id: str, actor_subject: str, request_id: str | None,
+        risk_id: UUID | str, mitigation_id: UUID | str, title: str,
+        description: str, owner_subject: str, due_at: datetime | None,
+    ) -> dict[str, Any] | None:
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, actor_subject)
+            row = conn.execute(
+                """
+                SELECT * FROM public.paca_create_ai_risk_mitigation(
+                    %s, %s, %s, %s, %s, %s, %s, %s, %s
+                )
+                """,
+                (
+                    tenant_id, actor_subject, request_id, UUID(str(risk_id)),
+                    UUID(str(mitigation_id)), title, description, owner_subject, due_at,
+                ),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def list_ai_risk_mitigations(
+        self, tenant_id: str, principal_id: str, risk_id: UUID | str, *, limit: int = 100
+    ) -> list[dict[str, Any]]:
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 250:
+            raise ValueError("risk mitigation list limit must be between 1 and 250")
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            rows = conn.execute(
+                """
+                SELECT tenant_id, risk_id, mitigation_id, title, description,
+                       owner_subject, due_at, status, version, created_by,
+                       created_at, updated_at
+                FROM public.ai_risk_mitigations
+                WHERE tenant_id = %s AND risk_id = %s
+                ORDER BY updated_at DESC, mitigation_id
+                LIMIT %s
+                """,
+                (tenant_id, UUID(str(risk_id)), limit),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_ai_risk_mitigation(
+        self, tenant_id: str, principal_id: str,
+        risk_id: UUID | str, mitigation_id: UUID | str,
+    ) -> dict[str, Any] | None:
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            row = conn.execute(
+                """
+                SELECT tenant_id, risk_id, mitigation_id, title, description,
+                       owner_subject, due_at, status, version, created_by,
+                       created_at, updated_at
+                FROM public.ai_risk_mitigations
+                WHERE tenant_id = %s AND risk_id = %s AND mitigation_id = %s
+                """,
+                (tenant_id, UUID(str(risk_id)), UUID(str(mitigation_id))),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def list_ai_risk_mitigation_history(
+        self, tenant_id: str, principal_id: str,
+        risk_id: UUID | str, mitigation_id: UUID | str, *, limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 250:
+            raise ValueError("risk mitigation history limit must be between 1 and 250")
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            rows = conn.execute(
+                """
+                SELECT history_id, tenant_id, risk_id, mitigation_id, actor_subject,
+                       event_type, rationale, previous_state, new_state, occurred_at
+                FROM public.ai_risk_mitigation_history
+                WHERE tenant_id = %s AND risk_id = %s AND mitigation_id = %s
+                ORDER BY occurred_at DESC, history_id DESC
+                LIMIT %s
+                """,
+                (tenant_id, UUID(str(risk_id)), UUID(str(mitigation_id)), limit),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def update_ai_risk_mitigation(
+        self, *, tenant_id: str, actor_subject: str, request_id: str | None,
+        risk_id: UUID | str, mitigation_id: UUID | str, expected_version: int,
+        title: str, description: str, owner_subject: str, due_at: datetime | None,
+        status: str, rationale: str,
+    ) -> dict[str, Any] | None:
+        try:
+            with self.pool.connection() as conn, conn.transaction():
+                self._set_tenant_context(conn, tenant_id, actor_subject)
+                row = conn.execute(
+                    """
+                    SELECT * FROM public.paca_update_ai_risk_mitigation(
+                        %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                    )
+                    """,
+                    (
+                        tenant_id, actor_subject, request_id, UUID(str(risk_id)),
+                        UUID(str(mitigation_id)), expected_version, title, description,
+                        owner_subject, due_at, status, rationale,
+                    ),
+                ).fetchone()
+        except psycopg.Error as exc:
+            if exc.sqlstate == "40001":
+                raise RiskVersionConflict("mitigation_version_conflict") from exc
+            if exc.sqlstate == "22023":
+                raise RiskUpdateError("invalid_mitigation_update") from exc
+            raise
+        return dict(row) if row else None
+
+    def submit_ai_risk_mitigation_evidence(
+        self, *, tenant_id: str, actor_subject: str, request_id: str | None,
+        risk_id: UUID | str, mitigation_id: UUID | str, evidence_id: UUID | str,
+        evidence_type: str, evidence_reference: str, sha256: str, description: str,
+    ) -> dict[str, Any] | None:
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, actor_subject)
+            row = conn.execute(
+                """
+                SELECT * FROM public.paca_submit_ai_risk_mitigation_evidence(
+                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                )
+                """,
+                (
+                    tenant_id, actor_subject, request_id, UUID(str(risk_id)),
+                    UUID(str(mitigation_id)), UUID(str(evidence_id)), evidence_type,
+                    evidence_reference, sha256, description,
+                ),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def list_ai_risk_mitigation_evidence(
+        self, tenant_id: str, principal_id: str, risk_id: UUID | str,
+        mitigation_id: UUID | str, *, limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 250:
+            raise ValueError("risk evidence list limit must be between 1 and 250")
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            rows = conn.execute(
+                """
+                SELECT tenant_id, risk_id, mitigation_id, evidence_id, evidence_type,
+                       evidence_reference, sha256, description, submitted_by,
+                       verification_status, version, verified_by,
+                       verification_rationale, verified_at, created_at
+                FROM public.ai_risk_mitigation_evidence
+                WHERE tenant_id = %s AND risk_id = %s AND mitigation_id = %s
+                ORDER BY created_at DESC, evidence_id
+                LIMIT %s
+                """,
+                (tenant_id, UUID(str(risk_id)), UUID(str(mitigation_id)), limit),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_ai_risk_mitigation_evidence(
+        self, tenant_id: str, principal_id: str, risk_id: UUID | str,
+        mitigation_id: UUID | str, evidence_id: UUID | str,
+    ) -> dict[str, Any] | None:
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            row = conn.execute(
+                """
+                SELECT tenant_id, risk_id, mitigation_id, evidence_id, evidence_type,
+                       evidence_reference, sha256, description, submitted_by,
+                       verification_status, version, verified_by,
+                       verification_rationale, verified_at, created_at
+                FROM public.ai_risk_mitigation_evidence
+                WHERE tenant_id = %s AND risk_id = %s
+                  AND mitigation_id = %s AND evidence_id = %s
+                """,
+                (
+                    tenant_id, UUID(str(risk_id)), UUID(str(mitigation_id)),
+                    UUID(str(evidence_id)),
+                ),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def list_ai_risk_mitigation_evidence_history(
+        self, tenant_id: str, principal_id: str, risk_id: UUID | str,
+        mitigation_id: UUID | str, evidence_id: UUID | str, *, limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 250:
+            raise ValueError("risk evidence history limit must be between 1 and 250")
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            rows = conn.execute(
+                """
+                SELECT history_id, tenant_id, risk_id, mitigation_id, evidence_id,
+                       actor_subject, event_type, rationale, previous_state,
+                       new_state, occurred_at
+                FROM public.ai_risk_mitigation_evidence_history
+                WHERE tenant_id = %s AND risk_id = %s
+                  AND mitigation_id = %s AND evidence_id = %s
+                ORDER BY occurred_at DESC, history_id DESC
+                LIMIT %s
+                """,
+                (
+                    tenant_id, UUID(str(risk_id)), UUID(str(mitigation_id)),
+                    UUID(str(evidence_id)), limit,
+                ),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def verify_ai_risk_mitigation_evidence(
+        self, *, tenant_id: str, actor_subject: str, request_id: str | None,
+        risk_id: UUID | str, mitigation_id: UUID | str, evidence_id: UUID | str,
+        expected_version: int, decision: str, rationale: str,
+    ) -> dict[str, Any] | None:
+        try:
+            with self.pool.connection() as conn, conn.transaction():
+                self._set_tenant_context(conn, tenant_id, actor_subject)
+                row = conn.execute(
+                    """
+                    SELECT * FROM public.paca_verify_ai_risk_mitigation_evidence(
+                        %s, %s, %s, %s, %s, %s, %s, %s, %s
+                    )
+                    """,
+                    (
+                        tenant_id, actor_subject, request_id, UUID(str(risk_id)),
+                        UUID(str(mitigation_id)), UUID(str(evidence_id)), expected_version,
+                        decision, rationale,
+                    ),
+                ).fetchone()
+        except psycopg.Error as exc:
+            if exc.sqlstate == "40001":
+                raise RiskVersionConflict("evidence_version_conflict") from exc
+            if exc.sqlstate == "22023":
+                raise RiskUpdateError("invalid_evidence_verification") from exc
+            raise
+        return dict(row) if row else None
+
     def list_audit_events(
         self, tenant_id: str, principal_id: str, *,
         event_type: str | None = None, since: datetime | None = None,
