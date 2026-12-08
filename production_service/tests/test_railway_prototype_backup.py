@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import importlib.util
 import io
 import json
@@ -385,6 +386,27 @@ def test_backup_key_escrow_wraps_key_without_exposing_plaintext() -> None:
     assert recovered == key
     assert key.hex() not in str(envelope)
     assert len(envelope["public_key_fingerprint_sha256"]) == 64
+
+
+def test_backup_key_challenge_proof_verifies_wrapped_key_matches_configured_key() -> None:
+    key = bytes.fromhex("ab" * 32)
+    challenge_hex = "cd" * 32
+
+    proof = backup.backup_key_challenge_proof(key, challenge_hex)
+    expected = hmac.new(
+        key,
+        b"PACA-BACKUP-ESCROW-CHECK-V1\\x00" + bytes.fromhex(challenge_hex),
+        hashlib.sha256,
+    ).hexdigest()
+
+    assert proof == expected
+    assert key.hex() not in proof
+
+
+@pytest.mark.parametrize("challenge", ["", "aa" * 31, "gg" * 32])
+def test_backup_key_challenge_proof_rejects_invalid_challenge(challenge: str) -> None:
+    with pytest.raises(RuntimeError, match="exactly 32 bytes"):
+        backup.backup_key_challenge_proof(bytes.fromhex("ab" * 32), challenge)
 
 
 def test_backup_key_escrow_rejects_short_rsa_keys() -> None:
