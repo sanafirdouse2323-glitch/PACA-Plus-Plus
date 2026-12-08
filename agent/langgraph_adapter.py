@@ -9,7 +9,8 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass
-from typing import Annotated, Any, Callable, TypedDict
+from collections.abc import Callable
+from typing import Annotated, Any, TypedDict
 from uuid import UUID
 
 from langchain_core.messages import AIMessage, BaseMessage
@@ -554,7 +555,7 @@ def build_paca_langgraph_agent(
     Custom host nodes must independently namespace any BaseStore access.
     """
     if not callable(thread_identity_resolver):
-        raise ValueError("langgraph_thread_identity_resolver_required")
+        raise TypeError("langgraph_thread_identity_resolver_required")
     if checkpointer is None:
         raise ValueError("langgraph_checkpointer_required")
     if store is None or not callable(getattr(store, "get", None)) or not callable(

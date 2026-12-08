@@ -232,7 +232,7 @@ class S3ObjectLockSink:
             self._verify_existing(existing, digest)
             return key
 
-        retained_until = self.clock() + timedelta(days=self.retention_days)
+        retained_until = self.clock() + timedelta(days=self.retention_days, hours=1)
         checksum = base64.b64encode(bytes.fromhex(digest)).decode("ascii")
         try:
             self.client.put_object(
