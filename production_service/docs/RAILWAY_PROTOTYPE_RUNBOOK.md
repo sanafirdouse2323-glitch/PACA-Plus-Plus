@@ -179,7 +179,7 @@ look cleaner.
 
 The repository implements partial tenant-scoped registry and approval, risk
 records, manual alert evaluation, manual incident workflows, transactional
-containment and a read-only governance console. The PR #102 candidate branch
+and a read-only governance console. The merged PR #102 implementation adds application/department/environment/tenant policy assignment, optional PACA-local roster validation for active risk/mitigation/incident assignments, expanded bounded DLP heuristics and a separate AES-256-GCM evidence-artifact API (1 MiB plaintext maximum). PR #104 adds a one-shot encrypted PostgreSQL backup and isolated restore-verification helper at `production_service/scripts/railway_prototype_backup.py`, built by `production_service/Dockerfile.backup-runner`. Neither helper nor its CI evidence proves live Railway backup/restore, external object-store retention, independently held key custody or production readiness. These are limited prototype capabilities; they
 adds application/department/environment/tenant policy assignment, optional
 PACA-local roster validation for active risk/mitigation/incident assignments,
 expanded bounded DLP heuristics and a separate AES-256-GCM evidence-artifact
