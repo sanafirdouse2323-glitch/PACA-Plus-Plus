@@ -135,7 +135,7 @@ export PACA_VERIFY_SAME_TENANT_NONOWNER_TOKEN='<short-lived same-tenant non-owne
 export PACA_VERIFY_OTHER_TENANT_TOKEN='<short-lived other-tenant access token>'
 export PACA_VERIFY_RESOURCE_ID='smoke-file-001'
 # Optional when .env is not available to this command:
-export PACA_VERIFY_EXPECTED_POLICY_REVISION='sha256:8b338a3134d18a65bcf72fce9d892a61f5c6734eeab082ff42ac101d7d2ec268'
+export PACA_VERIFY_EXPECTED_POLICY_REVISION='sha256:2c2a091a5826671d36938e7c800d1aa84bd3491316fe23e0103cb328d763062d'
 # Optional; non-loopback HTTP is rejected:
 export PACA_VERIFY_API_URL='http://127.0.0.1:8000'
 
