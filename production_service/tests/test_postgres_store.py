@@ -2585,6 +2585,72 @@ class TestPostgresStoreIntegration:
                     "UPDATE public.ai_tenant_directory_history SET rationale='tampered'"
                 )
 
+    def test_tenant_directory_tables_are_rls_scoped_and_runtime_write_fenced(self):
+        with self.store.pool.connection() as conn:
+            tables = conn.execute(
+                """
+                SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity,
+                       (c.relowner <> r.oid) AS not_runtime_owned
+                FROM pg_class c
+                JOIN pg_namespace n ON n.oid = c.relnamespace
+                CROSS JOIN pg_roles r
+                WHERE n.nspname = 'public'
+                  AND r.rolname = current_user
+                  AND c.relname IN (
+                    'ai_tenant_directory_members',
+                    'ai_tenant_directory_settings',
+                    'ai_tenant_directory_history'
+                  )
+                """
+            ).fetchall()
+            privileges = conn.execute(
+                """
+                SELECT
+                    has_table_privilege(current_user, 'public.ai_tenant_directory_members', 'SELECT') AS can_read_members,
+                    has_table_privilege(current_user, 'public.ai_tenant_directory_members', 'INSERT') AS can_write_members,
+                    has_table_privilege(current_user, 'public.ai_tenant_directory_settings', 'SELECT') AS can_read_settings,
+                    has_table_privilege(current_user, 'public.ai_tenant_directory_settings', 'UPDATE') AS can_update_settings_table,
+                    has_table_privilege(current_user, 'public.ai_tenant_directory_history', 'SELECT') AS can_read_history,
+                    has_table_privilege(current_user, 'public.ai_tenant_directory_history', 'UPDATE') AS can_update_history,
+                    has_sequence_privilege(current_user, 'public.ai_tenant_directory_history_history_id_seq', 'USAGE') AS can_use_history_sequence,
+                    has_function_privilege(current_user, 'public.paca_upsert_ai_tenant_directory_member(text,text,text,text,text,text,text)', 'EXECUTE') AS can_upsert_member,
+                    has_function_privilege(current_user, 'public.paca_set_ai_tenant_directory_enforcement(text,text,text,boolean)', 'EXECUTE') AS can_set_enforcement,
+                    has_function_privilege(current_user, 'public.paca_require_active_directory_member()', 'EXECUTE') AS can_call_assignment_trigger,
+                    has_function_privilege(current_user, 'public.paca_reject_ai_tenant_directory_history_mutation()', 'EXECUTE') AS can_call_history_trigger
+                """
+            ).fetchone()
+            policies = conn.execute(
+                """
+                SELECT count(*) AS n
+                FROM pg_policies
+                WHERE schemaname = 'public'
+                  AND policyname IN (
+                    'ai_tenant_directory_members_tenant_isolation',
+                    'ai_tenant_directory_settings_tenant_isolation',
+                    'ai_tenant_directory_history_tenant_isolation'
+                  )
+                """
+            ).fetchone()["n"]
+        assert {row["relname"] for row in tables} == {
+            "ai_tenant_directory_members",
+            "ai_tenant_directory_settings",
+            "ai_tenant_directory_history",
+        }
+        assert all(row["relrowsecurity"] and row["relforcerowsecurity"] for row in tables)
+        assert all(row["not_runtime_owned"] for row in tables)
+        assert policies == 3
+        assert privileges["can_read_members"] is True
+        assert privileges["can_write_members"] is False
+        assert privileges["can_read_settings"] is True
+        assert privileges["can_update_settings_table"] is False
+        assert privileges["can_read_history"] is True
+        assert privileges["can_update_history"] is False
+        assert privileges["can_use_history_sequence"] is False
+        assert privileges["can_upsert_member"] is True
+        assert privileges["can_set_enforcement"] is True
+        assert privileges["can_call_assignment_trigger"] is False
+        assert privileges["can_call_history_trigger"] is False
+
     def test_security_monitoring_detects_repeated_denials_and_tracks_alert_lifecycle(self):
         request_ids = ["monitor-denial-" + uuid4().hex for _ in range(3)]
         for request_id in request_ids:
