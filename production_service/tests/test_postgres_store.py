@@ -3453,7 +3453,7 @@ class TestPostgresStoreIntegration:
             environment="test",
             data_scopes=["synthetic"],
         )
-        self.store.create_ai_risk(
+        other_risk = self.store.create_ai_risk(
             tenant_id=other_tenant,
             actor_subject=other_principal,
             request_id="dashboard-other-risk-" + uuid4().hex,
