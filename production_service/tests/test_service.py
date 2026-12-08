@@ -2405,6 +2405,231 @@ def test_ai_risk_update_rejects_invalid_residual_and_status_payloads():
         assert response.status_code == 422
 
 
+def test_ai_risk_mitigation_requires_independent_evidence_and_resolved_work_before_closure():
+    app, store, _, _ = make_client()
+    with TestClient(app) as client:
+        application = register_test_application(client)
+        risk_payload = {
+            "application_id": application["application_id"],
+            "category": "data_exposure",
+            "title": "Sensitive data may reach an unauthorized AI workload",
+            "description": "The approved workload could expose data outside its declared scope.",
+            "likelihood": 4,
+            "impact": 5,
+            "mitigation_plan": "Limit access to approved support records and preserve review evidence.",
+            "owner_subject": "security-owner",
+        }
+        risk_response = client.post(
+            "/v1/risks", headers=auth_headers("signed-by-admin"), json=risk_payload
+        )
+        assert risk_response.status_code == 201, risk_response.text
+        risk_id = risk_response.json()["risk_id"]
+
+        task_payload = {
+            "title": "Restrict workload access to approved support data",
+            "description": "Apply and test the approved resource/data-scope allow-list.",
+            "owner_subject": "security-owner",
+        }
+        ordinary_task_write = client.post(
+            f"/v1/risks/{risk_id}/mitigations",
+            headers=auth_headers("signed-by-test-idp"),
+            json=task_payload,
+        )
+        assert ordinary_task_write.status_code == 403
+
+        created_task = client.post(
+            f"/v1/risks/{risk_id}/mitigations",
+            headers=auth_headers("signed-by-security"),
+            json=task_payload,
+        )
+        assert created_task.status_code == 201, created_task.text
+        task = created_task.json()
+        assert task["status"] == "open"
+        assert task["version"] == 1
+        mitigation_id = task["mitigation_id"]
+
+        evidence_payload = {
+            "evidence_type": "test_run",
+            "evidence_reference": "ci-run-47978715302",
+            "sha256": "a" * 64,
+            "description": "Regression run proves unauthorized cross-scope requests are denied.",
+        }
+        submitted = client.post(
+            f"/v1/risks/{risk_id}/mitigations/{mitigation_id}/evidence",
+            headers=auth_headers("signed-by-security"),
+            json=evidence_payload,
+        )
+        assert submitted.status_code == 201, submitted.text
+        evidence = submitted.json()
+        assert evidence["verification_status"] == "pending"
+        assert evidence["submitted_by"] == "security-1"
+        assert evidence["sha256"] == evidence_payload["sha256"]
+
+        completed_before_review = client.patch(
+            f"/v1/risks/{risk_id}/mitigations/{mitigation_id}",
+            headers=auth_headers("signed-by-security"),
+            json={
+                **task_payload,
+                "expected_version": 1,
+                "status": "completed",
+                "rationale": "Attempt to complete before independent evidence review.",
+            },
+        )
+        assert completed_before_review.status_code == 422
+        assert completed_before_review.json()["detail"]["code"] == "invalid_mitigation_update"
+
+        closed_before_review = client.patch(
+            f"/v1/risks/{risk_id}",
+            headers=auth_headers("signed-by-admin"),
+            json={
+                **{key: value for key, value in risk_payload.items() if key != "application_id"},
+                "expected_version": 1,
+                "status": "closed",
+                "residual_likelihood": 2,
+                "residual_impact": 2,
+                "rationale": "Cannot close while mitigation and evidence review are outstanding.",
+            },
+        )
+        assert closed_before_review.status_code == 422
+
+        self_review = client.post(
+            f"/v1/risks/{risk_id}/mitigations/{mitigation_id}/evidence/{evidence['evidence_id']}/verify",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "expected_version": 1,
+                "decision": "accepted",
+                "rationale": "The submitter must not approve their own evidence.",
+            },
+        )
+        assert self_review.status_code == 403
+        assert self_review.json()["detail"]["code"] == "evidence_submitter_cannot_verify"
+
+        independently_verified = client.post(
+            f"/v1/risks/{risk_id}/mitigations/{mitigation_id}/evidence/{evidence['evidence_id']}/verify",
+            headers=auth_headers("signed-by-admin"),
+            json={
+                "expected_version": 1,
+                "decision": "accepted",
+                "rationale": "Independent reviewer checked the referenced test evidence.",
+            },
+        )
+        assert independently_verified.status_code == 200, independently_verified.text
+        assert independently_verified.json()["verification_status"] == "accepted"
+        assert independently_verified.json()["verified_by"] == "admin-1"
+        assert independently_verified.json()["version"] == 2
+
+        completed = client.patch(
+            f"/v1/risks/{risk_id}/mitigations/{mitigation_id}",
+            headers=auth_headers("signed-by-security"),
+            json={
+                **task_payload,
+                "expected_version": 1,
+                "status": "completed",
+                "rationale": "Independent evidence was accepted and the control is implemented.",
+            },
+        )
+        assert completed.status_code == 200, completed.text
+        assert completed.json()["status"] == "completed"
+        assert completed.json()["version"] == 2
+
+        task_history = client.get(
+            f"/v1/risks/{risk_id}/mitigations/{mitigation_id}/history",
+            headers=auth_headers("signed-by-auditor"),
+        )
+        evidence_history = client.get(
+            f"/v1/risks/{risk_id}/mitigations/{mitigation_id}/evidence/{evidence['evidence_id']}/history",
+            headers=auth_headers("signed-by-auditor"),
+        )
+        assert task_history.status_code == 200
+        assert [item["event_type"] for item in reversed(task_history.json()["items"])] == [
+            "created", "status_changed"
+        ]
+        assert evidence_history.status_code == 200
+        assert [item["event_type"] for item in reversed(evidence_history.json()["items"])] == [
+            "submitted", "verified"
+        ]
+
+        closed = client.patch(
+            f"/v1/risks/{risk_id}",
+            headers=auth_headers("signed-by-admin"),
+            json={
+                **{key: value for key, value in risk_payload.items() if key != "application_id"},
+                "expected_version": 1,
+                "status": "closed",
+                "residual_likelihood": 2,
+                "residual_impact": 2,
+                "rationale": "Mitigation task complete and supporting evidence independently accepted.",
+            },
+        )
+        assert closed.status_code == 200, closed.text
+        assert closed.json()["status"] == "closed"
+
+        other_tenant = client.get(
+            f"/v1/risks/{risk_id}/mitigations",
+            headers=auth_headers("signed-by-other-tenant-admin"),
+        )
+        assert other_tenant.status_code == 404
+
+        safe_audit = [
+            event for event in store.audits
+            if event.get("event_type") == "ai_risk_mitigation_evidence_submitted"
+        ]
+        assert len(safe_audit) == 1
+        assert evidence_payload["description"] not in str(safe_audit[0])
+        assert evidence_payload["sha256"] not in str(safe_audit[0])
+
+
+def test_ai_risk_mitigation_evidence_rejects_external_urls_and_invalid_digests():
+    app, store, _, _ = make_client()
+    with TestClient(app) as client:
+        application = register_test_application(client)
+        risk = client.post(
+            "/v1/risks",
+            headers=auth_headers("signed-by-admin"),
+            json={
+                "application_id": application["application_id"],
+                "category": "data_exposure",
+                "title": "Evidence must be referenced, not fetched",
+                "description": "Evidence references are identifiers only and are never dereferenced.",
+                "likelihood": 2,
+                "impact": 3,
+                "mitigation_plan": "Retain a reviewer-verifiable identifier and digest.",
+                "owner_subject": "security-owner",
+            },
+        ).json()
+        task = client.post(
+            f"/v1/risks/{risk['risk_id']}/mitigations",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "title": "Validate evidence reference handling",
+                "description": "Ensure evidence references cannot become arbitrary network fetch targets.",
+                "owner_subject": "security-owner",
+            },
+        ).json()
+        invalid_reference = client.post(
+            f"/v1/risks/{risk['risk_id']}/mitigations/{task['mitigation_id']}/evidence",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "evidence_type": "document_reference",
+                "evidence_reference": "https://example.test/private",
+                "sha256": "b" * 64,
+                "description": "Invalid URL-shaped reference.",
+            },
+        )
+        invalid_digest = client.post(
+            f"/v1/risks/{risk['risk_id']}/mitigations/{task['mitigation_id']}/evidence",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "evidence_type": "document_reference",
+                "evidence_reference": "ticket-123",
+                "sha256": "not-a-digest",
+                "description": "Invalid digest format.",
+            },
+        )
+        assert invalid_reference.status_code == 422
+        assert invalid_digest.status_code == 422
+
+
 def test_security_event_feed_is_governance_role_protected_and_tenant_scoped():
     app, store, _, _ = make_client()
     store.record_audit(
