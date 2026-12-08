@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+"""Encrypted one-shot PostgreSQL backup and isolated restore check for PACA++ prototype."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import tarfile
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import quote, urlsplit, urlunsplit
+
+import boto3
+from botocore.config import Config
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+MAGIC = b"PACAENC1"
+AAD_PREFIX = b"PACA-PROTOTYPE-POSTGRES-BACKUP-V1\x00"
+
+
+def required(name: str) -> str:
+    value = os.environ.get(name, "")
+    if not value:
+        raise RuntimeError(f"required configuration missing: {name}")
+    return value
+
+
+def run(args: list[str], *, stdout=None) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        args, check=True, stdout=stdout if stdout is not None else subprocess.PIPE,
+        stderr=subprocess.PIPE, text=stdout is None, env=os.environ.copy(),
+    )
+
+
+def require_binary(name: str) -> None:
+    if shutil.which(name) is None:
+        raise RuntimeError(f"required binary unavailable: {name}")
+
+
+def database_uri(base_url: str, database: str) -> str:
+    parts = urlsplit(base_url)
+    if parts.scheme not in {"postgres", "postgresql"} or not parts.hostname:
+        raise RuntimeError("DATABASE_URL is not a valid PostgreSQL URI")
+    return urlunsplit((parts.scheme, parts.netloc, "/" + quote(database, safe=""), parts.query, ""))
+
+
+def scalar(db_url: str, sql: str) -> str:
+    result = run([
+        "psql", "--no-psqlrc", "--tuples-only", "--no-align",
+        "--set=ON_ERROR_STOP=1", "--dbname", db_url, "-c", sql,
+    ])
+    return result.stdout.strip()
+
+
+def object_count(db_url: str) -> int:
+    return int(scalar(db_url, """
+        SELECT count(*)
+        FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+        WHERE n.nspname <> 'information_schema'
+          AND n.nspname NOT LIKE 'pg_%'
+          AND c.relkind IN ('r','p','v','m','S','f')
+    """))
+
+
+def restore_test(bundle_dir: Path, manifest: dict) -> dict:
+    root = Path(tempfile.mkdtemp(prefix="paca-restore-test-"))
+    data_dir, socket_dir = root / "data", root / "socket"
+    data_dir.mkdir(mode=0o700)
+    socket_dir.mkdir(mode=0o700)
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    started = False
+    try:
+        run(["initdb", "-D", str(data_dir), "--username=postgres",
+             "--auth-local=trust", "--auth-host=reject", "--no-instructions"])
+        run(["pg_ctl", "-D", str(data_dir), "-o",
+             f"-h '' -p {port} -k {socket_dir} -F", "-w", "start"])
+        started = True
+        restored = []
+        for index, entry in enumerate(manifest["databases"]):
+            target = f"paca_restore_{index:03d}"
+            run(["createdb", "--host", str(socket_dir), "--port", str(port),
+                 "--username", "postgres", target])
+            run(["pg_restore", "--exit-on-error", "--no-owner", "--no-acl",
+                 "--host", str(socket_dir), "--port", str(port), "--username",
+                 "postgres", "--dbname", target, str(bundle_dir / entry["archive"])])
+            target_url = (
+                f"postgresql://postgres@/{target}?host="
+                f"{quote(str(socket_dir), safe='')}&port={port}"
+            )
+            restored_count = object_count(target_url)
+            if restored_count != entry["user_object_count"]:
+                raise RuntimeError("restored object inventory differs from source")
+            restored.append({"database": entry["name"], "user_objects": restored_count})
+        if not (bundle_dir / "globals.sql").is_file() or not (bundle_dir / "globals.sql").stat().st_size:
+            raise RuntimeError("cluster role/grant export is missing or empty")
+        return {"restored_databases": restored, "globals_export_present": True}
+    finally:
+        if started:
+            subprocess.run(["pg_ctl", "-D", str(data_dir), "-m", "immediate", "-w", "stop"],
+                           check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def main() -> None:
+    database_url = required("DATABASE_URL")
+    bucket, endpoint = required("S3_BUCKET"), required("S3_ENDPOINT")
+    access_key, secret_key = required("AWS_ACCESS_KEY_ID"), required("AWS_SECRET_ACCESS_KEY")
+    key_hex = required("PACA_BACKUP_EXPORT_KEY_HEX")
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", key_hex):
+        raise RuntimeError("backup encryption key must be 64 hexadecimal characters")
+    key = bytes.fromhex(key_hex)
+
+    for binary in ("pg_dump", "pg_dumpall", "psql", "pg_restore", "initdb", "pg_ctl", "createdb"):
+        require_binary(binary)
+
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    object_key = f"paca-prototype/postgres-{timestamp}.pacaenc"
+    work = Path(tempfile.mkdtemp(prefix="paca-encrypted-backup-"))
+    uploaded = False
+    s3 = boto3.client(
+        "s3", endpoint_url=endpoint,
+        region_name=os.environ.get("AWS_DEFAULT_REGION") or "auto",
+        aws_access_key_id=access_key, aws_secret_access_key=secret_key,
+        config=Config(signature_version="s3v4", s3={"addressing_style": "virtual"},
+                      retries={"max_attempts": 3, "mode": "standard"}),
+    )
+    try:
+        listed = run([
+            "psql", "--no-psqlrc", "--tuples-only", "--no-align",
+            "--set=ON_ERROR_STOP=1", "--dbname", database_url, "-c",
+            "SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate ORDER BY datname",
+        ])
+        names = [line.strip() for line in listed.stdout.splitlines() if line.strip()]
+        if not names:
+            raise RuntimeError("no connectable PostgreSQL databases found")
+
+        databases = []
+        for index, name in enumerate(names):
+            archive = f"database-{index:03d}.dump"
+            source_url = database_uri(database_url, name)
+            run(["pg_dump", "--format=custom", "--compress=0", "--file",
+                 str(work / archive), "--dbname", source_url])
+            databases.append({
+                "name": name, "archive": archive,
+                "archive_bytes": (work / archive).stat().st_size,
+                "user_object_count": object_count(source_url),
+            })
+
+        globals_path = work / "globals.sql"
+        with globals_path.open("wb") as output:
+            run(["pg_dumpall", "--globals-only", "--no-role-passwords",
+                 "--dbname", database_url], stdout=output)
+        if globals_path.stat().st_size == 0:
+            raise RuntimeError("PostgreSQL cluster role/grant export is empty")
+
+        manifest = {
+            "format": "paca-postgresql-prototype-backup-v1",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "server_version": scalar(database_url, "SHOW server_version"),
+            "databases": databases,
+            "globals_file": "globals.sql",
+        }
+        (work / "manifest.json").write_text(
+            json.dumps(manifest, sort_keys=True, separators=(",", ":")) + "\n",
+            encoding="utf-8",
+        )
+        bundle_path = work / "backup.tar.gz"
+        with tarfile.open(bundle_path, "w:gz") as bundle:
+            bundle.add(work / "manifest.json", arcname="manifest.json")
+            bundle.add(globals_path, arcname="globals.sql")
+            for entry in databases:
+                bundle.add(work / entry["archive"], arcname=entry["archive"])
+        plaintext = bundle_path.read_bytes()
+        plaintext_sha = hashlib.sha256(plaintext).hexdigest()
+        nonce = os.urandom(12)
+        encrypted = MAGIC + nonce + AESGCM(key).encrypt(
+            nonce, plaintext, AAD_PREFIX + object_key.encode("utf-8")
+        )
+        encrypted_sha = hashlib.sha256(encrypted).hexdigest()
+
+        s3.put_object(Bucket=bucket, Key=object_key, Body=encrypted,
+                      ContentType="application/octet-stream",
+                      Metadata={"paca-format": "aes-256-gcm-v1",
+                                "sha256": encrypted_sha, "created-at": timestamp})
+        uploaded = True
+        downloaded = s3.get_object(Bucket=bucket, Key=object_key)["Body"].read()
+        if hashlib.sha256(downloaded).hexdigest() != encrypted_sha or not downloaded.startswith(MAGIC):
+            raise RuntimeError("downloaded encrypted object checksum/envelope check failed")
+        nonce2 = downloaded[len(MAGIC):len(MAGIC) + 12]
+        decrypted = AESGCM(key).decrypt(
+            nonce2, downloaded[len(MAGIC) + 12:],
+            AAD_PREFIX + object_key.encode("utf-8"),
+        )
+        if hashlib.sha256(decrypted).hexdigest() != plaintext_sha:
+            raise RuntimeError("decrypted archive checksum mismatch")
+
+        restored_tar = work / "downloaded-backup.tar.gz"
+        restored_tar.write_bytes(decrypted)
+        restore_dir = work / "restored"
+        restore_dir.mkdir()
+        with tarfile.open(restored_tar, "r:gz") as bundle:
+            members = bundle.getmembers()
+            if any(m.name.startswith("/") or ".." in Path(m.name).parts for m in members):
+                raise RuntimeError("backup contains an unsafe archive path")
+            bundle.extractall(restore_dir, filter="data")
+        verified_manifest = json.loads((restore_dir / "manifest.json").read_text(encoding="utf-8"))
+        restore_result = restore_test(restore_dir, verified_manifest)
+        download_url = s3.generate_presigned_url(
+            "get_object", Params={"Bucket": bucket, "Key": object_key}, ExpiresIn=900,
+        )
+        print(json.dumps({
+            "event": "PACA_PROTOTYPE_BACKUP_RESTORE_PASS",
+            "object_key": object_key,
+            "database_count": len(databases),
+            "encrypted_bytes": len(encrypted),
+            "encrypted_sha256": encrypted_sha,
+            "plaintext_archive_sha256": plaintext_sha,
+            "downloaded_and_decrypted": True,
+            "restore_test": restore_result,
+            "presigned_download_url": download_url,
+            "url_expires_seconds": 900,
+        }, separators=(",", ":"), sort_keys=True), flush=True)
+    except Exception as exc:
+        if uploaded:
+            try:
+                s3.delete_object(Bucket=bucket, Key=object_key)
+            except Exception:
+                pass
+        print(json.dumps({
+            "event": "PACA_PROTOTYPE_BACKUP_RESTORE_FAILED",
+            "error_type": type(exc).__name__,
+            "object_removed_after_failure": uploaded,
+        }, separators=(",", ":"), sort_keys=True), flush=True)
+        raise
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()
