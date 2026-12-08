@@ -17,6 +17,7 @@ services:
       - ./paca_service/enterprise_policy.sql:/schema/enterprise_policy.sql:ro
       - ./paca_service/policy_inheritance.sql:/schema/policy_inheritance.sql:ro
       - ./paca_service/tenant_directory.sql:/schema/tenant_directory.sql:ro
+      - ./paca_service/evidence_vault.sql:/schema/evidence_vault.sql:ro
       - ./paca_service/risk_mitigation.sql:/schema/risk_mitigation.sql:ro
       - ./paca_service/runtime_grants.sql:/schema/runtime_grants.sql:ro
       - ./db-init:/bootstrap:ro
