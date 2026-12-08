@@ -81,6 +81,7 @@ compose exec -T postgres psql -U postgres -d paca_test -v ON_ERROR_STOP=1 -f /sc
 compose exec -T postgres psql -U postgres -d paca_test -v ON_ERROR_STOP=1 -f /schema/security_monitoring.sql
 compose exec -T postgres psql -U postgres -d paca_test -v ON_ERROR_STOP=1 -f /schema/incident_management.sql
 compose exec -T postgres psql -U postgres -d paca_test -v ON_ERROR_STOP=1 -f /schema/enterprise_policy.sql
+compose exec -T postgres psql -U postgres -d paca_test -v ON_ERROR_STOP=1 -f /schema/policy_inheritance.sql
 compose exec -T postgres psql -U postgres -d paca_test -v ON_ERROR_STOP=1 -f /schema/risk_mitigation.sql
 compose exec -T postgres psql -U postgres -d paca_test -v ON_ERROR_STOP=1 -f /schema/runtime_grants.sql
 compose exec -T postgres psql -U postgres -d paca_test -v ON_ERROR_STOP=1 \
