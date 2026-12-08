@@ -9,6 +9,7 @@ on:
     paths:
       - "demo_site/**"
       - ".github/workflows/interactive-demo.yml"
+      - ".github/workflows/publish-interactive-demo.yml"
 permissions:
   contents: read
 jobs:
@@ -19,8 +20,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Validate HTML structure and script bindings
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Validate HTML structure, JavaScript bindings and local-only boundary
         run: python demo_site/tests/check_html.py
-      - name: Test read-only demo server
+      - name: Validate JavaScript syntax
+        run: node --check demo_site/app.js
+      - name: Test read-only static demo server and headers
         run: python -m unittest discover -s demo_site/tests -v
-
