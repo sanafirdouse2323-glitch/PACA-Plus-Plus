@@ -15,9 +15,9 @@ import subprocess
 import tarfile
 import tempfile
 from datetime import UTC, datetime
-from uuid import uuid4
 from pathlib import Path, PurePosixPath
 from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit, urlunsplit
+from uuid import uuid4
 
 import boto3
 from botocore.config import Config
@@ -975,7 +975,6 @@ def main() -> None:
         )
         encrypted_sha = hashlib.sha256(encrypted).hexdigest()
 
-        uploaded_keys.append(object_key)
         s3.put_object(Bucket=bucket, Key=object_key, Body=encrypted,
                       ContentType="application/octet-stream",
                       Metadata={"paca-format": "aes-256-gcm-v1",
