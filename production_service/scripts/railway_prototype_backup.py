@@ -16,7 +16,7 @@ import tarfile
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
-from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit, urlunsplit
 
 import boto3
 from botocore.config import Config
@@ -250,8 +250,34 @@ def required(name: str) -> str:
 
 def run(args: list[str], *, stdout=None, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
     process_env = env.copy() if env is not None else os.environ.copy()
+    safe_args = list(args)
+    extracted_password: str | None = None
+    for index, argument in enumerate(safe_args):
+        if not isinstance(argument, str) or not argument.startswith(("postgres://", "postgresql://")):
+            continue
+        parts = urlsplit(argument)
+        if parts.password is None:
+            continue
+        hostname = parts.hostname or ""
+        if not hostname:
+            raise RuntimeError("PostgreSQL connection URL is invalid")
+        host = f"[{hostname}]" if ":" in hostname else hostname
+        if parts.port is not None:
+            host = f"{host}:{parts.port}"
+        username = quote(unquote(parts.username or ""), safe="")
+        netloc = f"{username}@{host}" if username else host
+        safe_args[index] = urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+        password = unquote(parts.password)
+        if extracted_password is not None and extracted_password != password:
+            raise RuntimeError("one subprocess command cannot use multiple PostgreSQL passwords")
+        extracted_password = password
+    if extracted_password is not None:
+        configured_password = process_env.get("PGPASSWORD")
+        if configured_password and configured_password != extracted_password:
+            raise RuntimeError("PostgreSQL URL password conflicts with the selected subprocess environment")
+        process_env["PGPASSWORD"] = extracted_password
     return subprocess.run(
-        args, check=True, stdout=stdout if stdout is not None else subprocess.PIPE,
+        safe_args, check=True, stdout=stdout if stdout is not None else subprocess.PIPE,
         stderr=subprocess.PIPE, text=stdout is None, env=process_env,
     )
 
