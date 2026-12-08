@@ -35,9 +35,9 @@ Important boundaries:
 
 See [Architecture and scope](ARCHITECTURE_AND_SCOPE.md), [Security audit and evidence](SECURITY_AUDIT.md), [Production-service deployment](../production_service/DEPLOYMENT.md), and [Portfolio demonstration guide](PORTFOLIO_DEMO.md) for current implementation boundaries and evidence.
 
-## 3. Capabilities required for the integrated prototype
+## 3. Broader enterprise capability target
 
-The labels below describe the target. Unless implementation evidence is linked from the relevant module and tests, treat the capability as planned—not completed.
+The capability descriptions in this section define the broader enterprise target and its acceptance expectations. They are not a checklist that every sub-feature must satisfy before the bounded software prototype can be called functional. Use the separate prototype assessment in Section 9 to distinguish demonstrated prototype capabilities from broader enterprise extensions. A feature is claimed as implemented only when source code, runtime wiring and reproducible tests support the claim.
 
 ### A. Enterprise AI inventory and registration — Priority 1
 
@@ -327,9 +327,11 @@ Build in dependency order; do not develop independent modules that later need in
 | 8 | Governance dashboard and reporting | Live data-backed overview and CSV/JSON evidence exports |
 | 9 | Integration and end-to-end hardening | All components work together in a reproducible integrated demonstration |
 
-## 6. Required integrated demonstration
+## 6. Broader integrated demonstration target
 
-The completion target is one reproducible demonstration involving three synthetic enterprise AI applications:
+The 13-step sequence below is the broader end-to-end acceptance target for the enterprise capability roadmap. It is not the score used to decide whether the bounded prototype demonstrates working security controls. The current reproducible subset and its limitations are assessed separately in Section 9; the exact local test procedure is documented in [THREE_WORKLOAD_DEMO.md](THREE_WORKLOAD_DEMO.md).
+
+The target scenario uses three synthetic enterprise AI applications:
 
 | AI application | Example department | Example data scope | Initial approval |
 |---|---|---|---|
@@ -373,9 +375,13 @@ All steps must use real application logic, persistent data and the integrated en
 
 These may be future extensions. Excluding them does not excuse incomplete security checks within the declared prototype scope.
 
-## 8. Prototype completion checklist
+## 8. Full-scope enterprise acceptance tracker
 
-**Overall completion: 0/14 acceptance gates fully verified.** This is a conservative full-scope gate count, not a component tally and not a claim that no working components exist. PR #101 materially advanced the three-workload integration; PR #102 (merged) adds mitigation/evidence, optional policy inheritance and PACA-local assignment validation; PR #104 (merged) adds a one-shot backup/restore-verification helper. Individual rows below record these partial capabilities. A gate is complete only when every criterion in its evidence definition is connected to the runtime path and supported by reproducible acceptance evidence. Passing synthetic CI does not by itself complete enterprise identity administration, dashboard coverage, external evidence authenticity, independent backup/key-custody validation or an independent security assessment.
+**Full-scope completion: 0/14 broader enterprise acceptance gates fully verified.** This is a conservative count of the 14 composite enterprise acceptance gates below. It is not a count of working components, a prototype-readiness score, or evidence that the bounded prototype has no functioning security capabilities. Each gate remains incomplete until every criterion in its definition is connected to the runtime and supported by reproducible evidence. A gate can therefore remain partial even when several of its underlying capabilities are implemented and tested.
+
+PR #101 materially advanced the three-workload integration; PR #102 (merged) adds mitigation/evidence, optional policy inheritance and PACA-local assignment validation; PR #104 (merged) adds a separate one-shot backup/restore-verification helper. The helper is ancillary and is not a prerequisite for the core prototype demonstration. Its synthetic CI tests do not prove a live Railway backup/restore, external retention or independent key custody. Passing synthetic CI also does not establish full enterprise identity administration, complete dashboard coverage, external evidence authenticity or an independent security assessment.
+
+**Interpretation rule:** retain `0/14` as the full-scope enterprise tracker. Do not convert it to `0% prototype completion` or use it as a verdict on whether the current software prototype demonstrates working controls.
 
 | # | Work area | Completion evidence required | Status |
 |---:|---|---|---|
@@ -406,21 +412,51 @@ This is not a complete incident-response system. Incidents are not automatically
 A same-origin read-only browser console is served at `/governance`. It consumes only the authenticated snapshot/report APIs, keeps the operator-pasted short-lived access token in page memory, uses a per-response CSP nonce with no third-party script/style dependencies, and renders API values using DOM text nodes. The HTML route itself exposes no tenant data; every data request still passes through backend authentication, governance-role checks and tenant isolation. The console displays application, risk, mitigation-task, evidence-review, alert, incident and event metadata and supports JSON/CSV export. It does not provide write actions or interactive OIDC login; task/evidence mutations remain authenticated API operations.
 
 This is not a complete governance dashboard or compliance report. It does not include policy administration/assignments, DLP/classification results, department administration, a full incident evidence package or a standards-compliance attestation. The dashboard shows task/evidence metadata only; it does not fetch external artefacts or provide task/evidence write actions.
-## 9. Definition of done
+## 9. Prototype-scope assessment of the 14 work areas
 
-PACA++ meets this prototype target only when:
-- The enterprise data model and APIs are coherent and persist state.
-- Inventory, approval, policy, data-protection and identity decisions are connected to actual server-side enforcement.
-- Administrative permissions and department boundaries are enforced by APIs.
-- Monitoring and incidents are driven by real security events.
-- Dashboard values and exports derive from persisted application records.
-- The three-application demonstration passes end to end using synthetic data.
-- Security-relevant failure cases deny protected operations rather than bypassing checks.
-- Existing gateway authorization, tenant isolation, permit binding and audit behavior remain covered by regression tests.
-- Documentation separates implemented, tested, planned, externally configured and out-of-scope capabilities.
-- The exact commit and test evidence are recorded. No claim of independent assessment, formal proof, certification or production readiness is made without corresponding evidence.
+This table answers a different question from Section 8: **what does the current bounded prototype demonstrate?** Each finding is limited to the documented source/runtime/test evidence on the named repository baseline. "Demonstrated" means demonstrated for the stated synthetic prototype scope; it does not mean the corresponding full enterprise gate is complete. No aggregate prototype percentage is calculated.
 
-## 10. Development principles
+| # | Work area | Prototype-scope finding | Evidence and remaining boundary |
+|---:|---|---|---|
+| 1 | Enterprise foundation | **Partial; sufficient foundation for this demo** | Tenant-scoped persistence, verified OIDC principals, AI-application/resource records and persisted security events are present. A complete organization, department and user directory is not. Resource department/data-scope tags are not a directory or hierarchy. |
+| 2 | AI inventory | **Demonstrated in bounded form** | The local integration registers three synthetic workloads with distinct trusted Keycloak workload identities and lifecycle states. Registration is manual; enterprise-wide discovery and exhaustive tool/data inventories are not included. |
+| 3 | Governance | **Demonstrated in bounded form** | Registrar and reviewer identities are separate; two workloads are approved, the pending workload is denied by the gateway, and suspension/revocation invalidates outstanding permits so subsequent protected requests are denied. Conditional approval and automatic reassessment after model/provider/purpose changes are not part of the demonstrated slice. |
+| 4 | Policy management | **Demonstrated in bounded form** | The integration tests versioned per-application policies through test/review/activation and real OPA enforcement; optional application/department/environment/tenant assignments use deterministic precedence. A rich policy-authoring console, bulk administration and enterprise what-if workflow are not present. |
+| 5 | Data protection | **Demonstrated with bounded heuristics** | Policy-selected input/output checks exercise allow, redact and block, with audit metadata that avoids recording matched sensitive values. The detectors are format heuristics, not semantic or comprehensive DLP. |
+| 6 | Risk management | **Demonstrated in bounded form** | The integration exercises risk registration, mitigation-task ownership, evidence submission by one actor, independent review by another, versioned history and guarded risk closure. A separate encrypted artifact API is implemented and tested; the three-workload runbook does not exercise artifact upload/retrieval. Source authenticity, external chain-of-custody and key rotation are not established. |
+| 7 | Identity administration | **Partial; sufficient identity controls for this demo** | OIDC/JWKS authentication and server-side governance roles support distinct registrar/reviewer/workload identities and tenant scoping. The optional PACA-local subject roster is manually administered. Full user/department administration, group mapping and external IdP/SCIM lifecycle are not included. |
+| 8 | Monitoring | **Demonstrated as a manually invoked workflow** | Persisted events support repeated-denial alert evaluation, supporting-event review and advisory triage. Evaluation is invoked by a user/test; there is no continuous scheduler, SIEM replacement or notification service. |
+| 9 | Incident management | **Partial; manual containment is demonstrated** | The synthetic path exercises a human-managed incident/containment flow, workload suspension, permit invalidation and denial of subsequent protected operations. Automatic alert-to-incident creation and a fully demonstrated investigator-assignment-to-closure workflow are not claimed by the runbook. |
+| 10 | Dashboard | **Partial; API-backed read view is present** | The service provides a tenant-scoped persisted governance snapshot and CSV export, and a same-origin read-only `/governance` console exists. The console is not a policy/directory/artifact administration UI; CI tests the dashboard API and does not perform a browser end-to-end test of the page. |
+| 11 | Reporting | **Demonstrated in bounded form** | JSON/CSV governance exports use persisted records; CSV formula cells are neutralized. Comprehensive compliance reporting, signed source-authenticity attestations and a full evidence package are not included. |
+| 12 | Integration | **Demonstrated in the declared synthetic topology** | Three separate Keycloak workloads traverse the real OIDC/FastAPI/OPA/PostgreSQL authorization path, with trusted resource tags, governance events and exports. The supplemental agent-host test covers one declared Docker topology only. External enterprise identity/API integrations and universal no-bypass claims are not established. |
+| 13 | Security validation | **Automated prototype validation passed on the recorded implementation baseline** | All four repository workflows passed for implementation baseline `0101dcbc2a4ec57026d2375b00d1fb8438a8dbfa`, immediately before this documentation-only clarification: production service (48136052530), prototype/hardening (48136052556), LangGraph adapter (48136052467) and compiler regressions (48136052450). This is CI evidence for the tests that ran, not an independent penetration test, formal verification, certification or production assessment. |
+| 14 | Demonstration | **Reproducible backend demonstration is documented and CI-exercised** | The repository provides [THREE_WORKLOAD_DEMO.md](THREE_WORKLOAD_DEMO.md) and the command `bash scripts/run-local-oidc-demo.sh` for local synthetic Keycloak, OPA and PostgreSQL services; the corresponding backend integration path is exercised by CI. The agent model is deterministic, the API is exercised through its test client, and the browser console is not covered by browser E2E automation. This is not a live enterprise deployment or live-LLM evaluation. |
+
+**Prototype verdict:** the repository has a functional, bounded backend prototype with selected governance and security controls connected to a repeatable three-workload synthetic integration. The evidence does not justify calling the complete enterprise target finished. The honest prototype-level gaps are the broader organization/department administration, richer policy and dashboard administration, continuous monitoring, a single end-to-end reviewer walkthrough of investigator assignment through incident closure, browser-level console verification and external integrations. The service has manual incident-management APIs; the narrower three-workload scenario demonstrates incident creation and containment, not every investigation state. These gaps do not turn the 0/14 full-scope count into a zero-functionality result.
+
+**Optional backup helper:** the merged one-shot encrypted PostgreSQL backup/restore-verification helper is an ancillary capability. It is not required to demonstrate the core AI enterprise security controls and its synthetic restore rehearsal is not evidence of live Railway recovery.
+
+## 10. Bounded prototype definition of done
+
+The bounded PACA++ prototype is functionally demonstrable when the following checks pass on a named commit:
+
+1. A reviewer can clone the repository, install the documented local dependencies and run the synthetic three-workload integration using the supplied test-only Keycloak, OPA and PostgreSQL setup—without production credentials or live customer data.
+2. The gateway authenticates distinct workload identities, applies tenant-scoped authorization and uses server-side registration state to allow approved workloads and deny a pending, suspended or revoked workload.
+3. OPA/Rego enforces the declared application/resource policy and the tested resource-side department/data-scope restrictions; relevant failure cases deny rather than bypass the control.
+4. The selected synthetic data-protection cases demonstrate policy-specific allow, redact and block behavior, with sensitive matched values excluded from audit metadata.
+5. The backend demonstration persists risk/mitigation/evidence-review state, security events and governance records; human-invoked alert triage and incident containment can suspend a workload and prevent subsequent protected operations.
+6. A tenant-scoped governance snapshot and JSON/CSV export read persisted application records rather than fabricated dashboard counters.
+7. Existing gateway authorization, tenant isolation, permit binding, audit behavior, migration safety and relevant concurrency/fail-closed regressions remain covered by the repository's automated tests.
+8. The runbook describes setup, execution, cleanup, expected outcomes and limitations, and the exact commit plus workflow evidence are recorded.
+
+The implementation baseline reviewed here (`0101dcbc2a4ec57026d2375b00d1fb8438a8dbfa`) has passing CI evidence for the documented backend integration path. The runbook provides local setup and execution instructions; this record does not claim a separate manual clean-clone walkthrough. The `/governance` page is a read-only console; its API is CI-tested, but browser end-to-end verification is not claimed.
+
+This definition does **not** require every full-scope gate in Section 8. In particular, the first prototype does not need a complete enterprise directory or SCIM, department-administrator lifecycle, continuous SIEM-like monitoring, automatic alert-to-incident creation, a rich policy-administration console, comprehensive compliance reports, external evidence-source authentication, independent key custody, high availability, commercial disaster recovery, a live Railway deployment or independent certification.
+
+The accurate release description is: **a functional, reproducible, bounded software prototype validated through synthetic integration and CI**. Do not describe it as production-ready, universally mediating, formally verified, independently assessed or certified without separate evidence.
+
+## 11. Development principles
 
 1. Preserve existing working PACA++ components and their security boundaries.
 2. Extend the active repository only; do not mix it with the separate PACA-Plus-Plus-New repository.
