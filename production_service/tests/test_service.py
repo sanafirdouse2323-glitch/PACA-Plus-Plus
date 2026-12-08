@@ -2629,7 +2629,7 @@ def test_ai_risk_mitigation_requires_independent_evidence_and_resolved_work_befo
 
 
 def test_ai_risk_mitigation_evidence_rejects_external_urls_and_invalid_digests():
-    app, store, _, _ = make_client()
+    app, _store, _, _ = make_client()
     with TestClient(app) as client:
         application = register_test_application(client)
         risk = client.post(
