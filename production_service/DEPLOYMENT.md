@@ -178,7 +178,8 @@ are installed by the ordered SQL files:
 4. `paca_service/enterprise_policy.sql`
 5. `paca_service/policy_inheritance.sql`
 6. `paca_service/risk_mitigation.sql`
-7. `paca_service/runtime_grants.sql`
+7. `paca_service/tenant_directory.sql`
+8. `paca_service/runtime_grants.sql`
 
 Apply every file using the trusted database migration administrator, in that
 order, before deploying this code to an existing database. Stop the existing
