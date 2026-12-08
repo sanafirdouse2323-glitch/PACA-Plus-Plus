@@ -2632,7 +2632,9 @@ class TestPostgresStoreIntegration:
                 "SELECT count(*) AS n FROM public.ai_tenant_directory_members WHERE tenant_id = %s",
                 (self.tenant_id + "-other",),
             ).fetchone()["n"]
-        assert visible == 4
+        # Three initial active members, one inactive member, and the legacy
+        # risk owner added before enforcement was enabled.
+        assert visible == 5
         assert cross_tenant == 0
 
         with pytest.raises(InsufficientPrivilege), self.store.pool.connection() as conn:
