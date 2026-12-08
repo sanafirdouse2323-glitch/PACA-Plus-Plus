@@ -46,6 +46,8 @@ POLICY_REVISION = json.loads(
 )["paca"]["meta"]["revision"]
 CLIENT_ID = "paca-e2e-client"
 CLIENT_SECRET = "paca-e2e-only-client-secret"
+REGISTRAR_CLIENT_ID = "paca-registrar-e2e-client"
+REGISTRAR_CLIENT_SECRET = "paca-registrar-e2e-only-client-secret"
 REVIEWER_CLIENT_ID = "paca-reviewer-e2e-client"
 REVIEWER_CLIENT_SECRET = "paca-reviewer-e2e-only-client-secret"
 OTHER_CLIENT_ID = "paca-other-e2e-client"
@@ -139,9 +141,17 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
         token_endpoint, REVIEWER_CLIENT_ID, REVIEWER_CLIENT_SECRET
     )
     reviewer_principal = authenticator.authenticate(reviewer_token)
+    registrar_token = _client_credentials_token(
+        token_endpoint, REGISTRAR_CLIENT_ID, REGISTRAR_CLIENT_SECRET
+    )
+    registrar_principal = authenticator.authenticate(registrar_token)
     assert reviewer_principal.tenant_id == principal.tenant_id
     assert reviewer_principal.subject != principal.subject
     assert "security" in reviewer_principal.roles
+    assert registrar_principal.tenant_id == principal.tenant_id
+    assert registrar_principal.subject not in {principal.subject, reviewer_principal.subject}
+    assert "security" in registrar_principal.roles
+    assert "security" not in principal.roles
     assert other_principal.tenant_id == "tenant-other"
     assert other_principal.subject != principal.subject
     fraud_token = _client_credentials_token(token_endpoint, FRAUD_CLIENT_ID, FRAUD_CLIENT_SECRET)
@@ -152,6 +162,8 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
     document_principal = authenticator.authenticate(document_token)
     assert fraud_principal.tenant_id == principal.tenant_id
     assert document_principal.tenant_id == principal.tenant_id
+    assert "security" not in fraud_principal.roles
+    assert "security" not in document_principal.roles
     assert len({principal.subject, fraud_principal.subject, document_principal.subject}) == 3
 
     resource_id = "oidc-e2e-" + uuid.uuid4().hex
@@ -597,10 +609,11 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                 )
                 with TestClient(enterprise_app) as enterprise_client:
                     workload_headers = {"Authorization": f"Bearer {token}"}
+                    registrar_headers = {"Authorization": f"Bearer {registrar_token}"}
                     reviewer_headers = {"Authorization": f"Bearer {reviewer_token}"}
                     registration = enterprise_client.post(
                         "/v1/applications",
-                        headers=workload_headers,
+                        headers=registrar_headers,
                         json={
                             "workload_subject": principal.subject,
                             "name": "Synthetic Customer Support AI",
@@ -620,7 +633,6 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                     # one pending workload with distinct OIDC service identities.
                     additional_workloads = [
                         {
-                            "token": fraud_token,
                             "principal": fraud_principal,
                             "name": "Synthetic Fraud Detection AI",
                             "department_id": "fraud",
@@ -628,7 +640,6 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                             "approve": True,
                         },
                         {
-                            "token": document_token,
                             "principal": document_principal,
                             "name": "Synthetic Document Processing AI",
                             "department_id": "operations",
@@ -638,12 +649,9 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                     ]
                     additional_application_ids = {}
                     for workload in additional_workloads:
-                        additional_headers = {
-                            "Authorization": f"Bearer {workload['token']}"
-                        }
                         workload_registration = enterprise_client.post(
                             "/v1/applications",
-                            headers=additional_headers,
+                            headers=registrar_headers,
                             json={
                                 "workload_subject": workload["principal"].subject,
                                 "name": workload["name"],
@@ -712,7 +720,7 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                     }
                     policy_create = enterprise_client.post(
                         "/v1/policies",
-                        headers=workload_headers,
+                        headers=registrar_headers,
                         json={
                             "application_id": application_id,
                             "name": "Synthetic Support Data Handling",
@@ -724,7 +732,7 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
 
                     policy_tests = enterprise_client.post(
                         f"/v1/policies/{policy_id}/versions/1/test",
-                        headers=workload_headers,
+                        headers=registrar_headers,
                         json={
                             "cases": [
                                 {
@@ -765,7 +773,7 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
 
                     policy_activation = enterprise_client.post(
                         f"/v1/policies/{policy_id}/versions/1/activate",
-                        headers=workload_headers,
+                        headers=registrar_headers,
                         json={"rationale": "Activate the approved synthetic support policy."},
                     )
                     assert policy_activation.status_code == 200, policy_activation.text
@@ -774,7 +782,7 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                     fraud_headers = {"Authorization": f"Bearer {fraud_token}"}
                     fraud_policy_create = enterprise_client.post(
                         "/v1/policies",
-                        headers=fraud_headers,
+                        headers=registrar_headers,
                         json={
                             "application_id": additional_application_ids[
                                 "Synthetic Fraud Detection AI"
@@ -787,7 +795,7 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                     fraud_policy_id = fraud_policy_create.json()["policy_id"]
                     fraud_policy_tests = enterprise_client.post(
                         f"/v1/policies/{fraud_policy_id}/versions/1/test",
-                        headers=fraud_headers,
+                        headers=registrar_headers,
                         json={
                             "cases": [
                                 {
@@ -824,7 +832,7 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                     assert fraud_policy_review.status_code == 200, fraud_policy_review.text
                     fraud_policy_activation = enterprise_client.post(
                         f"/v1/policies/{fraud_policy_id}/versions/1/activate",
-                        headers=fraud_headers,
+                        headers=registrar_headers,
                         json={"rationale": "Activate the reviewed synthetic fraud policy."},
                     )
                     assert fraud_policy_activation.status_code == 200, fraud_policy_activation.text
