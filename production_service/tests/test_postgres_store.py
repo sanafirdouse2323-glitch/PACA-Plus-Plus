@@ -2611,7 +2611,7 @@ class TestPostgresStoreIntegration:
             "mitigation-owner",
             "incident-responder",
         ):
-            with pytest.raises(psycopg.Error) as active_assignment:
+            with pytest.raises(ValueError, match="directory_member_has_active_assignments"):
                 self.store.upsert_tenant_directory_member(
                     tenant_id=self.tenant_id,
                     actor_subject=self.principal_id,
@@ -2621,8 +2621,6 @@ class TestPostgresStoreIntegration:
                     department_id="security",
                     status="inactive",
                 )
-            assert active_assignment.value.sqlstate == "23514"
-
         with self.store.pool.connection() as conn, conn.transaction():
             self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
             visible = conn.execute(
