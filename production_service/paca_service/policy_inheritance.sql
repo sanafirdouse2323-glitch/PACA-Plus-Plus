@@ -67,7 +67,7 @@ BEGIN
         RAISE EXCEPTION 'policy assignment identity context mismatch' USING ERRCODE = '42501';
     END IF;
     IF p_assignment_id IS NULL OR p_policy_id IS NULL
-       OR p_scope_type NOT IN ('tenant', 'department', 'environment')
+       OR p_scope_type IS NULL OR p_scope_type NOT IN ('tenant', 'department', 'environment')
        OR p_scope_value IS NULL OR p_scope_value <> btrim(p_scope_value)
        OR length(p_scope_value) NOT BETWEEN 1 AND 128
        OR (p_scope_type = 'tenant' AND p_scope_value <> '*')
@@ -156,7 +156,7 @@ BEGIN
        OR current_setting('paca.ctx_principal_id', true) IS DISTINCT FROM p_actor_subject THEN
         RAISE EXCEPTION 'policy assignment removal identity context mismatch' USING ERRCODE = '42501';
     END IF;
-    IF p_scope_type NOT IN ('tenant', 'department', 'environment')
+    IF p_scope_type IS NULL OR p_scope_type NOT IN ('tenant', 'department', 'environment')
        OR p_scope_value IS NULL OR p_scope_value <> btrim(p_scope_value)
        OR length(p_scope_value) NOT BETWEEN 1 AND 128 THEN
         RAISE EXCEPTION 'invalid policy scope assignment' USING ERRCODE = '22023';
