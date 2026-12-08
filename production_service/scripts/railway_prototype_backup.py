@@ -15,12 +15,12 @@ import subprocess
 import tarfile
 import tempfile
 from datetime import UTC, datetime
+from uuid import uuid4
 from pathlib import Path, PurePosixPath
 from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit, urlunsplit
 
 import boto3
 from botocore.config import Config
-from botocore.exceptions import BotoCoreError, ClientError
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
@@ -28,6 +28,37 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 MAGIC = b"PACAENC1"
 AAD_PREFIX = b"PACA-PROTOTYPE-POSTGRES-BACKUP-V1\x00"
+
+
+def backup_object_keys(timestamp: str) -> tuple[str, str]:
+    """Return collision-resistant object keys for one backup execution."""
+    if not re.fullmatch(r"[0-9]{8}T[0-9]{6}Z", timestamp):
+        raise RuntimeError("backup timestamp has an invalid format")
+    backup_key = f"paca-prototype/postgres-{timestamp}-{uuid4().hex}.pacaenc"
+    return backup_key, f"{backup_key}.evidence.pacaenc"
+
+
+def backup_failure_report(
+    error: BaseException,
+    backup_object_key: str,
+    evidence_object_key: str,
+    backup_put_returned_success: bool,
+    evidence_put_returned_success: bool,
+) -> dict[str, object]:
+    """Describe a failed attempt without deleting potentially recoverable objects."""
+    return {
+        "event": "PACA_PROTOTYPE_BACKUP_RESTORE_FAILED",
+        "error_type": type(error).__name__,
+        "backup_object_key": backup_object_key,
+        "recovery_evidence_object_key": evidence_object_key,
+        "backup_put_returned_success": backup_put_returned_success,
+        "recovery_evidence_put_returned_success": evidence_put_returned_success,
+        "automatic_object_deletion_attempted": False,
+        "operator_action": (
+            "Inspect both object keys and the backup contents before retrying; "
+            "retain any uploaded backup until recovery has been independently verified."
+        ),
+    }
 
 DATABASE_AUDIT_SQL = r"""
 BEGIN READ ONLY;
@@ -585,6 +616,18 @@ def decrypt_encrypted_object(payload: bytes, key: bytes, object_key: str) -> byt
 
 
 def create_s3_client(bucket: str, endpoint: str, access_key: str, secret_key: str):
+    endpoint_parts = urlsplit(endpoint)
+    if (
+        endpoint_parts.scheme.lower() != "https"
+        or not endpoint_parts.hostname
+        or endpoint_parts.username is not None
+        or endpoint_parts.password is not None
+        or endpoint_parts.query
+        or endpoint_parts.fragment
+    ):
+        raise RuntimeError(
+            "S3_ENDPOINT must be an HTTPS URL without embedded credentials, query or fragment"
+        )
     return boto3.client(
         "s3", endpoint_url=endpoint,
         region_name=os.environ.get("AWS_DEFAULT_REGION") or "auto",
@@ -870,12 +913,12 @@ def main() -> None:
         require_binary(binary)
 
     timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    object_key = f"paca-prototype/postgres-{timestamp}.pacaenc"
-    evidence_key = f"{object_key}.evidence.pacaenc"
+    object_key, evidence_key = backup_object_keys(timestamp)
     work = Path(tempfile.mkdtemp(prefix="paca-encrypted-backup-"))
     ca_path = write_ca_certificate(ca_pem, work / "railway-postgres-ca.pem")
     database_url = secure_database_uri(database_url, str(ca_path))
-    uploaded_keys: list[str] = []
+    backup_put_returned_success = False
+    evidence_put_returned_success = False
     # The S3 client was created above so audit and backup modes share the
     # exact same endpoint, credentials and addressing configuration.
     try:
@@ -937,6 +980,7 @@ def main() -> None:
                       ContentType="application/octet-stream",
                       Metadata={"paca-format": "aes-256-gcm-v1",
                                 "sha256": encrypted_sha, "created-at": timestamp})
+        backup_put_returned_success = True
         downloaded = s3.get_object(Bucket=bucket, Key=object_key)["Body"].read()
         if hashlib.sha256(downloaded).hexdigest() != encrypted_sha or not downloaded.startswith(MAGIC):
             raise RuntimeError("downloaded encrypted object checksum/envelope check failed")
@@ -980,12 +1024,12 @@ def main() -> None:
             AAD_PREFIX + evidence_key.encode("utf-8"),
         )
         evidence_sha = hashlib.sha256(evidence_encrypted).hexdigest()
-        uploaded_keys.append(evidence_key)
         s3.put_object(
             Bucket=bucket, Key=evidence_key, Body=evidence_encrypted,
             ContentType="application/octet-stream",
             Metadata={"paca-format": "aes-256-gcm-evidence-v1", "sha256": evidence_sha},
         )
+        evidence_put_returned_success = True
         evidence_downloaded = s3.get_object(
             Bucket=bucket, Key=evidence_key,
         )["Body"].read()
@@ -1005,20 +1049,17 @@ def main() -> None:
             "evidence_encrypted_sha256": evidence_sha,
         }, separators=(",", ":"), sort_keys=True), flush=True)
     except BaseException as exc:
-        delete_error_type = None
-        object_removed = True
-        for uploaded_key in reversed(uploaded_keys):
-            try:
-                s3.delete_object(Bucket=bucket, Key=uploaded_key)
-            except (BotoCoreError, ClientError) as cleanup_error:
-                object_removed = False
-                delete_error_type = type(cleanup_error).__name__
-        print(json.dumps({
-            "event": "PACA_PROTOTYPE_BACKUP_RESTORE_FAILED",
-            "error_type": type(exc).__name__,
-            "object_removed_after_failure": object_removed,
-            "object_removal_error_type": delete_error_type,
-        }, separators=(",", ":"), sort_keys=True), flush=True)
+        print(json.dumps(
+            backup_failure_report(
+                exc,
+                object_key,
+                evidence_key,
+                backup_put_returned_success,
+                evidence_put_returned_success,
+            ),
+            separators=(",", ":"),
+            sort_keys=True,
+        ), flush=True)
         raise
     finally:
         shutil.rmtree(work, ignore_errors=True)
