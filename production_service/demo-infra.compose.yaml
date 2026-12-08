@@ -15,6 +15,7 @@ services:
       - ./paca_service/security_monitoring.sql:/schema/security_monitoring.sql:ro
       - ./paca_service/incident_management.sql:/schema/incident_management.sql:ro
       - ./paca_service/enterprise_policy.sql:/schema/enterprise_policy.sql:ro
+      - ./paca_service/policy_inheritance.sql:/schema/policy_inheritance.sql:ro
       - ./paca_service/risk_mitigation.sql:/schema/risk_mitigation.sql:ro
       - ./paca_service/runtime_grants.sql:/schema/runtime_grants.sql:ro
       - ./db-init:/bootstrap:ro
