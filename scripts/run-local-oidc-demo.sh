@@ -84,6 +84,7 @@ compose exec -T postgres psql -U postgres -d paca_test -v ON_ERROR_STOP=1 -f /sc
 compose exec -T postgres psql -U postgres -d paca_test -v ON_ERROR_STOP=1 -f /schema/policy_inheritance.sql
 compose exec -T postgres psql -U postgres -d paca_test -v ON_ERROR_STOP=1 -f /schema/risk_mitigation.sql
 compose exec -T postgres psql -U postgres -d paca_test -v ON_ERROR_STOP=1 -f /schema/tenant_directory.sql
+compose exec -T postgres psql -U postgres -d paca_test -v ON_ERROR_STOP=1 -f /schema/evidence_vault.sql
 compose exec -T postgres psql -U postgres -d paca_test -v ON_ERROR_STOP=1 -f /schema/runtime_grants.sql
 compose exec -T postgres psql -U postgres -d paca_test -v ON_ERROR_STOP=1 \
   -v context_key="$TENANT_CONTEXT_KEY" <<'SQL'
