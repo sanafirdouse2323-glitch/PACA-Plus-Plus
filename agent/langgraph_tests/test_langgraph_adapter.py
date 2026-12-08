@@ -94,6 +94,11 @@ def operation():
     )
 
 
+def scoped_checkpoint_thread_id(tenant_id, principal_id, server_thread_id):
+    material = f"paca-langgraph-checkpoint-v1\0{tenant_id}\0{principal_id}\0{server_thread_id}"
+    return "paca-lg-" + hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+
 def build_graph(
     model, client, *, checkpointer=None, store=None, operation_ledger=None,
     thread_identity_resolver=None,
@@ -197,7 +202,11 @@ def test_tool_call_id_and_thread_id_produce_stable_idempotency_key_on_resume():
 
     with pytest.raises(PACARequestError):
         graph.invoke({"messages": [HumanMessage(content="Read report-1.")]}, config)
-    pending = ledger.get("tenant-1", "alice", "resume-after-network-error", "call-001")
+    pending = ledger.get(
+        "tenant-1", "alice",
+        scoped_checkpoint_thread_id("tenant-1", "alice", "resume-after-network-error"),
+        "call-001",
+    )
     assert pending is not None and pending.dispatch_started is True
 
     # Re-authorize the current identity/context, but reuse the original permit and
@@ -237,7 +246,10 @@ def test_restart_refreshes_permit_only_before_any_dispatch():
             {"messages": [HumanMessage(content="Read report-1.")]}, config
         )
     assert first_client.executions == []
-    pending = ledger.get("tenant-1", "alice", thread_id, "call-001")
+    pending = ledger.get(
+        "tenant-1", "alice", scoped_checkpoint_thread_id("tenant-1", "alice", thread_id),
+        "call-001",
+    )
     assert pending is not None
     assert pending.dispatch_started is False
 
@@ -255,7 +267,10 @@ def test_restart_refreshes_permit_only_before_any_dispatch():
     assert result["messages"][-1].content == "Recovered with renewed permit."
     assert second_client.executions[0][3] == renewed_permit
     assert len(second_client.executions) == 1
-    completed = ledger.get("tenant-1", "alice", thread_id, "call-001")
+    completed = ledger.get(
+        "tenant-1", "alice", scoped_checkpoint_thread_id("tenant-1", "alice", thread_id),
+        "call-001",
+    )
     assert completed is not None and completed.dispatch_started is True
 
 
