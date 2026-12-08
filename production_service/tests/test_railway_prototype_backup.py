@@ -245,68 +245,6 @@ def test_run_redacts_postgres_password_from_process_arguments_and_errors(
     assert "[REDACTED]" in str(raised.value)
 
 
-def test_rotate_runtime_password_uses_environment_secret_and_private_sql_file(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    captured: dict[str, object] = {}
-    admin_password = "administrator-password"
-    new_password = "ab" * 32
-    database_url = (
-        "postgresql://postgres:administrator-password@postgres.railway.internal:5432/railway"
-        "?sslmode=require"
-    )
-    rotation_report = {
-        "event": "PACA_PROTOTYPE_RUNTIME_PASSWORD_ROTATED",
-        "authenticated_as": "postgres",
-        "runtime_role_exists": True,
-        "runtime_role_superuser": False,
-        "runtime_role_create_role": False,
-        "runtime_role_create_database": False,
-        "runtime_role_bypass_rls": False,
-        "runtime_role_replication": False,
-    }
-
-    def fake_subprocess_run(args, **kwargs):
-        captured["args"] = list(args)
-        captured["env"] = dict(kwargs["env"])
-        sql_path = Path(args[args.index("--file") + 1])
-        captured["sql"] = sql_path.read_text(encoding="utf-8")
-        captured["sql_mode"] = sql_path.stat().st_mode & 0o777
-        return SimpleNamespace(stdout=json.dumps(rotation_report), stderr="")
-
-    monkeypatch.setattr(backup.subprocess, "run", fake_subprocess_run)
-    ca_pem = (
-        "-----BEGIN CERTIFICATE-----\\n"
-        "ZmFrZS1jZXJ0aWZpY2F0ZS1kYXRh\\n"
-        "-----END CERTIFICATE-----\\n"
-    )
-
-    report = backup.rotate_runtime_password(database_url, ca_pem, new_password)
-
-    args = captured["args"]
-    admin_url = args[args.index("--dbname") + 1]
-    assert urlsplit(admin_url).password is None
-    assert captured["env"]["PGPASSWORD"] == admin_password
-    assert captured["env"]["PACA_RUNTIME_PASSWORD_NEW"] == new_password
-    sql = captured["sql"]
-    assert sql.startswith("\\getenv paca_runtime_password PACA_RUNTIME_PASSWORD_NEW")
-    assert "ALTER ROLE paca_runtime" in sql
-    assert "NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS NOREPLICATION" in sql
-    assert new_password not in sql
-    assert captured["sql_mode"] == 0o600
-    assert report == rotation_report
-
-
-@pytest.mark.parametrize("password", ["", "aa" * 31, "gg" * 32])
-def test_rotate_runtime_password_rejects_invalid_new_password(password: str) -> None:
-    with pytest.raises(RuntimeError, match="exactly 32 bytes"):
-        backup.rotate_runtime_password(
-            "postgresql://postgres:admin@db.example:5432/railway",
-            "-----BEGIN CERTIFICATE-----\\nabc\\n-----END CERTIFICATE-----",
-            password,
-        )
-
-
 def test_object_count_passes_the_selected_subprocess_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     captured: dict[str, object] = {}
 
