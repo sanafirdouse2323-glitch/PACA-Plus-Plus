@@ -2,14 +2,14 @@ from __future__ import annotations
 
 import hashlib
 
-import pytest
-
 from paca_service.evidence_vault import (
     EvidenceVault,
     EvidenceVaultIntegrityError,
     EvidenceVaultUnavailable,
     EvidenceVaultValidationError,
 )
+
+import pytest
 
 
 KEY = bytes.fromhex("11" * 32)
