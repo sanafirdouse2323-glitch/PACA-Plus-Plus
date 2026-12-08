@@ -71,7 +71,7 @@ SELECT jsonb_build_object(
             THEN has_database_privilege('paca_runtime', current_database(), 'CREATE')
             ELSE FALSE END,
         'temporary', CASE WHEN to_regrole('paca_runtime') IS NOT NULL
-            THEN has_database_privilege('paca_runtime', current_database(), 'TEMP')
+            THEN has_database_privilege('paca_runtime', current_database(), 'TEMPORARY')
             ELSE FALSE END
     ),
     'schemas', (
@@ -351,6 +351,7 @@ def audit_database_read_only(database_url: str, ca_pem: str) -> dict:
         report["sensitive_key_material_returned"] = False
         return report
 
+
 def wrap_backup_encryption_key(key: bytes, public_key_pem: str) -> dict:
     """Wrap the existing backup key to a separately held RSA private key."""
     try:
@@ -380,6 +381,7 @@ def wrap_backup_encryption_key(key: bytes, public_key_pem: str) -> dict:
         "created_at": datetime.now(UTC).isoformat(),
         "note": "The wrapped value is not the plaintext backup key. Keep the matching private PEM offline and separate from the backup bucket.",
     }
+
 
 def decrypt_encrypted_object(payload: bytes, key: bytes, object_key: str) -> bytes:
     if not payload.startswith(MAGIC) or len(payload) < len(MAGIC) + 12 + 16:
