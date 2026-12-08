@@ -1,12 +1,14 @@
 # Public PACA++ interactive demo
 
-The public interactive walkthrough is a static, browser-local demonstration of the **PACA++ Enterprise AI Security** prototype.
+The public interactive walkthrough is a synthetic, browser-local demonstration of the **PACA++ Enterprise AI Security** prototype.
 
 ## Public link
 
-Public URL: https://paca-plus-plus-interactive-demo.onrender.com. Render reported the first deployment as `live` on main commit `679440dea8bd36aedf2e3638bd11d0afdbf87587`. The service is created separately from the API, OPA and PostgreSQL, and tracks the `main` branch for automatic static redeploys.
+**Railway URL:** [https://paca-ai-security-demo-production.up.railway.app](https://paca-ai-security-demo-production.up.railway.app)
 
-Share the public URL only after Render reports the initial deploy as live and the page has been opened successfully. The site is configured as a static site (not a web service); Render documents static sites as always free to deploy. Static hosting still counts toward the workspace's included bandwidth and build-pipeline usage.
+The demo is hosted by the existing Railway project `PACA-Plus-Plus-Demo`, in the separate `paca-ai-security-demo` service. The service deploys the `demo_site/` directory from the `main` branch using `demo_site/Dockerfile`. Railway reports the deployment as successful and the service as online. Its health check uses `/healthz`.
+
+This is a separate demo service. It is not the PACA++ API service and does not connect to the production API, OPA, PostgreSQL, Keycloak, an identity provider or an LLM. It has no attached database or persistent volume. It does not require or justify a Railway plan upgrade.
 
 ## What visitors can explore
 
@@ -26,7 +28,7 @@ The guided walkthrough exercises an allow, a cross-tenant denial, a redaction an
 This public page is intentionally isolated:
 
 - It uses synthetic identities, workloads, records, alerts and audit events only.
-- It does not call the PACA API, PostgreSQL, OPA, an identity provider, a model or any external telemetry service.
+- It does not call the PACA API, PostgreSQL, OPA, an identity provider, an LLM or any external telemetry service.
 - It does not mint or validate access tokens, issue actual permits, execute tools, suspend real workloads or create real incidents.
 - Policy and containment buttons change only this page's local in-memory simulation.
 - The browser DLP examples are simplified pattern demonstrations, not the production detector implementation or comprehensive DLP.
@@ -45,8 +47,10 @@ python -m demo_site.server
 
 Open http://127.0.0.1:8080/. The server exposes only `/`, `/index.html`, `/app.js` and `/healthz`. It rejects other paths, uses a restrictive Content Security Policy with `connect-src 'none'`, and does not persist demo state.
 
-The Docker image in `demo_site/Dockerfile` includes only the static page, its same-origin JavaScript client and the minimal HTTP server. It runs as a non-root user.
+The Docker image in `demo_site/Dockerfile` includes only the static page, its same-origin JavaScript client and the minimal HTTP server. It runs as a non-root user and listens on Railway's assigned `PORT` (default `8080`).
 
 ## Publishing
 
-The Render static site is configured to track `main`. Its build command copies only `demo_site/index.html` and `demo_site/app.js` into the publish directory. The repository's interactive-demo GitHub Actions workflow validates the HTML/JavaScript bindings, JavaScript syntax, static server headers and path handling. No API or database is deployed by this static site. It does not change Railway services, variables, databases, volumes or paid plans.
+The Railway service is connected to `sanafirdouse2323-glitch/PACA-Plus-Plus` on `main`, with `demo_site` as its root directory. The container is built from `demo_site/Dockerfile`, and Railway routes the generated public domain to container port `8080`. The GitHub Actions interactive-demo workflow validates HTML/JavaScript bindings, JavaScript syntax, static-server headers and path handling.
+
+The demo service is kept separate from the backend service and has no database, persistent volume or production credentials. Do not add API/OPA/database connectivity or real tenant data to this public synthetic walkthrough.
