@@ -138,7 +138,7 @@ def safe_extract_archive(bundle: tarfile.TarFile, destination: Path) -> None:
         name = member.name
         if not name or "\x00" in name or "\\" in name:
             raise RuntimeError("backup archive contains an invalid member path")
-        normalized_name = name[:-1] if name.endswith("/") else name
+        normalized_name = name.removesuffix("/")
         parts = normalized_name.split("/")
         if (
             not normalized_name
