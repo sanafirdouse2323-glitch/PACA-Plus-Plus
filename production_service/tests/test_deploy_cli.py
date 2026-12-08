@@ -47,7 +47,7 @@ def test_policy_revision_is_content_addressed_and_revision_field_is_excluded(tmp
     shutil.copytree(paca_deploy.POLICY_DATA.parent, copied_opa)
 
     expected = paca_deploy.compute_policy_revision(copied_opa)
-    assert expected == "sha256:dc455a493699ee658bb49e7123619b8d3c5e8cc7ed71dde06f8d2fd7eeacf2fd"
+    assert expected == "sha256:8b338a3134d18a65bcf72fce9d892a61f5c6734eeab082ff42ac101d7d2ec268"
 
     data_path = copied_opa / "data.json"
     policy_data = json.loads(data_path.read_text(encoding="utf-8"))
@@ -89,7 +89,7 @@ def test_policy_revision_changes_when_application_policy_data_changes(tmp_path):
 
 
 def test_policy_check_cli_does_not_require_environment_or_docker(monkeypatch, capsys):
-    revision = "sha256:dc455a493699ee658bb49e7123619b8d3c5e8cc7ed71dde06f8d2fd7eeacf2fd"
+    revision = "sha256:8b338a3134d18a65bcf72fce9d892a61f5c6734eeab082ff42ac101d7d2ec268"
     monkeypatch.setattr(paca_deploy, "verify_policy_revision", lambda: revision)
 
     assert paca_deploy.main(["policy-check"]) == 0
