@@ -202,14 +202,22 @@ def _matches(text: str) -> list[_Match]:
         # the matched value in audit data or an enforcement response.
         found.append(_Match(match.start(), match.end(), "credential", match.start(1), match.end(1)))
 
+    iban_candidates = list(_IBAN.finditer(text))
+
+    def overlaps_iban_candidate(start: int, end: int) -> bool:
+        return any(start < candidate.end() and candidate.start() < end
+                   for candidate in iban_candidates)
+
     for match in _CARD.finditer(text):
-        if _luhn_valid(match.group(0)):
+        # Account-number digit groups inside an IBAN-shaped value are not a
+        # separate payment-card candidate, even when the IBAN checksum is bad.
+        if not overlaps_iban_candidate(match.start(), match.end()) and _luhn_valid(match.group(0)):
             found.append(_Match(match.start(), match.end(), "payment_card", match.start(), match.end()))
 
     for match in _PAN.finditer(text):
         found.append(_Match(match.start(), match.end(), "pan", match.start(), match.end()))
 
-    for match in _IBAN.finditer(text):
+    for match in iban_candidates:
         if _iban_valid(match.group(0)):
             found.append(_Match(match.start(), match.end(), "iban", match.start(), match.end()))
 
@@ -228,7 +236,7 @@ def _matches(text: str) -> list[_Match]:
 
     for match in _PHONE.finditer(text):
         digits = sum(character.isdigit() for character in match.group(0))
-        if 8 <= digits <= 15:
+        if 8 <= digits <= 15 and not overlaps_iban_candidate(match.start(), match.end()):
             found.append(_Match(match.start(), match.end(), "phone", match.start(), match.end()))
 
     # Prefer credential/card/PAN/email spans if detector candidates overlap.
