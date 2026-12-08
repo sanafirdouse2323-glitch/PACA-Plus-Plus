@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Encrypted one-shot PostgreSQL backup and isolated restore check for PACA++ prototype."""
 from __future__ import annotations
 
@@ -12,12 +11,13 @@ import socket
 import subprocess
 import tarfile
 import tempfile
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import quote, urlsplit, urlunsplit
 
 import boto3
 from botocore.config import Config
+from botocore.exceptions import BotoCoreError, ClientError
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 MAGIC = b"PACAENC1"
@@ -138,7 +138,7 @@ def main() -> None:
     for binary in ("pg_dump", "pg_dumpall", "psql", "pg_restore", "initdb", "pg_ctl", "createdb"):
         require_binary(binary)
 
-    timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     object_key = f"paca-prototype/postgres-{timestamp}.pacaenc"
     work = Path(tempfile.mkdtemp(prefix="paca-encrypted-backup-"))
     uploaded = False
@@ -246,15 +246,19 @@ def main() -> None:
             "url_expires_seconds": 900,
         }, separators=(",", ":"), sort_keys=True), flush=True)
     except Exception as exc:
+        delete_error_type = None
+        object_removed = not uploaded
         if uploaded:
             try:
                 s3.delete_object(Bucket=bucket, Key=object_key)
-            except Exception:
-                pass
+                object_removed = True
+            except (BotoCoreError, ClientError) as cleanup_error:
+                delete_error_type = type(cleanup_error).__name__
         print(json.dumps({
             "event": "PACA_PROTOTYPE_BACKUP_RESTORE_FAILED",
             "error_type": type(exc).__name__,
-            "object_removed_after_failure": uploaded,
+            "object_removed_after_failure": object_removed,
+            "object_removal_error_type": delete_error_type,
         }, separators=(",", ":"), sort_keys=True), flush=True)
         raise
     finally:
