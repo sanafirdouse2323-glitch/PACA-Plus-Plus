@@ -25,12 +25,12 @@ PACA++ is a **partial, demonstrable software prototype**, not a complete enterpr
 **Implemented and exercised:**
 - OIDC access-token validation, tenant-scoped PostgreSQL authorization state and OPA/Rego policy decisions.
 - AI application registration, independent approval, suspension and revocation.
-- Per-application versioned policy lifecycle and bounded input/output allow, redact and block checks.
-- A tenant-scoped risk register, versioned mitigation tasks, evidence metadata, independent evidence review and database-enforced closure guards.
+- Per-application versioned policies plus optional application/department/environment/tenant assignments with deterministic precedence; bounded input/output allow, redact and block checks.
+- A tenant-scoped risk register, versioned mitigation tasks, optional local-roster owner validation, independent evidence review and database-enforced closure guards; encrypted evidence-artifact upload/download is available through a separate API.
 - Manually invoked security-alert evaluation, manual incident handling and transactional workload containment.
 - A same-origin governance console and JSON/CSV export. The console is read-only and displays bounded mitigation-task and evidence-review metadata.
 
-**Known limits:** policy assignment is per application, data-protection detectors are bounded heuristics, task owners are not directory-validated, alerts are not scheduled continuously, and PACA does not fetch or authenticate external evidence artefacts. Enterprise identity/department administration, automatic resource classification, comprehensive compliance reporting and independent security assessment remain incomplete.
+**Known limits:** department/environment/tenant policy inheritance and local-roster/evidence-vault changes are candidate work in draft PR #102 until its exact-head checks complete. Even when enabled, the roster is manually administered and is not synchronized with an external enterprise directory; the encrypted evidence vault validates bytes against supplied metadata but does not authenticate source-system origin, and key rotation is not implemented. DLP remains heuristic, alerts are not scheduled continuously, alert-to-incident creation is manual, full enterprise directory administration and comprehensive compliance reporting are incomplete, and no independent security assessment has been performed.
 
 PR #101 is merged in `main` at `6781a0307b949283120bb665913255817fa6b75a`; its three-workload Keycloak/OPA/PostgreSQL integration passed all four workflows on that commit. Those are synthetic CI checks, not live-deployment evidence. PR #102 contains the follow-through and remains a draft. The roadmap's **0/14 fully verified gates** is a conservative full-scope tracker, not a count of working components. See the [roadmap](docs/ENTERPRISE_PROTOTYPE_ROADMAP.md), [portfolio demo](docs/PORTFOLIO_DEMO.md) and [security review](docs/SECURITY_AUDIT.md) for exact evidence and remaining scope.
 
