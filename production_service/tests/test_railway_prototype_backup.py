@@ -24,6 +24,54 @@ backup = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(backup)
 
 
+def test_backup_object_keys_are_unique_and_keep_evidence_sidecar_paired() -> None:
+    timestamp = "20261208T123456Z"
+    backup_key, evidence_key = backup.backup_object_keys(timestamp)
+    second_backup_key, second_evidence_key = backup.backup_object_keys(timestamp)
+
+    assert backup_key.startswith(f"paca-prototype/postgres-{timestamp}-")
+    assert backup_key.endswith(".pacaenc")
+    assert evidence_key == backup_key + ".evidence.pacaenc"
+    assert second_backup_key != backup_key
+    assert second_evidence_key == second_backup_key + ".evidence.pacaenc"
+
+
+def test_backup_failure_report_preserves_recovery_references_without_deletion() -> None:
+    backup_key = "paca-prototype/postgres-test-unique.pacaenc"
+    evidence_key = backup_key + ".evidence.pacaenc"
+
+    report = backup.backup_failure_report(
+        RuntimeError("do not leak this error message"),
+        backup_key,
+        evidence_key,
+        True,
+        False,
+    )
+
+    assert report["event"] == "PACA_PROTOTYPE_BACKUP_RESTORE_FAILED"
+    assert report["error_type"] == "RuntimeError"
+    assert report["backup_object_key"] == backup_key
+    assert report["recovery_evidence_object_key"] == evidence_key
+    assert report["backup_put_returned_success"] is True
+    assert report["recovery_evidence_put_returned_success"] is False
+    assert report["automatic_object_deletion_attempted"] is False
+    assert "do not leak this error message" not in json.dumps(report)
+    assert "s3.delete_object(" not in SCRIPT.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "http://objects.example.test",
+        "https://user:password@objects.example.test",
+        "https://objects.example.test/path?token=secret",
+    ],
+)
+def test_s3_client_rejects_insecure_or_credential_bearing_endpoint(endpoint: str) -> None:
+    with pytest.raises(RuntimeError, match="HTTPS URL"):
+        backup.create_s3_client("bucket", endpoint, "access-key", "secret-key")
+
+
 def test_decrypt_encrypted_object_authenticates_ciphertext() -> None:
     key = bytes.fromhex("12" * 32)
     object_key = "paca-prototype/test.pacaenc"
