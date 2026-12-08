@@ -7,6 +7,7 @@ import os
 import pwd
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import tarfile
@@ -23,6 +24,11 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 MAGIC = b"PACAENC1"
 AAD_PREFIX = b"PACA-PROTOTYPE-POSTGRES-BACKUP-V1\x00"
+
+
+def terminate_for_cleanup(signum: int, _frame) -> None:
+    """Turn orchestrator termination into a catchable cleanup path."""
+    raise KeyboardInterrupt(f"received termination signal {signum}")
 
 
 def required(name: str) -> str:
@@ -225,14 +231,16 @@ def audit_stored_backups(s3, bucket: str, key: bytes) -> dict:
     evidence_keys = sorted(
         name for name in object_keys if name.endswith(".evidence.pacaenc")
     )
+    orphan_backup_keys = sorted(
+        name for name in object_keys
+        if name.endswith(".pacaenc") and not name.endswith(".evidence.pacaenc")
+        and name + ".evidence.pacaenc" not in object_keys
+    )
     if not evidence_keys:
         report = {
             "event": "PACA_PROTOTYPE_BACKUP_AUDIT_EMPTY",
             "objects_seen": len(object_keys),
-            "backup_objects_without_evidence": sorted(
-                name for name in object_keys
-                if name.endswith(".pacaenc") and not name.endswith(".evidence.pacaenc")
-            ),
+            "backup_objects_without_evidence": orphan_backup_keys,
         }
         print(json.dumps(report, separators=(",", ":"), sort_keys=True), flush=True)
         raise RuntimeError("no authenticated recovery-evidence sidecar exists in the backup prefix")
@@ -313,6 +321,7 @@ def audit_stored_backups(s3, bucket: str, key: bytes) -> dict:
     report = {
         "event": "PACA_PROTOTYPE_BACKUP_AUDIT_PASS",
         "audited_backup_count": len(audited),
+        "orphan_backup_objects_without_evidence": orphan_backup_keys,
         "audited_backups": audited,
         "verified_at": datetime.now(UTC).isoformat(),
     }
@@ -335,13 +344,13 @@ def restore_test(bundle_dir: Path, manifest: dict) -> dict:
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
-    started = False
     try:
         run(postgres_os_command(["initdb", "-D", str(data_dir), "--username=paca_restore_admin",
              "--auth-local=trust", "--auth-host=reject", "--no-instructions"]), env=restore_env)
-        run(postgres_os_command(["pg_ctl", "-D", str(data_dir), "-o",
-             f"-h '' -p {port} -k {socket_dir} -F", "-w", "start"]), env=restore_env)
-        started = True
+        run(postgres_os_command(["pg_ctl", "-D", str(data_dir),
+             "-l", str(root / "postgres.log"), "-o",
+             f"-h '' -p {port} -k {socket_dir} -F", "-w", "-t", "60", "start"]),
+            env=restore_env)
         run(["psql", "--no-psqlrc", "--set=ON_ERROR_STOP=1",
              "--host", str(socket_dir), "--port", str(port),
              "--username", "paca_restore_admin", "--dbname", "postgres",
@@ -366,14 +375,17 @@ def restore_test(bundle_dir: Path, manifest: dict) -> dict:
             raise RuntimeError("cluster role/grant export is missing or empty")
         return {"restored_databases": restored, "globals_export_present": True}
     finally:
-        if started:
-            subprocess.run(postgres_os_command(["pg_ctl", "-D", str(data_dir), "-m", "immediate", "-w", "stop"]),
+        if data_dir.exists():
+            subprocess.run(postgres_os_command(["pg_ctl", "-D", str(data_dir), "-m", "immediate",
+                               "-w", "-t", "10", "stop"]),
                            check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                            env=restore_env)
         shutil.rmtree(root, ignore_errors=True)
 
 
 def main() -> None:
+    # Ensure a normal Railway stop takes the backup cleanup path.
+    signal.signal(signal.SIGTERM, terminate_for_cleanup)
     # The encryption key is deliberately stored as a Railway service secret,
     # separately from the S3 backup object. Never print or archive the key.
     key = load_encryption_key(required("PACA_BACKUP_ENCRYPTION_KEY_HEX"))
@@ -456,11 +468,11 @@ def main() -> None:
         )
         encrypted_sha = hashlib.sha256(encrypted).hexdigest()
 
+        uploaded_keys.append(object_key)
         s3.put_object(Bucket=bucket, Key=object_key, Body=encrypted,
                       ContentType="application/octet-stream",
                       Metadata={"paca-format": "aes-256-gcm-v1",
                                 "sha256": encrypted_sha, "created-at": timestamp})
-        uploaded_keys.append(object_key)
         downloaded = s3.get_object(Bucket=bucket, Key=object_key)["Body"].read()
         if hashlib.sha256(downloaded).hexdigest() != encrypted_sha or not downloaded.startswith(MAGIC):
             raise RuntimeError("downloaded encrypted object checksum/envelope check failed")
@@ -504,12 +516,12 @@ def main() -> None:
             AAD_PREFIX + evidence_key.encode("utf-8"),
         )
         evidence_sha = hashlib.sha256(evidence_encrypted).hexdigest()
+        uploaded_keys.append(evidence_key)
         s3.put_object(
             Bucket=bucket, Key=evidence_key, Body=evidence_encrypted,
             ContentType="application/octet-stream",
             Metadata={"paca-format": "aes-256-gcm-evidence-v1", "sha256": evidence_sha},
         )
-        uploaded_keys.append(evidence_key)
         evidence_downloaded = s3.get_object(
             Bucket=bucket, Key=evidence_key,
         )["Body"].read()
@@ -522,22 +534,13 @@ def main() -> None:
         )
         if evidence_plain_check != evidence_plain:
             raise RuntimeError("downloaded recovery evidence authentication failed")
-        download_url = s3.generate_presigned_url(
-            "get_object", Params={"Bucket": bucket, "Key": object_key}, ExpiresIn=900,
-        )
-        evidence_url = s3.generate_presigned_url(
-            "get_object", Params={"Bucket": bucket, "Key": evidence_key}, ExpiresIn=900,
-        )
         print(json.dumps({
             **evidence,
             "encrypted_bytes": len(encrypted),
             "evidence_object_key": evidence_key,
             "evidence_encrypted_sha256": evidence_sha,
-            "backup_presigned_download_url": download_url,
-            "evidence_presigned_download_url": evidence_url,
-            "url_expires_seconds": 900,
         }, separators=(",", ":"), sort_keys=True), flush=True)
-    except Exception as exc:
+    except BaseException as exc:
         delete_error_type = None
         object_removed = True
         for uploaded_key in reversed(uploaded_keys):
