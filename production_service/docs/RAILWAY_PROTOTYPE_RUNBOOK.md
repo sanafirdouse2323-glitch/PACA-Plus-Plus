@@ -179,18 +179,26 @@ look cleaner.
 
 The repository implements partial tenant-scoped registry and approval, risk
 records, manual alert evaluation, manual incident workflows, transactional
-containment, a read-only governance console, and (on the enterprise-policy
-candidate branch) per-application policy lifecycle APIs plus bounded
-deterministic input/output data-protection actions. These features are limited
-and require the documented schema, grants, configuration, synthetic workload
-onboarding and verification before use.
+containment and a read-only governance console. The PR #102 candidate branch
+adds application/department/environment/tenant policy assignment, optional
+PACA-local roster validation for active risk/mitigation/incident assignments,
+expanded bounded DLP heuristics and a separate AES-256-GCM evidence-artifact
+API (1 MiB plaintext maximum). These are limited prototype capabilities; they
+require the documented ordered migrations, grants, configuration, workload
+onboarding and verification before use. The evidence vault does not establish
+external source authenticity or provide key rotation; the roster is not an
+external IdP/SCIM directory.
 
 This is not a complete enterprise governance product. It does not provide
 workload credential issuance/rotation, full IAM/department administration,
 general-purpose data-scope enforcement, automated discovery, continuous alert
 analytics or notification, automated alert-to-incident creation, a policy/DLP
-authoring dashboard, SIEM integration, a complete three-application lifecycle,
-independent security assessment, or production certification. See the
+authoring dashboard, SIEM integration, external identity or evidence-source
+connectors, a complete enterprise user/department lifecycle, independent
+security assessment, or production certification. The separate synthetic
+three-workload reviewer demonstration is documented in
+[THREE_WORKLOAD_DEMO.md](../../docs/THREE_WORKLOAD_DEMO.md) and is exercised in
+CI; it is not a live Railway deployment. See the
 [enterprise prototype roadmap](../../docs/ENTERPRISE_PROTOTYPE_ROADMAP.md) for
 the 14 acceptance gates and their current partial status.
 
