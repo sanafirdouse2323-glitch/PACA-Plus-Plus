@@ -289,6 +289,18 @@ def run(args: list[str], *, stdout=None, env: dict[str, str] | None = None) -> s
         if isinstance(detail, bytes):
             detail = detail.decode("utf-8", errors="replace")
         detail = detail if isinstance(detail, str) else ""
+        for variable in (
+            "PGPASSWORD",
+            "PACA_RUNTIME_PASSWORD_NEW",
+            "PACA_BACKUP_ENCRYPTION_KEY_HEX",
+            "PACA_BACKUP_EXPORT_KEY_HEX",
+            "PACA_TENANT_CONTEXT_HMAC_KEY",
+            "AWS_SECRET_ACCESS_KEY",
+        ):
+            secret = process_env.get(variable, "")
+            if secret:
+                password_variants.add(secret)
+                password_variants.add(quote(secret, safe=""))
         for secret in sorted(password_variants, key=len, reverse=True):
             if secret:
                 detail = detail.replace(secret, "[REDACTED]")
