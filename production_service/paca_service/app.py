@@ -2036,6 +2036,8 @@ def create_app(
                 raise HTTPException(status_code=404, detail={"code": "risk_or_application_not_found"}) from exc
             if getattr(exc, "sqlstate", None) == "23505":
                 raise HTTPException(status_code=409, detail={"code": "mitigation_already_exists"}) from exc
+            if getattr(exc, "sqlstate", None) == "22023":
+                raise HTTPException(status_code=422, detail={"code": "invalid_mitigation_create"}) from exc
             logger.exception("AI risk mitigation creation failed")
             raise HTTPException(status_code=503, detail={"code": "risk_mitigation_unavailable"}) from exc
         if row is None:
@@ -2155,6 +2157,8 @@ def create_app(
                 raise HTTPException(status_code=404, detail={"code": "risk_or_mitigation_not_found"}) from exc
             if getattr(exc, "sqlstate", None) == "23505":
                 raise HTTPException(status_code=409, detail={"code": "evidence_already_exists"}) from exc
+            if getattr(exc, "sqlstate", None) == "22023":
+                raise HTTPException(status_code=422, detail={"code": "invalid_evidence_submission"}) from exc
             logger.exception("AI risk mitigation evidence submission failed")
             raise HTTPException(status_code=503, detail={"code": "risk_evidence_unavailable"}) from exc
         if row is None:
