@@ -124,6 +124,10 @@ class FakeStore:
         self.ai_application_policy_history: dict[tuple[str, str], list[dict[str, Any]]] = {}
         self.ai_risks: dict[tuple[str, str], dict[str, Any]] = {}
         self.ai_risk_history: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        self.ai_risk_mitigations: dict[tuple[str, str, str], dict[str, Any]] = {}
+        self.ai_risk_mitigation_history: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+        self.ai_risk_mitigation_evidence: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+        self.ai_risk_mitigation_evidence_history: dict[tuple[str, str, str, str], list[dict[str, Any]]] = {}
         self.security_incidents: dict[tuple[str, str], dict[str, Any]] = {}
         self.security_incident_history: dict[tuple[str, str], list[dict[str, Any]]] = {}
         self.idempotency: dict[tuple[str, str, str], str] = {}
@@ -962,6 +966,21 @@ class FakeStore:
             raise RiskVersionConflict("risk_version_conflict")
         if row["status"] == "closed":
             raise RiskUpdateError("closed_risk_terminal")
+        if kwargs["status"] == "closed":
+            active_tasks = any(
+                item["tenant_id"] == kwargs["tenant_id"]
+                and item["risk_id"] == str(kwargs["risk_id"])
+                and item["status"] in {"open", "in_progress"}
+                for item in self.ai_risk_mitigations.values()
+            )
+            pending_evidence = any(
+                item["tenant_id"] == kwargs["tenant_id"]
+                and item["risk_id"] == str(kwargs["risk_id"])
+                and item["verification_status"] == "pending"
+                for item in self.ai_risk_mitigation_evidence.values()
+            )
+            if active_tasks or pending_evidence:
+                raise RiskUpdateError("risk_mitigations_or_evidence_unresolved")
         now = datetime.now(UTC)
         previous = dict(row)
         row.update({
@@ -993,6 +1012,210 @@ class FakeStore:
             "event_type": "ai_risk_updated", "tenant_id": kwargs["tenant_id"],
             "principal_id": kwargs["actor_subject"], "request_id": kwargs["request_id"],
             "details": {"risk_id": str(kwargs["risk_id"]), "version": row["version"]},
+        })
+        return dict(row)
+
+    def create_ai_risk_mitigation(self, **kwargs: Any) -> dict[str, Any] | None:
+        risk_key = (kwargs["tenant_id"], str(kwargs["risk_id"]))
+        risk = self.ai_risks.get(risk_key)
+        if risk is None:
+            return None
+        if risk["status"] not in {"open", "mitigating"}:
+            raise RiskUpdateError("risk_not_open_for_mitigation")
+        mitigation_id = str(kwargs["mitigation_id"])
+        key = (kwargs["tenant_id"], str(kwargs["risk_id"]), mitigation_id)
+        if key in self.ai_risk_mitigations:
+            raise ValueError("mitigation_already_exists")
+        now = datetime.now(UTC)
+        row = {
+            "tenant_id": kwargs["tenant_id"], "risk_id": str(kwargs["risk_id"]),
+            "mitigation_id": mitigation_id, "title": kwargs["title"],
+            "description": kwargs["description"], "owner_subject": kwargs["owner_subject"],
+            "due_at": kwargs["due_at"], "status": "open", "version": 1,
+            "created_by": kwargs["actor_subject"], "created_at": now, "updated_at": now,
+        }
+        self.ai_risk_mitigations[key] = row
+        self.ai_risk_mitigation_history[key] = [{
+            "history_id": 1, "tenant_id": kwargs["tenant_id"], "risk_id": str(kwargs["risk_id"]),
+            "mitigation_id": mitigation_id, "actor_subject": kwargs["actor_subject"],
+            "event_type": "created", "rationale": "Initial mitigation task assignment",
+            "previous_state": None, "new_state": dict(row), "occurred_at": now,
+        }]
+        self.audits.append({
+            "event_type": "ai_risk_mitigation_created", "tenant_id": kwargs["tenant_id"],
+            "principal_id": kwargs["actor_subject"], "request_id": kwargs["request_id"],
+            "details": {"risk_id": str(kwargs["risk_id"]), "mitigation_id": mitigation_id},
+        })
+        return dict(row)
+
+    def list_ai_risk_mitigations(self, tenant_id, principal_id, risk_id, *, limit=100):
+        rows = [
+            dict(row) for (tenant, risk, _), row in self.ai_risk_mitigations.items()
+            if tenant == tenant_id and risk == str(risk_id)
+        ]
+        rows.sort(key=lambda row: row["updated_at"], reverse=True)
+        return rows[:limit]
+
+    def get_ai_risk_mitigation(self, tenant_id, principal_id, risk_id, mitigation_id):
+        row = self.ai_risk_mitigations.get((tenant_id, str(risk_id), str(mitigation_id)))
+        return dict(row) if row else None
+
+    def list_ai_risk_mitigation_history(
+        self, tenant_id, principal_id, risk_id, mitigation_id, *, limit=100
+    ):
+        rows = self.ai_risk_mitigation_history.get(
+            (tenant_id, str(risk_id), str(mitigation_id)), []
+        )
+        return [dict(row) for row in reversed(rows[-limit:])]
+
+    def update_ai_risk_mitigation(self, **kwargs):
+        key = (kwargs["tenant_id"], str(kwargs["risk_id"]), str(kwargs["mitigation_id"]))
+        row = self.ai_risk_mitigations.get(key)
+        if row is None:
+            return None
+        if row["version"] != kwargs["expected_version"]:
+            raise RiskVersionConflict("mitigation_version_conflict")
+        if row["status"] in {"completed", "cancelled"}:
+            raise RiskUpdateError("mitigation_task_terminal")
+        allowed = (
+            row["status"] == kwargs["status"]
+            or row["status"] == "open" and kwargs["status"] in {"in_progress", "completed", "cancelled"}
+            or row["status"] == "in_progress" and kwargs["status"] in {"open", "completed", "cancelled"}
+        )
+        if not allowed:
+            raise RiskUpdateError("invalid_mitigation_transition")
+        evidence = [
+            item for (tenant, risk, mitigation, _), item in self.ai_risk_mitigation_evidence.items()
+            if (tenant, risk, mitigation) == key
+        ]
+        if kwargs["status"] == "completed" and (
+            not any(item["verification_status"] == "accepted" for item in evidence)
+            or any(item["verification_status"] == "pending" for item in evidence)
+        ):
+            raise RiskUpdateError("mitigation_completion_requires_accepted_evidence")
+        before = dict(row)
+        now = datetime.now(UTC)
+        row.update({
+            "title": kwargs["title"], "description": kwargs["description"],
+            "owner_subject": kwargs["owner_subject"], "due_at": kwargs["due_at"],
+            "status": kwargs["status"], "version": row["version"] + 1, "updated_at": now,
+        })
+        event_type = "status_changed" if before["status"] != row["status"] else "updated"
+        history = self.ai_risk_mitigation_history[key]
+        history.append({
+            "history_id": len(history) + 1, "tenant_id": kwargs["tenant_id"],
+            "risk_id": str(kwargs["risk_id"]), "mitigation_id": str(kwargs["mitigation_id"]),
+            "actor_subject": kwargs["actor_subject"], "event_type": event_type,
+            "rationale": kwargs["rationale"], "previous_state": before,
+            "new_state": dict(row), "occurred_at": now,
+        })
+        self.audits.append({
+            "event_type": "ai_risk_mitigation_updated", "tenant_id": kwargs["tenant_id"],
+            "principal_id": kwargs["actor_subject"], "request_id": kwargs["request_id"],
+            "details": {"risk_id": str(kwargs["risk_id"]), "mitigation_id": str(kwargs["mitigation_id"]),
+                        "status": row["status"], "version": row["version"]},
+        })
+        return dict(row)
+
+    def submit_ai_risk_mitigation_evidence(self, **kwargs):
+        task_key = (kwargs["tenant_id"], str(kwargs["risk_id"]), str(kwargs["mitigation_id"]))
+        risk = self.ai_risks.get((kwargs["tenant_id"], str(kwargs["risk_id"])))
+        task = self.ai_risk_mitigations.get(task_key)
+        if risk is None or task is None:
+            return None
+        if risk["status"] not in {"open", "mitigating"} or task["status"] not in {"open", "in_progress"}:
+            raise RiskUpdateError("evidence_submission_not_allowed")
+        evidence_id = str(kwargs["evidence_id"])
+        key = (*task_key, evidence_id)
+        if key in self.ai_risk_mitigation_evidence:
+            raise ValueError("evidence_already_exists")
+        now = datetime.now(UTC)
+        row = {
+            "tenant_id": kwargs["tenant_id"], "risk_id": str(kwargs["risk_id"]),
+            "mitigation_id": str(kwargs["mitigation_id"]), "evidence_id": evidence_id,
+            "evidence_type": kwargs["evidence_type"], "evidence_reference": kwargs["evidence_reference"],
+            "sha256": kwargs["sha256"], "description": kwargs["description"],
+            "submitted_by": kwargs["actor_subject"], "verification_status": "pending",
+            "version": 1, "verified_by": None, "verification_rationale": None,
+            "verified_at": None, "created_at": now,
+        }
+        self.ai_risk_mitigation_evidence[key] = row
+        self.ai_risk_mitigation_evidence_history[key] = [{
+            "history_id": 1, "tenant_id": kwargs["tenant_id"], "risk_id": str(kwargs["risk_id"]),
+            "mitigation_id": str(kwargs["mitigation_id"]), "evidence_id": evidence_id,
+            "actor_subject": kwargs["actor_subject"], "event_type": "submitted",
+            "rationale": "Evidence submitted for independent review", "previous_state": None,
+            "new_state": dict(row), "occurred_at": now,
+        }]
+        self.audits.append({
+            "event_type": "ai_risk_mitigation_evidence_submitted", "tenant_id": kwargs["tenant_id"],
+            "principal_id": kwargs["actor_subject"], "request_id": kwargs["request_id"],
+            "details": {"risk_id": str(kwargs["risk_id"]), "mitigation_id": str(kwargs["mitigation_id"]),
+                        "evidence_id": evidence_id, "evidence_type": kwargs["evidence_type"]},
+        })
+        return dict(row)
+
+    def list_ai_risk_mitigation_evidence(
+        self, tenant_id, principal_id, risk_id, mitigation_id, *, limit=100
+    ):
+        rows = [
+            dict(row) for (tenant, risk, mitigation, _), row in self.ai_risk_mitigation_evidence.items()
+            if (tenant, risk, mitigation) == (tenant_id, str(risk_id), str(mitigation_id))
+        ]
+        rows.sort(key=lambda row: row["created_at"], reverse=True)
+        return rows[:limit]
+
+    def get_ai_risk_mitigation_evidence(
+        self, tenant_id, principal_id, risk_id, mitigation_id, evidence_id
+    ):
+        row = self.ai_risk_mitigation_evidence.get(
+            (tenant_id, str(risk_id), str(mitigation_id), str(evidence_id))
+        )
+        return dict(row) if row else None
+
+    def list_ai_risk_mitigation_evidence_history(
+        self, tenant_id, principal_id, risk_id, mitigation_id, evidence_id, *, limit=100
+    ):
+        rows = self.ai_risk_mitigation_evidence_history.get(
+            (tenant_id, str(risk_id), str(mitigation_id), str(evidence_id)), []
+        )
+        return [dict(row) for row in reversed(rows[-limit:])]
+
+    def verify_ai_risk_mitigation_evidence(self, **kwargs):
+        key = (
+            kwargs["tenant_id"], str(kwargs["risk_id"]),
+            str(kwargs["mitigation_id"]), str(kwargs["evidence_id"]),
+        )
+        risk = self.ai_risks.get((kwargs["tenant_id"], str(kwargs["risk_id"])))
+        row = self.ai_risk_mitigation_evidence.get(key)
+        if risk is None or row is None:
+            return None
+        if risk["status"] == "closed" or row["verification_status"] != "pending":
+            raise RiskUpdateError("evidence_not_pending")
+        if row["version"] != kwargs["expected_version"]:
+            raise RiskVersionConflict("evidence_version_conflict")
+        if row["submitted_by"] == kwargs["actor_subject"]:
+            raise RiskUpdateError("evidence_submitter_cannot_verify")
+        before = dict(row)
+        now = datetime.now(UTC)
+        row.update({
+            "verification_status": kwargs["decision"], "version": row["version"] + 1,
+            "verified_by": kwargs["actor_subject"], "verification_rationale": kwargs["rationale"],
+            "verified_at": now,
+        })
+        history = self.ai_risk_mitigation_evidence_history[key]
+        history.append({
+            "history_id": len(history) + 1, "tenant_id": kwargs["tenant_id"],
+            "risk_id": str(kwargs["risk_id"]), "mitigation_id": str(kwargs["mitigation_id"]),
+            "evidence_id": str(kwargs["evidence_id"]), "actor_subject": kwargs["actor_subject"],
+            "event_type": "verified", "rationale": kwargs["rationale"],
+            "previous_state": before, "new_state": dict(row), "occurred_at": now,
+        })
+        self.audits.append({
+            "event_type": "ai_risk_mitigation_evidence_verified", "tenant_id": kwargs["tenant_id"],
+            "principal_id": kwargs["actor_subject"], "request_id": kwargs["request_id"],
+            "details": {"risk_id": str(kwargs["risk_id"]), "mitigation_id": str(kwargs["mitigation_id"]),
+                        "evidence_id": str(kwargs["evidence_id"]), "version": row["version"]},
         })
         return dict(row)
 
