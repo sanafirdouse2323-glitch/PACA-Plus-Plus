@@ -516,7 +516,9 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                         ],
                     )
 
-            bridge = HTTPServer(\n                ("127.0.0.1", 0), make_paca_client_bridge_handler(client)\n            )
+            bridge = HTTPServer(
+                ("127.0.0.1", 0), make_paca_client_bridge_handler(client)
+            )
             bridge_thread = threading.Thread(target=bridge.serve_forever, daemon=True)
             bridge_thread.start()
             try:
