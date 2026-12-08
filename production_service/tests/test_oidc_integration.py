@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import threading
@@ -551,7 +552,9 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                         checkpointer.setup()
                         with LangGraphPostgresStore.from_conn_string(LANGGRAPH_DATABASE_URL) as graph_store:
                             graph_store.setup()
-                            store_namespace = ("paca-oidc-e2e", thread_id)
+                            store_namespace = (
+                                "paca-oidc-e2e", principal.tenant_id, principal.subject, thread_id
+                            )
                             graph_store.put(store_namespace, "persistence-probe", {"ready": True})
                             assert graph_store.get(store_namespace, "persistence-probe").value == {
                                 "ready": True
@@ -563,6 +566,9 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                                 checkpointer=checkpointer,
                                 store=graph_store,
                                 operation_ledger=operation_ledger,
+                                thread_identity_resolver=lambda _config: (
+                                    principal.tenant_id, principal.subject, thread_id
+                                ),
                             )
                             graph_started = time.perf_counter()
                             graph_result = graph.invoke(
@@ -572,9 +578,20 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                             assert graph_result["messages"][-1].content == (
                                 "LangGraph received the PACA-authorized file."
                             )
-                            assert checkpointer.get_tuple(graph_config) is not None
+                            checkpoint_thread_id = "paca-lg-" + hashlib.sha256(
+                                (
+                                    "paca-langgraph-checkpoint-v1\\0"
+                                    f"{principal.tenant_id}\\0{principal.subject}\\0{thread_id}"
+                                ).encode("utf-8")
+                            ).hexdigest()
+                            scoped_graph_config = {
+                                "configurable": {**graph_config["configurable"],
+                                                 "thread_id": checkpoint_thread_id}
+                            }
+                            assert checkpointer.get_tuple(scoped_graph_config) is not None
                             journal_record = operation_ledger.get(
-                                principal.tenant_id, principal.subject, thread_id, tool_call_id
+                                principal.tenant_id, principal.subject,
+                                checkpoint_thread_id, tool_call_id
                             )
                             assert journal_record is not None
                             assert journal_record.status == "succeeded"
