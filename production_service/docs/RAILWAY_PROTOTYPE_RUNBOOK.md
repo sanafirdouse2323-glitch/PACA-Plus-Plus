@@ -8,17 +8,24 @@ database administrator, identity-provider, or incident-response controls.
 
 The prototype uses three separate Railway services:
 
-- `paca-api`: PACA FastAPI gateway from the repository `main` branch.
-- `paca-opa`: pinned OPA image and reviewed bundle from the `railway-opa`
-  branch. The service listens on Railway's HTTP port (`8080`).
+- `paca-api`: PACA FastAPI gateway from the repository `main` branch, rooted at `production_service/`.
+- `paca-opa`: pinned OPA 1.21.3 image from the dedicated `codex/paca-plus-plus-opa-ai-security` branch. The OPA service builds from that branch's root `Dockerfile` and listens on Railway's HTTP port (`8080`).
 - `Postgres`: Railway PostgreSQL with a persistent volume.
 
-Do not merge the `railway-opa` branch into `main`; it is intentionally isolated
+Do not merge the dedicated OPA branch into `main`; it is intentionally isolated
 so the policy service cannot accidentally build the API image.
+
+**The OPA Dockerfile copies the branch-root `data.json` and `policies/` directory.**
+Those root-level files are the deployed policy bundle. Keep them byte-for-byte
+synchronized with the reviewed candidate files
+`production_service/opa/data.json` and
+`production_service/opa/policies/authz.rego` in the same `main` candidate.
+Changing only the nested `production_service/opa/` copy does not change the
+bundle that this dedicated OPA Dockerfile builds.
 
 ## OPA bundle and API revision must match
 
-The API and OPA are deployed from separate sources in this Railway project. The API checks the policy revision returned by OPA against its configured `PACA_EXPECTED_POLICY_REVISION`. Before an API release, run `python paca_deploy.py policy-check` from the exact candidate `production_service/` tree and record the resulting digest. The OPA bundle deployed to Railway must contain the matching `opa/data.json` revision marker and the policies from that same reviewed source state.
+The API and OPA are deployed from separate sources in this Railway project. The API checks the policy revision returned by OPA against its configured `PACA_EXPECTED_POLICY_REVISION`. Before an API release, run `python paca_deploy.py policy-check` from the exact candidate `production_service/` tree and record the resulting digest. Update the dedicated OPA branch's root `data.json` and `policies/authz.rego` from that same candidate, then verify that the root-level content matches exactly. The OPA service must return that revision marker before the API/OPA pair is considered compatible. A mismatch is fail-closed and can make the API unready.
 
 Do not update the API source or expected-revision variable by itself. A revision mismatch makes policy decisions fail closed and can make the API unready. Stage and review a matched API/OPA release, verify OPA returns the candidate digest using a synthetic decision, then verify API `/readyz` and the documented synthetic authorization/execution smoke checks. Coordinate the API and OPA cutover with the database migration and maintenance window. Keep a known-good, mutually compatible API/OPA pair available for rollback; do not roll back only one side.
 
