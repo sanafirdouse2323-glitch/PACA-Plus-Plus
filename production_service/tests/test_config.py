@@ -596,3 +596,37 @@ def test_security_analyst_settings_reject_partial_or_insecure_configuration(
 ):
     with pytest.raises(ConfigurationError):
         Settings.from_env(base_env(**overrides))
+
+
+def test_evidence_encryption_key_is_optional_and_hidden_from_settings_repr():
+    default = Settings.from_env(base_env())
+    assert default.evidence_encryption_key is None
+    assert default.evidence_encryption_key_id == "v1"
+
+    raw_key = "ab" * 32
+    configured = Settings.from_env(
+        base_env(
+            PACA_EVIDENCE_ENCRYPTION_KEY_HEX=raw_key,
+            PACA_EVIDENCE_ENCRYPTION_KEY_ID="evidence-key-2026-01",
+        )
+    )
+    assert configured.evidence_encryption_key == bytes.fromhex(raw_key)
+    assert configured.evidence_encryption_key_id == "evidence-key-2026-01"
+    assert raw_key not in repr(configured)
+
+
+@pytest.mark.parametrize("key", ["not-hex", "ab", "ab" * 31, "gg" * 32])
+def test_evidence_encryption_key_rejects_invalid_hex_or_length(key: str):
+    with pytest.raises(ConfigurationError, match="PACA_EVIDENCE_ENCRYPTION_KEY_HEX"):
+        Settings.from_env(base_env(PACA_EVIDENCE_ENCRYPTION_KEY_HEX=key))
+
+
+@pytest.mark.parametrize("key_id", ["", " ", "key with spaces", "../key", "key?x"])
+def test_evidence_encryption_key_id_rejects_unsafe_values(key_id: str):
+    with pytest.raises(ConfigurationError, match="PACA_EVIDENCE_ENCRYPTION_KEY_ID"):
+        Settings.from_env(
+            base_env(
+                PACA_EVIDENCE_ENCRYPTION_KEY_ID=key_id,
+                PACA_EVIDENCE_ENCRYPTION_KEY_HEX="cd" * 32,
+            )
+        )
