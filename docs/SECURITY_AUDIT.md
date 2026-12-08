@@ -6,7 +6,7 @@
 
 **Evidence boundary:** this review's implementation baseline and workflow links are historical. The PR #102 follow-through is separately tracked as an unmerged candidate and its CI results do not validate a live Railway deployment or an independent security assessment.
 
-**Current candidate note (8 December 2026):** PR #102 is an unmerged draft at `75a76717a627fb13e7b2b97869b4b0376aba896a`. It adds the mitigation/evidence lifecycle and the read-only governance-console views. CI on this candidate revision is being refreshed; do not cite an earlier head as validation for this one.
+**Current candidate note (8 December 2026):** PR #102 is an unmerged draft. The code/UI candidate at `67a68bf2741e9850017a76ae2d432624453217fa` passed all four workflows: [production service](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/48032040792), [prototype/hardening](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/48032040787), [LangGraph adapter](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/48032040791), and [compiler regressions](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/48032040790). The console shows bounded read-only mitigation/evidence metadata; task/evidence changes remain API operations. These checks use synthetic CI services and do not validate a live Railway deployment or constitute independent review.
 
 This document records implementation boundaries, selected code-level findings, CI evidence and residual risks. It must not be presented as an external assessor's opinion. The companion repository `PACA-Plus-Plus-New` and the text-only archive in this repository are outside the implementation scope.
 
