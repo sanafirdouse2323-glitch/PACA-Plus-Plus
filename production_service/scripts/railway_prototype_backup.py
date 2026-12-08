@@ -124,6 +124,30 @@ def object_count(db_url: str, *, env: dict[str, str] | None = None) -> int:
     """, env=env))
 
 
+def decrypt_encrypted_object(payload: bytes, key: bytes, object_key: str) -> bytes:
+    if not payload.startswith(MAGIC) or len(payload) < len(MAGIC) + 12 + 16:
+        raise RuntimeError("encrypted backup object has an invalid envelope")
+    nonce_start = len(MAGIC)
+    nonce = payload[nonce_start:nonce_start + 12]
+    ciphertext = payload[nonce_start + 12:]
+    try:
+        return AESGCM(key).decrypt(
+            nonce, ciphertext, AAD_PREFIX + object_key.encode("utf-8")
+        )
+    except Exception:
+        raise RuntimeError("encrypted backup object failed authentication") from None
+
+
+def create_s3_client(bucket: str, endpoint: str, access_key: str, secret_key: str):
+    return boto3.client(
+        "s3", endpoint_url=endpoint,
+        region_name=os.environ.get("AWS_DEFAULT_REGION") or "auto",
+        aws_access_key_id=access_key, aws_secret_access_key=secret_key,
+        config=Config(signature_version="s3v4", s3={"addressing_style": "virtual"},
+                      retries={"max_attempts": 3, "mode": "standard"}),
+    )
+
+
 def safe_extract_archive(bundle: tarfile.TarFile, destination: Path) -> None:
     """Extract only regular files/directories without links or path traversal.
 
@@ -176,6 +200,123 @@ def safe_extract_archive(bundle: tarfile.TarFile, destination: Path) -> None:
         with source, target.open("xb") as output:
             shutil.copyfileobj(source, output)
         os.chmod(target, 0o600)
+
+
+def audit_stored_backups(s3, bucket: str, key: bytes) -> dict:
+    """Authenticate backup/evidence pairs from the existing bucket and restore them again."""
+    object_keys: set[str] = set()
+    continuation_token = None
+    while True:
+        request = {"Bucket": bucket, "Prefix": "paca-prototype/"}
+        if continuation_token:
+            request["ContinuationToken"] = continuation_token
+        page = s3.list_objects_v2(**request)
+        object_keys.update(
+            entry["Key"] for entry in page.get("Contents", [])
+            if isinstance(entry.get("Key"), str)
+        )
+        if not page.get("IsTruncated"):
+            break
+        continuation_token = page.get("NextContinuationToken")
+        if not continuation_token:
+            raise RuntimeError("bucket listing was truncated without a continuation token")
+
+    evidence_keys = sorted(
+        name for name in object_keys if name.endswith(".evidence.pacaenc")
+    )
+    if not evidence_keys:
+        report = {
+            "event": "PACA_PROTOTYPE_BACKUP_AUDIT_EMPTY",
+            "objects_seen": len(object_keys),
+            "backup_objects_without_evidence": sorted(
+                name for name in object_keys
+                if name.endswith(".pacaenc") and not name.endswith(".evidence.pacaenc")
+            ),
+        }
+        print(json.dumps(report, separators=(",", ":"), sort_keys=True), flush=True)
+        raise RuntimeError("no authenticated recovery-evidence sidecar exists in the backup prefix")
+
+    audited = []
+    for evidence_key in evidence_keys:
+        backup_key = evidence_key.removesuffix(".evidence.pacaenc")
+        if backup_key not in object_keys:
+            raise RuntimeError("recovery-evidence sidecar has no matching backup object")
+
+        evidence_response = s3.get_object(Bucket=bucket, Key=evidence_key)
+        evidence_ciphertext = evidence_response["Body"].read()
+        evidence_sha = hashlib.sha256(evidence_ciphertext).hexdigest()
+        evidence_metadata_sha = evidence_response.get("Metadata", {}).get("sha256")
+        if evidence_metadata_sha and evidence_metadata_sha != evidence_sha:
+            raise RuntimeError("recovery-evidence object metadata checksum mismatch")
+        evidence_plaintext = decrypt_encrypted_object(evidence_ciphertext, key, evidence_key)
+        evidence = json.loads(evidence_plaintext.decode("utf-8"))
+        if (
+            evidence.get("event") != "PACA_PROTOTYPE_BACKUP_RESTORE_PASS"
+            or evidence.get("object_key") != backup_key
+            or evidence.get("downloaded_and_decrypted") is not True
+        ):
+            raise RuntimeError("recovery-evidence contents do not prove a successful backup/restore")
+
+        backup_response = s3.get_object(Bucket=bucket, Key=backup_key)
+        backup_ciphertext = backup_response["Body"].read()
+        backup_sha = hashlib.sha256(backup_ciphertext).hexdigest()
+        if backup_sha != evidence.get("encrypted_sha256"):
+            raise RuntimeError("backup object checksum does not match recovery evidence")
+        backup_metadata_sha = backup_response.get("Metadata", {}).get("sha256")
+        if backup_metadata_sha and backup_metadata_sha != backup_sha:
+            raise RuntimeError("backup object metadata checksum mismatch")
+
+        plaintext = decrypt_encrypted_object(backup_ciphertext, key, backup_key)
+        plaintext_sha = hashlib.sha256(plaintext).hexdigest()
+        if plaintext_sha != evidence.get("plaintext_archive_sha256"):
+            raise RuntimeError("backup plaintext checksum does not match recovery evidence")
+
+        with tempfile.TemporaryDirectory(prefix="paca-backup-audit-") as temporary:
+            root = Path(temporary)
+            archive_path = root / "downloaded-backup.tar.gz"
+            archive_path.write_bytes(plaintext)
+            restore_dir = root / "restored"
+            restore_dir.mkdir(mode=0o700)
+            with tarfile.open(archive_path, "r:gz") as archive:
+                safe_extract_archive(archive, restore_dir)
+            manifest_path = restore_dir / "manifest.json"
+            globals_path = restore_dir / "globals.sql"
+            if not manifest_path.is_file() or not globals_path.is_file():
+                raise RuntimeError("backup archive is missing its manifest or cluster globals")
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if (
+                manifest.get("format") != "paca-postgresql-prototype-backup-v1"
+                or not isinstance(manifest.get("databases"), list)
+                or len(manifest["databases"]) != evidence.get("database_count")
+            ):
+                raise RuntimeError("backup manifest does not match recovery evidence")
+            for entry in manifest["databases"]:
+                archive_name = entry.get("archive")
+                if (
+                    not isinstance(archive_name, str)
+                    or Path(archive_name).name != archive_name
+                    or not archive_name.endswith(".dump")
+                    or not (restore_dir / archive_name).is_file()
+                ):
+                    raise RuntimeError("backup manifest contains an invalid database archive reference")
+            restore_result = restore_test(restore_dir, manifest)
+            audited.append({
+                "object_key": backup_key,
+                "evidence_key": evidence_key,
+                "encrypted_sha256": backup_sha,
+                "evidence_encrypted_sha256": evidence_sha,
+                "database_count": len(manifest["databases"]),
+                "restore_test": restore_result,
+            })
+
+    report = {
+        "event": "PACA_PROTOTYPE_BACKUP_AUDIT_PASS",
+        "audited_backup_count": len(audited),
+        "audited_backups": audited,
+        "verified_at": datetime.now(UTC).isoformat(),
+    }
+    print(json.dumps(report, separators=(",", ":"), sort_keys=True), flush=True)
+    return report
 
 
 def restore_test(bundle_dir: Path, manifest: dict) -> dict:
@@ -235,11 +376,18 @@ def main() -> None:
     # The encryption key is deliberately stored as a Railway service secret,
     # separately from the S3 backup object. Never print or archive the key.
     key = load_encryption_key(required("PACA_BACKUP_ENCRYPTION_KEY_HEX"))
+    bucket, endpoint = required("S3_BUCKET"), required("S3_ENDPOINT")
+    access_key, secret_key = required("AWS_ACCESS_KEY_ID"), required("AWS_SECRET_ACCESS_KEY")
+    s3 = create_s3_client(bucket, endpoint, access_key, secret_key)
+    audit_only = os.environ.get("PACA_BACKUP_AUDIT_ONLY", "").strip().lower()
+    if audit_only == "true":
+        audit_stored_backups(s3, bucket, key)
+        return
+    if audit_only not in {"", "false"}:
+        raise RuntimeError("PACA_BACKUP_AUDIT_ONLY must be true or false")
 
     ca_pem = required("DB_CA_PEM")
     database_url = required("DATABASE_URL")
-    bucket, endpoint = required("S3_BUCKET"), required("S3_ENDPOINT")
-    access_key, secret_key = required("AWS_ACCESS_KEY_ID"), required("AWS_SECRET_ACCESS_KEY")
 
     for binary in ("pg_dump", "pg_dumpall", "psql", "pg_restore", "initdb", "pg_ctl", "createdb"):
         require_binary(binary)
@@ -251,13 +399,8 @@ def main() -> None:
     ca_path = write_ca_certificate(ca_pem, work / "railway-postgres-ca.pem")
     database_url = secure_database_uri(database_url, str(ca_path))
     uploaded_keys: list[str] = []
-    s3 = boto3.client(
-        "s3", endpoint_url=endpoint,
-        region_name=os.environ.get("AWS_DEFAULT_REGION") or "auto",
-        aws_access_key_id=access_key, aws_secret_access_key=secret_key,
-        config=Config(signature_version="s3v4", s3={"addressing_style": "virtual"},
-                      retries={"max_attempts": 3, "mode": "standard"}),
-    )
+    # The S3 client was created above so audit and backup modes share the
+    # exact same endpoint, credentials and addressing configuration.
     try:
         listed = run([
             "psql", "--no-psqlrc", "--tuples-only", "--no-align",
