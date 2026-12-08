@@ -61,6 +61,8 @@ jobs:
           python -m pip check
       - name: Syntax-check one-shot encrypted Railway backup runner
         run: python -m py_compile production_service/scripts/railway_prototype_backup.py
+      - name: Test encrypted Railway backup key and CA handling
+        run: python -m pytest production_service/tests/test_railway_prototype_backup.py -q
       - name: Test the host-side PACA++ client
         run: python -m pytest agent/tests -q
       - name: Validate the self-contained local demo runner
