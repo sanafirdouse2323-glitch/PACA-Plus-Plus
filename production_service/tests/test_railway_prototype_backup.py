@@ -212,6 +212,35 @@ def test_safe_extract_archive_rejects_traversal_and_special_members(
     assert not (tmp_path / "outside").exists()
 
 
+def test_run_redacts_postgres_password_from_process_arguments_and_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, object] = {}
+    password = "encoded@secret"
+    database_url = (
+        "postgresql://paca_runtime:encoded%40secret@postgres.railway.internal:5432/railway"
+        "?sslmode=verify-full"
+    )
+
+    def fake_subprocess_run(args, **kwargs):
+        captured["args"] = list(args)
+        captured["env"] = dict(kwargs["env"])
+        raise backup.subprocess.CalledProcessError(1, args)
+
+    monkeypatch.setattr(backup.subprocess, "run", fake_subprocess_run)
+
+    with pytest.raises(backup.subprocess.CalledProcessError) as raised:
+        backup.run(["psql", "--dbname", database_url])
+
+    safe_args = captured["args"]
+    safe_url = safe_args[safe_args.index("--dbname") + 1]
+    assert urlsplit(safe_url).password is None
+    assert captured["env"]["PGPASSWORD"] == password
+    assert password not in " ".join(str(argument) for argument in safe_args)
+    assert password not in str(raised.value)
+
+
+
 def test_object_count_passes_the_selected_subprocess_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     captured: dict[str, object] = {}
 
