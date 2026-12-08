@@ -335,10 +335,14 @@ def audit_database_read_only(database_url: str, ca_pem: str) -> dict:
         ca_path = write_ca_certificate(ca_pem, Path(temporary) / "railway-postgres-ca.pem")
         secure_url = secure_database_uri(database_url, str(ca_path))
         result = run([
-            "psql", "--no-psqlrc", "--tuples-only", "--no-align",
+            "psql", "--no-psqlrc", "--quiet", "--tuples-only", "--no-align",
             "--set=ON_ERROR_STOP=1", "--dbname", secure_url, "-c", DATABASE_AUDIT_SQL,
         ])
-        output = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+        output = [
+            line.strip()
+            for line in result.stdout.splitlines()
+            if line.strip().startswith("{") and line.strip().endswith("}")
+        ]
         if len(output) != 1:
             raise RuntimeError("read-only database audit returned an unexpected result shape")
         try:
