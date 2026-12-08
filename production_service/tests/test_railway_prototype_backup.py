@@ -398,23 +398,49 @@ def test_backup_key_escrow_rejects_short_rsa_keys() -> None:
 
 def test_database_audit_query_is_read_only_and_never_selects_hmac_material() -> None:
     sql = backup.DATABASE_AUDIT_SQL
+    runtime_sql = backup.RUNTIME_AUDIT_SQL
     assert sql.lstrip().startswith("BEGIN READ ONLY;")
+    assert runtime_sql.lstrip().startswith("BEGIN READ ONLY;")
     assert "SET LOCAL statement_timeout" in sql
     assert "tenant_context_keys" in sql
-    assert "key_material" not in sql
+    assert "digest(key_material, 'sha256')" in sql
+    assert "SELECT key_material" not in sql
     assert "has_table_privilege" in sql
     assert "relrowsecurity" in sql
+    assert "paca_private" in runtime_sql
+    assert "private_key_select" in runtime_sql
 
 
-def test_database_audit_uses_verified_tls_and_parses_only_catalog_metadata(
+def test_database_audit_verifies_hmac_and_actual_api_runtime_login(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    captured: dict[str, object] = {}
-    expected = {"database": "railway", "runtime_role": {"exists": True}}
+    captured: list[list[str]] = []
+    hmac_key = bytes.fromhex("12" * 32)
+    fingerprint = hashlib.sha256(hmac_key).hexdigest()
+    admin_report = {
+        "database": "railway",
+        "runtime_role": {"exists": True, "superuser": False},
+        "tenant_context_key_store": {
+            "row_count": 1,
+            "enabled_count": 1,
+            "key_ids": ["v1"],
+            "key_fingerprints_sha256": {"v1": fingerprint},
+            "runtime_can_select": False,
+        },
+    }
+    runtime_report = {
+        "current_user": "paca_runtime",
+        "session_user": "paca_runtime",
+        "private_schema_usage": False,
+        "private_key_select": False,
+        "role": {"superuser": False, "create_role": False, "create_database": False, "bypass_rls": False},
+        "memberships": [],
+    }
 
     def fake_run(args: list[str], *, stdout=None, env=None):
-        captured["args"] = args
-        return SimpleNamespace(stdout="BEGIN\nSET\n" + json.dumps(expected) + "\nCOMMIT\n")
+        captured.append(args)
+        payload = runtime_report if args[-1] == backup.RUNTIME_AUDIT_SQL else admin_report
+        return SimpleNamespace(stdout="BEGIN\nSET\n" + json.dumps(payload) + "\nCOMMIT\n")
 
     monkeypatch.setattr(backup, "run", fake_run)
     ca_pem = (
@@ -423,14 +449,59 @@ def test_database_audit_uses_verified_tls_and_parses_only_catalog_metadata(
         "-----END CERTIFICATE-----\n"
     )
     report = backup.audit_database_read_only(
-        "postgresql://admin:secret@db.example:5432/railway", ca_pem
+        "postgresql://admin:secret@db.example:5432/railway",
+        ca_pem,
+        hmac_key.hex(),
+        "v1",
+        "postgresql://paca_runtime:runtime-secret@db.example:5432/railway",
     )
 
-    args = captured["args"]
-    database_uri_arg = args[args.index("--dbname") + 1]
-    assert "sslmode=verify-full" in database_uri_arg
-    assert "sslrootcert=" in database_uri_arg
+    assert len(captured) == 2
+    for args in captured:
+        database_uri_arg = args[args.index("--dbname") + 1]
+        assert "sslmode=verify-full" in database_uri_arg
+        assert "sslrootcert=" in database_uri_arg
     assert report["event"] == "PACA_PROTOTYPE_DATABASE_READONLY_AUDIT"
     assert report["sensitive_key_material_returned"] is False
-    assert report["runtime_role"]["exists"] is True
+    assert report["hmac_key_material_returned"] is False
+    assert report["tenant_context_key_store"]["configured_key_matches_database"] is True
+    assert report["api_runtime_connection"]["authenticated_as_runtime_role"] is True
+    assert report["api_runtime_connection"]["private_key_store_is_inaccessible"] is True
+    assert "key_fingerprints_sha256" not in json.dumps(report)
+    assert hmac_key.hex() not in json.dumps(report)
+    assert "runtime-secret" not in json.dumps(report)
     assert "secret" not in json.dumps(report)
+
+
+def test_database_audit_rejects_hmac_mismatch_before_runtime_probe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hmac_key = bytes.fromhex("12" * 32)
+    payload = {
+        "tenant_context_key_store": {
+            "row_count": 1,
+            "enabled_count": 1,
+            "key_ids": ["v1"],
+            "key_fingerprints_sha256": {"v1": "0" * 64},
+        }
+    }
+    calls = 0
+
+    def fake_run(args: list[str], *, stdout=None, env=None):
+        nonlocal calls
+        calls += 1
+        return SimpleNamespace(stdout=json.dumps(payload) + "\n")
+
+    monkeypatch.setattr(backup, "run", fake_run)
+    ca_pem = (
+        "-----BEGIN CERTIFICATE-----\n"
+        "ZmFrZS1jZXJ0aWZpY2F0ZS1kYXRh\n"
+        "-----END CERTIFICATE-----\n"
+    )
+    with pytest.raises(RuntimeError, match="does not match the enabled database key"):
+        backup.audit_database_read_only(
+            "postgresql://admin:secret@db.example:5432/railway",
+            ca_pem, hmac_key.hex(), "v1",
+            "postgresql://paca_runtime:runtime-secret@db.example:5432/railway",
+        )
+    assert calls == 1
