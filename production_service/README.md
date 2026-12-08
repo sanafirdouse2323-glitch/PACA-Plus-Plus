@@ -107,7 +107,7 @@ The key ID selects a row in `paca_private.tenant_context_keys`. To rotate withou
 
 The official PostgreSQL image runs `/docker-entrypoint-initdb.d/` scripts only when initializing an **empty** data directory. Editing `.env` and restarting does not create `paca_runtime` or reapply grants to an existing volume.
 
-Before upgrading, take and verify a database backup. Keep the existing data volume. Before applying the schema, monitoring, incident and grants migrations, run the read-only privilege inventory against the actual target database as a trusted administrator and retain its output securely:
+Before upgrading, take and verify a database backup. Keep the existing data volume. Before applying the schema, monitoring, incident, enterprise-policy, risk-mitigation and grants migrations, run the read-only privilege inventory against the actual target database as a trusted administrator and retain its output securely:
 
 ```sh
 umask 077
@@ -128,6 +128,8 @@ docker compose exec database bash -lc 'source /docker-entrypoint-initdb.d/000-ru
 docker compose exec -T database psql -U paca -d paca -v ON_ERROR_STOP=1 -f /docker-entrypoint-initdb.d/001-schema.sql
 docker compose exec -T database psql -U paca -d paca -v ON_ERROR_STOP=1 -f /docker-entrypoint-initdb.d/0015-security-monitoring.sql
 docker compose exec -T database psql -U paca -d paca -v ON_ERROR_STOP=1 -f /docker-entrypoint-initdb.d/0016-incident-management.sql
+docker compose exec -T database psql -U paca -d paca -v ON_ERROR_STOP=1 -f /docker-entrypoint-initdb.d/0017-enterprise-policy.sql
+docker compose exec -T database psql -U paca -d paca -v ON_ERROR_STOP=1 -f /docker-entrypoint-initdb.d/0018-risk-mitigation.sql
 docker compose exec -T database psql -U paca -d paca -v ON_ERROR_STOP=1 -f /docker-entrypoint-initdb.d/002-runtime-grants.sql
 docker compose exec database bash -lc 'source /docker-entrypoint-initdb.d/003-tenant-context-key.sh'
 docker compose up --build -d
