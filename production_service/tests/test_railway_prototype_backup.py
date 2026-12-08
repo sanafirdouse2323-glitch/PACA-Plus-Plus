@@ -1,19 +1,121 @@
 """Unit tests for the encrypted Railway PostgreSQL backup helper."""
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import io
+import json
 import tarfile
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 import pytest
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "railway_prototype_backup.py"
 SPEC = importlib.util.spec_from_file_location("paca_railway_prototype_backup", SCRIPT)
 assert SPEC is not None and SPEC.loader is not None
 backup = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(backup)
+
+
+def test_decrypt_encrypted_object_authenticates_ciphertext() -> None:
+    key = bytes.fromhex("12" * 32)
+    object_key = "paca-prototype/test.pacaenc"
+    nonce = bytes.fromhex("34" * 12)
+    plaintext = b"synthetic backup payload"
+    ciphertext = (
+        backup.MAGIC
+        + nonce
+        + AESGCM(key).encrypt(nonce, plaintext, backup.AAD_PREFIX + object_key.encode("utf-8"))
+    )
+
+    assert backup.decrypt_encrypted_object(ciphertext, key, object_key) == plaintext
+    tampered = ciphertext[:-1] + bytes([ciphertext[-1] ^ 1])
+    with pytest.raises(RuntimeError, match="failed authentication"):
+        backup.decrypt_encrypted_object(tampered, key, object_key)
+
+
+def test_audit_stored_backups_verifies_pair_and_repeats_isolated_restore(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    key = bytes.fromhex("56" * 32)
+    backup_key = "paca-prototype/postgres-20261208T000000Z.pacaenc"
+    evidence_key = backup_key + ".evidence.pacaenc"
+    manifest = {
+        "format": "paca-postgresql-prototype-backup-v1",
+        "created_at": "2026-12-08T00:00:00+00:00",
+        "server_version": "18.7",
+        "databases": [
+            {"name": "postgres", "archive": "database-000.dump", "user_object_count": 3}
+        ],
+        "globals_file": "globals.sql",
+    }
+    plaintext_buffer = io.BytesIO()
+    with tarfile.open(fileobj=plaintext_buffer, mode="w:gz") as archive:
+        manifest_bytes = json.dumps(manifest).encode("utf-8")
+        for name, payload in (
+            ("manifest.json", manifest_bytes),
+            ("globals.sql", b"-- synthetic globals"),
+            ("database-000.dump", b"synthetic PostgreSQL dump"),
+        ):
+            info = tarfile.TarInfo(name)
+            info.size = len(payload)
+            archive.addfile(info, io.BytesIO(payload))
+    plaintext = plaintext_buffer.getvalue()
+    nonce = bytes.fromhex("78" * 12)
+    encrypted_backup = (
+        backup.MAGIC
+        + nonce
+        + AESGCM(key).encrypt(nonce, plaintext, backup.AAD_PREFIX + backup_key.encode("utf-8"))
+    )
+    backup_sha = hashlib.sha256(encrypted_backup).hexdigest()
+    evidence = {
+        "event": "PACA_PROTOTYPE_BACKUP_RESTORE_PASS",
+        "object_key": backup_key,
+        "encrypted_sha256": backup_sha,
+        "plaintext_archive_sha256": hashlib.sha256(plaintext).hexdigest(),
+        "database_count": 1,
+        "downloaded_and_decrypted": True,
+    }
+    evidence_plaintext = json.dumps(evidence).encode("utf-8")
+    evidence_nonce = bytes.fromhex("9a" * 12)
+    encrypted_evidence = (
+        backup.MAGIC
+        + evidence_nonce
+        + AESGCM(key).encrypt(
+            evidence_nonce, evidence_plaintext,
+            backup.AAD_PREFIX + evidence_key.encode("utf-8"),
+        )
+    )
+
+    class FakeS3:
+        def list_objects_v2(self, **kwargs):
+            assert kwargs["Prefix"] == "paca-prototype/"
+            return {
+                "Contents": [{"Key": backup_key}, {"Key": evidence_key}],
+                "IsTruncated": False,
+            }
+
+        def get_object(self, *, Bucket: str, Key: str):
+            assert Bucket == "test-bucket"
+            value = encrypted_backup if Key == backup_key else encrypted_evidence
+            return {
+                "Body": io.BytesIO(value),
+                "Metadata": {"sha256": hashlib.sha256(value).hexdigest()},
+            }
+
+    restored = {"restored_databases": [{"database": "postgres", "user_objects": 3}]}
+    monkeypatch.setattr(backup, "restore_test", lambda bundle_dir, checked_manifest: restored)
+
+    report = backup.audit_stored_backups(FakeS3(), "test-bucket", key)
+    output = json.loads(capsys.readouterr().out)
+
+    assert report["event"] == "PACA_PROTOTYPE_BACKUP_AUDIT_PASS"
+    assert report["audited_backup_count"] == 1
+    assert report["audited_backups"][0]["object_key"] == backup_key
+    assert report["audited_backups"][0]["restore_test"] == restored
+    assert output["event"] == "PACA_PROTOTYPE_BACKUP_AUDIT_PASS"
 
 
 def test_load_encryption_key_requires_exactly_256_bits() -> None:
