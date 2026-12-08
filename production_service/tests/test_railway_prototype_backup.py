@@ -115,6 +115,7 @@ def test_audit_stored_backups_verifies_pair_and_repeats_isolated_restore(
     assert report["audited_backup_count"] == 1
     assert report["audited_backups"][0]["object_key"] == backup_key
     assert report["audited_backups"][0]["restore_test"] == restored
+    assert report["orphan_backup_objects_without_evidence"] == []
     assert output["event"] == "PACA_PROTOTYPE_BACKUP_AUDIT_PASS"
 
 
@@ -280,3 +281,76 @@ def test_database_uri_replaces_database_name_and_keeps_verified_tls(tmp_path: Pa
 def test_secure_database_uri_rejects_invalid_postgres_urls(uri: str, tmp_path: Path) -> None:
     with pytest.raises(RuntimeError, match="valid PostgreSQL URI"):
         backup.secure_database_uri(uri, str(tmp_path / "db-ca.pem"))
+
+
+
+def test_audit_stored_backups_reports_orphan_without_deleting_it(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    orphan_key = "paca-prototype/interrupted-upload.pacaenc"
+
+    class FakeS3:
+        def list_objects_v2(self, **kwargs):
+            assert kwargs["Prefix"] == "paca-prototype/"
+            return {
+                "Contents": [{"Key": orphan_key}],
+                "IsTruncated": False,
+            }
+
+    with pytest.raises(RuntimeError, match="no authenticated recovery-evidence"):
+        backup.audit_stored_backups(FakeS3(), "test-bucket", bytes.fromhex("ab" * 32))
+
+    output = json.loads(capsys.readouterr().out)
+    assert output["event"] == "PACA_PROTOTYPE_BACKUP_AUDIT_EMPTY"
+    assert output["backup_objects_without_evidence"] == [orphan_key]
+
+
+def test_restore_test_bounds_postgres_startup_and_redirects_server_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bundle_dir = tmp_path / "bundle"
+    bundle_dir.mkdir()
+    (bundle_dir / "globals.sql").write_text("-- synthetic globals", encoding="utf-8")
+    (bundle_dir / "database-000.dump").write_bytes(b"synthetic dump")
+
+    restore_root = tmp_path / "restore-root"
+    commands: list[list[str]] = []
+    stop_commands: list[list[str]] = []
+
+    def fake_mkdtemp(*, prefix: str) -> str:
+        assert prefix == "paca-restore-test-"
+        restore_root.mkdir()
+        return str(restore_root)
+
+    def fake_run(args: list[str], *, stdout=None, env=None):
+        commands.append(list(args))
+        return type("Completed", (), {"stdout": "", "stderr": ""})()
+
+    def fake_subprocess_run(args: list[str], **kwargs):
+        stop_commands.append(list(args))
+        return type("Completed", (), {"returncode": 0})()
+
+    monkeypatch.setattr(backup.os, "geteuid", lambda: 1000)
+    monkeypatch.setattr(backup.tempfile, "mkdtemp", fake_mkdtemp)
+    monkeypatch.setattr(backup, "run", fake_run)
+    monkeypatch.setattr(backup, "object_count", lambda db_url, env=None: 3)
+    monkeypatch.setattr(backup.subprocess, "run", fake_subprocess_run)
+
+    result = backup.restore_test(
+        bundle_dir,
+        {
+            "databases": [
+                {"name": "postgres", "archive": "database-000.dump", "user_object_count": 3}
+            ]
+        },
+    )
+
+    start_command = next(command for command in commands if command[-1] == "start")
+    assert "-l" in start_command
+    assert start_command[start_command.index("-l") + 1].endswith("postgres.log")
+    assert "-t" in start_command
+    assert start_command[start_command.index("-t") + 1] == "60"
+    assert any(command[-1] == "stop" for command in stop_commands)
+    assert stop_commands[0][stop_commands[0].index("-t") + 1] == "10"
+    assert result["restored_databases"] == [{"database": "postgres", "user_objects": 3}]
+    assert result["globals_export_present"] is True
