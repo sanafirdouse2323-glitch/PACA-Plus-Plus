@@ -2481,6 +2481,40 @@ class TestPostgresStoreIntegration:
             status="inactive",
         )
 
+        legacy_risk = self.store.create_ai_risk(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="directory-legacy-risk-" + uuid4().hex,
+            risk_id=uuid4(),
+            application_id=application["application_id"],
+            category="data_protection",
+            title="Legacy owner validation risk",
+            description="This pre-existing assignment must be reconciled before enforcement.",
+            likelihood=2,
+            impact=3,
+            mitigation_plan="Register the accountable owner before enabling validation.",
+            owner_subject="legacy-risk-owner",
+            review_due_at=None,
+        )
+        assert legacy_risk is not None
+        with pytest.raises(psycopg.Error) as unregistered_legacy_owner:
+            self.store.set_tenant_directory_enforcement(
+                tenant_id=self.tenant_id,
+                actor_subject=self.principal_id,
+                request_id="directory-enable-denied-" + uuid4().hex,
+                enabled=True,
+            )
+        assert unregistered_legacy_owner.value.sqlstate == "23514"
+        self.store.upsert_tenant_directory_member(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="directory-legacy-owner-" + uuid4().hex,
+            subject="legacy-risk-owner",
+            display_name="Legacy Risk Owner",
+            department_id="security",
+            status="active",
+        )
+
         settings = self.store.set_tenant_directory_enforcement(
             tenant_id=self.tenant_id,
             actor_subject=self.principal_id,
@@ -2568,6 +2602,26 @@ class TestPostgresStoreIntegration:
             assigned_to="incident-responder",
         )
         assert incident["assigned_to"] == "incident-responder"
+
+        # Deactivation is refused while any active governance assignment depends
+        # on the member. The same tenant lock serializes these checks with writes.
+        for subject in (
+            "legacy-risk-owner",
+            "risk-owner",
+            "mitigation-owner",
+            "incident-responder",
+        ):
+            with pytest.raises(psycopg.Error) as active_assignment:
+                self.store.upsert_tenant_directory_member(
+                    tenant_id=self.tenant_id,
+                    actor_subject=self.principal_id,
+                    request_id="directory-deactivate-" + uuid4().hex,
+                    subject=subject,
+                    display_name=subject.replace("-", " ").title(),
+                    department_id="security",
+                    status="inactive",
+                )
+            assert active_assignment.value.sqlstate == "23514"
 
         with self.store.pool.connection() as conn, conn.transaction():
             self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
