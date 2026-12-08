@@ -350,7 +350,7 @@ def audit_database_read_only(database_url: str, ca_pem: str) -> dict:
         except json.JSONDecodeError:
             raise RuntimeError("read-only database audit returned invalid JSON") from None
         if not isinstance(report, dict):
-            raise RuntimeError("read-only database audit returned an invalid document")
+            raise TypeError("read-only database audit returned an invalid document")
         report["event"] = "PACA_PROTOTYPE_DATABASE_READONLY_AUDIT"
         report["sensitive_key_material_returned"] = False
         return report
