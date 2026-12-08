@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import json
 import os
 import pwd
@@ -507,6 +508,15 @@ def wrap_backup_encryption_key(key: bytes, public_key_pem: str) -> dict:
     }
 
 
+def backup_key_challenge_proof(key: bytes, challenge_hex: str) -> str:
+    """Prove a locally unwrapped escrow key matches the configured backup key."""
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", challenge_hex):
+        raise RuntimeError("backup escrow challenge must be exactly 32 bytes of hexadecimal")
+    challenge = bytes.fromhex(challenge_hex)
+    message = b"PACA-BACKUP-ESCROW-CHECK-V1\\x00" + challenge
+    return hmac.new(key, message, hashlib.sha256).hexdigest()
+
+
 def decrypt_encrypted_object(payload: bytes, key: bytes, object_key: str) -> bytes:
     if not payload.startswith(MAGIC) or len(payload) < len(MAGIC) + 12 + 16:
         raise RuntimeError("encrypted backup object has an invalid envelope")
@@ -782,6 +792,9 @@ def main() -> None:
     escrow_only = os.environ.get("PACA_BACKUP_ESCROW_ONLY", "").strip().lower()
     if escrow_only == "true":
         escrow = wrap_backup_encryption_key(key, required("PACA_BACKUP_ESCROW_PUBLIC_KEY_PEM"))
+        escrow["key_check_challenge_hmac_sha256"] = backup_key_challenge_proof(
+            key, required("PACA_BACKUP_ESCROW_CHALLENGE_HEX")
+        )
         print(json.dumps(escrow, separators=(",", ":"), sort_keys=True), flush=True)
         return
     if escrow_only not in {"", "false"}:
