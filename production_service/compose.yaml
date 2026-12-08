@@ -15,6 +15,7 @@ services:
       - ./paca_service/security_monitoring.sql:/docker-entrypoint-initdb.d/0015-security-monitoring.sql:ro
       - ./paca_service/incident_management.sql:/docker-entrypoint-initdb.d/0016-incident-management.sql:ro
       - ./paca_service/enterprise_policy.sql:/docker-entrypoint-initdb.d/0017-enterprise-policy.sql:ro
+      - ./paca_service/risk_mitigation.sql:/docker-entrypoint-initdb.d/0018-risk-mitigation.sql:ro
       - ./paca_service/runtime_grants.sql:/docker-entrypoint-initdb.d/002-runtime-grants.sql:ro
       - ./db-init/003-tenant-context-key.sh:/docker-entrypoint-initdb.d/003-tenant-context-key.sh:ro
     healthcheck:
