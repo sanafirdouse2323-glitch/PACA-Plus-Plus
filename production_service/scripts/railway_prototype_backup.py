@@ -1,6 +1,7 @@
 """Encrypted one-shot PostgreSQL backup and isolated restore check for PACA++ prototype."""
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -20,6 +21,8 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 MAGIC = b"PACAENC1"
@@ -130,6 +133,36 @@ def object_count(db_url: str, *, env: dict[str, str] | None = None) -> int:
           AND c.relkind IN ('r','p','v','m','S','f')
     """, env=env))
 
+
+def wrap_backup_encryption_key(key: bytes, public_key_pem: str) -> dict:
+    """Wrap the existing backup key to a separately held RSA private key."""
+    try:
+        public_key = serialization.load_pem_public_key(public_key_pem.encode("utf-8"))
+    except (TypeError, ValueError):
+        raise RuntimeError("backup escrow public key is not valid PEM") from None
+    if not isinstance(public_key, rsa.RSAPublicKey) or public_key.key_size < 3072:
+        raise RuntimeError("backup escrow public key must be RSA with at least 3072 bits")
+    public_der = public_key.public_bytes(
+        encoding=serialization.Encoding.DER,
+        format=serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+    ciphertext = public_key.encrypt(
+        key,
+        padding.OAEP(
+            mgf=padding.MGF1(algorithm=hashes.SHA256()),
+            algorithm=hashes.SHA256(),
+            label=b"PACA-PROTOTYPE-BACKUP-KEY-ESCROW-V1",
+        ),
+    )
+    return {
+        "event": "PACA_PROTOTYPE_BACKUP_KEY_ESCROW_WRAPPED",
+        "format": "paca-backup-key-escrow-v1",
+        "algorithm": "RSA-OAEP-SHA256",
+        "public_key_fingerprint_sha256": hashlib.sha256(public_der).hexdigest(),
+        "wrapped_key_base64": base64.b64encode(ciphertext).decode("ascii"),
+        "created_at": datetime.now(UTC).isoformat(),
+        "note": "The wrapped value is not the plaintext backup key. Keep the matching private PEM offline and separate from the backup bucket.",
+    }
 
 def decrypt_encrypted_object(payload: bytes, key: bytes, object_key: str) -> bytes:
     if not payload.startswith(MAGIC) or len(payload) < len(MAGIC) + 12 + 16:
@@ -389,6 +422,14 @@ def main() -> None:
     # The encryption key is deliberately stored as a Railway service secret,
     # separately from the S3 backup object. Never print or archive the key.
     key = load_encryption_key(required("PACA_BACKUP_ENCRYPTION_KEY_HEX"))
+    escrow_only = os.environ.get("PACA_BACKUP_ESCROW_ONLY", "").strip().lower()
+    if escrow_only == "true":
+        escrow = wrap_backup_encryption_key(key, required("PACA_BACKUP_ESCROW_PUBLIC_KEY_PEM"))
+        print(json.dumps(escrow, separators=(",", ":"), sort_keys=True), flush=True)
+        return
+    if escrow_only not in {"", "false"}:
+        raise RuntimeError("PACA_BACKUP_ESCROW_ONLY must be true or false")
+
     bucket, endpoint = required("S3_BUCKET"), required("S3_ENDPOINT")
     access_key, secret_key = required("AWS_ACCESS_KEY_ID"), required("AWS_SECRET_ACCESS_KEY")
     s3 = create_s3_client(bucket, endpoint, access_key, secret_key)
