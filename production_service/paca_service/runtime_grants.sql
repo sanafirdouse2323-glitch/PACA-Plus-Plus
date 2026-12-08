@@ -20,7 +20,13 @@ ALTER TABLE public.ai_applications OWNER TO CURRENT_USER;
 ALTER TABLE public.ai_application_reviews OWNER TO CURRENT_USER;
 ALTER TABLE public.ai_risks OWNER TO CURRENT_USER;
 ALTER TABLE public.ai_risk_history OWNER TO CURRENT_USER;
+ALTER TABLE public.ai_risk_mitigations OWNER TO CURRENT_USER;
+ALTER TABLE public.ai_risk_mitigation_history OWNER TO CURRENT_USER;
+ALTER TABLE public.ai_risk_mitigation_evidence OWNER TO CURRENT_USER;
+ALTER TABLE public.ai_risk_mitigation_evidence_history OWNER TO CURRENT_USER;
 ALTER SEQUENCE public.ai_risk_history_history_id_seq OWNER TO CURRENT_USER;
+ALTER SEQUENCE public.ai_risk_mitigation_history_history_id_seq OWNER TO CURRENT_USER;
+ALTER SEQUENCE public.ai_risk_mitigation_evidence_history_history_id_seq OWNER TO CURRENT_USER;
 ALTER TABLE public.security_alerts OWNER TO CURRENT_USER;
 ALTER TABLE public.security_alert_history OWNER TO CURRENT_USER;
 ALTER SEQUENCE public.security_alert_history_history_id_seq OWNER TO CURRENT_USER;
@@ -93,6 +99,22 @@ ALTER FUNCTION public.paca_update_ai_risk(
     text, text, text, uuid, integer, text, text, text, integer, integer, text, text,
     timestamptz, text, integer, integer, text
 ) OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_reject_ai_risk_mitigation_history_mutation() OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_reject_ai_risk_mitigation_evidence_history_mutation() OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_guard_ai_risk_mitigation_evidence() OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_guard_ai_risk_close() OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_create_ai_risk_mitigation(
+    text, text, text, uuid, uuid, text, text, text, timestamptz
+) OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_update_ai_risk_mitigation(
+    text, text, text, uuid, uuid, integer, text, text, text, timestamptz, text, text
+) OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_submit_ai_risk_mitigation_evidence(
+    text, text, text, uuid, uuid, uuid, text, text, text, text
+) OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_verify_ai_risk_mitigation_evidence(
+    text, text, text, uuid, uuid, uuid, integer, text, text
+) OWNER TO CURRENT_USER;
 ALTER FUNCTION public.paca_reject_execution_workload_rebind() OWNER TO CURRENT_USER;
 ALTER FUNCTION public.paca_reject_permit_workload_rebind() OWNER TO CURRENT_USER;
 ALTER FUNCTION public.paca_register_ai_application(
@@ -131,7 +153,17 @@ REVOKE ALL ON SEQUENCE public.audit_events_event_id_seq FROM PUBLIC, paca_runtim
 REVOKE ALL ON TABLE public.ai_applications, public.ai_application_reviews FROM PUBLIC, paca_runtime;
 REVOKE ALL ON SEQUENCE public.ai_application_reviews_review_id_seq FROM PUBLIC, paca_runtime;
 REVOKE ALL ON TABLE public.ai_risks, public.ai_risk_history FROM PUBLIC, paca_runtime;
-REVOKE ALL ON SEQUENCE public.ai_risk_history_history_id_seq FROM PUBLIC, paca_runtime;
+REVOKE ALL ON TABLE
+    public.ai_risk_mitigations,
+    public.ai_risk_mitigation_history,
+    public.ai_risk_mitigation_evidence,
+    public.ai_risk_mitigation_evidence_history
+FROM PUBLIC, paca_runtime;
+REVOKE ALL ON SEQUENCE
+    public.ai_risk_history_history_id_seq,
+    public.ai_risk_mitigation_history_history_id_seq,
+    public.ai_risk_mitigation_evidence_history_history_id_seq
+FROM PUBLIC, paca_runtime;
 REVOKE ALL ON TABLE public.security_alerts, public.security_alert_history FROM PUBLIC, paca_runtime;
 REVOKE ALL ON SEQUENCE public.security_alert_history_history_id_seq FROM PUBLIC, paca_runtime;
 REVOKE ALL ON FUNCTION public.paca_reject_security_alert_history_mutation() FROM PUBLIC, paca_runtime;
@@ -188,6 +220,22 @@ REVOKE ALL ON FUNCTION public.paca_create_ai_risk(
 REVOKE ALL ON FUNCTION public.paca_update_ai_risk(
     text, text, text, uuid, integer, text, text, text, integer, integer, text, text,
     timestamptz, text, integer, integer, text
+) FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_reject_ai_risk_mitigation_history_mutation() FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_reject_ai_risk_mitigation_evidence_history_mutation() FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_guard_ai_risk_mitigation_evidence() FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_guard_ai_risk_close() FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_create_ai_risk_mitigation(
+    text, text, text, uuid, uuid, text, text, text, timestamptz
+) FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_update_ai_risk_mitigation(
+    text, text, text, uuid, uuid, integer, text, text, text, timestamptz, text, text
+) FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_submit_ai_risk_mitigation_evidence(
+    text, text, text, uuid, uuid, uuid, text, text, text, text
+) FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_verify_ai_risk_mitigation_evidence(
+    text, text, text, uuid, uuid, uuid, integer, text, text
 ) FROM PUBLIC, paca_runtime;
 
 -- Older text-ID governance tables are preserved as read-only migration
@@ -356,6 +404,23 @@ GRANT EXECUTE ON FUNCTION public.paca_create_ai_risk(
 GRANT EXECUTE ON FUNCTION public.paca_update_ai_risk(
     text, text, text, uuid, integer, text, text, text, integer, integer, text, text,
     timestamptz, text, integer, integer, text
+) TO paca_runtime;
+-- Mitigation/evidence rows are tenant-readable. All mutations are routed
+-- through signed-context SECURITY DEFINER transitions below.
+GRANT SELECT ON public.ai_risk_mitigations, public.ai_risk_mitigation_history,
+    public.ai_risk_mitigation_evidence, public.ai_risk_mitigation_evidence_history
+TO paca_runtime;
+GRANT EXECUTE ON FUNCTION public.paca_create_ai_risk_mitigation(
+    text, text, text, uuid, uuid, text, text, text, timestamptz
+) TO paca_runtime;
+GRANT EXECUTE ON FUNCTION public.paca_update_ai_risk_mitigation(
+    text, text, text, uuid, uuid, integer, text, text, text, timestamptz, text, text
+) TO paca_runtime;
+GRANT EXECUTE ON FUNCTION public.paca_submit_ai_risk_mitigation_evidence(
+    text, text, text, uuid, uuid, uuid, text, text, text, text
+) TO paca_runtime;
+GRANT EXECUTE ON FUNCTION public.paca_verify_ai_risk_mitigation_evidence(
+    text, text, text, uuid, uuid, uuid, integer, text, text
 ) TO paca_runtime;
 -- Monitoring reads are tenant-scoped; alert evaluation and state transitions are
 -- mediated by signed-context functions rather than direct table writes.
