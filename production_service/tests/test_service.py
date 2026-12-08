@@ -4363,7 +4363,7 @@ def test_encrypted_evidence_artifact_upload_download_and_digest_verification():
 
 
 def test_directory_enforcement_returns_conflict_for_unregistered_legacy_owners():
-    app, store, _, _ = make_client()
+    app, _store, _, _ = make_client()
     with TestClient(app) as client:
         application = register_test_application(client)
         approved = review_test_application(
