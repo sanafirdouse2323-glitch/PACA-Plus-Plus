@@ -4,7 +4,6 @@ on:
     paths:
       - "demo_site/**"
       - ".github/workflows/interactive-demo.yml"
-      - ".github/workflows/publish-interactive-demo.yml"
   push:
     branches: [main]
     paths:
