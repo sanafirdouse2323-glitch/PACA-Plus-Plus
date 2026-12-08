@@ -8,6 +8,7 @@ version = "0.2.0"
 description = "Experimental legacy PACA++ policy DSL parser, compiler, and evaluator"
 readme = "README.md"
 requires-python = ">=3.10"
+dependencies = ["regex>=2024.11.6"]
 authors = [{ name = "sanafirdouse2323-glitch" }]
 keywords = ["authorization", "policy", "dsl", "compiler", "evaluator"]
 classifiers = [

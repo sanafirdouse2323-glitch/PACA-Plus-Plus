@@ -1,7 +1,11 @@
 from __future__ import annotations
 
-import re
+import regex as bounded_regex
 from typing import Any, Dict, Iterable, List
+
+MAX_REGEX_PATTERN_LENGTH = 256
+MAX_REGEX_INPUT_LENGTH = 8192
+REGEX_TIMEOUT_SECONDS = 0.05
 
 from .ast import EvaluationResult, Expression, Policy, ProvenanceRecord
 
@@ -54,9 +58,20 @@ def _compare(actual: Any, operator: str, expected: Any) -> bool:
     if operator == "matches":
         if actual is None or expected is None:
             return False
-        if not isinstance(expected, str):
-            expected = str(expected)
-        return re.search(expected, str(actual)) is not None
+        pattern = expected if isinstance(expected, str) else str(expected)
+        candidate = str(actual)
+        if len(pattern) > MAX_REGEX_PATTERN_LENGTH:
+            raise ValueError("Policy regular-expression pattern exceeds the configured size limit.")
+        if len(candidate) > MAX_REGEX_INPUT_LENGTH:
+            raise ValueError("Policy regular-expression input exceeds the configured size limit.")
+        try:
+            return bounded_regex.search(
+                pattern, candidate, timeout=REGEX_TIMEOUT_SECONDS
+            ) is not None
+        except TimeoutError as exc:
+            # An exhausted matching budget is an evaluation error, not a false
+            # comparison: callers must not reinterpret it as an allow decision.
+            raise ValueError("Policy regular-expression evaluation exceeded its time budget.") from exc
     raise ValueError(f"Unsupported operator: {operator!r}")
 
 
