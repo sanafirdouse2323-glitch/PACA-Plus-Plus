@@ -11,7 +11,6 @@ from paca_service.evidence_vault import (
     EvidenceVaultValidationError,
 )
 
-
 KEY = bytes.fromhex("11" * 32)
 PLAINTEXT = b"synthetic evidence artifact for PACA++ tests"
 
