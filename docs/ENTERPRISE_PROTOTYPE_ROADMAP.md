@@ -357,6 +357,8 @@ The demonstration must prove this connected sequence:
 
 All steps must use real application logic, persistent data and the integrated enforcement path. Do not simulate success by changing dashboard counters or hard-coding authorization outcomes. Use synthetic identities and data only.
 
+**Current evidence after PR #101 (merged 8 December 2026):** the test-Keycloak/PostgreSQL/OPA path now connects the three workload identities; verifies pending-workload denial, allowed operations, tagged department/data-scope denial, allow/redact/block, repeated-denial alert triage, incident containment/suspension, post-containment denial, persisted application/alert/incident dashboard data and CSV export. It also now creates a risk and mitigation task, submits evidence metadata, denies self-verification, accepts evidence from a separate reviewer, completes the task, closes the risk and reads task/evidence history. The local execution/cleanup procedure is documented in [THREE_WORKLOAD_DEMO.md](THREE_WORKLOAD_DEMO.md). All four post-merge workflows passed on `main` commit `6781a0307b949283120bb665913255817fa6b75a`: [production service](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/47978715302), [prototype/hardening](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/47978715220), [LangGraph adapter](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/47978715301), and [compiler regressions](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/47978715325). The full demonstration acceptance is still **partially verified**: the integrated dashboard does not yet display policy and mitigation-task/evidence detail, the integrated incident path does not demonstrate investigator assignment, the directory does not validate owners/assignees, and the test environment is synthetic rather than an external enterprise deployment.
+
 ## 7. Explicitly out of scope for the first prototype
 
 - Integrations with every commercial AI provider.
@@ -373,7 +375,7 @@ These may be future extensions. Excluding them does not excuse incomplete securi
 
 ## 8. Prototype completion checklist
 
-**Overall completion: 0/14 acceptance gates fully verified.** This is a conservative completion tracker, not a claim that no components exist. Several work areas are partially implemented; update a gate to complete only after the entire capability is connected to the runtime path and supported by reproducible acceptance evidence.
+**Overall completion: 0/14 acceptance gates fully verified.** This is a conservative full-scope gate count, not a component tally and not a claim that no working components exist. PR #101 has materially advanced the three-workload integration and PR #102 (or its successor change) adds mitigation/evidence APIs on the current working branch; individual rows below record those partial capabilities. A gate is complete only when every criterion in its evidence definition is connected to the runtime path and supported by reproducible acceptance evidence. In particular, a passing synthetic CI demonstration does not by itself complete enterprise identity administration, dashboard coverage, external evidence authenticity, or independent security assessment.
 
 | # | Work area | Completion evidence required | Status |
 |---:|---|---|---|
