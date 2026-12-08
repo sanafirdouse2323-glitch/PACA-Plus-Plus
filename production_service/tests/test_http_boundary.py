@@ -6,7 +6,15 @@ from typing import Any
 from paca_service.http_boundary import RequestBoundaryMiddleware
 
 
-def invoke(headers: list[tuple[bytes, bytes]], chunks: list[bytes], max_body_bytes: int = 8):
+MAX_TEST_BODY_BYTES = 1_048_576
+
+
+def invoke(
+    headers: list[tuple[bytes, bytes]],
+    chunks: list[bytes],
+    max_body_bytes: int = 8,
+    path: str = "/",
+):
     messages: list[dict[str, Any]] = []
     received = 0
 
@@ -28,8 +36,8 @@ def invoke(headers: list[tuple[bytes, bytes]], chunks: list[bytes], max_body_byt
         "http_version": "1.1",
         "method": "POST",
         "scheme": "http",
-        "path": "/",
-        "raw_path": b"/",
+        "path": path,
+        "raw_path": path.encode("ascii"),
         "query_string": b"",
         "headers": headers,
         "client": ("test", 1234),
@@ -93,3 +101,29 @@ def test_accepts_small_unambiguous_request():
     status, received, _ = invoke([(b"content-length", b"3")], [b"abc"])
     assert status == 200
     assert received == 3
+
+
+def test_large_base64_evidence_upload_has_a_route_specific_body_limit():
+    artifact_upload_path = (
+        "/v1/risks/00000000-0000-4000-8000-000000000001/"
+        "mitigations/00000000-0000-4000-8000-000000000002/"
+        "evidence/00000000-0000-4000-8000-000000000003/artifact"
+    )
+    body = b"x" * 1_398_200
+    status, received, _ = invoke(
+        [(b"content-length", str(len(body)).encode("ascii"))],
+        [body],
+        max_body_bytes=MAX_TEST_BODY_BYTES,
+        path=artifact_upload_path,
+    )
+    assert status == 200
+    assert received == len(body)
+
+    status, received, _ = invoke(
+        [(b"content-length", str(len(body)).encode("ascii"))],
+        [body],
+        max_body_bytes=MAX_TEST_BODY_BYTES,
+        path="/v1/authorizations",
+    )
+    assert status == 413
+    assert received == 0
