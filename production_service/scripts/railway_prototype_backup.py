@@ -77,21 +77,25 @@ def restore_test(bundle_dir: Path, manifest: dict) -> dict:
         port = probe.getsockname()[1]
     started = False
     try:
-        run(["initdb", "-D", str(data_dir), "--username=postgres",
+        run(["initdb", "-D", str(data_dir), "--username=paca_restore_admin",
              "--auth-local=trust", "--auth-host=reject", "--no-instructions"])
         run(["pg_ctl", "-D", str(data_dir), "-o",
              f"-h '' -p {port} -k {socket_dir} -F", "-w", "start"])
         started = True
+        run(["psql", "--no-psqlrc", "--set=ON_ERROR_STOP=1",
+             "--host", str(socket_dir), "--port", str(port),
+             "--username", "paca_restore_admin", "--dbname", "postgres",
+             "--file", str(bundle_dir / "globals.sql")])
         restored = []
         for index, entry in enumerate(manifest["databases"]):
             target = f"paca_restore_{index:03d}"
             run(["createdb", "--host", str(socket_dir), "--port", str(port),
-                 "--username", "postgres", target])
-            run(["pg_restore", "--exit-on-error", "--no-owner", "--no-acl",
+                 "--username", "paca_restore_admin", target])
+            run(["pg_restore", "--exit-on-error",
                  "--host", str(socket_dir), "--port", str(port), "--username",
-                 "postgres", "--dbname", target, str(bundle_dir / entry["archive"])])
+                 "paca_restore_admin", "--dbname", target, str(bundle_dir / entry["archive"])])
             target_url = (
-                f"postgresql://postgres@/{target}?host="
+                f"postgresql://paca_restore_admin@/{target}?host="
                 f"{quote(str(socket_dir), safe='')}&port={port}"
             )
             restored_count = object_count(target_url)
