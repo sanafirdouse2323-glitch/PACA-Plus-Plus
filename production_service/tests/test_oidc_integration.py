@@ -156,10 +156,14 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
 
     resource_id = "oidc-e2e-" + uuid.uuid4().hex
     denied_resource_id = resource_id + "-wrong-owner"
+    fraud_resource_id = resource_id + "-fraud"
     relative_path = "oidc-e2e-" + uuid.uuid4().hex + ".txt"
+    fraud_relative_path = "oidc-fraud-" + uuid.uuid4().hex + ".txt"
     content = "The real OIDC provider issued this protected resource access."
     target = tmp_path / relative_path
     target.write_text(content, encoding="utf-8")
+    fraud_target = tmp_path / fraud_relative_path
+    fraud_target.write_text("Synthetic fraud case: case-001", encoding="utf-8")
     resource_attributes = {"relative_path": relative_path}
 
     # Provision fixture facts only through the separate database admin connection.
@@ -181,6 +185,23 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
             (
                 principal.tenant_id, denied_resource_id, "not-" + principal.subject,
                 Jsonb({"relative_path": relative_path}),
+            ),
+        )
+        admin.execute(
+            """
+            INSERT INTO protected_resources
+                (tenant_id, resource_id, owner_id, kind, status, attributes)
+            VALUES (%s, %s, %s, 'file', 'active', %s)
+            """,
+            (
+                principal.tenant_id,
+                fraud_resource_id,
+                fraud_principal.subject,
+                Jsonb({
+                    "relative_path": fraud_relative_path,
+                    "department_id": "fraud",
+                    "data_scopes": ["fraud-records"],
+                }),
             ),
         )
 
@@ -615,6 +636,7 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                             "approve": False,
                         },
                     ]
+                    additional_application_ids = {}
                     for workload in additional_workloads:
                         additional_headers = {
                             "Authorization": f"Bearer {workload['token']}"
@@ -638,6 +660,7 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                         )
                         assert workload_registration.status_code == 201, workload_registration.text
                         workload_application_id = workload_registration.json()["application_id"]
+                        additional_application_ids[workload["name"]] = workload_application_id
                         if workload["approve"]:
                             workload_review = enterprise_client.post(
                                 f"/v1/applications/{workload_application_id}/reviews",
@@ -747,6 +770,79 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                     )
                     assert policy_activation.status_code == 200, policy_activation.text
                     assert policy_activation.json()["status"] == "active"
+
+                    fraud_headers = {"Authorization": f"Bearer {fraud_token}"}
+                    fraud_policy_create = enterprise_client.post(
+                        "/v1/policies",
+                        headers=fraud_headers,
+                        json={
+                            "application_id": additional_application_ids[
+                                "Synthetic Fraud Detection AI"
+                            ],
+                            "name": "Synthetic Fraud Data Handling",
+                            "definition": definition,
+                        },
+                    )
+                    assert fraud_policy_create.status_code == 201, fraud_policy_create.text
+                    fraud_policy_id = fraud_policy_create.json()["policy_id"]
+                    fraud_policy_tests = enterprise_client.post(
+                        f"/v1/policies/{fraud_policy_id}/versions/1/test",
+                        headers=fraud_headers,
+                        json={
+                            "cases": [
+                                {
+                                    "action": "file.read",
+                                    "channel": "input",
+                                    "payload": {"message": "Routine synthetic fraud review"},
+                                    "expected_outcome": "allow",
+                                }
+                            ]
+                        },
+                    )
+                    assert fraud_policy_tests.status_code == 200, fraud_policy_tests.text
+                    assert fraud_policy_tests.json()["failed_cases"] == 0
+                    fraud_policy_review = enterprise_client.post(
+                        f"/v1/policies/{fraud_policy_id}/versions/1/review",
+                        headers=reviewer_headers,
+                        json={
+                            "decision": "approved",
+                            "rationale": "Independent synthetic fraud policy review.",
+                        },
+                    )
+                    assert fraud_policy_review.status_code == 200, fraud_policy_review.text
+                    fraud_policy_activation = enterprise_client.post(
+                        f"/v1/policies/{fraud_policy_id}/versions/1/activate",
+                        headers=fraud_headers,
+                        json={"rationale": "Activate the reviewed synthetic fraud policy."},
+                    )
+                    assert fraud_policy_activation.status_code == 200, fraud_policy_activation.text
+                    assert fraud_policy_activation.json()["status"] == "active"
+
+                    fraud_authorization = enterprise_client.post(
+                        "/v1/authorizations",
+                        headers=fraud_headers,
+                        json={
+                            "action": "file.read",
+                            "resource_id": fraud_resource_id,
+                            "arguments": {},
+                        },
+                    )
+                    assert fraud_authorization.status_code == 201, fraud_authorization.text
+                    fraud_execution = enterprise_client.post(
+                        "/v1/executions",
+                        headers={
+                            **fraud_headers,
+                            "Idempotency-Key": "fraud-demo-" + uuid.uuid4().hex,
+                        },
+                        json={
+                            "permit_id": fraud_authorization.json()["permit_id"],
+                            "action": "file.read",
+                            "resource_id": fraud_resource_id,
+                            "arguments": {"purpose": "synthetic demo validation"},
+                        },
+                    )
+                    assert fraud_execution.status_code == 200, fraud_execution.text
+                    assert "case-001" in json.dumps(fraud_execution.json()["result"])
 
                     # Resource boundary metadata is loaded from the protected-resource
                     # record, while workload department/scopes come from the approved
@@ -1043,16 +1139,16 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                 WHERE tenant_id = %s
                   AND permit_id IN (
                     SELECT permit_id FROM authz_permits
-                    WHERE tenant_id = %s AND resource_id IN (%s, %s)
+                    WHERE tenant_id = %s AND resource_id IN (%s, %s, %s)
                   )
                 """,
-                (principal.tenant_id, principal.tenant_id, resource_id, denied_resource_id),
+                (principal.tenant_id, principal.tenant_id, resource_id, denied_resource_id, fraud_resource_id),
             )
             admin.execute(
-                "DELETE FROM authz_permits WHERE tenant_id = %s AND resource_id IN (%s, %s)",
-                (principal.tenant_id, resource_id, denied_resource_id),
+                "DELETE FROM authz_permits WHERE tenant_id = %s AND resource_id IN (%s, %s, %s)",
+                (principal.tenant_id, resource_id, denied_resource_id, fraud_resource_id),
             )
             admin.execute(
-                "DELETE FROM protected_resources WHERE tenant_id = %s AND resource_id IN (%s, %s)",
-                (principal.tenant_id, resource_id, denied_resource_id),
+                "DELETE FROM protected_resources WHERE tenant_id = %s AND resource_id IN (%s, %s, %s)",
+                (principal.tenant_id, resource_id, denied_resource_id, fraud_resource_id),
             )
