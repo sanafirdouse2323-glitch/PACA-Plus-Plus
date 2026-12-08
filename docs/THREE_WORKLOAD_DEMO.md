@@ -1,0 +1,109 @@
+# Reproduce the three-workload backend demonstration
+
+This guide is for a technical reviewer running the **PACA++ Enterprise AI Security** repository. It describes the local synthetic integration in this repository only. It does not describe \`PACA-Plus-Plus-New\`.
+
+## What the demonstration exercises
+
+Run \`scripts/run-local-oidc-demo.sh\` from the repository root. It creates a uniquely named, isolated Docker Compose project and runs the real integration test in \`production_service/tests/test_oidc_integration.py\`.
+
+The scenario uses three separate Keycloak workload clients:
+
+| Synthetic workload | Initial state | Expected result |
+|---|---|---|
+| Customer Support AI | Approved after independent review | Can perform its allowed support operation against a resource matching its trusted department and data scope |
+| Fraud Detection AI | Approved after independent review | Can perform its own allowed fraud operation |
+| Document Processing AI | Pending | Its protected authorization request is denied |
+
+Governance identities are separate from workload identities. A registrar creates AI-application and policy records; a different reviewer approves them, reviews evidence and operates the incident workflow. Workload clients do not carry the governance \`security\` role.
+
+The test exercises:
+
+- OIDC discovery and tokens issued by the local test-only Keycloak realm, verified by the PACA JWT authenticator.
+- Real OPA/Rego authorization decisions and a PostgreSQL-backed gateway store.
+- Pending-workload denial, independent application approval, versioned policy test/review/activation, and separate workload policies.
+- Resource-side department and data-scope enforcement, including cross-department and missing-scope denial. A caller-supplied attempt to spoof department/scope values in request arguments must still be denied; the protected-resource database attributes remain authoritative.
+- Input/output redaction and blocking before adapter dispatch or result release.
+- Repeated-denial alert evaluation, evidence-linked analyst triage, manual incident containment, application suspension, permit invalidation and subsequent denial.
+- Risk registration, mitigation-task assignment, evidence submission by one actor, independent verification by another actor, task completion, append-only history and risk closure only after outstanding work is resolved.
+- Persisted governance snapshot/CSV export and the real LangGraph checkpointer, framework store and separately permissioned operation ledger.
+
+This is a synthetic integration test, not a live customer deployment. Keycloak credentials and identities are test fixtures; the model and agent path are deterministic. The FastAPI application is exercised through its test client, while PostgreSQL, OPA and Keycloak run in isolated containers. It does not use an external identity tenant, production data or a live LLM.
+
+## Prerequisites
+
+Use Linux, macOS, or WSL2 with Docker Desktop/Engine and Docker Compose V2 available to the shell. The runner requires Python 3.11 or newer and these Python packages: \`httpx\`, \`psycopg\`, \`pytest\`, \`langgraph\` and \`langchain_core\`.
+
+From the repository root:
+
+\`\`\`bash
+python3.11 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -e "production_service[dev]" -r agent/requirements-langgraph.txt
+\`\`\`
+
+On Windows, run the commands from a WSL2 distribution with Docker integration enabled; use the Python executable and virtual environment available inside that WSL2 distribution.
+
+## Run it
+
+From the repository root:
+
+\`\`\`bash
+bash scripts/run-local-oidc-demo.sh
+\`\`\`
+
+The script uses these loopback-only host ports by default:
+
+| Service | Default host port | Override |
+|---|---:|---|
+| PostgreSQL | 55432 | \`PACA_DEMO_POSTGRES_PORT\` |
+| OPA | 18181 | \`PACA_DEMO_OPA_PORT\` |
+| Test Keycloak | 18081 | \`PACA_DEMO_KEYCLOAK_PORT\` |
+
+When a default port is already occupied, set a different value before starting the script, for example:
+
+\`\`\`bash
+PACA_DEMO_POSTGRES_PORT=55433 \\
+PACA_DEMO_OPA_PORT=18182 \\
+PACA_DEMO_KEYCLOAK_PORT=18082 \\
+bash scripts/run-local-oidc-demo.sh
+\`\`\`
+
+The script generates fresh random database/runtime credentials and a tenant-context HMAC key for that run. It creates only its own Compose project, bootstraps the restricted PostgreSQL runtime role, applies the ordered schema and grant migrations, provisions isolated LangGraph persistence/ledger databases, waits for the test Keycloak realm, and runs the OIDC integration test.
+
+A successful run ends with:
+
+\`\`\`text
+[6/6] Local end-to-end demonstration passed.
+Benchmark report: /tmp/paca-local-oidc-demo-benchmark-<process-id>.json
+\`\`\`
+
+The exact report path is printed by the runner. Override it with \`PACA_BENCHMARK_REPORT_PATH=/absolute/path/to/report.json\` when a stable location is needed. The report is a synthetic CI/demo measurement, not a general effectiveness benchmark or a live-model evaluation.
+
+## Cleanup and retaining a failed run
+
+By default, the exit handler tears down **only the uniquely named Compose project created by this script**, including its temporary database volume. It does not run a broad Docker prune and does not delete other Compose projects or unrelated volumes.
+
+To keep this specific stack for debugging:
+
+\`\`\`bash
+KEEP_PACA_DEMO_STACK=1 bash scripts/run-local-oidc-demo.sh
+\`\`\`
+
+The script prints the exact \`docker compose -p ... down --volumes --remove-orphans\` command for that project. Run that printed command when debugging is complete. Do not substitute a global \`docker system prune\` or remove unrelated volumes.
+
+## Separate containerized agent-host demonstration
+
+\`scripts/run-containerized-agent-demo.sh\` is a different test. It runs the production FastAPI gateway in its Compose container and a separate non-root LangGraph agent container with a restricted network/file-system topology. It is useful supplemental host-isolation evidence, but it is **not** the same three-workload Keycloak lifecycle test described above. See [the portfolio guide](PORTFOLIO_DEMO.md) for its boundary and evidence links.
+
+## What this does not establish
+
+- No live Railway deployment, external identity provider, customer/department directory or production tenant is provisioned.
+- No production enforcement flag, Railway setting, secret or production database is changed.
+- The browser-only \`demo_site/index.html\` remains a separate synthetic simulation; its counters are not fed by this test.
+- Department/data-scope checks apply to explicitly tagged protected resources. Resource classification/tagging is not automated.
+- Alert evaluation and incident handling are manually invoked; the AI analyst is advisory and has no autonomous response tools.
+- Mitigation owners are identity references, not directory-validated users. Evidence records hold an opaque reference, description and SHA-256 digest; PACA does not fetch or upload files, prove the referenced artifact is authentic, or provide an external evidence vault/chain-of-custody service. A reviewer must inspect the source system out of band.
+- The run does not constitute an independent penetration test, certification, production-readiness assessment or proof against unknown attacks.
+
+For the exact merge baseline and its repository CI results, see the [portfolio demonstration guide](PORTFOLIO_DEMO.md) and [security baseline](SECURITY_BASELINE.md).
