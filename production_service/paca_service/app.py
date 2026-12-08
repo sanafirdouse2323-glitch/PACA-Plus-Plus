@@ -40,7 +40,6 @@ from .data_protection import (
     policy_definition_document,
 )
 from .demo_console import create_demo_console_router
-from .governance_console import create_governance_console_router
 from .evidence_vault import (
     MAX_EVIDENCE_BYTES,
     EvidenceVault,
@@ -48,6 +47,7 @@ from .evidence_vault import (
     EvidenceVaultUnavailable,
     EvidenceVaultValidationError,
 )
+from .governance_console import create_governance_console_router
 from .http_boundary import RequestBoundaryMiddleware
 from .opa import OPAClient, PolicyEngineUnavailable
 from .security import InvalidCanonicalValue, canonical_digest
