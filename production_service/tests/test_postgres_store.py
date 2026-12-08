@@ -2497,14 +2497,15 @@ class TestPostgresStoreIntegration:
             review_due_at=None,
         )
         assert legacy_risk is not None
-        with pytest.raises(psycopg.Error) as unregistered_legacy_owner:
+        with pytest.raises(
+            ValueError, match="directory_existing_assignments_not_covered"
+        ):
             self.store.set_tenant_directory_enforcement(
                 tenant_id=self.tenant_id,
                 actor_subject=self.principal_id,
                 request_id="directory-enable-denied-" + uuid4().hex,
                 enabled=True,
             )
-        assert unregistered_legacy_owner.value.sqlstate == "23514"
         self.store.upsert_tenant_directory_member(
             tenant_id=self.tenant_id,
             actor_subject=self.principal_id,
