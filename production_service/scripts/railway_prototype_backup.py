@@ -32,9 +32,7 @@ def required(name: str) -> str:
 
 
 def run(args: list[str], *, stdout=None, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
-    process_env = os.environ.copy()
-    if env is not None:
-        process_env.update(env)
+    process_env = env.copy() if env is not None else os.environ.copy()
     return subprocess.run(
         args, check=True, stdout=stdout if stdout is not None else subprocess.PIPE,
         stderr=subprocess.PIPE, text=stdout is None, env=process_env,
@@ -53,6 +51,24 @@ def postgres_os_command(args: list[str]) -> list[str]:
             raise RuntimeError("gosu is required to run the temporary PostgreSQL restore as postgres")
         return [gosu, "postgres", *args]
     return args
+
+
+def load_encryption_key(key_hex: str) -> bytes:
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", key_hex):
+        raise RuntimeError("backup encryption key must be exactly 32 bytes (64 hexadecimal characters)")
+    return bytes.fromhex(key_hex)
+
+
+def write_ca_certificate(pem: str, path: Path) -> Path:
+    if not re.search(
+        rb"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----",
+        pem.encode("utf-8"),
+        flags=re.DOTALL,
+    ):
+        raise RuntimeError("DB_CA_PEM must contain a PEM-encoded CA certificate")
+    path.write_text(pem, encoding="utf-8")
+    os.chmod(path, 0o600)
+    return path
 
 
 def secure_database_uri(base_url: str, ca_path: str) -> str:
@@ -89,7 +105,7 @@ def object_count(db_url: str, *, env: dict[str, str] | None = None) -> int:
         WHERE n.nspname <> 'information_schema'
           AND n.nspname NOT LIKE 'pg_%'
           AND c.relkind IN ('r','p','v','m','S','f')
-    """))
+    """), env=env)
 
 
 def restore_test(bundle_dir: Path, manifest: dict) -> dict:
@@ -150,18 +166,9 @@ def restore_test(bundle_dir: Path, manifest: dict) -> dict:
 def main() -> None:
     # The encryption key is deliberately stored as a Railway service secret,
     # separately from the S3 backup object. Never print or archive the key.
-    key_hex = required("PACA_BACKUP_ENCRYPTION_KEY_HEX")
-    if not re.fullmatch(r"[0-9a-fA-F]{64}", key_hex):
-        raise RuntimeError("backup encryption key must be 64 hexadecimal characters")
-    key = bytes.fromhex(key_hex)
+    key = load_encryption_key(required("PACA_BACKUP_ENCRYPTION_KEY_HEX"))
 
     ca_pem = required("DB_CA_PEM")
-    if not re.search(
-        rb"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----",
-        ca_pem.encode("utf-8"),
-        flags=re.DOTALL,
-    ):
-        raise RuntimeError("DB_CA_PEM must contain a PEM-encoded CA certificate")
     database_url = required("DATABASE_URL")
     bucket, endpoint = required("S3_BUCKET"), required("S3_ENDPOINT")
     access_key, secret_key = required("AWS_ACCESS_KEY_ID"), required("AWS_SECRET_ACCESS_KEY")
@@ -173,9 +180,7 @@ def main() -> None:
     object_key = f"paca-prototype/postgres-{timestamp}.pacaenc"
     evidence_key = f"{object_key}.evidence.pacaenc"
     work = Path(tempfile.mkdtemp(prefix="paca-encrypted-backup-"))
-    ca_path = work / "railway-postgres-ca.pem"
-    ca_path.write_text(ca_pem, encoding="utf-8")
-    os.chmod(ca_path, 0o600)
+    ca_path = write_ca_certificate(ca_pem, work / "railway-postgres-ca.pem")
     database_url = secure_database_uri(database_url, str(ca_path))
     uploaded_keys: list[str] = []
     s3 = boto3.client(
@@ -325,7 +330,7 @@ def main() -> None:
         }, separators=(",", ":"), sort_keys=True), flush=True)
     except Exception as exc:
         delete_error_type = None
-        object_removed = not uploaded_keys
+        object_removed = True
         for uploaded_key in reversed(uploaded_keys):
             try:
                 s3.delete_object(Bucket=bucket, Key=uploaded_key)
