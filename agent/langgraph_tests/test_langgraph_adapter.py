@@ -5,6 +5,7 @@ from uuid import UUID
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.runnables import Runnable
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.prebuilt.tool_node import ToolInvocationError
 from langgraph.store.memory import InMemoryStore
@@ -314,6 +315,12 @@ def test_permit_is_not_refreshed_after_dispatch_may_have_started():
     assert started.dispatch_started is True
     assert renewed.dispatch_started is True
     assert renewed.permit_id == PERMIT_ID
+
+
+def test_identity_scoped_graph_preserves_langchain_runnable_interface():
+    client = FakePACAClient(tenant_id="tenant-runnable", principal_id="tester")
+    graph = build_graph(FakeModel([]), client)
+    assert isinstance(graph, Runnable)
 
 
 def test_checkpoint_state_isolated_when_external_thread_id_is_reused_across_identities():

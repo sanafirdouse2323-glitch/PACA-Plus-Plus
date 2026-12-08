@@ -14,7 +14,7 @@ from typing import Annotated, Any, TypedDict
 from uuid import UUID
 
 from langchain_core.messages import AIMessage, BaseMessage
-from langchain_core.runnables import RunnableConfig
+from langchain_core.runnables import Runnable, RunnableConfig
 from langchain_core.tools import StructuredTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
@@ -462,7 +462,7 @@ def build_paca_tools(
     return tools
 
 
-class IdentityScopedLangGraph:
+class IdentityScopedLangGraph(Runnable[Any, Any]):
     """Compiled graph facade that scopes checkpoint access to a verified owned thread."""
 
     def __init__(self, graph: Any, resolver: Callable[[RunnableConfig], tuple[str, str, str]]):
