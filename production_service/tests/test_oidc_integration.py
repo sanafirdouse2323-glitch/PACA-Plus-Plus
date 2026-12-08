@@ -953,7 +953,7 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                             "SELECT attributes FROM protected_resources "
                             "WHERE tenant_id = %s AND resource_id = %s",
                             (principal.tenant_id, resource_id),
-                        ).fetchone()["attributes"]
+                        ).fetchone()[0]
                     assert trusted_attributes["data_scopes"] == ["payroll"]
 
                     with psycopg.connect(ADMIN_DATABASE_URL) as admin:
