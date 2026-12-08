@@ -231,3 +231,15 @@ def test_compose_forwards_oauth_resource_indicators():
 
     assert "PACA_OPA_OAUTH_RESOURCE: ${PACA_OPA_OAUTH_RESOURCE:-}" in compose_text
     assert "PACA_API_OAUTH_RESOURCE: ${PACA_API_OAUTH_RESOURCE:-}" in compose_text
+
+
+def test_compose_forwards_optional_ai_analyst_jwt_namespace_and_demo_console_settings():
+    compose_text = (paca_deploy.SERVICE_DIR / "compose.yaml").read_text(encoding="utf-8")
+
+    assert "PACA_JWT_CLAIM_NAMESPACE: ${PACA_JWT_CLAIM_NAMESPACE:-}" in compose_text
+    assert "PACA_DEMO_CONSOLE_ENABLED: ${PACA_DEMO_CONSOLE_ENABLED:-false}" in compose_text
+    assert "PACA_SECURITY_ANALYST_API_URL: ${PACA_SECURITY_ANALYST_API_URL:-}" in compose_text
+    assert "PACA_SECURITY_ANALYST_MODEL: ${PACA_SECURITY_ANALYST_MODEL:-}" in compose_text
+    assert "PACA_SECURITY_ANALYST_API_KEY: ${PACA_SECURITY_ANALYST_API_KEY:-}" in compose_text
+    assert "PACA_SECURITY_ANALYST_TIMEOUT_SECONDS: ${PACA_SECURITY_ANALYST_TIMEOUT_SECONDS:-8}" in compose_text
+
