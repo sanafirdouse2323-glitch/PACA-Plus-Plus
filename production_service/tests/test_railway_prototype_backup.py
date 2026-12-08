@@ -1,6 +1,7 @@
 """Unit tests for the encrypted Railway PostgreSQL backup helper."""
 from __future__ import annotations
 
+import base64
 import hashlib
 import importlib.util
 import io
@@ -368,7 +369,7 @@ def test_backup_key_escrow_wraps_key_without_exposing_plaintext() -> None:
     ).decode("ascii")
 
     envelope = backup.wrap_backup_encryption_key(key, public_pem)
-    wrapped = __import__("base64").b64decode(envelope["wrapped_key_base64"], validate=True)
+    wrapped = base64.b64decode(envelope["wrapped_key_base64"], validate=True)
     recovered = private_key.decrypt(
         wrapped,
         padding.OAEP(
