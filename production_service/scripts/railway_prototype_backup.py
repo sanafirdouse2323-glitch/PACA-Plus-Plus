@@ -12,7 +12,7 @@ import subprocess
 import tarfile
 import tempfile
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
 import boto3
@@ -122,6 +122,60 @@ def object_count(db_url: str, *, env: dict[str, str] | None = None) -> int:
           AND n.nspname NOT LIKE 'pg_%'
           AND c.relkind IN ('r','p','v','m','S','f')
     """, env=env))
+
+
+def safe_extract_archive(bundle: tarfile.TarFile, destination: Path) -> None:
+    """Extract only regular files/directories without links or path traversal.
+
+    This avoids relying on Python 3.12's tarfile extraction filter and keeps
+    the same safety rules on the Python 3.11 runtime used by the runner image.
+    """
+    destination.mkdir(parents=True, exist_ok=True, mode=0o700)
+    root = destination.resolve(strict=True)
+    seen: set[str] = set()
+
+    for member in bundle.getmembers():
+        name = member.name
+        if not name or "\x00" in name or "\\" in name:
+            raise RuntimeError("backup archive contains an invalid member path")
+        normalized_name = name[:-1] if name.endswith("/") else name
+        parts = normalized_name.split("/")
+        if (
+            not normalized_name
+            or normalized_name.startswith("/")
+            or any(part in {"", ".", ".."} for part in parts)
+        ):
+            raise RuntimeError("backup archive contains an unsafe member path")
+        relative = PurePosixPath(normalized_name)
+        key = relative.as_posix()
+        if key in seen:
+            raise RuntimeError("backup archive contains duplicate member paths")
+        seen.add(key)
+
+        target = root.joinpath(*relative.parts)
+        parent = target.parent
+        parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if not parent.resolve(strict=True).is_relative_to(root):
+            raise RuntimeError("backup archive member escaped the restore directory")
+
+        if member.isdir():
+            if target.exists() and not target.is_dir():
+                raise RuntimeError("backup archive directory conflicts with an existing file")
+            target.mkdir(parents=True, exist_ok=True, mode=0o700)
+            os.chmod(target, 0o700)
+            continue
+        if not member.isfile():
+            # Refuse symbolic/hard links, devices, FIFOs and all other special
+            # entries. The PACA archive only needs plain database dump files.
+            raise RuntimeError("backup archive contains an unsupported member type")
+        if target.exists():
+            raise RuntimeError("backup archive file conflicts with an existing path")
+        source = bundle.extractfile(member)
+        if source is None:
+            raise RuntimeError("backup archive file could not be read")
+        with source, target.open("xb") as output:
+            shutil.copyfileobj(source, output)
+        os.chmod(target, 0o600)
 
 
 def restore_test(bundle_dir: Path, manifest: dict) -> dict:
@@ -279,10 +333,7 @@ def main() -> None:
         restore_dir = work / "restored"
         restore_dir.mkdir()
         with tarfile.open(restored_tar, "r:gz") as bundle:
-            members = bundle.getmembers()
-            if any(m.name.startswith("/") or ".." in Path(m.name).parts for m in members):
-                raise RuntimeError("backup contains an unsafe archive path")
-            bundle.extractall(restore_dir, filter="data")
+            safe_extract_archive(bundle, restore_dir)
         verified_manifest = json.loads((restore_dir / "manifest.json").read_text(encoding="utf-8"))
         restore_result = restore_test(restore_dir, verified_manifest)
         evidence = {
