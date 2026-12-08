@@ -4,6 +4,7 @@ import hashlib
 import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from uuid import uuid4
 
 import psycopg
@@ -2581,11 +2582,10 @@ class TestPostgresStoreIntegration:
         assert visible == 4
         assert cross_tenant == 0
 
-        with pytest.raises(InsufficientPrivilege):
-            with self.store.pool.connection() as conn:
-                conn.execute(
-                    "UPDATE public.ai_tenant_directory_history SET rationale='tampered'"
-                )
+        with pytest.raises(InsufficientPrivilege), self.store.pool.connection() as conn:
+            conn.execute(
+                "UPDATE public.ai_tenant_directory_history SET rationale='tampered'"
+            )
 
     def test_evidence_blob_table_is_tenant_rls_and_runtime_write_fenced(self):
         with self.store.pool.connection() as conn:
