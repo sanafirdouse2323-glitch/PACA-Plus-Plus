@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import importlib.util
-import os
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit
 
