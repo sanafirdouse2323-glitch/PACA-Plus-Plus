@@ -197,13 +197,39 @@ class FakeStore:
         }
 
     def set_tenant_directory_enforcement(self, **kwargs: Any):
+        tenant_id = kwargs["tenant_id"]
         enabled = kwargs["enabled"]
-        if enabled and not any(
-            tenant == kwargs["tenant_id"] and member["status"] == "active"
-            for (tenant, _), member in self.tenant_directory_members.items()
-        ):
+        active_subjects = {
+            subject for (tenant, subject), member in self.tenant_directory_members.items()
+            if tenant == tenant_id and member["status"] == "active"
+        }
+        if enabled and not active_subjects:
             raise ValueError("directory_enforcement_requires_active_member")
-        self.tenant_directory_enforcement[kwargs["tenant_id"]] = enabled
+        if enabled:
+            has_uncovered_risk = any(
+                row["tenant_id"] == tenant_id
+                and row["status"] not in {"accepted", "closed"}
+                and row["owner_subject"] is not None
+                and row["owner_subject"] not in active_subjects
+                for row in self.ai_risks.values()
+            )
+            has_uncovered_mitigation = any(
+                row["tenant_id"] == tenant_id
+                and row["status"] in {"open", "in_progress"}
+                and row["owner_subject"] is not None
+                and row["owner_subject"] not in active_subjects
+                for row in self.ai_risk_mitigations.values()
+            )
+            has_uncovered_incident = any(
+                row["tenant_id"] == tenant_id
+                and row["status"] not in {"resolved", "closed"}
+                and row["assigned_to"] is not None
+                and row["assigned_to"] not in active_subjects
+                for row in self.security_incidents.values()
+            )
+            if has_uncovered_risk or has_uncovered_mitigation or has_uncovered_incident:
+                raise ValueError("directory_existing_assignments_not_covered")
+        self.tenant_directory_enforcement[tenant_id] = enabled
         self.record_audit(
             tenant_id=kwargs["tenant_id"], principal_id=kwargs["actor_subject"],
             request_id=kwargs["request_id"], event_type="tenant_directory_enforcement_changed",
@@ -4070,11 +4096,11 @@ def test_policy_scope_assignment_routes_require_governance_roles_and_are_tenant_
         created = client.post(
             f"/v1/policies/{policy_id}/assignments",
             headers=auth_headers("signed-by-security"),
-            json={"scope_type": "department", "scope_value": "support"},
+            json={"scope_type": "department", "scope_value": "customer-service"},
         )
         assert created.status_code == 201, created.text
         assert created.json()["scope_type"] == "department"
-        assert created.json()["scope_value"] == "support"
+        assert created.json()["scope_value"] == "customer-service"
 
         listed = client.get(
             "/v1/policies/assignments", headers=auth_headers("signed-by-auditor")
@@ -4324,7 +4350,7 @@ def test_encrypted_evidence_artifact_upload_download_and_digest_verification():
         assert "attachment;" in downloaded.headers["content-disposition"]
 
         cross_tenant = client.get(
-            artifact_url, headers=auth_headers("signed-by-other-tenant")
+            artifact_url, headers=auth_headers("signed-by-other-tenant-admin")
         )
         assert cross_tenant.status_code == 404
 
@@ -4334,3 +4360,59 @@ def test_encrypted_evidence_artifact_upload_download_and_digest_verification():
         tampered = client.get(artifact_url, headers=auth_headers("signed-by-security"))
         assert tampered.status_code == 503
         assert tampered.json()["detail"]["code"] == "evidence_artifact_integrity_failure"
+
+
+def test_directory_enforcement_returns_conflict_for_unregistered_legacy_owners():
+    app, store, _, _ = make_client()
+    with TestClient(app) as client:
+        application = register_test_application(client)
+        approved = review_test_application(
+            client, application["application_id"], "approved", "signed-by-security"
+        )
+        assert approved.status_code == 200
+
+        legacy_risk = client.post(
+            "/v1/risks",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "application_id": application["application_id"],
+                "category": "data_protection",
+                "title": "Legacy owner reconciliation",
+                "description": "Existing assignments must be reconciled before directory enforcement.",
+                "likelihood": 2,
+                "impact": 3,
+                "mitigation_plan": "Add the legacy owner to the roster.",
+                "owner_subject": "legacy-owner",
+                "review_due_at": None,
+            },
+        )
+        assert legacy_risk.status_code == 201, legacy_risk.text
+
+        added = client.put(
+            "/v1/directory/members/ordinary-member",
+            headers=auth_headers("signed-by-security"),
+            json={"display_name": "Ordinary Member", "department_id": "security", "status": "active"},
+        )
+        assert added.status_code == 200, added.text
+
+        rejected = client.put(
+            "/v1/directory/enforcement",
+            headers=auth_headers("signed-by-security"),
+            json={"enabled": True},
+        )
+        assert rejected.status_code == 409
+        assert rejected.json()["detail"]["code"] == "directory_existing_assignments_not_covered"
+
+        reconciled = client.put(
+            "/v1/directory/members/legacy-owner",
+            headers=auth_headers("signed-by-security"),
+            json={"display_name": "Legacy Owner", "department_id": "security", "status": "active"},
+        )
+        assert reconciled.status_code == 200, reconciled.text
+        enabled = client.put(
+            "/v1/directory/enforcement",
+            headers=auth_headers("signed-by-security"),
+            json={"enabled": True},
+        )
+        assert enabled.status_code == 200, enabled.text
+        assert enabled.json()["enforcement_enabled"] is True
