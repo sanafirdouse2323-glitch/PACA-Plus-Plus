@@ -8,11 +8,11 @@ Run `scripts/run-local-oidc-demo.sh` from the repository root. It creates a uniq
 
 The scenario uses three separate Keycloak workload clients:
 
-| Synthetic workload | Initial state | Expected result |
+| Registered synthetic workload name | Initial state | Expected result |
 |---|---|---|
-| Customer Support AI | Approved after independent review | Can perform its allowed support operation against a resource matching its trusted department and data scope |
-| Fraud Detection AI | Approved after independent review | Can perform its own allowed fraud operation |
-| Document Processing AI | Pending | Its protected authorization request is denied |
+| Synthetic Customer Support AI | Approved after independent review | Can perform its allowed support operation against a resource matching its trusted department and data scope |
+| Synthetic Fraud Detection AI | Approved after independent review | Can perform its own allowed fraud operation |
+| Synthetic Document Processing AI | Pending | Its protected authorization request is denied |
 
 Governance identities are separate from workload identities. A registrar creates AI-application and policy records; a different reviewer approves them, reviews evidence and operates the incident workflow. Workload clients do not carry the governance `security` role.
 
