@@ -395,7 +395,7 @@ def test_backup_key_challenge_proof_verifies_wrapped_key_matches_configured_key(
     proof = backup.backup_key_challenge_proof(key, challenge_hex)
     expected = hmac.new(
         key,
-        b"PACA-BACKUP-ESCROW-CHECK-V1\\x00" + bytes.fromhex(challenge_hex),
+        b"PACA-BACKUP-ESCROW-CHECK-V1\x00" + bytes.fromhex(challenge_hex),
         hashlib.sha256,
     ).hexdigest()
 
