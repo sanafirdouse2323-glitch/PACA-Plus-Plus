@@ -56,7 +56,8 @@ Do not update the API source or expected-revision variable by itself. A revision
    `paca_service/incident_management.sql`,
    `paca_service/enterprise_policy.sql`, then
    `paca_service/policy_inheritance.sql`, then
-   `paca_service/risk_mitigation.sql`, and finally
+   `paca_service/risk_mitigation.sql`, then
+   `paca_service/tenant_directory.sql`, and finally
    `paca_service/runtime_grants.sql`. The schema, monitoring, incident,
    enterprise-policy, policy-inheritance and risk-mitigation migrations create tenant-scoped
    application/risk/alert/
