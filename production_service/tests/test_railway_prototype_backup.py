@@ -44,6 +44,22 @@ def test_write_ca_certificate_rejects_non_certificate_pem(pem: str, tmp_path: Pa
     assert not (tmp_path / "db-ca.pem").exists()
 
 
+def test_isolated_restore_environment_does_not_inherit_backup_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:secret@db.example/paca")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "s3-secret")
+    monkeypatch.setenv("PACA_BACKUP_ENCRYPTION_KEY_HEX", "ab" * 32)
+    monkeypatch.setenv("DB_CA_PEM", "private certificate material")
+
+    env = backup.isolated_restore_environment()
+
+    assert "DATABASE_URL" not in env
+    assert "AWS_SECRET_ACCESS_KEY" not in env
+    assert "PACA_BACKUP_ENCRYPTION_KEY_HEX" not in env
+    assert "DB_CA_PEM" not in env
+    assert env["PATH"]
+    assert env["HOME"]
+
+
 def test_secure_database_uri_enforces_verify_full_and_preserves_other_options(tmp_path: Path) -> None:
     ca_path = str(tmp_path / "railway ca.pem")
     base = (
