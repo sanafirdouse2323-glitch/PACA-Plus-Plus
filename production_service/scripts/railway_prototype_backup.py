@@ -252,6 +252,7 @@ def run(args: list[str], *, stdout=None, env: dict[str, str] | None = None) -> s
     process_env = env.copy() if env is not None else os.environ.copy()
     safe_args = list(args)
     extracted_password: str | None = None
+    password_variants: set[str] = set()
     for index, argument in enumerate(safe_args):
         if not isinstance(argument, str) or not argument.startswith(("postgres://", "postgresql://")):
             continue
@@ -271,15 +272,29 @@ def run(args: list[str], *, stdout=None, env: dict[str, str] | None = None) -> s
         if extracted_password is not None and extracted_password != password:
             raise RuntimeError("one subprocess command cannot use multiple PostgreSQL passwords")
         extracted_password = password
+        password_variants.add(password)
+        password_variants.add(quote(password, safe=""))
     if extracted_password is not None:
         configured_password = process_env.get("PGPASSWORD")
         if configured_password and configured_password != extracted_password:
             raise RuntimeError("PostgreSQL URL password conflicts with the selected subprocess environment")
         process_env["PGPASSWORD"] = extracted_password
-    return subprocess.run(
-        safe_args, check=True, stdout=stdout if stdout is not None else subprocess.PIPE,
-        stderr=subprocess.PIPE, text=stdout is None, env=process_env,
-    )
+    try:
+        return subprocess.run(
+            safe_args, check=True, stdout=stdout if stdout is not None else subprocess.PIPE,
+            stderr=subprocess.PIPE, text=stdout is None, env=process_env,
+        )
+    except subprocess.CalledProcessError as exc:
+        detail = exc.stderr
+        if isinstance(detail, bytes):
+            detail = detail.decode("utf-8", errors="replace")
+        detail = detail if isinstance(detail, str) else ""
+        for secret in sorted(password_variants, key=len, reverse=True):
+            if secret:
+                detail = detail.replace(secret, "[REDACTED]")
+        safe_detail = detail.strip()[:2000]
+        suffix = f": {safe_detail}" if safe_detail else ""
+        raise RuntimeError(f"subprocess failed with exit code {exc.returncode}{suffix}") from None
 
 
 def require_binary(name: str) -> None:
