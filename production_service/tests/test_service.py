@@ -123,6 +123,8 @@ class FakeStore:
         self.ai_application_policy_versions: dict[tuple[str, str, int], dict[str, Any]] = {}
         self.ai_application_policy_history: dict[tuple[str, str], list[dict[str, Any]]] = {}
         self.ai_policy_scope_assignments: dict[tuple[str, str, str], dict[str, Any]] = {}
+        self.tenant_directory_members: dict[tuple[str, str], dict[str, Any]] = {}
+        self.tenant_directory_enforcement: dict[str, bool] = {}
         self.ai_risks: dict[tuple[str, str], dict[str, Any]] = {}
         self.ai_risk_history: dict[tuple[str, str], list[dict[str, Any]]] = {}
         self.ai_risk_mitigations: dict[tuple[str, str, str], dict[str, Any]] = {}
@@ -143,6 +145,71 @@ class FakeStore:
 
     def ping(self) -> None:
         return None
+
+    def _require_directory_subject(self, tenant_id: str, subject: str | None) -> None:
+        if not self.tenant_directory_enforcement.get(tenant_id, False) or subject is None:
+            return
+        member = self.tenant_directory_members.get((tenant_id, subject))
+        if member is None or member["status"] != "active":
+            error = ValueError("directory_member_not_active")
+            error.sqlstate = "23514"
+            raise error
+
+    def upsert_tenant_directory_member(self, **kwargs: Any) -> dict[str, Any]:
+        key = (kwargs["tenant_id"], kwargs["subject"])
+        previous = self.tenant_directory_members.get(key)
+        row = {
+            "tenant_id": kwargs["tenant_id"],
+            "subject": kwargs["subject"],
+            "display_name": kwargs["display_name"],
+            "department_id": kwargs["department_id"],
+            "status": kwargs["status"],
+            "created_by": previous["created_by"] if previous else kwargs["actor_subject"],
+            "updated_by": kwargs["actor_subject"],
+            "created_at": previous["created_at"] if previous else datetime.now(UTC),
+            "updated_at": datetime.now(UTC),
+        }
+        self.tenant_directory_members[key] = row
+        self.record_audit(
+            tenant_id=kwargs["tenant_id"], principal_id=kwargs["actor_subject"],
+            request_id=kwargs["request_id"], event_type="tenant_directory_member_upserted",
+            action="directory.member.upsert", resource_id=kwargs["subject"],
+            reason_code="directory_member_updated",
+            details={"subject": kwargs["subject"], "status": kwargs["status"]},
+        )
+        return dict(row)
+
+    def list_tenant_directory_members(self, tenant_id: str, principal_id: str, *, limit: int = 250):
+        return [
+            dict(row) for (tenant, _), row in sorted(self.tenant_directory_members.items())
+            if tenant == tenant_id
+        ][:limit]
+
+    def get_tenant_directory_settings(self, tenant_id: str, principal_id: str):
+        return {
+            "tenant_id": tenant_id,
+            "enforcement_enabled": self.tenant_directory_enforcement.get(tenant_id, False),
+            "updated_by": None,
+            "updated_at": None,
+        }
+
+    def set_tenant_directory_enforcement(self, **kwargs: Any):
+        enabled = kwargs["enabled"]
+        if enabled and not any(
+            tenant == kwargs["tenant_id"] and member["status"] == "active"
+            for (tenant, _), member in self.tenant_directory_members.items()
+        ):
+            raise ValueError("directory_enforcement_requires_active_member")
+        self.tenant_directory_enforcement[kwargs["tenant_id"]] = enabled
+        self.record_audit(
+            tenant_id=kwargs["tenant_id"], principal_id=kwargs["actor_subject"],
+            request_id=kwargs["request_id"], event_type="tenant_directory_enforcement_changed",
+            action="directory.enforcement.set",
+            reason_code="directory_enforcement_enabled" if enabled else "directory_enforcement_disabled",
+            details={"enabled": enabled},
+        )
+        return {"tenant_id": kwargs["tenant_id"], "enforcement_enabled": enabled,
+                "updated_by": kwargs["actor_subject"], "updated_at": datetime.now(UTC)}
 
     def get_governance_snapshot(
         self, tenant_id: str, principal_id: str, *, limit: int = 100
@@ -821,6 +888,7 @@ class FakeStore:
         return dict(row)
 
     def create_security_incident(self, **kwargs: Any) -> dict[str, Any]:
+        self._require_directory_subject(kwargs["tenant_id"], kwargs["assigned_to"])
         app_key = (kwargs["tenant_id"], str(kwargs["application_id"]))
         if app_key not in self.ai_applications:
             raise ValueError("application_not_found")
@@ -1042,6 +1110,7 @@ class FakeStore:
             self.audits.append({"event_type": "permit_revoked", "reason_code": reason})
 
     def create_ai_risk(self, **kwargs: Any) -> dict[str, Any]:
+        self._require_directory_subject(kwargs["tenant_id"], kwargs["owner_subject"])
         application_key = (kwargs["tenant_id"], str(kwargs["application_id"]))
         if application_key not in self.ai_applications:
             raise ValueError("application_not_found")
@@ -1108,6 +1177,7 @@ class FakeStore:
         return [dict(row) for row in reversed(rows[-limit:])]
 
     def update_ai_risk(self, **kwargs: Any):
+        self._require_directory_subject(kwargs["tenant_id"], kwargs["owner_subject"])
         key = (kwargs["tenant_id"], str(kwargs["risk_id"]))
         row = self.ai_risks.get(key)
         if row is None:
@@ -1166,6 +1236,7 @@ class FakeStore:
         return dict(row)
 
     def create_ai_risk_mitigation(self, **kwargs: Any) -> dict[str, Any] | None:
+        self._require_directory_subject(kwargs["tenant_id"], kwargs["owner_subject"])
         risk_key = (kwargs["tenant_id"], str(kwargs["risk_id"]))
         risk = self.ai_risks.get(risk_key)
         if risk is None:
@@ -1219,6 +1290,7 @@ class FakeStore:
         return [dict(row) for row in reversed(rows[-limit:])]
 
     def update_ai_risk_mitigation(self, **kwargs):
+        self._require_directory_subject(kwargs["tenant_id"], kwargs["owner_subject"])
         key = (kwargs["tenant_id"], str(kwargs["risk_id"]), str(kwargs["mitigation_id"]))
         row = self.ai_risk_mitigations.get(key)
         if row is None:
