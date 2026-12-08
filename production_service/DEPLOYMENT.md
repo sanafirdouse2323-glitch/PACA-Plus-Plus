@@ -217,7 +217,7 @@ authorization tables; do not add operator policies or triggers to those tables.
 Keep both `PACA_ENFORCE_AI_APPLICATION_REGISTRY=false` and
 `PACA_ENFORCE_ENTERPRISE_POLICY=false` during migration and onboarding. The
 registry, risk-treatment and policy APIs require their tables even when enforcement is
-disabled, so all seven SQL files must be applied before deploying this package.
+disabled, so all eight SQL files must be applied before deploying this package.
 After migration, provision each intended workload through the registry API.
 Registration always creates a `pending` record; a separate `admin` or
 `security` reviewer must approve it. The registrant and declared owner cannot
