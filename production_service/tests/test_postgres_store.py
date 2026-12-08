@@ -3378,6 +3378,54 @@ class TestPostgresStoreIntegration:
             owner_subject="risk-owner",
             review_due_at=datetime.now(UTC) - timedelta(days=1),
         )
+        mitigation = self.store.create_ai_risk_mitigation(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="dashboard-mitigation-" + uuid4().hex,
+            risk_id=risk["risk_id"],
+            mitigation_id=uuid4(),
+            title="Restrict access to approved support data",
+            description="Private mitigation task text must not be exposed by the dashboard.",
+            owner_subject="mitigation-owner",
+            due_at=datetime.now(UTC) - timedelta(days=1),
+        )
+        mitigation = self.store.update_ai_risk_mitigation(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="dashboard-mitigation-start-" + uuid4().hex,
+            risk_id=risk["risk_id"],
+            mitigation_id=mitigation["mitigation_id"],
+            expected_version=1,
+            title=mitigation["title"],
+            description=mitigation["description"],
+            owner_subject=mitigation["owner_subject"],
+            due_at=mitigation["due_at"],
+            status="in_progress",
+            rationale="Work started and should appear in governance summary.",
+        )
+        evidence = self.store.submit_ai_risk_mitigation_evidence(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id,
+            request_id="dashboard-evidence-" + uuid4().hex,
+            risk_id=risk["risk_id"],
+            mitigation_id=mitigation["mitigation_id"],
+            evidence_id=uuid4(),
+            evidence_type="test_run",
+            evidence_reference="ci-run-snapshot-" + uuid4().hex[:12],
+            sha256="e" * 64,
+            description="Private evidence description must not appear in the snapshot.",
+        )
+        self.store.verify_ai_risk_mitigation_evidence(
+            tenant_id=self.tenant_id,
+            actor_subject=self.principal_id + "-independent-reviewer",
+            request_id="dashboard-evidence-review-" + uuid4().hex,
+            risk_id=risk["risk_id"],
+            mitigation_id=mitigation["mitigation_id"],
+            evidence_id=evidence["evidence_id"],
+            expected_version=1,
+            decision="accepted",
+            rationale="Independent reviewer checked the referenced synthetic test run.",
+        )
         self.store.record_audit(
             event_type="dashboard_fixture_event",
             tenant_id=self.tenant_id,
@@ -3420,6 +3468,29 @@ class TestPostgresStoreIntegration:
             owner_subject="other-risk-owner",
             review_due_at=None,
         )
+        other_mitigation = self.store.create_ai_risk_mitigation(
+            tenant_id=other_tenant,
+            actor_subject=other_principal,
+            request_id="dashboard-other-mitigation-" + uuid4().hex,
+            risk_id=other_risk["risk_id"],
+            mitigation_id=uuid4(),
+            title="Other tenant mitigation must not appear",
+            description="Other tenant private task text.",
+            owner_subject=other_principal,
+            due_at=None,
+        )
+        self.store.submit_ai_risk_mitigation_evidence(
+            tenant_id=other_tenant,
+            actor_subject=other_principal,
+            request_id="dashboard-other-evidence-" + uuid4().hex,
+            risk_id=other_risk["risk_id"],
+            mitigation_id=other_mitigation["mitigation_id"],
+            evidence_id=uuid4(),
+            evidence_type="document_reference",
+            evidence_reference="other-tenant-evidence",
+            sha256="f" * 64,
+            description="Other tenant evidence must not appear.",
+        )
         self.store.record_audit(
             event_type="dashboard_other_tenant_event",
             tenant_id=other_tenant,
@@ -3438,6 +3509,11 @@ class TestPostgresStoreIntegration:
         assert snapshot["summary"]["risks"]["total"] == 1
         assert snapshot["summary"]["risks"]["by_severity"]["critical"] == 1
         assert snapshot["summary"]["risks"]["overdue_reviews"] == 1
+        assert snapshot["summary"]["mitigations"]["total"] == 1
+        assert snapshot["summary"]["mitigations"]["by_status"]["in_progress"] == 1
+        assert snapshot["summary"]["mitigations"]["overdue"] == 1
+        assert snapshot["summary"]["mitigation_evidence"]["total"] == 1
+        assert snapshot["summary"]["mitigation_evidence"]["by_verification_status"]["accepted"] == 1
         assert snapshot["summary"]["events"]["by_type"]["dashboard_fixture_event"] == 1
         assert "dashboard_other_tenant_event" not in snapshot["summary"]["events"]["by_type"]
         assert len(snapshot["items"]["applications"]) == 1
@@ -3449,6 +3525,19 @@ class TestPostgresStoreIntegration:
         assert str(risk_item["risk_id"]) == str(risk["risk_id"])
         assert "description" not in risk_item
         assert "mitigation_plan" not in risk_item
+        assert len(snapshot["items"]["mitigations"]) == 1
+        assert str(snapshot["items"]["mitigations"][0]["mitigation_id"]) == str(
+            mitigation["mitigation_id"]
+        )
+        assert snapshot["items"]["mitigations"][0]["status"] == "in_progress"
+        assert "description" not in snapshot["items"]["mitigations"][0]
+        assert len(snapshot["items"]["mitigation_evidence"]) == 1
+        evidence_item = snapshot["items"]["mitigation_evidence"][0]
+        assert str(evidence_item["evidence_id"]) == str(evidence["evidence_id"])
+        assert evidence_item["verification_status"] == "accepted"
+        assert evidence_item["evidence_reference"] == evidence["evidence_reference"]
+        assert evidence_item["sha256"] == "e" * 64
+        assert "description" not in evidence_item
         assert all(
             "details" not in event and event.get("tenant_id") is None
             for event in snapshot["items"]["events"]
