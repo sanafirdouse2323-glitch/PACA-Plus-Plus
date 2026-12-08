@@ -1590,6 +1590,10 @@ def create_app(
                 status=payload.status,
             )
         except ValueError as exc:
+            if str(exc) == "directory_member_has_active_assignments":
+                raise HTTPException(
+                    status_code=409, detail={"code": "directory_member_has_active_assignments"}
+                ) from exc
             raise HTTPException(status_code=422, detail={"code": "invalid_directory_member"}) from exc
         except Exception as exc:
             logger.exception("tenant directory member upsert failed")
