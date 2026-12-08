@@ -143,6 +143,13 @@ operation = PACAOperation(
     args_schema=ReadFileArgs,
 )
 
+def resolve_owned_thread(config):
+    # Replace this stub with your host's authenticated server-side request context
+    # and a database lookup scoped by the authenticated tenant/principal. The
+    # lookup must prove ownership and return a server-controlled conversation ID.
+    raise NotImplementedError("Implement authenticated thread ownership lookup")
+
+
 database_url = os.environ["LANGGRAPH_DATABASE_URL"]
 operation_ledger = PostgresOperationLedger(database_url, claim_ttl_seconds=120)
 operation_ledger.open()
@@ -158,6 +165,7 @@ try:
                 checkpointer=checkpointer,
                 store=store,
                 operation_ledger=operation_ledger,
+                thread_identity_resolver=resolve_owned_thread,
             )
             config = {"configurable": {"thread_id": "stable-host-generated-thread-id"}}
             result = graph.invoke(
