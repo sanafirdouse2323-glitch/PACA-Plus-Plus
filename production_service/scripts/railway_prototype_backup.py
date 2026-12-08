@@ -18,6 +18,7 @@ from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
+from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 MAGIC = b"PACAENC1"
@@ -134,7 +135,7 @@ def decrypt_encrypted_object(payload: bytes, key: bytes, object_key: str) -> byt
         return AESGCM(key).decrypt(
             nonce, ciphertext, AAD_PREFIX + object_key.encode("utf-8")
         )
-    except Exception:
+    except InvalidTag:
         raise RuntimeError("encrypted backup object failed authentication") from None
 
 
