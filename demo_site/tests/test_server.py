@@ -28,23 +28,42 @@ class DemoServerTests(unittest.TestCase):
         connection.close()
         return result
 
-    def test_root_serves_interactive_console_with_security_headers(self):
+    def test_root_serves_console_with_restrictive_security_headers(self):
         status, headers, body = self.request("GET", "/")
         self.assertEqual(status, 200)
         self.assertIn(b"AI Security Operations", body)
         self.assertIn(b"INTERACTIVE DEMO", body)
+        self.assertIn(b'src="./app.js"', body)
         self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
         self.assertEqual(headers["X-Frame-Options"], "DENY")
+        self.assertIn("script-src 'self'", headers["Content-Security-Policy"])
         self.assertIn("connect-src 'none'", headers["Content-Security-Policy"])
         self.assertEqual(headers["Cache-Control"], "no-store")
+
+    def test_interactive_client_is_served_as_static_javascript(self):
+        status, headers, body = self.request("GET", "/app.js")
+        self.assertEqual(status, 200)
+        self.assertIn("text/javascript", headers["Content-Type"])
+        self.assertIn(b"runAuthorization", body)
+        self.assertIn(b"runDlp", body)
+        self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
+        self.assertIn("connect-src 'none'", headers["Content-Security-Policy"])
+
+    def test_head_supports_the_static_client(self):
+        status, headers, body = self.request("HEAD", "/app.js")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b"")
+        self.assertIn("text/javascript", headers["Content-Type"])
 
     def test_health_endpoint(self):
         status, _, body = self.request("GET", "/healthz")
         self.assertEqual((status, body), (200, b"ok"))
 
     def test_unknown_paths_do_not_expose_directory_contents(self):
-        status, _, body = self.request("GET", "/secret.txt")
-        self.assertEqual((status, body), (404, b"Not found"))
+        for path in ("/secret.txt", "/demo_site/app.js", "/../server.py"):
+            with self.subTest(path=path):
+                status, _, body = self.request("GET", path)
+                self.assertEqual((status, body), (404, b"Not found"))
 
     def test_post_is_rejected(self):
         status, _, body = self.request("POST", "/")
@@ -53,5 +72,3 @@ class DemoServerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
-
