@@ -4,9 +4,9 @@ The public interactive walkthrough is a static, browser-local demonstration of t
 
 ## Public link
 
-Target GitHub Pages URL: https://sanafirdouse2323-glitch.github.io/PACA-Plus-Plus/
+Target URL: the Render static-site hostname assigned to `paca-plus-plus-interactive-demo` after its first successful deploy. The service is created separately from the API, OPA and PostgreSQL, and tracks the `main` branch for automatic static redeploys.
 
-Share the URL only after the **Publish public interactive demo** workflow has completed successfully on `main`. The static site is published independently from the API, OPA and PostgreSQL services.
+Share the public URL only after Render reports the initial deploy as live and the page has been opened successfully. The site is configured as a static site (not a web service); Render documents static sites as always free to deploy. Static hosting still counts toward the workspace's included bandwidth and build-pipeline usage.
 
 ## What visitors can explore
 
@@ -49,4 +49,4 @@ The Docker image in `demo_site/Dockerfile` includes only the static page, its sa
 
 ## Publishing
 
-The `Publish public interactive demo` workflow runs after changes to the static page or client are pushed to `main`. It re-runs the HTML/JavaScript checks and static-server tests, then uploads only `index.html` and `app.js` to GitHub Pages. It does not deploy the FastAPI application or change Railway services, variables, databases, volumes or paid plans.
+The Render static site is configured to track `main`. Its build command copies only `demo_site/index.html` and `demo_site/app.js` into the publish directory. The repository's interactive-demo GitHub Actions workflow validates the HTML/JavaScript bindings, JavaScript syntax, static server headers and path handling. No API or database is deployed by this static site. It does not change Railway services, variables, databases, volumes or paid plans.
