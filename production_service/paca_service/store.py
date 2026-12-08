@@ -401,6 +401,97 @@ class PostgresStore:
             )
         return dict(updated)
 
+    def upsert_tenant_directory_member(
+        self, *, tenant_id: str, actor_subject: str, request_id: str | None,
+        subject: str, display_name: str, department_id: str | None, status: str,
+    ) -> dict[str, Any]:
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, actor_subject)
+            try:
+                row = conn.execute(
+                    """
+                    SELECT * FROM public.paca_upsert_ai_tenant_directory_member(
+                        %s, %s, %s, %s, %s, %s, %s
+                    )
+                    """,
+                    (
+                        tenant_id, actor_subject, request_id, subject,
+                        display_name, department_id, status,
+                    ),
+                ).fetchone()
+            except psycopg.Error as exc:
+                if exc.sqlstate == "22023":
+                    raise ValueError("invalid_directory_member") from exc
+                raise
+        if row is None:
+            raise StoreError("tenant directory member upsert returned no row")
+        return dict(row)
+
+    def list_tenant_directory_members(
+        self, tenant_id: str, principal_id: str, *, limit: int = 250
+    ) -> list[dict[str, Any]]:
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 250:
+            raise ValueError("tenant directory list limit must be between 1 and 250")
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            rows = conn.execute(
+                """
+                SELECT tenant_id, subject, display_name, department_id, status,
+                       created_by, updated_by, created_at, updated_at
+                FROM public.ai_tenant_directory_members
+                WHERE tenant_id = %s
+                ORDER BY status, department_id NULLS LAST, subject
+                LIMIT %s
+                """,
+                (tenant_id, limit),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_tenant_directory_settings(
+        self, tenant_id: str, principal_id: str
+    ) -> dict[str, Any]:
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            row = conn.execute(
+                """
+                SELECT tenant_id, enforcement_enabled, updated_by, updated_at
+                FROM public.ai_tenant_directory_settings
+                WHERE tenant_id = %s
+                """,
+                (tenant_id,),
+            ).fetchone()
+        if row is None:
+            return {
+                "tenant_id": tenant_id,
+                "enforcement_enabled": False,
+                "updated_by": None,
+                "updated_at": None,
+            }
+        return dict(row)
+
+    def set_tenant_directory_enforcement(
+        self, *, tenant_id: str, actor_subject: str, request_id: str | None,
+        enabled: bool,
+    ) -> dict[str, Any]:
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, actor_subject)
+            try:
+                row = conn.execute(
+                    """
+                    SELECT * FROM public.paca_set_ai_tenant_directory_enforcement(
+                        %s, %s, %s, %s
+                    )
+                    """,
+                    (tenant_id, actor_subject, request_id, enabled),
+                ).fetchone()
+            except psycopg.Error as exc:
+                if exc.sqlstate == "22023":
+                    raise ValueError("directory_enforcement_requires_active_member") from exc
+                raise
+        if row is None:
+            raise StoreError("tenant directory settings update returned no row")
+        return dict(row)
+
     def create_ai_application_policy(self, *, tenant_id: str, actor_subject: str,
                                       request_id: str | None, application_id: UUID | str,
                                       name: str, definition: dict[str, Any]) -> dict[str, Any]:
