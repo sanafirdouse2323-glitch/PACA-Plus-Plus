@@ -158,6 +158,14 @@ class FakeStore:
             dict(row) for (tenant, _), row in self.ai_risks.items()
             if tenant == tenant_id
         ]
+        mitigations = [
+            dict(row) for (tenant, _, _), row in self.ai_risk_mitigations.items()
+            if tenant == tenant_id
+        ]
+        mitigation_evidence = [
+            dict(row) for (tenant, _, _, _), row in self.ai_risk_mitigation_evidence.items()
+            if tenant == tenant_id
+        ]
         alerts = [
             dict(row) for (tenant, _), row in self.security_alerts.items()
             if tenant == tenant_id
@@ -183,6 +191,8 @@ class FakeStore:
 
         application_statuses = ("pending", "approved", "suspended", "revoked")
         risk_statuses = ("open", "mitigating", "accepted", "closed")
+        mitigation_statuses = ("open", "in_progress", "completed", "cancelled")
+        evidence_statuses = ("pending", "accepted", "rejected")
         alert_statuses = ("open", "acknowledged", "resolved")
         incident_statuses = ("open", "investigating", "contained", "resolved", "closed")
         severities = ("low", "medium", "high", "critical")
@@ -207,9 +217,17 @@ class FakeStore:
             and row["review_due_at"] <= now
             and row["status"] not in {"accepted", "closed"}
         )
+        overdue_mitigations = sum(
+            1 for row in mitigations
+            if row.get("due_at") is not None
+            and row["due_at"] <= now
+            and row["status"] in {"open", "in_progress"}
+        )
 
         applications.sort(key=lambda row: row["updated_at"], reverse=True)
         risks.sort(key=lambda row: row["updated_at"], reverse=True)
+        mitigations.sort(key=lambda row: row["updated_at"], reverse=True)
+        mitigation_evidence.sort(key=lambda row: row["created_at"], reverse=True)
         alerts.sort(key=lambda row: row["updated_at"], reverse=True)
         incidents.sort(key=lambda row: row["updated_at"], reverse=True)
         events.sort(key=lambda row: row["event_id"], reverse=True)
@@ -227,6 +245,17 @@ class FakeStore:
                     "by_status": bucket(risks, "status", risk_statuses),
                     "by_severity": bucket(risks, "severity", severities),
                     "overdue_reviews": overdue,
+                },
+                "mitigations": {
+                    "total": len(mitigations),
+                    "by_status": bucket(mitigations, "status", mitigation_statuses),
+                    "overdue": overdue_mitigations,
+                },
+                "mitigation_evidence": {
+                    "total": len(mitigation_evidence),
+                    "by_verification_status": bucket(
+                        mitigation_evidence, "verification_status", evidence_statuses
+                    ),
                 },
                 "alerts": {
                     "total": len(alerts),
@@ -267,6 +296,26 @@ class FakeStore:
                         )
                     }
                     for row in risks[:limit]
+                ],
+                "mitigations": [
+                    {
+                        key: row[key] for key in (
+                            "mitigation_id", "risk_id", "title", "owner_subject", "due_at",
+                            "status", "version", "created_at", "updated_at",
+                        )
+                    }
+                    for row in mitigations[:limit]
+                ],
+                "mitigation_evidence": [
+                    {
+                        key: row[key] for key in (
+                            "evidence_id", "risk_id", "mitigation_id", "evidence_type",
+                            "evidence_reference", "sha256", "submitted_by",
+                            "verification_status", "version", "verified_by",
+                            "verified_at", "created_at",
+                        )
+                    }
+                    for row in mitigation_evidence[:limit]
                 ],
                 "alerts": [
                     {
