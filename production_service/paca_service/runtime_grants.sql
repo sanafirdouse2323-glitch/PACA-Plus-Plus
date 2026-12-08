@@ -44,6 +44,11 @@ ALTER TABLE public.ai_policy_scope_assignments OWNER TO CURRENT_USER;
 ALTER TABLE public.ai_tenant_directory_members OWNER TO CURRENT_USER;
 ALTER TABLE public.ai_tenant_directory_settings OWNER TO CURRENT_USER;
 ALTER TABLE public.ai_tenant_directory_history OWNER TO CURRENT_USER;
+ALTER TABLE public.ai_risk_mitigation_evidence_blobs OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_reject_ai_risk_mitigation_evidence_blob_mutation() OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_store_ai_risk_mitigation_evidence_blob(
+    text, text, text, uuid, uuid, uuid, text, text, integer, text, bytea, bytea
+) OWNER TO CURRENT_USER;
 ALTER SEQUENCE public.ai_tenant_directory_history_history_id_seq OWNER TO CURRENT_USER;
 ALTER FUNCTION public.paca_reject_ai_tenant_directory_history_mutation() OWNER TO CURRENT_USER;
 ALTER FUNCTION public.paca_require_active_directory_member() OWNER TO CURRENT_USER;
@@ -220,6 +225,12 @@ REVOKE ALL ON FUNCTION public.paca_upsert_ai_tenant_directory_member(
 ) FROM PUBLIC, paca_runtime;
 REVOKE ALL ON FUNCTION public.paca_set_ai_tenant_directory_enforcement(
     text, text, text, boolean
+) FROM PUBLIC, paca_runtime;
+REVOKE ALL ON TABLE public.ai_risk_mitigation_evidence_blobs FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_reject_ai_risk_mitigation_evidence_blob_mutation()
+    FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_store_ai_risk_mitigation_evidence_blob(
+    text, text, text, uuid, uuid, uuid, text, text, integer, text, bytea, bytea
 ) FROM PUBLIC, paca_runtime;
 REVOKE ALL ON FUNCTION public.paca_lock_active_ai_application_policy(
     text, text, uuid
@@ -483,6 +494,10 @@ GRANT EXECUTE ON FUNCTION public.paca_upsert_ai_tenant_directory_member(
 ) TO paca_runtime;
 GRANT EXECUTE ON FUNCTION public.paca_set_ai_tenant_directory_enforcement(
     text, text, text, boolean
+) TO paca_runtime;
+GRANT SELECT ON public.ai_risk_mitigation_evidence_blobs TO paca_runtime;
+GRANT EXECUTE ON FUNCTION public.paca_store_ai_risk_mitigation_evidence_blob(
+    text, text, text, uuid, uuid, uuid, text, text, integer, text, bytea, bytea
 ) TO paca_runtime;
 GRANT EXECUTE ON FUNCTION public.paca_lock_active_ai_application_policy(
     text, text, uuid
