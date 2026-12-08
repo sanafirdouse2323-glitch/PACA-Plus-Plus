@@ -174,6 +174,13 @@ SELECT jsonb_build_object(
             SELECT COALESCE(jsonb_agg(key_id ORDER BY key_id), '[]'::jsonb)
             FROM paca_private.tenant_context_keys
         ),
+        'key_fingerprints_sha256', (
+            SELECT COALESCE(
+                jsonb_object_agg(key_id, encode(digest(key_material, 'sha256'), 'hex')),
+                '{}'::jsonb
+            )
+            FROM paca_private.tenant_context_keys
+        ),
         'runtime_can_select', CASE WHEN to_regrole('paca_runtime') IS NOT NULL
             THEN has_table_privilege('paca_runtime', 'paca_private.tenant_context_keys', 'SELECT')
             ELSE FALSE END
@@ -329,8 +336,53 @@ def object_count(db_url: str, *, env: dict[str, str] | None = None) -> int:
     """, env=env))
 
 
-def audit_database_read_only(database_url: str, ca_pem: str) -> dict:
-    """Inspect database roles, ownership, grants and RLS without changing state."""
+RUNTIME_AUDIT_SQL = r"""
+BEGIN READ ONLY;
+SET LOCAL statement_timeout = '10s';
+SELECT jsonb_build_object(
+    'current_user', current_user,
+    'session_user', session_user,
+    'role', (
+        SELECT jsonb_build_object(
+            'login', rolcanlogin,
+            'superuser', rolsuper,
+            'create_role', rolcreaterole,
+            'create_database', rolcreatedb,
+            'inherit', rolinherit,
+            'bypass_rls', rolbypassrls,
+            'replication', rolreplication
+        )
+        FROM pg_roles WHERE rolname = current_user
+    ),
+    'database_create', has_database_privilege(current_user, current_database(), 'CREATE'),
+    'public_schema_usage', has_schema_privilege(current_user, 'public', 'USAGE'),
+    'public_schema_create', has_schema_privilege(current_user, 'public', 'CREATE'),
+    'private_schema_usage', has_schema_privilege(current_user, 'paca_private', 'USAGE'),
+    'private_key_select', has_table_privilege(current_user, 'paca_private.tenant_context_keys', 'SELECT'),
+    'row_security_setting', current_setting('row_security'),
+    'memberships', (
+        SELECT COALESCE(jsonb_agg(parent.rolname ORDER BY parent.rolname), '[]'::jsonb)
+        FROM pg_auth_members AS membership
+        JOIN pg_roles AS member ON member.oid = membership.member
+        JOIN pg_roles AS parent ON parent.oid = membership.roleid
+        WHERE member.rolname = current_user
+    )
+)::text;
+COMMIT;
+"""
+
+def audit_database_read_only(
+    database_url: str,
+    ca_pem: str,
+    expected_hmac_key: str,
+    expected_key_id: str,
+    runtime_database_url: str,
+) -> dict:
+    """Inspect admin catalogs and the real API runtime login without writes."""
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", expected_hmac_key):
+        raise RuntimeError("expected HMAC key must be exactly 32 bytes of hexadecimal")
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,32}", expected_key_id):
+        raise RuntimeError("expected HMAC key ID is invalid")
     with tempfile.TemporaryDirectory(prefix="paca-db-audit-") as temporary:
         ca_path = write_ca_certificate(ca_pem, Path(temporary) / "railway-postgres-ca.pem")
         secure_url = secure_database_uri(database_url, str(ca_path))
@@ -351,8 +403,52 @@ def audit_database_read_only(database_url: str, ca_pem: str) -> dict:
             raise RuntimeError("read-only database audit returned invalid JSON") from None
         if not isinstance(report, dict):
             raise TypeError("read-only database audit returned an invalid document")
+        key_store = report.get("tenant_context_key_store")
+        if not isinstance(key_store, dict):
+            raise RuntimeError("tenant context key-store metadata is missing")
+        fingerprints = key_store.pop("key_fingerprints_sha256", {})
+        expected_fingerprint = hashlib.sha256(bytes.fromhex(expected_hmac_key)).hexdigest()
+        key_store["configured_key_id"] = expected_key_id
+        key_store["configured_key_matches_database"] = (
+            isinstance(fingerprints, dict)
+            and fingerprints.get(expected_key_id) == expected_fingerprint
+        )
+        if not key_store["configured_key_matches_database"]:
+            raise RuntimeError("API HMAC key does not match the enabled database key for the configured key ID")
+        runtime_url = secure_database_uri(runtime_database_url, str(ca_path))
+        runtime_result = run([
+            "psql", "--no-psqlrc", "--quiet", "--tuples-only", "--no-align",
+            "--set=ON_ERROR_STOP=1", "--dbname", runtime_url, "-c", RUNTIME_AUDIT_SQL,
+        ])
+        runtime_output = [
+            line.strip()
+            for line in runtime_result.stdout.splitlines()
+            if line.strip().startswith("{") and line.strip().endswith("}")
+        ]
+        if len(runtime_output) != 1:
+            raise RuntimeError("runtime-role audit returned an unexpected result shape")
+        try:
+            runtime_report = json.loads(runtime_output[0])
+        except json.JSONDecodeError:
+            raise RuntimeError("runtime-role audit returned invalid JSON") from None
+        if not isinstance(runtime_report, dict):
+            raise TypeError("runtime-role audit returned an invalid document")
+        report["api_runtime_connection"] = runtime_report
+        report["api_runtime_connection"]["authenticated_as_runtime_role"] = (
+            runtime_report.get("current_user") == "paca_runtime"
+            and runtime_report.get("session_user") == "paca_runtime"
+        )
+        report["api_runtime_connection"]["private_key_store_is_inaccessible"] = (
+            runtime_report.get("private_schema_usage") is False
+            and runtime_report.get("private_key_select") is False
+        )
+        if not report["api_runtime_connection"]["authenticated_as_runtime_role"]:
+            raise RuntimeError("API database URL did not authenticate as paca_runtime")
+        if not report["api_runtime_connection"]["private_key_store_is_inaccessible"]:
+            raise RuntimeError("API runtime connection can access the private tenant-key store")
         report["event"] = "PACA_PROTOTYPE_DATABASE_READONLY_AUDIT"
         report["sensitive_key_material_returned"] = False
+        report["hmac_key_material_returned"] = False
         return report
 
 
@@ -644,7 +740,13 @@ def main() -> None:
     signal.signal(signal.SIGTERM, terminate_for_cleanup)
     database_audit_only = os.environ.get("PACA_DATABASE_AUDIT_ONLY", "").strip().lower()
     if database_audit_only == "true":
-        database_audit = audit_database_read_only(required("DATABASE_URL"), required("DB_CA_PEM"))
+        database_audit = audit_database_read_only(
+            required("DATABASE_URL"),
+            required("DB_CA_PEM"),
+            required("PACA_TENANT_CONTEXT_HMAC_KEY"),
+            required("PACA_TENANT_CONTEXT_KEY_ID"),
+            required("PACA_RUNTIME_DATABASE_URL"),
+        )
         print(json.dumps(database_audit, separators=(",", ":"), sort_keys=True), flush=True)
         return
     if database_audit_only not in {"", "false"}:
