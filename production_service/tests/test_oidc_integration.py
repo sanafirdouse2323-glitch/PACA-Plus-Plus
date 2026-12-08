@@ -838,7 +838,7 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                             "permit_id": fraud_authorization.json()["permit_id"],
                             "action": "file.read",
                             "resource_id": fraud_resource_id,
-                            "arguments": {"purpose": "synthetic demo validation"},
+                            "arguments": {},
                         },
                     )
                     assert fraud_execution.status_code == 200, fraud_execution.text
@@ -1142,7 +1142,13 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                     WHERE tenant_id = %s AND resource_id IN (%s, %s, %s)
                   )
                 """,
-                (principal.tenant_id, principal.tenant_id, resource_id, denied_resource_id, fraud_resource_id),
+                (
+                    principal.tenant_id,
+                    principal.tenant_id,
+                    resource_id,
+                    denied_resource_id,
+                    fraud_resource_id,
+                ),
             )
             admin.execute(
                 "DELETE FROM authz_permits WHERE tenant_id = %s AND resource_id IN (%s, %s, %s)",
