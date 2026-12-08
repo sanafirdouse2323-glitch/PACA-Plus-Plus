@@ -139,7 +139,8 @@ def test_s3_sink_uses_conditional_compliance_lock_kms_and_sha256_checksum():
     uploaded = client.put_calls[0]
     assert uploaded["ObjectLockMode"] == "COMPLIANCE"
     assert uploaded["ObjectLockRetainUntilDate"] == datetime(2036, 11, 12, 1, tzinfo=UTC)
-    assert uploaded["ObjectLockRetainUntilDate"] >= uploaded["LastModified"] + timedelta(days=3650)
+    stored = client.objects[("independent-audit-bucket", key)]
+    assert uploaded["ObjectLockRetainUntilDate"] >= stored["LastModified"] + timedelta(days=3650)
     assert uploaded["ServerSideEncryption"] == "aws:kms"
     assert uploaded["SSEKMSKeyId"].endswith("key/example")
     assert uploaded["Metadata"]["sha256"] == digest
