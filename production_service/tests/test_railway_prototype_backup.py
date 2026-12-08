@@ -414,7 +414,7 @@ def test_database_audit_uses_verified_tls_and_parses_only_catalog_metadata(
 
     def fake_run(args: list[str], *, stdout=None, env=None):
         captured["args"] = args
-        return SimpleNamespace(stdout=json.dumps(expected) + "\n")
+        return SimpleNamespace(stdout="BEGIN\nSET\n" + json.dumps(expected) + "\nCOMMIT\n")
 
     monkeypatch.setattr(backup, "run", fake_run)
     ca_pem = (
