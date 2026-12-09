@@ -95,7 +95,7 @@ These are deployment and engineering gates, not claims that the repository alrea
 - Add sender-constrained access tokens using DPoP or mutual TLS where the identity provider and client ecosystem support it; otherwise use tightly scoped, short-lived bearer tokens and document the residual replay risk.
 - Establish a tested token revocation strategy. The current verifier validates token cryptography and claims but does not consult a per-token revocation/denylist service.
 - Deploy and validate the sample Nginx or equivalent ingress request/concurrency limits; add tenant/principal quotas, abuse monitoring, alerting and resource-consumption controls in the trusted deployment boundary.
-- Configure an operational metrics backend and alerting. Current JSON request logs and W3C trace-context propagation are correlation aids, not metrics or full OpenTelemetry export.
+- Configure an operational metrics backend and alerting. Current JSON request logs, W3C trace-context propagation and Prometheus counters/histograms are operational signals, not a full OpenTelemetry SDK/exporter, database span instrumentation or alerting system.
 - Run fault-injection tests against each real downstream adapter, including timeout-after-commit, gateway 4xx/5xx after partial work, process termination, duplicate submission and reconciliation.
 - Run a reproducible agent-security evaluation against relevant external tasks and conventional baselines. Report attack success, benign utility, false denials, latency, throughput and recovery; do not infer superiority from the repository's hand-authored tests.
 
