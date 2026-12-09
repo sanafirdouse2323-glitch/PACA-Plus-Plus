@@ -15,6 +15,7 @@ RUN python3 -m venv /opt/paca-venv \
 
 WORKDIR /app
 COPY production_service/scripts/railway_prototype_backup.py /app/railway_prototype_backup.py
+COPY production_service/scripts/audit_pre_upgrade_privileges.sql /app/audit_pre_upgrade_privileges.sql
 COPY production_service/scripts/rotate_runtime_role_password.py /app/rotate_runtime_role_password.py
 
 # The helper runs once and exits. It uses gosu to run the isolated restore

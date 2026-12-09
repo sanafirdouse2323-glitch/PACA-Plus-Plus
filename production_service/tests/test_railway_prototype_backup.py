@@ -802,3 +802,169 @@ def test_database_audit_rejects_hmac_mismatch_before_runtime_probe(
             "postgresql://paca_runtime:runtime-secret@db.example:5432/railway",
         )
     assert calls == 1
+
+def test_preupgrade_privilege_audit_requires_trusted_superuser_and_reports_read_only_inventory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: list[list[str]] = []
+    identity = {
+        "database": "railway",
+        "current_user": "postgres",
+        "session_user": "postgres",
+        "superuser": True,
+    }
+    inventory_text = (
+        "BEGIN TRANSACTION\n"
+        "=== Database identity and paca_runtime role attributes ===\n"
+        "railway | postgres | postgres\n"
+        "=== Database ACL entries for PUBLIC and paca_runtime ===\n"
+        "COMMIT\n"
+    )
+
+    def fake_run(args: list[str], *, stdout=None, env=None):
+        captured.append(list(args))
+        if "--file" in args:
+            return SimpleNamespace(stdout=inventory_text)
+        return SimpleNamespace(stdout=json.dumps(identity) + "\n")
+
+    monkeypatch.setattr(backup, "run", fake_run)
+    ca_pem = (
+        "-----BEGIN CERTIFICATE-----\n"
+        "ZmFrZS1jZXJ0aWZpY2F0ZS1kYXRh\n"
+        "-----END CERTIFICATE-----\n"
+    )
+    report = backup.audit_pre_upgrade_privileges_read_only(
+        "postgresql://postgres:database-secret@db.example:5432/railway",
+        ca_pem,
+    )
+
+    assert len(captured) == 2
+    assert "--file" not in captured[0]
+    assert "--file" in captured[1]
+    for args in captured:
+        database_uri_arg = args[args.index("--dbname") + 1]
+        assert "sslmode=verify-full" in database_uri_arg
+        assert "sslrootcert=" in database_uri_arg
+    assert report["event"] == "PACA_PROTOTYPE_PREUPGRADE_PRIVILEGE_AUDIT_PASS"
+    assert "all login roles and memberships" in report["inventory_scope"]
+    sql_text = Path(backup.__file__).with_name("audit_pre_upgrade_privileges.sql").read_text(
+        encoding="utf-8"
+    )
+    for section in (
+        "=== All direct role memberships ===",
+        "=== All database ACL entries",
+        "=== All non-system schema ACL entries ===",
+        "=== All non-system relation ACL entries",
+        "=== All non-system routine ACL entries",
+        "=== All non-system type ACL entries ===",
+        "=== All large-object ACL entries ===",
+        "=== All configured default ACL entries ===",
+        "=== Current database sessions",
+    ):
+        assert section in sql_text
+    assert "WHERE acl.grantee = 0" not in sql_text
+    assert report["migration_operator"] == "postgres"
+    assert report["operator_superuser"] is True
+    assert report["changes_applied"] is False
+    assert report["sensitive_key_material_returned"] is False
+    assert report["connection_credentials_returned"] is False
+    assert report["inventory_output"] == inventory_text.strip()
+    assert report["inventory_output_sha256"] == hashlib.sha256(
+        inventory_text.encode("utf-8")
+    ).hexdigest()
+    assert "database-secret" not in json.dumps(report)
+
+
+@pytest.mark.parametrize(
+    "identity",
+    [
+        {
+            "database": "railway",
+            "current_user": "paca_runtime",
+            "session_user": "paca_runtime",
+            "superuser": False,
+        },
+        {
+            "database": "railway",
+            "current_user": "operator",
+            "session_user": "operator",
+            "superuser": False,
+        },
+        {
+            "database": "railway",
+            "current_user": "postgres",
+            "session_user": "other_login",
+            "superuser": True,
+        },
+    ],
+)
+def test_preupgrade_privilege_audit_refuses_untrusted_database_identity(
+    monkeypatch: pytest.MonkeyPatch,
+    identity: dict[str, object],
+) -> None:
+    calls = 0
+
+    def fake_run(args: list[str], *, stdout=None, env=None):
+        nonlocal calls
+        calls += 1
+        return SimpleNamespace(stdout=json.dumps(identity) + "\n")
+
+    monkeypatch.setattr(backup, "run", fake_run)
+    ca_pem = (
+        "-----BEGIN CERTIFICATE-----\n"
+        "ZmFrZS1jZXJ0aWZpY2F0ZS1kYXRh\n"
+        "-----END CERTIFICATE-----\n"
+    )
+    with pytest.raises(RuntimeError, match="direct trusted superuser session"):
+        backup.audit_pre_upgrade_privileges_read_only(
+            "postgresql://operator:secret@db.example:5432/railway",
+            ca_pem,
+        )
+    assert calls == 1
+
+
+def test_main_preupgrade_audit_mode_does_not_enter_backup_or_other_audit_modes(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("PACA_PREUPGRADE_PRIVILEGE_AUDIT_ONLY", "true")
+    monkeypatch.setenv("PACA_DATABASE_AUDIT_ONLY", "false")
+    monkeypatch.setenv("PACA_BACKUP_AUDIT_ONLY", "true")
+    monkeypatch.setenv("PACA_BACKUP_ESCROW_ONLY", "false")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://postgres@db.example/railway")
+    monkeypatch.setenv("DB_CA_PEM", "private certificate material")
+    monkeypatch.setattr(backup.signal, "signal", lambda *_args: None)
+    expected = {
+        "event": "PACA_PROTOTYPE_PREUPGRADE_PRIVILEGE_AUDIT_PASS",
+        "changes_applied": False,
+    }
+    captured: dict[str, object] = {}
+
+    def fake_audit(database_url: str, ca_pem: str) -> dict[str, object]:
+        captured["database_url"] = database_url
+        captured["ca_pem"] = ca_pem
+        return expected
+
+    monkeypatch.setattr(backup, "audit_pre_upgrade_privileges_read_only", fake_audit)
+    monkeypatch.setattr(
+        backup, "create_s3_client",
+        lambda *_args: (_ for _ in ()).throw(AssertionError("backup mode must not run")),
+    )
+
+    backup.main()
+
+    assert captured["database_url"] == "postgresql://postgres@db.example/railway"
+    assert captured["ca_pem"] == "private certificate material"
+    output = json.loads(capsys.readouterr().out)
+    assert output == expected
+
+
+def test_main_rejects_conflicting_read_only_database_audit_modes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PACA_PREUPGRADE_PRIVILEGE_AUDIT_ONLY", "true")
+    monkeypatch.setenv("PACA_DATABASE_AUDIT_ONLY", "true")
+    monkeypatch.setattr(backup.signal, "signal", lambda *_args: None)
+
+    with pytest.raises(RuntimeError, match="select only one read-only database audit mode"):
+        backup.main()
