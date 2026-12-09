@@ -87,6 +87,19 @@ SELECT jsonb_build_object(
     'database', current_database(),
     'admin_user', current_user,
     'admin_is_superuser', COALESCE((SELECT rolsuper FROM pg_roles WHERE rolname = current_user), FALSE),
+    'legacy_operational_relations_missing', (
+        SELECT COALESCE(jsonb_agg(required.table_name ORDER BY required.table_name), '[]'::jsonb)
+        FROM (VALUES
+            ('incidents'),
+            ('policy_assignments'),
+            ('policy_versions')
+        ) AS required(table_name)
+        LEFT JOIN pg_class AS relation
+          ON relation.relnamespace = 'public'::regnamespace
+         AND relation.relname = required.table_name
+         AND relation.relkind IN ('r', 'p')
+        WHERE relation.oid IS NULL
+    ),
     'legacy_runtime_table_privileges', (
         SELECT COALESCE(jsonb_agg(relation.relname ORDER BY relation.relname), '[]'::jsonb)
         FROM pg_class AS relation
@@ -108,6 +121,26 @@ SELECT jsonb_build_object(
               OR has_table_privilege('paca_runtime', relation.oid, 'TRUNCATE')
               OR has_table_privilege('paca_runtime', relation.oid, 'REFERENCES')
               OR has_table_privilege('paca_runtime', relation.oid, 'TRIGGER')
+          )
+    ),
+    'legacy_runtime_column_privileges', (
+        SELECT COALESCE(jsonb_agg(relation.relname ORDER BY relation.relname), '[]'::jsonb)
+        FROM pg_class AS relation
+        JOIN pg_namespace AS ns ON ns.oid = relation.relnamespace
+        WHERE ns.nspname = 'public'
+          AND relation.relname IN (
+              'ai_applications_legacy',
+              'ai_application_reviews_legacy',
+              'incidents',
+              'policy_assignments',
+              'policy_versions'
+          )
+          AND relation.relkind IN ('r', 'p', 'v', 'm', 'f')
+          AND (
+              has_any_column_privilege('paca_runtime', relation.oid, 'SELECT')
+              OR has_any_column_privilege('paca_runtime', relation.oid, 'INSERT')
+              OR has_any_column_privilege('paca_runtime', relation.oid, 'UPDATE')
+              OR has_any_column_privilege('paca_runtime', relation.oid, 'REFERENCES')
           )
     ),
     'legacy_relations_owned_by_runtime', (
@@ -145,11 +178,14 @@ SELECT jsonb_build_object(
               'policy_assignments',
               'policy_versions'
           )
-          AND (
-              has_sequence_privilege('paca_runtime', sequence_relation.oid, 'USAGE')
-              OR has_sequence_privilege('paca_runtime', sequence_relation.oid, 'SELECT')
-              OR has_sequence_privilege('paca_runtime', sequence_relation.oid, 'UPDATE')
-          )
+          AND CASE
+              WHEN sequence_relation.relkind = 'S' THEN (
+                  has_sequence_privilege('paca_runtime', sequence_relation.oid, 'USAGE')
+                  OR has_sequence_privilege('paca_runtime', sequence_relation.oid, 'SELECT')
+                  OR has_sequence_privilege('paca_runtime', sequence_relation.oid, 'UPDATE')
+              )
+              ELSE FALSE
+          END
     ),
     'legacy_sequences_owned_by_runtime', (
         SELECT COALESCE(jsonb_agg(sequence_relation.relname ORDER BY sequence_relation.relname), '[]'::jsonb)
@@ -325,6 +361,26 @@ SELECT jsonb_build_object(
               OR has_table_privilege(current_user, relation.oid, 'TRIGGER')
           )
     ),
+    'legacy_runtime_column_privileges', (
+        SELECT COALESCE(jsonb_agg(relation.relname ORDER BY relation.relname), '[]'::jsonb)
+        FROM pg_class AS relation
+        JOIN pg_namespace AS ns ON ns.oid = relation.relnamespace
+        WHERE ns.nspname = 'public'
+          AND relation.relname IN (
+              'ai_applications_legacy',
+              'ai_application_reviews_legacy',
+              'incidents',
+              'policy_assignments',
+              'policy_versions'
+          )
+          AND relation.relkind IN ('r', 'p', 'v', 'm', 'f')
+          AND (
+              has_any_column_privilege('current_user', relation.oid, 'SELECT')
+              OR has_any_column_privilege('current_user', relation.oid, 'INSERT')
+              OR has_any_column_privilege('current_user', relation.oid, 'UPDATE')
+              OR has_any_column_privilege('current_user', relation.oid, 'REFERENCES')
+          )
+    ),
     'legacy_relations_owned_by_runtime', (
         SELECT COALESCE(jsonb_agg(relation.relname ORDER BY relation.relname), '[]'::jsonb)
         FROM pg_class AS relation
@@ -360,11 +416,14 @@ SELECT jsonb_build_object(
               'policy_assignments',
               'policy_versions'
           )
-          AND (
-              has_sequence_privilege(current_user, sequence_relation.oid, 'USAGE')
-              OR has_sequence_privilege(current_user, sequence_relation.oid, 'SELECT')
-              OR has_sequence_privilege(current_user, sequence_relation.oid, 'UPDATE')
-          )
+          AND CASE
+              WHEN sequence_relation.relkind = 'S' THEN (
+                  has_sequence_privilege(current_user, sequence_relation.oid, 'USAGE')
+                  OR has_sequence_privilege(current_user, sequence_relation.oid, 'SELECT')
+                  OR has_sequence_privilege(current_user, sequence_relation.oid, 'UPDATE')
+              )
+              ELSE FALSE
+          END
     ),
     'legacy_sequences_owned_by_runtime', (
         SELECT COALESCE(jsonb_agg(sequence_relation.relname ORDER BY sequence_relation.relname), '[]'::jsonb)
@@ -636,7 +695,9 @@ def _verify_postflight(
         admin_report.get("database") != expected_database
         or admin_report.get("admin_user") != "postgres"
         or admin_report.get("admin_is_superuser") is not True
+        or admin_report.get("legacy_operational_relations_missing") != []
         or admin_report.get("legacy_runtime_table_privileges") != []
+        or admin_report.get("legacy_runtime_column_privileges") != []
         or admin_report.get("legacy_relations_owned_by_runtime") != []
         or admin_report.get("legacy_runtime_sequence_privileges") != []
         or admin_report.get("legacy_sequences_owned_by_runtime") != []
@@ -670,6 +731,7 @@ def _verify_postflight(
         or runtime_report.get("session_user") != ROLE_NAME
         or runtime_report.get("role_memberships") != 0
         or runtime_report.get("legacy_runtime_table_privileges") != []
+        or runtime_report.get("legacy_runtime_column_privileges") != []
         or runtime_report.get("legacy_relations_owned_by_runtime") != []
         or runtime_report.get("legacy_runtime_sequence_privileges") != []
         or runtime_report.get("legacy_sequences_owned_by_runtime") != []
@@ -687,7 +749,9 @@ def _verify_postflight(
         "database": expected_database,
         "required_tables_missing": [],
         "tables_without_rls": [],
+        "legacy_operational_relations_missing": [],
         "legacy_runtime_table_privileges": [],
+        "legacy_runtime_column_privileges": [],
         "legacy_relations_owned_by_runtime": [],
         "legacy_runtime_sequence_privileges": [],
         "legacy_sequences_owned_by_runtime": [],
