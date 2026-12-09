@@ -1,12 +1,12 @@
 from __future__ import annotations
 
+import collections.abc
 import json
 import os
+import pathlib
 import subprocess
 import tempfile
-from collections.abc import Mapping
-from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlsplit
+import urllib.parse
 
 
 ROLE_NAME = "paca_runtime"
@@ -104,7 +104,7 @@ class RotationError(RuntimeError):
     """The runtime-role password rotation stopped before it could be verified."""
 
 
-def _required(env: Mapping[str, str], name: str) -> str:
+def _required(env: collections.abc.Mapping[str, str], name: str) -> str:
     value = env.get(name, "").strip()
     if not value:
         raise RotationError(f"required_setting_missing:{name}")
@@ -112,7 +112,7 @@ def _required(env: Mapping[str, str], name: str) -> str:
 
 
 def _parse_database_url(value: str, *, expected_user: str | None = None) -> dict[str, str | int]:
-    parts = urlsplit(value)
+    parts = urllib.parse.urlsplit(value)
     if parts.scheme not in {"postgres", "postgresql"}:
         raise RotationError("database_url_scheme_invalid")
     if not parts.hostname or not parts.username or not parts.password:
@@ -120,10 +120,10 @@ def _parse_database_url(value: str, *, expected_user: str | None = None) -> dict
     if not parts.path or parts.path == "/":
         raise RotationError("database_url_database_missing")
 
-    username = unquote(parts.username)
-    password = unquote(parts.password)
-    database = unquote(parts.path.lstrip("/"))
-    query = parse_qs(parts.query, keep_blank_values=True)
+    username = urllib.parse.unquote(parts.username)
+    password = urllib.parse.unquote(parts.password)
+    database = urllib.parse.unquote(parts.path.lstrip("/"))
+    query = urllib.parse.parse_qs(parts.query, keep_blank_values=True)
     sslmode = query.get("sslmode", [""])[-1].lower()
     if sslmode != "verify-full":
         raise RotationError("database_url_must_use_sslmode_verify_full")
@@ -242,7 +242,7 @@ def rotate_runtime_role_password(env: Mapping[str, str]) -> dict:
         raise RotationError("runtime_password_and_database_url_do_not_match")
 
     with tempfile.TemporaryDirectory(prefix="paca-runtime-password-rotation-") as temporary:
-        root = Path(temporary)
+        root = pathlib.Path(temporary)
         ca_path = root / "railway-postgres-ca.pem"
         ca_path.write_text(ca_pem.rstrip() + "\n", encoding="ascii")
         os.chmod(ca_path, 0o600)
