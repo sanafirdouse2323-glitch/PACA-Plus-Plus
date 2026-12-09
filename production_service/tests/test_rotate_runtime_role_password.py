@@ -93,12 +93,28 @@ def test_parse_database_url_returns_decoded_credentials_and_verified_tls() -> No
 @pytest.mark.parametrize(
     "url",
     [
-        "postgresql://user:password@postgres:5432/railway?sslmode=disable",
         "postgresql://user:password@postgres:5432/railway",
+        "postgresql://user:password@postgres:5432/railway?sslmode=require",
+        "postgresql://user:password@postgres:5432/railway?sslmode=verify-ca",
     ],
 )
-def test_parse_database_url_rejects_unverified_tls(url: str) -> None:
-    with pytest.raises(rotation.RotationError, match="sslmode_verify_full"):
+def test_parse_database_url_uses_explicit_verified_tls_even_when_dsn_omits_it(
+    url: str,
+) -> None:
+    parsed = rotation._parse_database_url(url)
+
+    # The psql subprocess receives separate host/user/database args, not this
+    # DSN. PGSSLMODE=verify-full and PGSSLROOTCERT are set explicitly there.
+    assert parsed["sslmode"] == "verify-full"
+
+
+@pytest.mark.parametrize("sslmode", ["disable", "allow", "prefer"])
+def test_parse_database_url_rejects_explicit_weak_tls_modes(sslmode: str) -> None:
+    url = (
+        "postgresql://user:password@postgres:5432/railway"
+        f"?sslmode={sslmode}"
+    )
+    with pytest.raises(rotation.RotationError, match="requests_weak_tls"):
         rotation._parse_database_url(url)
 
 

@@ -141,9 +141,9 @@ def _parse_database_url(value: str, *, expected_user: str | None = None) -> dict
     password = urllib.parse.unquote(parts.password)
     database = urllib.parse.unquote(parts.path.lstrip("/"))
     query = urllib.parse.parse_qs(parts.query, keep_blank_values=True)
-    sslmode = query.get("sslmode", [""])[-1].lower()
-    if sslmode != "verify-full":
-        raise RotationError("database_url_must_use_sslmode_verify_full")
+    requested_sslmode = query.get("sslmode", [""])[-1].lower()
+    if requested_sslmode in {"disable", "allow", "prefer"}:
+        raise RotationError("database_url_requests_weak_tls")
     if expected_user is not None and username != expected_user:
         raise RotationError("database_url_role_mismatch")
 
@@ -153,7 +153,9 @@ def _parse_database_url(value: str, *, expected_user: str | None = None) -> dict
         "username": username,
         "password": password,
         "database": database,
-        "sslmode": sslmode,
+        # _run_psql decomposes the DSN into separate host/user/database args and
+        # sets PGSSLMODE plus PGSSLROOTCERT explicitly for every connection.
+        "sslmode": "verify-full",
     }
 
 
