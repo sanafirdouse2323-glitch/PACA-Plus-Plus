@@ -385,6 +385,76 @@ WHERE ns.nspname NOT LIKE 'pg_%'
   )
 ORDER BY ns.nspname, proc.proname, identity_arguments;
 
+\echo '=== Stored routines with source-text references to sequences used by legacy operational tables ==='
+WITH legacy_sequences AS (
+    SELECT DISTINCT
+           sequence_relation.oid,
+           sequence_ns.nspname AS sequence_schema,
+           sequence_relation.relname AS sequence_name
+    FROM pg_class AS sequence_relation
+    JOIN pg_namespace AS sequence_ns
+      ON sequence_ns.oid = sequence_relation.relnamespace
+    JOIN pg_depend AS ownership_dependency
+      ON ownership_dependency.classid = 'pg_class'::regclass
+     AND ownership_dependency.objid = sequence_relation.oid
+     AND ownership_dependency.refclassid = 'pg_class'::regclass
+     AND ownership_dependency.deptype IN ('a', 'i')
+    JOIN pg_class AS owning_relation
+      ON owning_relation.oid = ownership_dependency.refobjid
+    JOIN pg_namespace AS owning_ns
+      ON owning_ns.oid = owning_relation.relnamespace
+    WHERE sequence_relation.relkind = 'S'
+      AND owning_ns.nspname = 'public'
+      AND owning_relation.relname IN (
+          'incidents', 'policy_assignments', 'policy_versions'
+      )
+    UNION
+    SELECT DISTINCT
+           sequence_relation.oid,
+           sequence_ns.nspname AS sequence_schema,
+           sequence_relation.relname AS sequence_name
+    FROM pg_class AS sequence_relation
+    JOIN pg_namespace AS sequence_ns
+      ON sequence_ns.oid = sequence_relation.relnamespace
+    JOIN pg_depend AS default_dependency
+      ON default_dependency.classid = 'pg_attrdef'::regclass
+     AND default_dependency.refclassid = 'pg_class'::regclass
+     AND default_dependency.refobjid = sequence_relation.oid
+    JOIN pg_attrdef AS column_default
+      ON column_default.oid = default_dependency.objid
+    JOIN pg_class AS default_relation
+      ON default_relation.oid = column_default.adrelid
+    JOIN pg_namespace AS default_ns
+      ON default_ns.oid = default_relation.relnamespace
+    WHERE sequence_relation.relkind = 'S'
+      AND default_ns.nspname = 'public'
+      AND default_relation.relname IN (
+          'incidents', 'policy_assignments', 'policy_versions'
+      )
+)
+SELECT routine_ns.nspname AS routine_schema,
+       routine.proname AS routine_name,
+       pg_get_function_identity_arguments(routine.oid) AS identity_arguments,
+       pg_get_userbyid(routine.proowner) AS routine_owner,
+       routine.prosecdef AS security_definer,
+       array_agg(
+           DISTINCT legacy_sequences.sequence_schema || '.' || legacy_sequences.sequence_name
+           ORDER BY legacy_sequences.sequence_schema || '.' || legacy_sequences.sequence_name
+       ) AS referenced_legacy_sequences
+FROM legacy_sequences
+JOIN pg_proc AS routine
+  ON position(
+      lower(legacy_sequences.sequence_name)
+      IN lower(COALESCE(routine.prosrc, ''))
+  ) > 0
+JOIN pg_namespace AS routine_ns
+  ON routine_ns.oid = routine.pronamespace
+WHERE routine_ns.nspname NOT LIKE 'pg_%'
+  AND routine_ns.nspname <> 'information_schema'
+GROUP BY routine_ns.nspname, routine.oid, routine.proname,
+         routine.proowner, routine.prosecdef
+ORDER BY routine_ns.nspname, routine.proname, identity_arguments;
+
 \echo '=== Non-system views and materialized views with relation dependencies ==='
 SELECT dependent_ns.nspname AS view_schema,
        dependent_relation.relname AS view_name,
