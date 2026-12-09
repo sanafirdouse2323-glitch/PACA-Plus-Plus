@@ -312,8 +312,9 @@ WHERE sequence_relation.relkind = 'S'
 ORDER BY owning_ns.nspname, owning_relation.relname,
          sequence_ns.nspname, sequence_relation.relname;
 
-\echo '=== Catalog dependency edges involving legacy PACA operational relations ==='
+\echo '=== Inbound and outbound catalog dependency edges for legacy PACA relations ==='
 SELECT target.relname AS legacy_relation,
+       'inbound'::text AS dependency_direction,
        pg_describe_object(dependency.classid, dependency.objid, dependency.objsubid) AS dependent_object,
        pg_describe_object(dependency.refclassid, dependency.refobjid, dependency.refobjsubid) AS referenced_object,
        dependency.deptype
@@ -323,7 +324,19 @@ JOIN pg_namespace AS target_ns ON target_ns.oid = target.relnamespace
 WHERE dependency.refclassid = 'pg_class'::regclass
   AND target_ns.nspname = 'public'
   AND target.relname IN ('incidents', 'policy_assignments', 'policy_versions')
-ORDER BY target.relname, dependent_object;
+UNION ALL
+SELECT target.relname AS legacy_relation,
+       'outbound'::text AS dependency_direction,
+       pg_describe_object(dependency.classid, dependency.objid, dependency.objsubid) AS dependent_object,
+       pg_describe_object(dependency.refclassid, dependency.refobjid, dependency.refobjsubid) AS referenced_object,
+       dependency.deptype
+FROM pg_depend AS dependency
+JOIN pg_class AS target ON target.oid = dependency.objid
+JOIN pg_namespace AS target_ns ON target_ns.oid = target.relnamespace
+WHERE dependency.classid = 'pg_class'::regclass
+  AND target_ns.nspname = 'public'
+  AND target.relname IN ('incidents', 'policy_assignments', 'policy_versions')
+ORDER BY legacy_relation, dependency_direction, dependent_object;
 
 \echo '=== Sequence dependencies in legacy operational column defaults ==='
 SELECT target.relname AS table_name,
