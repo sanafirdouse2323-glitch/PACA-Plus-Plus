@@ -18,7 +18,7 @@ SPEC.loader.exec_module(maintenance)
 
 
 def test_maintenance_listener_only_keeps_readiness_alive() -> None:
-    server = maintenance.http.server.ThreadingHTTPServer(
+    server = maintenance.ThreadingHTTPServer(
         ("127.0.0.1", 0),
         maintenance.MaintenanceHandler,
     )
