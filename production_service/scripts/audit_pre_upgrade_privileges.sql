@@ -176,7 +176,7 @@ FROM pg_namespace AS ns
 WHERE ns.nspname NOT LIKE 'pg_%'
   AND ns.nspname <> 'information_schema'
 UNION ALL
-SELECT 'relation relkind=' || rel.relkind,
+SELECT 'relation relkind=' || rel.relkind::text,
        ns.nspname || '.' || rel.relname,
        NULL::text,
        pg_get_userbyid(rel.relowner)
