@@ -455,3 +455,39 @@ def test_downstream_oauth_failure_stops_before_effect_request():
         assert observed_effect_requests == []
     finally:
         adapter.close()
+
+
+
+def test_http_adapter_propagates_request_and_trace_correlation(monkeypatch):
+    import paca_service.http_api_adapter as module
+
+    observed = []
+
+    def responder(req: httpx.Request) -> httpx.Response:
+        observed.append(req)
+        return httpx.Response(200, json={"ok": True})
+
+    monkeypatch.setattr(module, "current_request_id", lambda: "request-correlation-1")
+    monkeypatch.setattr(
+        module,
+        "current_traceparent_header",
+        lambda: "00-4bf92f3577b34da6a3ce929d0e0e4736-1234567890abcdef-01",
+    )
+    adapter = HttpAPIAdapter(
+        "https://internal.example",
+        {"document.read": {"method": "GET", "path": "/v1/documents/{resource_id}", "args_mode": "query"}},
+        bearer_token="service-secret",
+        timeout_seconds=1,
+        client=httpx.Client(transport=httpx.MockTransport(responder)),
+    )
+    try:
+        adapter.execute(
+            request("document.read", "doc-1", {}, {"resource": {"kind": "document"}})
+        )
+    finally:
+        adapter.close()
+
+    assert observed[0].headers["X-Request-ID"] == "request-correlation-1"
+    assert observed[0].headers["traceparent"] == (
+        "00-4bf92f3577b34da6a3ce929d0e0e4736-1234567890abcdef-01"
+    )
