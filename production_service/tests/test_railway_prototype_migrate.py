@@ -149,11 +149,50 @@ def test_postflight_checks_legacy_table_column_and_sequence_privileges() -> None
     assert "legacy_operational_relations_missing" in migration.POSTFLIGHT_SQL
     assert "has_any_column_privilege" in migration.POSTFLIGHT_SQL
     assert "has_any_column_privilege" in migration.RUNTIME_POSTFLIGHT_SQL
-    assert "CASE\\n              WHEN sequence_relation.relkind = 'S' THEN (" in migration.POSTFLIGHT_SQL
-    assert "CASE\\n              WHEN sequence_relation.relkind = 'S' THEN (" in migration.RUNTIME_POSTFLIGHT_SQL
+    assert "CASE\n              WHEN sequence_relation.relkind = 'S' THEN (" in migration.POSTFLIGHT_SQL
+    assert "CASE\n              WHEN sequence_relation.relkind = 'S' THEN (" in migration.RUNTIME_POSTFLIGHT_SQL
     assert "admin_is_superuser" in migration.ADMIN_IDENTITY_SQL
     assert "runtime_sessions" in migration.ADMIN_IDENTITY_SQL
 
+
+
+def test_preupgrade_inventory_captures_legacy_column_and_consumer_dependencies() -> None:
+    inventory_path = (
+        pathlib.Path(__file__).resolve().parents[1]
+        / "scripts"
+        / "audit_pre_upgrade_privileges.sql"
+    )
+    inventory = inventory_path.read_text(encoding="utf-8")
+
+    assert "Explicit non-system column ACL entries" in inventory
+    assert "attribute.attacl" in inventory
+    assert "Catalog dependency edges involving legacy PACA operational relations" in inventory
+    assert "Sequence dependencies in legacy operational column defaults" in inventory
+    assert "Stored routines with source-text references" in inventory
+
+
+def test_legacy_quarantine_revokes_column_access_and_preserves_relations() -> None:
+    grants_path = (
+        pathlib.Path(__file__).resolve().parents[1]
+        / "paca_service"
+        / "runtime_grants.sql"
+    )
+    grants = grants_path.read_text(encoding="utf-8")
+    quarantine = grants.split("DO $paca_quarantine_legacy_operational_tables$", 1)[1]
+
+    for relation_name in (
+        "ai_applications_legacy",
+        "ai_application_reviews_legacy",
+        "incidents",
+        "policy_assignments",
+        "policy_versions",
+    ):
+        assert relation_name in quarantine
+    assert "REVOKE ALL ON TABLE public.%I FROM PUBLIC, paca_runtime" in quarantine
+    assert "REVOKE ALL (%I) ON TABLE public.%I FROM PUBLIC, paca_runtime" in quarantine
+    assert "ALTER TABLE public.%I OWNER TO CURRENT_USER" in quarantine
+    assert "DROP TABLE" not in quarantine
+    assert "TRUNCATE" not in quarantine
 
 def test_apply_mode_requires_explicit_legacy_consumer_review() -> None:
     env = {
