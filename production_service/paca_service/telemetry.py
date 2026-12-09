@@ -59,6 +59,19 @@ def current_traceparent_header() -> str | None:
     return context.to_header() if context else None
 
 
+def child_traceparent_header() -> str | None:
+    """Create a distinct child span context for one outbound HTTP request."""
+    context = _CURRENT_TRACE.get()
+    if context is None:
+        return None
+    child = TraceContext(
+        trace_id=context.trace_id,
+        parent_id=secrets.token_hex(8),
+        trace_flags=context.trace_flags,
+    )
+    return child.to_header()
+
+
 def current_trace_id() -> str | None:
     context = _CURRENT_TRACE.get()
     return context.trace_id if context else None
