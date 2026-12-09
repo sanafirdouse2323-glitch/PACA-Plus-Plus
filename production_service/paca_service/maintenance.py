@@ -5,7 +5,6 @@ import os
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-
 MAINTENANCE_PAYLOAD = {
     "error": "maintenance",
     "detail": "PACA++ is temporarily unavailable during a controlled schema upgrade.",
