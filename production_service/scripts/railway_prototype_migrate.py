@@ -489,7 +489,7 @@ def _preflight(
     ca_path: str,
     child_env: dict[str, str],
     expected_database: str,
-) -> tuple[str, str]:
+) -> tuple[str, str, dict[str, int]]:
     identity_output = _run(
         _psql_args(admin_database, sql=ADMIN_IDENTITY_SQL, tuples_only=True),
         child_env,
@@ -552,7 +552,7 @@ def _verify_postflight(
             _psql_args(admin_database, sql_file=str(sql_file), tuples_only=True),
             admin_env,
             label="admin_postflight",
-            timeout=60,
+            timeout=150,
         )
     admin_report = _json_report(admin_output, "admin_postflight")
     role = admin_report.get("runtime_role")
