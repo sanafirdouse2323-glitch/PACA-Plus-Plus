@@ -846,6 +846,23 @@ def test_preupgrade_privilege_audit_requires_trusted_superuser_and_reports_read_
         assert "sslmode=verify-full" in database_uri_arg
         assert "sslrootcert=" in database_uri_arg
     assert report["event"] == "PACA_PROTOTYPE_PREUPGRADE_PRIVILEGE_AUDIT_PASS"
+    assert "all login roles and memberships" in report["inventory_scope"]
+    sql_text = Path(backup.__file__).with_name("audit_pre_upgrade_privileges.sql").read_text(
+        encoding="utf-8"
+    )
+    for section in (
+        "=== All direct role memberships ===",
+        "=== All database ACL entries",
+        "=== All non-system schema ACL entries ===",
+        "=== All non-system relation ACL entries",
+        "=== All non-system routine ACL entries",
+        "=== All non-system type ACL entries ===",
+        "=== All large-object ACL entries ===",
+        "=== All configured default ACL entries ===",
+        "=== Current database sessions",
+    ):
+        assert section in sql_text
+    assert "WHERE acl.grantee = 0" not in sql_text
     assert report["migration_operator"] == "postgres"
     assert report["operator_superuser"] is True
     assert report["changes_applied"] is False
