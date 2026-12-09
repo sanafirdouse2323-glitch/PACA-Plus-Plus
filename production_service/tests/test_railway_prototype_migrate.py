@@ -156,8 +156,74 @@ def test_postflight_checks_legacy_table_column_and_sequence_privileges() -> None
     assert "count(*) FROM public.incidents" in migration.LEGACY_ROW_COUNTS_SQL
     assert "count(*) FROM public.policy_assignments" in migration.LEGACY_ROW_COUNTS_SQL
     assert "count(*) FROM public.policy_versions" in migration.LEGACY_ROW_COUNTS_SQL
+    assert "__OPTIONAL_LEGACY_REGISTRY_ROW_COUNTS__" in migration.POSTFLIGHT_SQL
+    assert "legacy_registry_relations_present" in migration.POSTFLIGHT_SQL
+    assert "ai_applications_old_shape" in migration.LEGACY_REGISTRY_SHAPE_SQL
+    assert "ai_application_reviews_old_shape" in migration.LEGACY_REGISTRY_SHAPE_SQL
+    assert "application_id" in migration.LEGACY_REGISTRY_SHAPE_SQL
+    assert "reviewer_id" in migration.LEGACY_REGISTRY_SHAPE_SQL
+    assert "BEGIN READ ONLY" in migration.LEGACY_REGISTRY_SHAPE_SQL
+    assert "BEGIN READ ONLY" in migration.LEGACY_ROW_COUNTS_SQL
     assert "admin_is_superuser" in migration.ADMIN_IDENTITY_SQL
     assert "runtime_sessions" in migration.ADMIN_IDENTITY_SQL
+
+
+def test_registry_row_count_sources_and_postflight_are_shape_gated() -> None:
+    shape = {
+        "ai_applications_old_shape": True,
+        "ai_applications_legacy_exists": False,
+        "ai_application_reviews_old_shape": True,
+        "ai_application_reviews_legacy_exists": False,
+    }
+    sources = migration._legacy_registry_count_sources(shape)
+    assert sources == {
+        "ai_applications_legacy": "public.ai_applications",
+        "ai_application_reviews_legacy": "public.ai_application_reviews",
+    }
+    counts_sql = migration._legacy_registry_counts_sql(sources)
+    assert "count(*) FROM public.ai_applications" in counts_sql
+    assert "count(*) FROM public.ai_application_reviews" in counts_sql
+    assert "BEGIN READ ONLY" in counts_sql
+
+    postflight_sql = migration._postflight_sql({
+        "incidents": 4,
+        "policy_assignments": 2,
+        "policy_versions": 7,
+        "ai_applications_legacy": 1,
+        "ai_application_reviews_legacy": None,
+    })
+    assert "count(*) FROM public.ai_applications_legacy" in postflight_sql
+    assert "'ai_application_reviews_legacy', NULL" in postflight_sql
+    assert "__OPTIONAL_LEGACY_REGISTRY_ROW_COUNTS__" not in postflight_sql
+    assert "legacy_registry_relations_present" in postflight_sql
+
+
+def test_registry_preflight_rejects_ambiguous_archive_name_collision() -> None:
+    shape = {
+        "ai_applications_old_shape": True,
+        "ai_applications_legacy_exists": True,
+        "ai_application_reviews_old_shape": False,
+        "ai_application_reviews_legacy_exists": False,
+    }
+    with pytest.raises(
+        migration.MigrationError,
+        match="legacy_registry_name_collision_review_required",
+    ):
+        migration._legacy_registry_count_sources(shape)
+
+
+def test_registry_preflight_requires_boolean_catalogue_shape_flags() -> None:
+    shape = {
+        "ai_applications_old_shape": 1,
+        "ai_applications_legacy_exists": False,
+        "ai_application_reviews_old_shape": False,
+        "ai_application_reviews_legacy_exists": False,
+    }
+    with pytest.raises(
+        migration.MigrationError,
+        match="legacy_registry_shape_preflight_invalid",
+    ):
+        migration._legacy_registry_count_sources(shape)
 
 
 
@@ -296,6 +362,18 @@ def test_preflight_is_the_default_and_never_runs_migrations(
                 "policy_assignments": 2,
                 "policy_versions": 7,
             }) + "\n"
+        if label == "legacy_registry_shape_preflight":
+            return json.dumps({
+                "ai_applications_old_shape": True,
+                "ai_applications_legacy_exists": False,
+                "ai_application_reviews_old_shape": True,
+                "ai_application_reviews_legacy_exists": False,
+            }) + "\n"
+        if label == "legacy_registry_row_count_preflight":
+            return json.dumps({
+                "ai_applications_legacy": 1,
+                "ai_application_reviews_legacy": 1,
+            }) + "\n"
         raise AssertionError(f"unexpected operation: {label}")
 
     class FakeTemporaryDirectory:
@@ -322,13 +400,18 @@ def test_preflight_is_the_default_and_never_runs_migrations(
         "incidents": 4,
         "policy_assignments": 2,
         "policy_versions": 7,
+        "ai_applications_legacy": 1,
+        "ai_application_reviews_legacy": 1,
     }
     assert "PACA_MIGRATION_PREFLIGHT_PASS" in captured
     assert "Legacy operational relation row counts" in captured
+    assert "Legacy AI registry archive row counts" in captured
     assert calls == [
         "database_identity_preflight",
         "read_only_privilege_inventory",
         "legacy_row_count_preflight",
+        "legacy_registry_shape_preflight",
+        "legacy_registry_row_count_preflight",
     ]
     assert not any(label.startswith("migration_") for label in calls)
 
