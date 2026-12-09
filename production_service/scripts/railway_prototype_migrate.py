@@ -74,7 +74,6 @@ COMMIT;
 """
 
 POSTFLIGHT_SQL = r"""
-\getenv paca_runtime_password PACA_RUNTIME_PASSWORD
 \getenv paca_hmac_key PACA_TENANT_CONTEXT_HMAC_KEY
 \getenv paca_key_id PACA_TENANT_CONTEXT_KEY_ID
 BEGIN READ ONLY;
@@ -506,10 +505,24 @@ def _verify_postflight(
     }
 
 
+def _require_apply_acknowledgements(env: dict[str, str]) -> str:
+    if env.get("PACA_MIGRATION_BACKUP_VERIFIED", "").strip().lower() != "true":
+        raise MigrationError("verified_backup_acknowledgement_required")
+    if env.get("PACA_MIGRATION_MAINTENANCE_CONFIRMED", "").strip().lower() != "true":
+        raise MigrationError("maintenance_mode_acknowledgement_required")
+    if env.get("PACA_MIGRATION_APPLY_CONFIRMATION", "") != APPLY_CONFIRMATION:
+        raise MigrationError("explicit_migration_confirmation_required")
+    expected_digest = env.get("PACA_MIGRATION_PREFLIGHT_SHA256", "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", expected_digest):
+        raise MigrationError("preflight_inventory_sha256_required")
+    return expected_digest
+
+
 def migrate(env: dict[str, str]) -> dict:
     mode = env.get("PACA_MIGRATION_MODE", "preflight").strip().lower()
     if mode not in {"preflight", "apply"}:
         raise MigrationError("migration_mode_invalid")
+    expected_digest = _require_apply_acknowledgements(env) if mode == "apply" else None
 
     admin_url = _required(env, "DATABASE_URL")
     ca_pem = _required(env, "DB_CA_PEM")
@@ -563,13 +576,6 @@ def migrate(env: dict[str, str]) -> dict:
                 "inventory_sha256": digest,
             }
 
-        if env.get("PACA_MIGRATION_BACKUP_VERIFIED", "").strip().lower() != "true":
-            raise MigrationError("verified_backup_acknowledgement_required")
-        if env.get("PACA_MIGRATION_APPLY_CONFIRMATION", "") != APPLY_CONFIRMATION:
-            raise MigrationError("explicit_migration_confirmation_required")
-        expected_digest = env.get("PACA_MIGRATION_PREFLIGHT_SHA256", "").strip().lower()
-        if not re.fullmatch(r"[0-9a-f]{64}", expected_digest):
-            raise MigrationError("preflight_inventory_sha256_required")
         if expected_digest != digest:
             raise MigrationError("preflight_inventory_changed_review_required")
 
