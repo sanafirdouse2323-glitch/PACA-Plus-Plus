@@ -2,13 +2,13 @@ from __future__ import annotations
 
 import importlib.util
 import json
-from pathlib import Path
+import pathlib
 
 import pytest
 
 
 SCRIPT_PATH = (
-    Path(__file__).resolve().parents[1]
+    pathlib.Path(__file__).resolve().parents[1]
     / "scripts"
     / "rotate_runtime_role_password.py"
 )
@@ -129,7 +129,7 @@ def test_rotation_updates_role_then_verifies_new_runtime_login(
             return json.dumps(_admin_report())
         if label == "runtime_role_password_update":
             assert sql_file is not None
-            sql_text = Path(sql_file).read_text(encoding="ascii")
+            sql_text = pathlib.Path(sql_file).read_text(encoding="ascii")
             assert "\\getenv paca_runtime_password PACA_RUNTIME_PASSWORD" in sql_text
             assert "ALTER ROLE paca_runtime WITH PASSWORD :'paca_runtime_password';" in sql_text
             assert NEW_PASSWORD not in sql_text
