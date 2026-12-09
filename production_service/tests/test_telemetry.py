@@ -103,3 +103,29 @@ def test_json_log_formatter_emits_allowlisted_request_fields():
     assert payload["http_route"] == "/readyz"
     assert "authorization" not in payload
     assert "must-not-be-serialized" not in JsonLogFormatter().format(record)
+
+
+def test_each_outbound_child_traceparent_has_a_unique_span_id():
+    from paca_service.telemetry import (
+        _CURRENT_TRACE,
+        TraceContext,
+        child_traceparent_header,
+    )
+
+    token = _CURRENT_TRACE.set(
+        TraceContext(
+            trace_id="4bf92f3577b34da6a3ce929d0e0e4736",
+            parent_id="fedcba0987654321",
+            trace_flags="01",
+        )
+    )
+    try:
+        first = child_traceparent_header()
+        second = child_traceparent_header()
+    finally:
+        _CURRENT_TRACE.reset(token)
+
+    assert first is not None and second is not None
+    assert first.startswith("00-4bf92f3577b34da6a3ce929d0e0e4736-")
+    assert second.startswith("00-4bf92f3577b34da6a3ce929d0e0e4736-")
+    assert first != second
