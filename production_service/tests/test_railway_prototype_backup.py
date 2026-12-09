@@ -859,6 +859,11 @@ def test_preupgrade_privilege_audit_requires_trusted_superuser_and_reports_read_
         "=== All non-system type ACL entries ===",
         "=== All large-object ACL entries ===",
         "=== All configured default ACL entries ===",
+        "=== Non-internal triggers in non-system schemas ===",
+        "=== Row-level security policies in non-system schemas ===",
+        "=== Constraints on non-system relations ===",
+        "=== Sequences owned by legacy PACA operational tables ===",
+        "=== Non-system views and materialized views with relation dependencies ===",
         "=== Current database sessions",
     ):
         assert section in sql_text

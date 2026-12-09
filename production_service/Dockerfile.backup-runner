@@ -15,8 +15,20 @@ RUN python3 -m venv /opt/paca-venv \
 
 WORKDIR /app
 COPY production_service/scripts/railway_prototype_backup.py /app/railway_prototype_backup.py
-COPY production_service/scripts/audit_pre_upgrade_privileges.sql /app/audit_pre_upgrade_privileges.sql
 COPY production_service/scripts/rotate_runtime_role_password.py /app/rotate_runtime_role_password.py
+COPY production_service/scripts/railway_prototype_migrate.py /app/railway_prototype_migrate.py
+COPY production_service/scripts/audit_pre_upgrade_privileges.sql /app/audit_pre_upgrade_privileges.sql
+COPY production_service/db-init/000-runtime-role.sh /app/000-runtime-role.sh
+COPY production_service/db-init/003-tenant-context-key.sh /app/003-tenant-context-key.sh
+COPY production_service/paca_service/schema.sql /app/migrations/schema.sql
+COPY production_service/paca_service/security_monitoring.sql /app/migrations/security_monitoring.sql
+COPY production_service/paca_service/incident_management.sql /app/migrations/incident_management.sql
+COPY production_service/paca_service/enterprise_policy.sql /app/migrations/enterprise_policy.sql
+COPY production_service/paca_service/policy_inheritance.sql /app/migrations/policy_inheritance.sql
+COPY production_service/paca_service/risk_mitigation.sql /app/migrations/risk_mitigation.sql
+COPY production_service/paca_service/tenant_directory.sql /app/migrations/tenant_directory.sql
+COPY production_service/paca_service/evidence_vault.sql /app/migrations/evidence_vault.sql
+COPY production_service/paca_service/runtime_grants.sql /app/migrations/runtime_grants.sql
 
 # The helper runs once and exits. It uses gosu to run the isolated restore
 # cluster as the postgres OS user; remote source exports use DATABASE_URL.

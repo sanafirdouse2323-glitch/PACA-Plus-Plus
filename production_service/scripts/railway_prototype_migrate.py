@@ -1,0 +1,1131 @@
+"""Controlled one-shot Railway PostgreSQL schema preflight and migration."""
+
+import hashlib
+import json
+import os
+import pathlib
+import re
+import subprocess
+import tempfile
+import urllib.parse
+
+ROLE_NAME = "paca_runtime"
+EXPECTED_DATABASE = "railway"
+APPLY_CONFIRMATION = "APPLY_PACA_SCHEMA_MIGRATIONS"
+
+# The order is a contract shared with DEPLOYMENT.md and the Compose mounts.
+MIGRATIONS = (
+    ("schema", "/app/migrations/schema.sql"),
+    ("security_monitoring", "/app/migrations/security_monitoring.sql"),
+    ("incident_management", "/app/migrations/incident_management.sql"),
+    ("enterprise_policy", "/app/migrations/enterprise_policy.sql"),
+    ("policy_inheritance", "/app/migrations/policy_inheritance.sql"),
+    ("risk_mitigation", "/app/migrations/risk_mitigation.sql"),
+    ("tenant_directory", "/app/migrations/tenant_directory.sql"),
+    ("evidence_vault", "/app/migrations/evidence_vault.sql"),
+    ("runtime_grants", "/app/migrations/runtime_grants.sql"),
+)
+
+BASE_ENV_KEYS = {
+    "PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE",
+    "TZ", "TMPDIR", "TMP", "TEMP", "SYSTEMROOT",
+}
+EXTRA_ENV_KEYS = {
+    "POSTGRES_USER",
+    "POSTGRES_DB",
+    "PACA_RUNTIME_PASSWORD",
+    "PACA_TENANT_CONTEXT_HMAC_KEY",
+    "PACA_TENANT_CONTEXT_KEY_ID",
+}
+
+ADMIN_IDENTITY_SQL = r"""
+BEGIN READ ONLY;
+SET LOCAL statement_timeout = '10s';
+SELECT jsonb_build_object(
+    'database', current_database(),
+    'current_user', current_user,
+    'session_user', session_user,
+    'admin_is_superuser', COALESCE((SELECT rolsuper FROM pg_roles WHERE rolname = current_user), FALSE),
+    'runtime_sessions', (
+        SELECT count(*) FROM pg_stat_activity
+        WHERE datname = current_database() AND usename = 'paca_runtime'
+          AND pid <> pg_backend_pid()
+    ),
+    'runtime_role', (
+        SELECT jsonb_build_object(
+            'exists', TRUE,
+            'login', rolcanlogin,
+            'superuser', rolsuper,
+            'createdb', rolcreatedb,
+            'createrole', rolcreaterole,
+            'inherit', rolinherit,
+            'bypass_rls', rolbypassrls,
+            'replication', rolreplication
+        )
+        FROM pg_roles
+        WHERE rolname = 'paca_runtime'
+    ),
+    'runtime_role_exists', EXISTS (
+        SELECT 1 FROM pg_roles WHERE rolname = 'paca_runtime'
+    ),
+    'runtime_memberships', (
+        SELECT count(*)
+        FROM pg_auth_members AS membership
+        JOIN pg_roles AS member ON member.oid = membership.member
+        WHERE member.rolname = 'paca_runtime'
+    )
+)::text;
+COMMIT;
+"""
+
+LEGACY_ROW_COUNTS_SQL = r"""
+BEGIN READ ONLY;
+SET LOCAL statement_timeout = '120s';
+SELECT jsonb_build_object(
+    'incidents', (SELECT count(*) FROM public.incidents),
+    'policy_assignments', (SELECT count(*) FROM public.policy_assignments),
+    'policy_versions', (SELECT count(*) FROM public.policy_versions)
+)::text;
+COMMIT;
+"""
+
+POSTFLIGHT_SQL = r"""
+\getenv paca_hmac_key PACA_TENANT_CONTEXT_HMAC_KEY
+\getenv paca_key_id PACA_TENANT_CONTEXT_KEY_ID
+BEGIN READ ONLY;
+SET LOCAL statement_timeout = '120s';
+SELECT jsonb_build_object(
+    'database', current_database(),
+    'admin_user', current_user,
+    'admin_is_superuser', COALESCE((SELECT rolsuper FROM pg_roles WHERE rolname = current_user), FALSE),
+    'legacy_operational_relations_missing', (
+        SELECT COALESCE(jsonb_agg(required.table_name ORDER BY required.table_name), '[]'::jsonb)
+        FROM (VALUES
+            ('incidents'),
+            ('policy_assignments'),
+            ('policy_versions')
+        ) AS required(table_name)
+        LEFT JOIN pg_class AS relation
+          ON relation.relnamespace = 'public'::regnamespace
+         AND relation.relname = required.table_name
+         AND relation.relkind IN ('r', 'p')
+        WHERE relation.oid IS NULL
+    ),
+    'legacy_row_counts', jsonb_build_object(
+        'incidents', (SELECT count(*) FROM public.incidents),
+        'policy_assignments', (SELECT count(*) FROM public.policy_assignments),
+        'policy_versions', (SELECT count(*) FROM public.policy_versions)
+    ),
+    'legacy_runtime_table_privileges', (
+        SELECT COALESCE(jsonb_agg(relation.relname ORDER BY relation.relname), '[]'::jsonb)
+        FROM pg_class AS relation
+        JOIN pg_namespace AS ns ON ns.oid = relation.relnamespace
+        WHERE ns.nspname = 'public'
+          AND relation.relname IN (
+              'ai_applications_legacy',
+              'ai_application_reviews_legacy',
+              'incidents',
+              'policy_assignments',
+              'policy_versions'
+          )
+          AND relation.relkind IN ('r', 'p', 'v', 'm', 'f')
+          AND (
+              has_table_privilege('paca_runtime', relation.oid, 'SELECT')
+              OR has_table_privilege('paca_runtime', relation.oid, 'INSERT')
+              OR has_table_privilege('paca_runtime', relation.oid, 'UPDATE')
+              OR has_table_privilege('paca_runtime', relation.oid, 'DELETE')
+              OR has_table_privilege('paca_runtime', relation.oid, 'TRUNCATE')
+              OR has_table_privilege('paca_runtime', relation.oid, 'REFERENCES')
+              OR has_table_privilege('paca_runtime', relation.oid, 'TRIGGER')
+          )
+    ),
+    'legacy_runtime_column_privileges', (
+        SELECT COALESCE(jsonb_agg(relation.relname ORDER BY relation.relname), '[]'::jsonb)
+        FROM pg_class AS relation
+        JOIN pg_namespace AS ns ON ns.oid = relation.relnamespace
+        WHERE ns.nspname = 'public'
+          AND relation.relname IN (
+              'ai_applications_legacy',
+              'ai_application_reviews_legacy',
+              'incidents',
+              'policy_assignments',
+              'policy_versions'
+          )
+          AND relation.relkind IN ('r', 'p', 'v', 'm', 'f')
+          AND (
+              has_any_column_privilege('paca_runtime', relation.oid, 'SELECT')
+              OR has_any_column_privilege('paca_runtime', relation.oid, 'INSERT')
+              OR has_any_column_privilege('paca_runtime', relation.oid, 'UPDATE')
+              OR has_any_column_privilege('paca_runtime', relation.oid, 'REFERENCES')
+          )
+    ),
+    'legacy_relations_owned_by_runtime', (
+        SELECT COALESCE(jsonb_agg(relation.relname ORDER BY relation.relname), '[]'::jsonb)
+        FROM pg_class AS relation
+        JOIN pg_namespace AS ns ON ns.oid = relation.relnamespace
+        JOIN pg_roles AS owner_role ON owner_role.oid = relation.relowner
+        WHERE ns.nspname = 'public'
+          AND relation.relname IN (
+              'ai_applications_legacy',
+              'ai_application_reviews_legacy',
+              'incidents',
+              'policy_assignments',
+              'policy_versions'
+          )
+          AND owner_role.rolname = 'paca_runtime'
+    ),
+    'legacy_runtime_sequence_privileges', (
+        SELECT COALESCE(
+            jsonb_agg(legacy_sequence.relname ORDER BY legacy_sequence.sequence_schema, legacy_sequence.relname),
+            '[]'::jsonb
+        )
+        FROM (
+            SELECT DISTINCT
+                sequence_relation.oid,
+                sequence_relation.relkind,
+                sequence_ns.nspname AS sequence_schema,
+                sequence_relation.relname,
+                sequence_relation.relowner
+            FROM pg_class AS sequence_relation
+            JOIN pg_namespace AS sequence_ns
+              ON sequence_ns.oid = sequence_relation.relnamespace
+            JOIN pg_depend AS ownership_dependency
+              ON ownership_dependency.classid = 'pg_class'::regclass
+             AND ownership_dependency.objid = sequence_relation.oid
+             AND ownership_dependency.refclassid = 'pg_class'::regclass
+             AND ownership_dependency.deptype IN ('a', 'i')
+            JOIN pg_class AS owning_relation
+              ON owning_relation.oid = ownership_dependency.refobjid
+            JOIN pg_namespace AS owning_ns
+              ON owning_ns.oid = owning_relation.relnamespace
+            WHERE sequence_relation.relkind = 'S'
+              AND owning_ns.nspname = 'public'
+              AND owning_relation.relname IN ('ai_applications_legacy',
+            'ai_application_reviews_legacy',
+            'incidents',
+            'policy_assignments',
+            'policy_versions')
+            UNION
+            SELECT DISTINCT
+                sequence_relation.oid,
+                sequence_relation.relkind,
+                sequence_ns.nspname AS sequence_schema,
+                sequence_relation.relname,
+                sequence_relation.relowner
+            FROM pg_class AS sequence_relation
+            JOIN pg_namespace AS sequence_ns
+              ON sequence_ns.oid = sequence_relation.relnamespace
+            JOIN pg_depend AS default_dependency
+              ON default_dependency.classid = 'pg_attrdef'::regclass
+             AND default_dependency.refclassid = 'pg_class'::regclass
+             AND default_dependency.refobjid = sequence_relation.oid
+            JOIN pg_attrdef AS column_default
+              ON column_default.oid = default_dependency.objid
+            JOIN pg_class AS default_relation
+              ON default_relation.oid = column_default.adrelid
+            JOIN pg_namespace AS default_ns
+              ON default_ns.oid = default_relation.relnamespace
+            WHERE sequence_relation.relkind = 'S'
+              AND default_ns.nspname = 'public'
+              AND default_relation.relname IN ('ai_applications_legacy',
+            'ai_application_reviews_legacy',
+            'incidents',
+            'policy_assignments',
+            'policy_versions')
+        ) AS legacy_sequence
+
+        WHERE CASE WHEN legacy_sequence.relkind = 'S' THEN (
+            has_sequence_privilege('paca_runtime', legacy_sequence.oid, 'USAGE')
+            OR has_sequence_privilege('paca_runtime', legacy_sequence.oid, 'SELECT')
+            OR has_sequence_privilege('paca_runtime', legacy_sequence.oid, 'UPDATE')
+        ) ELSE FALSE END
+    ),
+    'legacy_sequences_owned_by_runtime', (
+        SELECT COALESCE(
+            jsonb_agg(legacy_sequence.relname ORDER BY legacy_sequence.sequence_schema, legacy_sequence.relname),
+            '[]'::jsonb
+        )
+        FROM (
+            SELECT DISTINCT
+                sequence_relation.oid,
+                sequence_relation.relkind,
+                sequence_ns.nspname AS sequence_schema,
+                sequence_relation.relname,
+                sequence_relation.relowner
+            FROM pg_class AS sequence_relation
+            JOIN pg_namespace AS sequence_ns
+              ON sequence_ns.oid = sequence_relation.relnamespace
+            JOIN pg_depend AS ownership_dependency
+              ON ownership_dependency.classid = 'pg_class'::regclass
+             AND ownership_dependency.objid = sequence_relation.oid
+             AND ownership_dependency.refclassid = 'pg_class'::regclass
+             AND ownership_dependency.deptype IN ('a', 'i')
+            JOIN pg_class AS owning_relation
+              ON owning_relation.oid = ownership_dependency.refobjid
+            JOIN pg_namespace AS owning_ns
+              ON owning_ns.oid = owning_relation.relnamespace
+            WHERE sequence_relation.relkind = 'S'
+              AND owning_ns.nspname = 'public'
+              AND owning_relation.relname IN ('ai_applications_legacy',
+            'ai_application_reviews_legacy',
+            'incidents',
+            'policy_assignments',
+            'policy_versions')
+            UNION
+            SELECT DISTINCT
+                sequence_relation.oid,
+                sequence_relation.relkind,
+                sequence_ns.nspname AS sequence_schema,
+                sequence_relation.relname,
+                sequence_relation.relowner
+            FROM pg_class AS sequence_relation
+            JOIN pg_namespace AS sequence_ns
+              ON sequence_ns.oid = sequence_relation.relnamespace
+            JOIN pg_depend AS default_dependency
+              ON default_dependency.classid = 'pg_attrdef'::regclass
+             AND default_dependency.refclassid = 'pg_class'::regclass
+             AND default_dependency.refobjid = sequence_relation.oid
+            JOIN pg_attrdef AS column_default
+              ON column_default.oid = default_dependency.objid
+            JOIN pg_class AS default_relation
+              ON default_relation.oid = column_default.adrelid
+            JOIN pg_namespace AS default_ns
+              ON default_ns.oid = default_relation.relnamespace
+            WHERE sequence_relation.relkind = 'S'
+              AND default_ns.nspname = 'public'
+              AND default_relation.relname IN ('ai_applications_legacy',
+            'ai_application_reviews_legacy',
+            'incidents',
+            'policy_assignments',
+            'policy_versions')
+        ) AS legacy_sequence
+
+        JOIN pg_roles AS owner_role ON owner_role.oid = legacy_sequence.relowner
+        WHERE owner_role.rolname = 'paca_runtime'
+    ),
+    'runtime_role', (
+        SELECT jsonb_build_object(
+            'exists', TRUE,
+            'login', rolcanlogin,
+            'superuser', rolsuper,
+            'createdb', rolcreatedb,
+            'createrole', rolcreaterole,
+            'inherit', rolinherit,
+            'bypass_rls', rolbypassrls,
+            'replication', rolreplication
+        )
+        FROM pg_roles
+        WHERE rolname = 'paca_runtime'
+    ),
+    'runtime_memberships', (
+        SELECT count(*)
+        FROM pg_auth_members AS membership
+        JOIN pg_roles AS member ON member.oid = membership.member
+        WHERE member.rolname = 'paca_runtime'
+    ),
+    'required_tables_missing', (
+        SELECT COALESCE(jsonb_agg(required.table_name ORDER BY required.table_name), '[]'::jsonb)
+        FROM (VALUES
+            ('protected_resources'),
+            ('authz_permits'),
+            ('authz_executions'),
+            ('audit_events'),
+            ('ai_applications'),
+            ('ai_application_reviews'),
+            ('ai_risks'),
+            ('ai_risk_history'),
+            ('security_alerts'),
+            ('security_alert_history'),
+            ('security_incidents'),
+            ('security_incident_history'),
+            ('ai_application_policies'),
+            ('ai_application_policy_versions'),
+            ('ai_application_policy_history'),
+            ('ai_policy_scope_assignments'),
+            ('ai_risk_mitigations'),
+            ('ai_risk_mitigation_history'),
+            ('ai_risk_mitigation_evidence'),
+            ('ai_risk_mitigation_evidence_history'),
+            ('ai_tenant_directory_members'),
+            ('ai_tenant_directory_settings'),
+            ('ai_tenant_directory_history'),
+            ('ai_risk_mitigation_evidence_blobs')
+        ) AS required(table_name)
+        LEFT JOIN pg_class AS relation
+          ON relation.relnamespace = 'public'::regnamespace
+         AND relation.relname = required.table_name
+         AND relation.relkind IN ('r', 'p')
+        WHERE relation.oid IS NULL
+    ),
+    'tables_without_rls', (
+        SELECT COALESCE(jsonb_agg(required.table_name ORDER BY required.table_name), '[]'::jsonb)
+        FROM (VALUES
+            ('protected_resources'),
+            ('authz_permits'),
+            ('authz_executions'),
+            ('audit_events'),
+            ('ai_applications'),
+            ('ai_application_reviews'),
+            ('ai_risks'),
+            ('ai_risk_history'),
+            ('security_alerts'),
+            ('security_alert_history'),
+            ('security_incidents'),
+            ('security_incident_history'),
+            ('ai_application_policies'),
+            ('ai_application_policy_versions'),
+            ('ai_application_policy_history'),
+            ('ai_policy_scope_assignments'),
+            ('ai_risk_mitigations'),
+            ('ai_risk_mitigation_history'),
+            ('ai_risk_mitigation_evidence'),
+            ('ai_risk_mitigation_evidence_history'),
+            ('ai_tenant_directory_members'),
+            ('ai_tenant_directory_settings'),
+            ('ai_tenant_directory_history'),
+            ('ai_risk_mitigation_evidence_blobs')
+        ) AS required(table_name)
+        JOIN pg_class AS relation
+          ON relation.relnamespace = 'public'::regnamespace
+         AND relation.relname = required.table_name
+         AND relation.relkind IN ('r', 'p')
+        WHERE NOT relation.relrowsecurity
+    ),
+    'hmac_key_store', (
+        SELECT jsonb_build_object(
+            'exists', count(*) > 0,
+            'enabled_count', count(*) FILTER (WHERE enabled),
+            'configured_key_exists', COALESCE(bool_or(
+                key_id = :'paca_key_id'
+                AND enabled
+                AND public.paca_constant_time_equal(
+                    key_material,
+                    decode(:'paca_hmac_key', 'hex')
+                )
+            ), FALSE),
+            'configured_key_only_enabled', count(*) FILTER (WHERE enabled) = 1
+                AND COALESCE(bool_or(
+                    key_id = :'paca_key_id'
+                    AND enabled
+                    AND public.paca_constant_time_equal(
+                        key_material,
+                        decode(:'paca_hmac_key', 'hex')
+                    )
+                ), FALSE)
+        )
+        FROM paca_private.tenant_context_keys
+    )
+)::text;
+COMMIT;
+"""
+
+RUNTIME_POSTFLIGHT_SQL = r"""
+BEGIN READ ONLY;
+SET LOCAL statement_timeout = '10s';
+SELECT jsonb_build_object(
+    'current_user', current_user,
+    'session_user', session_user,
+    'role_memberships', (
+        SELECT count(*)
+        FROM pg_auth_members AS membership
+        JOIN pg_roles AS member ON member.oid = membership.member
+        WHERE member.rolname = current_user
+    ),
+    'legacy_runtime_table_privileges', (
+        SELECT COALESCE(jsonb_agg(relation.relname ORDER BY relation.relname), '[]'::jsonb)
+        FROM pg_class AS relation
+        JOIN pg_namespace AS ns ON ns.oid = relation.relnamespace
+        WHERE ns.nspname = 'public'
+          AND relation.relname IN (
+              'ai_applications_legacy',
+              'ai_application_reviews_legacy',
+              'incidents',
+              'policy_assignments',
+              'policy_versions'
+          )
+          AND relation.relkind IN ('r', 'p', 'v', 'm', 'f')
+          AND (
+              has_table_privilege(current_user, relation.oid, 'SELECT')
+              OR has_table_privilege(current_user, relation.oid, 'INSERT')
+              OR has_table_privilege(current_user, relation.oid, 'UPDATE')
+              OR has_table_privilege(current_user, relation.oid, 'DELETE')
+              OR has_table_privilege(current_user, relation.oid, 'TRUNCATE')
+              OR has_table_privilege(current_user, relation.oid, 'REFERENCES')
+              OR has_table_privilege(current_user, relation.oid, 'TRIGGER')
+          )
+    ),
+    'legacy_runtime_column_privileges', (
+        SELECT COALESCE(jsonb_agg(relation.relname ORDER BY relation.relname), '[]'::jsonb)
+        FROM pg_class AS relation
+        JOIN pg_namespace AS ns ON ns.oid = relation.relnamespace
+        WHERE ns.nspname = 'public'
+          AND relation.relname IN (
+              'ai_applications_legacy',
+              'ai_application_reviews_legacy',
+              'incidents',
+              'policy_assignments',
+              'policy_versions'
+          )
+          AND relation.relkind IN ('r', 'p', 'v', 'm', 'f')
+          AND (
+              has_any_column_privilege(current_user, relation.oid, 'SELECT')
+              OR has_any_column_privilege(current_user, relation.oid, 'INSERT')
+              OR has_any_column_privilege(current_user, relation.oid, 'UPDATE')
+              OR has_any_column_privilege(current_user, relation.oid, 'REFERENCES')
+          )
+    ),
+    'legacy_relations_owned_by_runtime', (
+        SELECT COALESCE(jsonb_agg(relation.relname ORDER BY relation.relname), '[]'::jsonb)
+        FROM pg_class AS relation
+        JOIN pg_namespace AS ns ON ns.oid = relation.relnamespace
+        JOIN pg_roles AS owner_role ON owner_role.oid = relation.relowner
+        WHERE ns.nspname = 'public'
+          AND relation.relname IN (
+              'ai_applications_legacy',
+              'ai_application_reviews_legacy',
+              'incidents',
+              'policy_assignments',
+              'policy_versions'
+          )
+          AND owner_role.rolname = current_user
+    ),
+    'legacy_runtime_sequence_privileges', (
+        SELECT COALESCE(
+            jsonb_agg(legacy_sequence.relname ORDER BY legacy_sequence.sequence_schema, legacy_sequence.relname),
+            '[]'::jsonb
+        )
+        FROM (
+            SELECT DISTINCT
+                sequence_relation.oid,
+                sequence_relation.relkind,
+                sequence_ns.nspname AS sequence_schema,
+                sequence_relation.relname,
+                sequence_relation.relowner
+            FROM pg_class AS sequence_relation
+            JOIN pg_namespace AS sequence_ns
+              ON sequence_ns.oid = sequence_relation.relnamespace
+            JOIN pg_depend AS ownership_dependency
+              ON ownership_dependency.classid = 'pg_class'::regclass
+             AND ownership_dependency.objid = sequence_relation.oid
+             AND ownership_dependency.refclassid = 'pg_class'::regclass
+             AND ownership_dependency.deptype IN ('a', 'i')
+            JOIN pg_class AS owning_relation
+              ON owning_relation.oid = ownership_dependency.refobjid
+            JOIN pg_namespace AS owning_ns
+              ON owning_ns.oid = owning_relation.relnamespace
+            WHERE sequence_relation.relkind = 'S'
+              AND owning_ns.nspname = 'public'
+              AND owning_relation.relname IN ('ai_applications_legacy',
+            'ai_application_reviews_legacy',
+            'incidents',
+            'policy_assignments',
+            'policy_versions')
+            UNION
+            SELECT DISTINCT
+                sequence_relation.oid,
+                sequence_relation.relkind,
+                sequence_ns.nspname AS sequence_schema,
+                sequence_relation.relname,
+                sequence_relation.relowner
+            FROM pg_class AS sequence_relation
+            JOIN pg_namespace AS sequence_ns
+              ON sequence_ns.oid = sequence_relation.relnamespace
+            JOIN pg_depend AS default_dependency
+              ON default_dependency.classid = 'pg_attrdef'::regclass
+             AND default_dependency.refclassid = 'pg_class'::regclass
+             AND default_dependency.refobjid = sequence_relation.oid
+            JOIN pg_attrdef AS column_default
+              ON column_default.oid = default_dependency.objid
+            JOIN pg_class AS default_relation
+              ON default_relation.oid = column_default.adrelid
+            JOIN pg_namespace AS default_ns
+              ON default_ns.oid = default_relation.relnamespace
+            WHERE sequence_relation.relkind = 'S'
+              AND default_ns.nspname = 'public'
+              AND default_relation.relname IN ('ai_applications_legacy',
+            'ai_application_reviews_legacy',
+            'incidents',
+            'policy_assignments',
+            'policy_versions')
+        ) AS legacy_sequence
+
+        WHERE CASE WHEN legacy_sequence.relkind = 'S' THEN (
+            has_sequence_privilege(current_user, legacy_sequence.oid, 'USAGE')
+            OR has_sequence_privilege(current_user, legacy_sequence.oid, 'SELECT')
+            OR has_sequence_privilege(current_user, legacy_sequence.oid, 'UPDATE')
+        ) ELSE FALSE END
+    ),
+    'legacy_sequences_owned_by_runtime', (
+        SELECT COALESCE(
+            jsonb_agg(legacy_sequence.relname ORDER BY legacy_sequence.sequence_schema, legacy_sequence.relname),
+            '[]'::jsonb
+        )
+        FROM (
+            SELECT DISTINCT
+                sequence_relation.oid,
+                sequence_relation.relkind,
+                sequence_ns.nspname AS sequence_schema,
+                sequence_relation.relname,
+                sequence_relation.relowner
+            FROM pg_class AS sequence_relation
+            JOIN pg_namespace AS sequence_ns
+              ON sequence_ns.oid = sequence_relation.relnamespace
+            JOIN pg_depend AS ownership_dependency
+              ON ownership_dependency.classid = 'pg_class'::regclass
+             AND ownership_dependency.objid = sequence_relation.oid
+             AND ownership_dependency.refclassid = 'pg_class'::regclass
+             AND ownership_dependency.deptype IN ('a', 'i')
+            JOIN pg_class AS owning_relation
+              ON owning_relation.oid = ownership_dependency.refobjid
+            JOIN pg_namespace AS owning_ns
+              ON owning_ns.oid = owning_relation.relnamespace
+            WHERE sequence_relation.relkind = 'S'
+              AND owning_ns.nspname = 'public'
+              AND owning_relation.relname IN ('ai_applications_legacy',
+            'ai_application_reviews_legacy',
+            'incidents',
+            'policy_assignments',
+            'policy_versions')
+            UNION
+            SELECT DISTINCT
+                sequence_relation.oid,
+                sequence_relation.relkind,
+                sequence_ns.nspname AS sequence_schema,
+                sequence_relation.relname,
+                sequence_relation.relowner
+            FROM pg_class AS sequence_relation
+            JOIN pg_namespace AS sequence_ns
+              ON sequence_ns.oid = sequence_relation.relnamespace
+            JOIN pg_depend AS default_dependency
+              ON default_dependency.classid = 'pg_attrdef'::regclass
+             AND default_dependency.refclassid = 'pg_class'::regclass
+             AND default_dependency.refobjid = sequence_relation.oid
+            JOIN pg_attrdef AS column_default
+              ON column_default.oid = default_dependency.objid
+            JOIN pg_class AS default_relation
+              ON default_relation.oid = column_default.adrelid
+            JOIN pg_namespace AS default_ns
+              ON default_ns.oid = default_relation.relnamespace
+            WHERE sequence_relation.relkind = 'S'
+              AND default_ns.nspname = 'public'
+              AND default_relation.relname IN ('ai_applications_legacy',
+            'ai_application_reviews_legacy',
+            'incidents',
+            'policy_assignments',
+            'policy_versions')
+        ) AS legacy_sequence
+
+        JOIN pg_roles AS owner_role ON owner_role.oid = legacy_sequence.relowner
+        WHERE owner_role.rolname = current_user
+    ),
+    'role_least_privilege', COALESCE((
+        SELECT rolcanlogin
+           AND NOT rolsuper
+           AND NOT rolcreatedb
+           AND NOT rolcreaterole
+           AND NOT rolinherit
+           AND NOT rolbypassrls
+           AND NOT rolreplication
+        FROM pg_roles
+        WHERE rolname = current_user
+    ), FALSE),
+    'database_create', has_database_privilege(current_user, current_database(), 'CREATE'),
+    'public_schema_usage', has_schema_privilege(current_user, 'public', 'USAGE'),
+    'public_schema_create', has_schema_privilege(current_user, 'public', 'CREATE'),
+    'private_schema_usage', has_schema_privilege(current_user, 'paca_private', 'USAGE'),
+    'private_key_select', COALESCE((
+        SELECT CASE
+            WHEN has_schema_privilege(current_user, private_schema.oid, 'USAGE') THEN
+                COALESCE((
+                    SELECT has_table_privilege(current_user, private_table.oid, 'SELECT')
+                    FROM pg_class AS private_table
+                    WHERE private_table.relnamespace = private_schema.oid
+                      AND private_table.relname = 'tenant_context_keys'
+                      AND private_table.relkind IN ('r', 'p')
+                ), FALSE)
+            ELSE FALSE
+        END
+        FROM pg_namespace AS private_schema
+        WHERE private_schema.nspname = 'paca_private'
+    ), FALSE),
+    'row_security_setting', current_setting('row_security')
+)::text;
+COMMIT;
+"""
+
+
+class MigrationError(RuntimeError):
+    """A safe migration check or operation failed."""
+
+
+def _required(env: dict[str, str], name: str) -> str:
+    value = env.get(name, "").strip()
+    if not value:
+        raise MigrationError(f"required_setting_missing:{name}")
+    return value
+
+
+def _parse_database_url(value: str, expected_user: str) -> dict[str, str | int]:
+    parts = urllib.parse.urlsplit(value)
+    if parts.scheme not in {"postgres", "postgresql"}:
+        raise MigrationError("database_url_scheme_invalid")
+    if not parts.hostname or not parts.username or not parts.password:
+        raise MigrationError("database_url_credentials_or_host_missing")
+    if not parts.path or parts.path == "/":
+        raise MigrationError("database_url_database_missing")
+    query = urllib.parse.parse_qs(parts.query, keep_blank_values=True)
+    requested_sslmode = query.get("sslmode", [""])[-1].lower()
+    if requested_sslmode in {"disable", "allow", "prefer"}:
+        raise MigrationError("database_url_requests_weak_tls")
+    username = urllib.parse.unquote(parts.username)
+    if username != expected_user:
+        raise MigrationError("database_url_role_mismatch")
+    return {
+        "host": parts.hostname,
+        "port": parts.port or 5432,
+        "username": username,
+        "password": urllib.parse.unquote(parts.password),
+        "database": urllib.parse.unquote(parts.path.lstrip("/")),
+    }
+
+
+def _child_environment(
+    database: dict[str, str | int],
+    ca_path: str,
+    extra: dict[str, str] | None = None,
+) -> dict[str, str]:
+    child = {
+        name: value
+        for name, value in os.environ.items()
+        if name in BASE_ENV_KEYS
+    }
+    if extra:
+        unexpected = set(extra) - EXTRA_ENV_KEYS
+        if unexpected:
+            raise MigrationError("subprocess_environment_contains_unapproved_variables")
+        child.update(extra)
+    child.update({
+        "PGHOST": str(database["host"]),
+        "PGPORT": str(database["port"]),
+        "PGUSER": str(database["username"]),
+        "PGDATABASE": str(database["database"]),
+        "PGPASSWORD": str(database["password"]),
+        "PGSSLMODE": "verify-full",
+        "PGSSLROOTCERT": ca_path,
+        "PGCONNECT_TIMEOUT": "10",
+        "PGAPPNAME": "paca-prototype-migration",
+    })
+    return child
+
+
+def _psql_args(
+    database: dict[str, str | int],
+    *,
+    sql: str | None = None,
+    sql_file: str | None = None,
+    tuples_only: bool = False,
+) -> list[str]:
+    if (sql is None) == (sql_file is None):
+        raise ValueError("provide exactly one of sql or sql_file")
+    args = [
+        "psql", "--no-psqlrc", "--quiet", "--set=ON_ERROR_STOP=1",
+        "--host", str(database["host"]),
+        "--port", str(database["port"]),
+        "--username", str(database["username"]),
+        "--dbname", str(database["database"]),
+    ]
+    if tuples_only:
+        args.extend(["--tuples-only", "--no-align"])
+    if sql is not None:
+        args.extend(["--command", sql])
+    else:
+        args.extend(["--file", str(sql_file)])
+    return args
+
+
+def _run(
+    args: list[str],
+    child_env: dict[str, str],
+    *,
+    label: str,
+    timeout: int = 600,
+) -> str:
+    try:
+        result = subprocess.run(
+            args,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env=child_env,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise MigrationError(f"{label}_timed_out") from exc
+    if result.returncode != 0:
+        # Do not report arguments, DSNs, stderr or child environment. The
+        # psql process may include connection detail in its diagnostics.
+        raise MigrationError(f"{label}_failed:exit_{result.returncode}")
+    return result.stdout
+
+
+def _json_report(value: str, label: str) -> dict:
+    try:
+        parsed = json.loads(value.strip().splitlines()[-1])
+    except (IndexError, TypeError, json.JSONDecodeError) as exc:
+        raise MigrationError(f"{label}_invalid_report") from exc
+    if not isinstance(parsed, dict):
+        raise MigrationError(f"{label}_invalid_report")
+    return parsed
+
+
+def _check_identity_report(report: dict, expected_database: str) -> None:
+    role = report.get("runtime_role")
+    if (
+        report.get("database") != expected_database
+        or report.get("current_user") != "postgres"
+        or report.get("session_user") != "postgres"
+        or report.get("admin_is_superuser") is not True
+        or report.get("runtime_sessions") != 0
+        or report.get("runtime_role_exists") is not True
+        or not isinstance(role, dict)
+        or role.get("login") is not True
+        or role.get("superuser") is not False
+        or role.get("createdb") is not False
+        or role.get("createrole") is not False
+        or role.get("inherit") is not False
+        or role.get("bypass_rls") is not False
+        or role.get("replication") is not False
+        or report.get("runtime_memberships") != 0
+    ):
+        raise MigrationError("database_admin_or_runtime_role_preflight_failed")
+
+
+def _execute_sql_file(
+    database: dict[str, str | int],
+    ca_path: str,
+    child_env: dict[str, str],
+    path: str,
+    label: str,
+) -> str:
+    return _run(
+        _psql_args(database, sql_file=path),
+        child_env,
+        label=label,
+    )
+
+
+def _preflight(
+    admin_database: dict[str, str | int],
+    ca_path: str,
+    child_env: dict[str, str],
+    expected_database: str,
+) -> tuple[str, str, dict[str, int]]:
+    identity_output = _run(
+        _psql_args(admin_database, sql=ADMIN_IDENTITY_SQL, tuples_only=True),
+        child_env,
+        label="database_identity_preflight",
+        timeout=30,
+    )
+    identity = _json_report(identity_output, "database_identity_preflight")
+    _check_identity_report(identity, expected_database)
+
+    inventory_output = _execute_sql_file(
+        admin_database,
+        ca_path,
+        child_env,
+        "/app/audit_pre_upgrade_privileges.sql",
+        "read_only_privilege_inventory",
+    )
+    counts_output = _run(
+        _psql_args(admin_database, sql=LEGACY_ROW_COUNTS_SQL, tuples_only=True),
+        child_env,
+        label="legacy_row_count_preflight",
+        timeout=150,
+    )
+    legacy_row_counts = _json_report(counts_output, "legacy_row_count_preflight")
+    expected_relations = {"incidents", "policy_assignments", "policy_versions"}
+    if (
+        set(legacy_row_counts) != expected_relations
+        or any(
+            not isinstance(row_count, int)
+            or isinstance(row_count, bool)
+            or row_count < 0
+            for row_count in legacy_row_counts.values()
+        )
+    ):
+        raise MigrationError("legacy_row_count_preflight_invalid")
+
+    inventory_output = (
+        inventory_output.rstrip()
+        + chr(10)
+        + "=== Legacy operational relation row counts ==="
+        + chr(10)
+        + json.dumps(legacy_row_counts, sort_keys=True, separators=(",", ":"))
+        + chr(10)
+    )
+    inventory_digest = hashlib.sha256(inventory_output.encode("utf-8")).hexdigest()
+    return inventory_output, inventory_digest, legacy_row_counts
+
+
+def _verify_postflight(
+    admin_database: dict[str, str | int],
+    runtime_database: dict[str, str | int],
+    admin_env: dict[str, str],
+    runtime_env: dict[str, str],
+    expected_database: str,
+    expected_key_id: str,
+    expected_legacy_row_counts: dict[str, int],
+) -> dict:
+    with tempfile.TemporaryDirectory(prefix="paca-migration-postflight-") as temporary:
+        sql_file = pathlib.Path(temporary) / "postflight.sql"
+        sql_file.write_text(POSTFLIGHT_SQL, encoding="utf-8")
+        os.chmod(sql_file, 0o600)
+        admin_output = _run(
+            _psql_args(admin_database, sql_file=str(sql_file), tuples_only=True),
+            admin_env,
+            label="admin_postflight",
+            timeout=150,
+        )
+    admin_report = _json_report(admin_output, "admin_postflight")
+    role = admin_report.get("runtime_role")
+    key_store = admin_report.get("hmac_key_store")
+    if (
+        admin_report.get("database") != expected_database
+        or admin_report.get("admin_user") != "postgres"
+        or admin_report.get("admin_is_superuser") is not True
+        or admin_report.get("legacy_operational_relations_missing") != []
+        or admin_report.get("legacy_row_counts") != expected_legacy_row_counts
+        or admin_report.get("legacy_runtime_table_privileges") != []
+        or admin_report.get("legacy_runtime_column_privileges") != []
+        or admin_report.get("legacy_relations_owned_by_runtime") != []
+        or admin_report.get("legacy_runtime_sequence_privileges") != []
+        or admin_report.get("legacy_sequences_owned_by_runtime") != []
+        or not isinstance(role, dict)
+        or role.get("login") is not True
+        or role.get("superuser") is not False
+        or role.get("createdb") is not False
+        or role.get("createrole") is not False
+        or role.get("inherit") is not False
+        or role.get("bypass_rls") is not False
+        or role.get("replication") is not False
+        or admin_report.get("runtime_memberships") != 0
+        or admin_report.get("required_tables_missing") != []
+        or admin_report.get("tables_without_rls") != []
+        or not isinstance(key_store, dict)
+        or key_store.get("exists") is not True
+        or key_store.get("configured_key_exists") is not True
+        or key_store.get("configured_key_only_enabled") is not True
+    ):
+        raise MigrationError("admin_postflight_verification_failed")
+
+    runtime_output = _run(
+        _psql_args(runtime_database, sql=RUNTIME_POSTFLIGHT_SQL, tuples_only=True),
+        runtime_env,
+        label="runtime_postflight",
+        timeout=30,
+    )
+    runtime_report = _json_report(runtime_output, "runtime_postflight")
+    if (
+        runtime_report.get("current_user") != ROLE_NAME
+        or runtime_report.get("session_user") != ROLE_NAME
+        or runtime_report.get("role_memberships") != 0
+        or runtime_report.get("legacy_runtime_table_privileges") != []
+        or runtime_report.get("legacy_runtime_column_privileges") != []
+        or runtime_report.get("legacy_relations_owned_by_runtime") != []
+        or runtime_report.get("legacy_runtime_sequence_privileges") != []
+        or runtime_report.get("legacy_sequences_owned_by_runtime") != []
+        or runtime_report.get("role_least_privilege") is not True
+        or runtime_report.get("database_create") is not False
+        or runtime_report.get("public_schema_usage") is not True
+        or runtime_report.get("public_schema_create") is not False
+        or runtime_report.get("private_schema_usage") is not False
+        or runtime_report.get("private_key_select") is not False
+        or runtime_report.get("row_security_setting") != "on"
+    ):
+        raise MigrationError("runtime_postflight_verification_failed")
+
+    return {
+        "database": expected_database,
+        "required_tables_missing": [],
+        "tables_without_rls": [],
+        "legacy_operational_relations_missing": [],
+        "legacy_row_counts": expected_legacy_row_counts,
+        "legacy_runtime_table_privileges": [],
+        "legacy_runtime_column_privileges": [],
+        "legacy_relations_owned_by_runtime": [],
+        "legacy_runtime_sequence_privileges": [],
+        "legacy_sequences_owned_by_runtime": [],
+        "runtime_role": ROLE_NAME,
+        "runtime_role_least_privilege": True,
+        "private_key_store_inaccessible": True,
+        "hmac_key_id": expected_key_id,
+        "hmac_key_matches_configuration": True,
+    }
+
+
+def _require_apply_acknowledgements(env: dict[str, str]) -> str:
+    if env.get("PACA_MIGRATION_BACKUP_VERIFIED", "").strip().lower() != "true":
+        raise MigrationError("verified_backup_acknowledgement_required")
+    if env.get("PACA_MIGRATION_MAINTENANCE_CONFIRMED", "").strip().lower() != "true":
+        raise MigrationError("maintenance_mode_acknowledgement_required")
+    if env.get("PACA_MIGRATION_LEGACY_CONSUMERS_REVIEWED", "").strip().lower() != "true":
+        raise MigrationError("legacy_consumer_review_acknowledgement_required")
+    if env.get("PACA_MIGRATION_APPLY_CONFIRMATION", "") != APPLY_CONFIRMATION:
+        raise MigrationError("explicit_migration_confirmation_required")
+    expected_digest = env.get("PACA_MIGRATION_PREFLIGHT_SHA256", "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", expected_digest):
+        raise MigrationError("preflight_inventory_sha256_required")
+    return expected_digest
+
+
+def migrate(env: dict[str, str]) -> dict:
+    mode = env.get("PACA_MIGRATION_MODE", "preflight").strip().lower()
+    if mode not in {"preflight", "apply"}:
+        raise MigrationError("migration_mode_invalid")
+    expected_digest = _require_apply_acknowledgements(env) if mode == "apply" else None
+
+    admin_url = _required(env, "DATABASE_URL")
+    ca_pem = _required(env, "DB_CA_PEM")
+    if "-----BEGIN CERTIFICATE-----" not in ca_pem:
+        raise MigrationError("database_ca_certificate_invalid")
+
+    expected_database = env.get("PACA_MIGRATION_EXPECTED_DATABASE", EXPECTED_DATABASE).strip()
+    if expected_database != EXPECTED_DATABASE:
+        raise MigrationError("unexpected_migration_database")
+
+    admin_database = _parse_database_url(admin_url, expected_user="postgres")
+    if admin_database["database"] != expected_database:
+        raise MigrationError("admin_database_target_mismatch")
+
+    with tempfile.TemporaryDirectory(prefix="paca-migration-") as temporary:
+        root = pathlib.Path(temporary)
+        ca_path = root / "railway-postgres-ca.pem"
+        ca_path.write_text(ca_pem.rstrip() + "\n", encoding="ascii")
+        os.chmod(ca_path, 0o600)
+
+        admin_env = _child_environment(admin_database, str(ca_path))
+        inventory, digest, legacy_row_counts = _preflight(
+            admin_database,
+            str(ca_path),
+            admin_env,
+            expected_database,
+        )
+
+        if mode == "preflight":
+            print(
+                json.dumps(
+                    {
+                        "event": "PACA_MIGRATION_PREFLIGHT_PASS",
+                        "database": expected_database,
+                        "admin_user": "postgres",
+                        "runtime_role_least_privilege": True,
+                        "runtime_memberships": 0,
+                        "inventory_sha256": digest,
+                        "legacy_row_counts": legacy_row_counts,
+                        "apply_mode": False,
+                    },
+                    separators=(",", ":"),
+                    sort_keys=True,
+                ),
+                flush=True,
+            )
+            print("--- BEGIN READ-ONLY PRE-UPGRADE PRIVILEGE INVENTORY ---", flush=True)
+            print(inventory, flush=True)
+            print("--- END READ-ONLY PRE-UPGRADE PRIVILEGE INVENTORY ---", flush=True)
+            return {
+                "event": "PACA_MIGRATION_PREFLIGHT_PASS",
+                "inventory_sha256": digest,
+                "legacy_row_counts": legacy_row_counts,
+            }
+
+        if expected_digest != digest:
+            raise MigrationError("preflight_inventory_changed_review_required")
+
+        runtime_password = _required(env, "PACA_RUNTIME_PASSWORD")
+        runtime_url = _required(env, "PACA_RUNTIME_DATABASE_URL")
+        hmac_key = _required(env, "PACA_TENANT_CONTEXT_HMAC_KEY").lower()
+        key_id = env.get("PACA_TENANT_CONTEXT_KEY_ID", "v1").strip()
+        if not re.fullmatch(r"[0-9a-f]{64}", runtime_password):
+            raise MigrationError("runtime_password_must_be_64_hex_characters")
+        if not re.fullmatch(r"[0-9a-f]{64}", hmac_key):
+            raise MigrationError("tenant_context_hmac_key_must_be_64_hex_characters")
+        if not re.fullmatch(r"[A-Za-z0-9._-]{1,32}", key_id):
+            raise MigrationError("tenant_context_key_id_invalid")
+
+        runtime_database = _parse_database_url(runtime_url, expected_user=ROLE_NAME)
+        if (
+            runtime_database["host"] != admin_database["host"]
+            or runtime_database["port"] != admin_database["port"]
+            or runtime_database["database"] != expected_database
+            or runtime_database["password"] != runtime_password
+        ):
+            raise MigrationError("runtime_database_target_or_password_mismatch")
+
+        admin_env = _child_environment(
+            admin_database,
+            str(ca_path),
+            {
+                "POSTGRES_USER": "postgres",
+                "POSTGRES_DB": expected_database,
+                "PACA_RUNTIME_PASSWORD": runtime_password,
+                "PACA_TENANT_CONTEXT_HMAC_KEY": hmac_key,
+                "PACA_TENANT_CONTEXT_KEY_ID": key_id,
+            },
+        )
+        runtime_env = _child_environment(runtime_database, str(ca_path))
+
+        # These exact bootstrap scripts are copied from db-init. They must run
+        # as the trusted administrator; the paca_runtime account is never used
+        # for schema DDL or key provisioning.
+        _run(
+            ["bash", "/app/000-runtime-role.sh"],
+            admin_env,
+            label="runtime_role_bootstrap",
+            timeout=60,
+        )
+
+        completed = []
+        for name, path in MIGRATIONS:
+            _execute_sql_file(
+                admin_database,
+                str(ca_path),
+                admin_env,
+                path,
+                f"migration_{name}",
+            )
+            completed.append(name)
+
+        _run(
+            ["bash", "/app/003-tenant-context-key.sh"],
+            admin_env,
+            label="tenant_context_key_provisioning",
+            timeout=60,
+        )
+
+        verification = _verify_postflight(
+            admin_database,
+            runtime_database,
+            admin_env,
+            runtime_env,
+            expected_database,
+            key_id,
+            legacy_row_counts,
+        )
+        report = {
+            "event": "PACA_SCHEMA_MIGRATION_PASS",
+            "database": expected_database,
+            "migrations": completed,
+            "migration_count": len(completed),
+            "postflight": verification,
+            "preflight_inventory_sha256": digest,
+        }
+        print(json.dumps(report, separators=(",", ":"), sort_keys=True), flush=True)
+        return report
+
+
+def main() -> None:
+    migrate(dict(os.environ))
+
+
+if __name__ == "__main__":
+    main()

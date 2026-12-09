@@ -100,6 +100,28 @@ WHERE ns.nspname NOT LIKE 'pg_%'
   AND ns.nspname <> 'information_schema'
 ORDER BY ns.nspname, rel.relname, grantee, acl.privilege_type;
 
+\echo '=== Explicit non-system column ACL entries ==='
+SELECT ns.nspname AS schema_name,
+       relation.relname AS relation_name,
+       attribute.attname AS column_name,
+       pg_get_userbyid(relation.relowner) AS object_owner,
+       CASE WHEN acl.grantee = 0 THEN 'PUBLIC'
+            ELSE COALESCE(grantee_role.rolname, 'OID:' || acl.grantee::text) END AS grantee,
+       pg_get_userbyid(acl.grantor) AS grantor,
+       acl.privilege_type,
+       acl.is_grantable
+FROM pg_attribute AS attribute
+JOIN pg_class AS relation ON relation.oid = attribute.attrelid
+JOIN pg_namespace AS ns ON ns.oid = relation.relnamespace
+CROSS JOIN LATERAL aclexplode(attribute.attacl) AS acl
+LEFT JOIN pg_roles AS grantee_role ON grantee_role.oid = acl.grantee
+WHERE attribute.attnum > 0
+  AND NOT attribute.attisdropped
+  AND attribute.attacl IS NOT NULL
+  AND ns.nspname NOT LIKE 'pg_%'
+  AND ns.nspname <> 'information_schema'
+ORDER BY ns.nspname, relation.relname, attribute.attnum, grantee, acl.privilege_type;
+
 \echo '=== All non-system routine ACL entries and owners (including extension routines) ==='
 SELECT ns.nspname AS schema_name,
        proc.proname AS routine_name,
@@ -205,6 +227,263 @@ JOIN pg_namespace AS ns ON ns.oid = type_row.typnamespace
 WHERE ns.nspname NOT LIKE 'pg_%'
   AND ns.nspname <> 'information_schema'
 ORDER BY object_type, object_name, identity_arguments;
+
+\echo '=== Non-internal triggers in non-system schemas ==='
+SELECT ns.nspname AS schema_name,
+       relation.relname AS relation_name,
+       trigger_row.tgname AS trigger_name,
+       trigger_row.tgenabled AS enabled_state,
+       pg_get_userbyid(trigger_function.proowner) AS function_owner,
+       trigger_function.prosecdef AS security_definer,
+       pg_get_triggerdef(trigger_row.oid, TRUE) AS trigger_definition
+FROM pg_trigger AS trigger_row
+JOIN pg_class AS relation ON relation.oid = trigger_row.tgrelid
+JOIN pg_namespace AS ns ON ns.oid = relation.relnamespace
+JOIN pg_proc AS trigger_function ON trigger_function.oid = trigger_row.tgfoid
+WHERE NOT trigger_row.tgisinternal
+  AND ns.nspname NOT LIKE 'pg_%'
+  AND ns.nspname <> 'information_schema'
+ORDER BY ns.nspname, relation.relname, trigger_row.tgname;
+
+\echo '=== Row-level security policies in non-system schemas ==='
+SELECT ns.nspname AS schema_name,
+       relation.relname AS relation_name,
+       policy.polname AS policy_name,
+       policy.polcmd::text AS command,
+       policy.polpermissive AS permissive,
+       COALESCE((
+           SELECT string_agg(
+               CASE WHEN policy_role.role_oid = 0 THEN 'PUBLIC'
+                    ELSE pg_get_userbyid(policy_role.role_oid) END,
+               ',' ORDER BY policy_role.role_oid
+           )
+           FROM unnest(policy.polroles) AS policy_role(role_oid)
+       ), '') AS policy_roles,
+       pg_get_expr(policy.polqual, policy.polrelid) AS using_expression,
+       pg_get_expr(policy.polwithcheck, policy.polrelid) AS check_expression
+FROM pg_policy AS policy
+JOIN pg_class AS relation ON relation.oid = policy.polrelid
+JOIN pg_namespace AS ns ON ns.oid = relation.relnamespace
+WHERE ns.nspname NOT LIKE 'pg_%'
+  AND ns.nspname <> 'information_schema'
+ORDER BY ns.nspname, relation.relname, policy.polname;
+
+\echo '=== Constraints on non-system relations ==='
+SELECT ns.nspname AS schema_name,
+       relation.relname AS relation_name,
+       constraint_row.conname AS constraint_name,
+       constraint_row.contype AS constraint_type,
+       constraint_row.convalidated AS validated,
+       constraint_row.condeferrable AS deferrable,
+       constraint_row.condeferred AS initially_deferred,
+       pg_get_constraintdef(constraint_row.oid, TRUE) AS definition
+FROM pg_constraint AS constraint_row
+JOIN pg_class AS relation ON relation.oid = constraint_row.conrelid
+JOIN pg_namespace AS ns ON ns.oid = relation.relnamespace
+WHERE constraint_row.conrelid <> 0
+  AND ns.nspname NOT LIKE 'pg_%'
+  AND ns.nspname <> 'information_schema'
+ORDER BY ns.nspname, relation.relname, constraint_row.conname;
+
+\echo '=== Sequences owned by legacy PACA operational tables ==='
+SELECT owning_ns.nspname AS table_schema,
+       owning_relation.relname AS table_name,
+       sequence_ns.nspname AS sequence_schema,
+       sequence_relation.relname AS sequence_name,
+       pg_get_userbyid(sequence_relation.relowner) AS sequence_owner
+FROM pg_class AS sequence_relation
+JOIN pg_namespace AS sequence_ns ON sequence_ns.oid = sequence_relation.relnamespace
+JOIN pg_depend AS dependency
+  ON dependency.classid = 'pg_class'::regclass
+ AND dependency.objid = sequence_relation.oid
+ AND dependency.refclassid = 'pg_class'::regclass
+ AND dependency.deptype IN ('a', 'i')
+JOIN pg_class AS owning_relation ON owning_relation.oid = dependency.refobjid
+JOIN pg_namespace AS owning_ns ON owning_ns.oid = owning_relation.relnamespace
+WHERE sequence_relation.relkind = 'S'
+  AND owning_ns.nspname = 'public'
+  AND owning_relation.relname IN (
+      'ai_applications_legacy',
+      'ai_application_reviews_legacy',
+      'incidents',
+      'policy_assignments',
+      'policy_versions'
+  )
+ORDER BY owning_ns.nspname, owning_relation.relname,
+         sequence_ns.nspname, sequence_relation.relname;
+
+\echo '=== Inbound and outbound catalog dependency edges for legacy PACA relations ==='
+SELECT target.relname AS legacy_relation,
+       'inbound'::text AS dependency_direction,
+       pg_describe_object(dependency.classid, dependency.objid, dependency.objsubid) AS dependent_object,
+       pg_describe_object(dependency.refclassid, dependency.refobjid, dependency.refobjsubid) AS referenced_object,
+       dependency.deptype
+FROM pg_depend AS dependency
+JOIN pg_class AS target ON target.oid = dependency.refobjid
+JOIN pg_namespace AS target_ns ON target_ns.oid = target.relnamespace
+WHERE dependency.refclassid = 'pg_class'::regclass
+  AND target_ns.nspname = 'public'
+  AND target.relname IN ('incidents', 'policy_assignments', 'policy_versions')
+UNION ALL
+SELECT target.relname AS legacy_relation,
+       'outbound'::text AS dependency_direction,
+       pg_describe_object(dependency.classid, dependency.objid, dependency.objsubid) AS dependent_object,
+       pg_describe_object(dependency.refclassid, dependency.refobjid, dependency.refobjsubid) AS referenced_object,
+       dependency.deptype
+FROM pg_depend AS dependency
+JOIN pg_class AS target ON target.oid = dependency.objid
+JOIN pg_namespace AS target_ns ON target_ns.oid = target.relnamespace
+WHERE dependency.classid = 'pg_class'::regclass
+  AND target_ns.nspname = 'public'
+  AND target.relname IN ('incidents', 'policy_assignments', 'policy_versions')
+ORDER BY legacy_relation, dependency_direction, dependent_object;
+
+\echo '=== Sequence dependencies in legacy operational column defaults ==='
+SELECT target.relname AS table_name,
+       attribute.attname AS column_name,
+       sequence_ns.nspname AS sequence_schema,
+       sequence_relation.relname AS sequence_name,
+       pg_get_userbyid(sequence_relation.relowner) AS sequence_owner,
+       dependency.deptype
+FROM pg_depend AS dependency
+JOIN pg_attrdef AS column_default
+  ON dependency.classid = 'pg_attrdef'::regclass
+ AND dependency.objid = column_default.oid
+JOIN pg_class AS target ON target.oid = column_default.adrelid
+JOIN pg_namespace AS target_ns ON target_ns.oid = target.relnamespace
+JOIN pg_attribute AS attribute
+  ON attribute.attrelid = target.oid
+ AND attribute.attnum = column_default.adnum
+JOIN pg_class AS sequence_relation
+  ON dependency.refclassid = 'pg_class'::regclass
+ AND dependency.refobjid = sequence_relation.oid
+ AND sequence_relation.relkind = 'S'
+JOIN pg_namespace AS sequence_ns ON sequence_ns.oid = sequence_relation.relnamespace
+WHERE target_ns.nspname = 'public'
+  AND target.relname IN ('incidents', 'policy_assignments', 'policy_versions')
+ORDER BY target.relname, attribute.attnum, sequence_ns.nspname, sequence_relation.relname;
+
+\echo '=== Stored routines with source-text references to legacy PACA operational names ==='
+SELECT ns.nspname AS routine_schema,
+       proc.proname AS routine_name,
+       pg_get_function_identity_arguments(proc.oid) AS identity_arguments,
+       pg_get_userbyid(proc.proowner) AS routine_owner,
+       proc.prosecdef AS security_definer,
+       array_remove(ARRAY[
+           CASE WHEN lower(COALESCE(proc.prosrc, '')) ~ '(^|[^a-z0-9_])incidents([^a-z0-9_]|$)' THEN 'incidents' END,
+           CASE WHEN lower(COALESCE(proc.prosrc, '')) ~ '(^|[^a-z0-9_])policy_assignments([^a-z0-9_]|$)' THEN 'policy_assignments' END,
+           CASE WHEN lower(COALESCE(proc.prosrc, '')) ~ '(^|[^a-z0-9_])policy_versions([^a-z0-9_]|$)' THEN 'policy_versions' END
+       ], NULL) AS referenced_names
+FROM pg_proc AS proc
+JOIN pg_namespace AS ns ON ns.oid = proc.pronamespace
+WHERE ns.nspname NOT LIKE 'pg_%'
+  AND ns.nspname <> 'information_schema'
+  AND (
+      lower(COALESCE(proc.prosrc, '')) ~ '(^|[^a-z0-9_])incidents([^a-z0-9_]|$)'
+      OR lower(COALESCE(proc.prosrc, '')) ~ '(^|[^a-z0-9_])policy_assignments([^a-z0-9_]|$)'
+      OR lower(COALESCE(proc.prosrc, '')) ~ '(^|[^a-z0-9_])policy_versions([^a-z0-9_]|$)'
+  )
+ORDER BY ns.nspname, proc.proname, identity_arguments;
+
+\echo '=== Stored routines with source-text references to sequences used by legacy operational tables ==='
+WITH legacy_sequences AS (
+    SELECT DISTINCT
+           sequence_relation.oid,
+           sequence_ns.nspname AS sequence_schema,
+           sequence_relation.relname AS sequence_name
+    FROM pg_class AS sequence_relation
+    JOIN pg_namespace AS sequence_ns
+      ON sequence_ns.oid = sequence_relation.relnamespace
+    JOIN pg_depend AS ownership_dependency
+      ON ownership_dependency.classid = 'pg_class'::regclass
+     AND ownership_dependency.objid = sequence_relation.oid
+     AND ownership_dependency.refclassid = 'pg_class'::regclass
+     AND ownership_dependency.deptype IN ('a', 'i')
+    JOIN pg_class AS owning_relation
+      ON owning_relation.oid = ownership_dependency.refobjid
+    JOIN pg_namespace AS owning_ns
+      ON owning_ns.oid = owning_relation.relnamespace
+    WHERE sequence_relation.relkind = 'S'
+      AND owning_ns.nspname = 'public'
+      AND owning_relation.relname IN (
+          'incidents', 'policy_assignments', 'policy_versions'
+      )
+    UNION
+    SELECT DISTINCT
+           sequence_relation.oid,
+           sequence_ns.nspname AS sequence_schema,
+           sequence_relation.relname AS sequence_name
+    FROM pg_class AS sequence_relation
+    JOIN pg_namespace AS sequence_ns
+      ON sequence_ns.oid = sequence_relation.relnamespace
+    JOIN pg_depend AS default_dependency
+      ON default_dependency.classid = 'pg_attrdef'::regclass
+     AND default_dependency.refclassid = 'pg_class'::regclass
+     AND default_dependency.refobjid = sequence_relation.oid
+    JOIN pg_attrdef AS column_default
+      ON column_default.oid = default_dependency.objid
+    JOIN pg_class AS default_relation
+      ON default_relation.oid = column_default.adrelid
+    JOIN pg_namespace AS default_ns
+      ON default_ns.oid = default_relation.relnamespace
+    WHERE sequence_relation.relkind = 'S'
+      AND default_ns.nspname = 'public'
+      AND default_relation.relname IN (
+          'incidents', 'policy_assignments', 'policy_versions'
+      )
+)
+SELECT routine_ns.nspname AS routine_schema,
+       routine.proname AS routine_name,
+       pg_get_function_identity_arguments(routine.oid) AS identity_arguments,
+       pg_get_userbyid(routine.proowner) AS routine_owner,
+       routine.prosecdef AS security_definer,
+       array_agg(
+           DISTINCT legacy_sequences.sequence_schema || '.' || legacy_sequences.sequence_name
+           ORDER BY legacy_sequences.sequence_schema || '.' || legacy_sequences.sequence_name
+       ) AS referenced_legacy_sequences
+FROM legacy_sequences
+JOIN pg_proc AS routine
+  ON position(
+      lower(legacy_sequences.sequence_name)
+      IN lower(COALESCE(routine.prosrc, ''))
+  ) > 0
+JOIN pg_namespace AS routine_ns
+  ON routine_ns.oid = routine.pronamespace
+WHERE routine_ns.nspname NOT LIKE 'pg_%'
+  AND routine_ns.nspname <> 'information_schema'
+GROUP BY routine_ns.nspname, routine.oid, routine.proname,
+         routine.proowner, routine.prosecdef
+ORDER BY routine_ns.nspname, routine.proname, identity_arguments;
+
+\echo '=== Non-system views and materialized views with relation dependencies ==='
+SELECT dependent_ns.nspname AS view_schema,
+       dependent_relation.relname AS view_name,
+       pg_get_userbyid(dependent_relation.relowner) AS view_owner,
+       dependent_relation.relkind AS view_kind,
+       dependent_relation.reloptions AS view_options,
+       referenced_ns.nspname AS referenced_schema,
+       referenced_relation.relname AS referenced_relation
+FROM pg_depend AS dependency
+JOIN pg_rewrite AS rewrite_row
+  ON dependency.classid = 'pg_rewrite'::regclass
+ AND dependency.objid = rewrite_row.oid
+JOIN pg_class AS dependent_relation
+  ON dependent_relation.oid = rewrite_row.ev_class
+ AND dependent_relation.relkind IN ('v', 'm')
+JOIN pg_namespace AS dependent_ns
+  ON dependent_ns.oid = dependent_relation.relnamespace
+JOIN pg_class AS referenced_relation
+  ON dependency.refclassid = 'pg_class'::regclass
+ AND dependency.refobjid = referenced_relation.oid
+JOIN pg_namespace AS referenced_ns
+  ON referenced_ns.oid = referenced_relation.relnamespace
+WHERE dependent_relation.oid <> referenced_relation.oid
+  AND dependent_ns.nspname NOT LIKE 'pg_%'
+  AND dependent_ns.nspname <> 'information_schema'
+  AND referenced_ns.nspname NOT LIKE 'pg_%'
+  AND referenced_ns.nspname <> 'information_schema'
+ORDER BY dependent_ns.nspname, dependent_relation.relname,
+         referenced_ns.nspname, referenced_relation.relname;
 
 \echo '=== Current database sessions grouped by role and application (no SQL text) ==='
 SELECT COALESCE(usename, '<background>') AS database_role,

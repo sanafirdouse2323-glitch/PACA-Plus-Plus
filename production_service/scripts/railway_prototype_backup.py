@@ -566,8 +566,9 @@ def audit_pre_upgrade_privileges_read_only(database_url: str, ca_pem: str) -> di
             "operator_superuser": True,
             "inventory_sql_sha256": hashlib.sha256(sql_text.encode("utf-8")).hexdigest(),
             "inventory_scope": (
-                "all login roles and memberships; all database, schema, relation, routine, type, "
-                "large-object and default ACL entries; object ownership; current database sessions"
+                "all login roles and memberships; database, schema, relation, routine, type, large-object and default ACLs; "
+                "object ownership; RLS policies, constraints, non-internal triggers and sequence dependencies; "
+                "view dependencies; current database sessions"
             ),
             "inventory_output_sha256": hashlib.sha256(inventory.encode("utf-8")).hexdigest(),
             "inventory_output": inventory.strip(),

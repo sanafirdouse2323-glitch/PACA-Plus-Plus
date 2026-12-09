@@ -1,0 +1,352 @@
+"""Tests for the controlled Railway PostgreSQL migration utility."""
+
+import importlib.util
+import json
+import pathlib
+
+import pytest
+
+SCRIPT_PATH = (
+    pathlib.Path(__file__).resolve().parents[1]
+    / "scripts"
+    / "railway_prototype_migrate.py"
+)
+SPEC = importlib.util.spec_from_file_location("railway_prototype_migrate", SCRIPT_PATH)
+assert SPEC is not None and SPEC.loader is not None
+migration = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(migration)
+
+
+ADMIN_URL = (
+    "postgresql://postgres:admin-secret@postgres.railway.internal:5432/railway"
+)
+RUNTIME_PASSWORD = "a" * 64
+RUNTIME_URL = (
+    f"postgresql://paca_runtime:{RUNTIME_PASSWORD}"
+    "@postgres.railway.internal:5432/railway?sslmode=verify-full"
+)
+CA_PEM = (
+    "-----BEGIN CERTIFICATE-----\n"
+    "ZmFrZS1yb290LWNh\n"
+    "-----END CERTIFICATE-----\n"
+)
+HMAC_KEY = "b" * 64
+
+
+def _admin_identity() -> dict:
+    return {
+        "database": "railway",
+        "current_user": "postgres",
+        "session_user": "postgres",
+        "runtime_role_exists": True,
+        "runtime_role": {
+            "exists": True,
+            "login": True,
+            "superuser": False,
+            "createdb": False,
+            "createrole": False,
+            "inherit": False,
+            "bypass_rls": False,
+            "replication": False,
+        },
+        "runtime_memberships": 0,
+        "admin_is_superuser": True,
+        "runtime_sessions": 0,
+    }
+
+
+def _env() -> dict[str, str]:
+    return {
+        "DATABASE_URL": ADMIN_URL,
+        "DB_CA_PEM": CA_PEM,
+        "PACA_RUNTIME_PASSWORD": RUNTIME_PASSWORD,
+        "PACA_RUNTIME_DATABASE_URL": RUNTIME_URL,
+        "PACA_TENANT_CONTEXT_HMAC_KEY": HMAC_KEY,
+        "PACA_TENANT_CONTEXT_KEY_ID": "v1",
+    }
+
+
+def test_migration_order_is_the_nine_file_deployment_contract() -> None:
+    assert [name for name, _ in migration.MIGRATIONS] == [
+        "schema",
+        "security_monitoring",
+        "incident_management",
+        "enterprise_policy",
+        "policy_inheritance",
+        "risk_mitigation",
+        "tenant_directory",
+        "evidence_vault",
+        "runtime_grants",
+    ]
+
+
+def test_database_url_is_decomposed_and_tls_is_forced_by_environment() -> None:
+    parsed = migration._parse_database_url(ADMIN_URL, expected_user="postgres")
+    args = migration._psql_args(parsed, sql="SELECT current_user;")
+    child = migration._child_environment(parsed, "/tmp/ca.pem")
+
+    assert parsed["username"] == "postgres"
+    assert parsed["database"] == "railway"
+    assert RUNTIME_PASSWORD not in " ".join(args)
+    assert parsed["password"] not in " ".join(args)
+    assert child["PGPASSWORD"] == "admin-secret"
+    assert child["PGSSLMODE"] == "verify-full"
+    assert child["PGSSLROOTCERT"] == "/tmp/ca.pem"
+
+
+@pytest.mark.parametrize("sslmode", ["disable", "allow", "prefer"])
+def test_explicit_weak_tls_url_is_rejected(sslmode: str) -> None:
+    url = ADMIN_URL + f"?sslmode={sslmode}"
+    with pytest.raises(migration.MigrationError, match="requests_weak_tls"):
+        migration._parse_database_url(url, expected_user="postgres")
+
+
+def test_admin_identity_preflight_rejects_non_admin_and_memberships() -> None:
+    report = _admin_identity()
+    report["runtime_memberships"] = 1
+
+    with pytest.raises(migration.MigrationError, match="role_preflight_failed"):
+        migration._check_identity_report(report, "railway")
+
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("admin_is_superuser", False), ("runtime_sessions", 1)],
+)
+def test_preflight_rejects_non_superuser_or_live_runtime_sessions(
+    field: str, value: object
+) -> None:
+    report = _admin_identity()
+    report[field] = value
+    with pytest.raises(
+        migration.MigrationError,
+        match="database_admin_or_runtime_role_preflight_failed",
+    ):
+        migration._check_identity_report(report, "railway")
+
+
+def test_postflight_checks_legacy_table_column_and_sequence_privileges() -> None:
+    legacy_objects = (
+        "ai_applications_legacy",
+        "ai_application_reviews_legacy",
+        "incidents",
+        "policy_assignments",
+        "policy_versions",
+    )
+    for object_name in legacy_objects:
+        assert object_name in migration.POSTFLIGHT_SQL
+        assert object_name in migration.RUNTIME_POSTFLIGHT_SQL
+    for field in (
+        "legacy_runtime_table_privileges",
+        "legacy_runtime_column_privileges",
+        "legacy_relations_owned_by_runtime",
+        "legacy_runtime_sequence_privileges",
+        "legacy_sequences_owned_by_runtime",
+    ):
+        assert field in migration.POSTFLIGHT_SQL
+        assert field in migration.RUNTIME_POSTFLIGHT_SQL
+    assert "legacy_operational_relations_missing" in migration.POSTFLIGHT_SQL
+    assert "has_any_column_privilege" in migration.POSTFLIGHT_SQL
+    assert "has_any_column_privilege(current_user, relation.oid, 'SELECT')" in migration.RUNTIME_POSTFLIGHT_SQL
+    assert "has_any_column_privilege('current_user'" not in migration.RUNTIME_POSTFLIGHT_SQL
+    assert "pg_attrdef" in migration.POSTFLIGHT_SQL
+    assert "pg_attrdef" in migration.RUNTIME_POSTFLIGHT_SQL
+    assert "legacy_row_counts" in migration.POSTFLIGHT_SQL
+    assert "count(*) FROM public.incidents" in migration.LEGACY_ROW_COUNTS_SQL
+    assert "count(*) FROM public.policy_assignments" in migration.LEGACY_ROW_COUNTS_SQL
+    assert "count(*) FROM public.policy_versions" in migration.LEGACY_ROW_COUNTS_SQL
+    assert "admin_is_superuser" in migration.ADMIN_IDENTITY_SQL
+    assert "runtime_sessions" in migration.ADMIN_IDENTITY_SQL
+
+
+
+def test_preupgrade_inventory_captures_legacy_column_and_consumer_dependencies() -> None:
+    inventory_path = (
+        pathlib.Path(__file__).resolve().parents[1]
+        / "scripts"
+        / "audit_pre_upgrade_privileges.sql"
+    )
+    inventory = inventory_path.read_text(encoding="utf-8")
+
+    assert "Explicit non-system column ACL entries" in inventory
+    assert "attribute.attacl" in inventory
+    assert "Inbound and outbound catalog dependency edges for legacy PACA relations" in inventory
+    assert "Sequence dependencies in legacy operational column defaults" in inventory
+    assert "Stored routines with source-text references" in inventory
+    assert "Stored routines with source-text references to sequences used by legacy operational tables" in inventory
+
+
+def test_legacy_quarantine_revokes_column_access_and_preserves_relations() -> None:
+    grants_path = (
+        pathlib.Path(__file__).resolve().parents[1]
+        / "paca_service"
+        / "runtime_grants.sql"
+    )
+    grants = grants_path.read_text(encoding="utf-8")
+    quarantine = grants.split("DO $paca_quarantine_legacy_operational_tables$", 1)[1]
+
+    for relation_name in (
+        "ai_applications_legacy",
+        "ai_application_reviews_legacy",
+        "incidents",
+        "policy_assignments",
+        "policy_versions",
+    ):
+        assert relation_name in quarantine
+    assert "REVOKE ALL ON TABLE public.%I FROM PUBLIC, paca_runtime" in quarantine
+    assert "REVOKE ALL (%I) ON TABLE public.%I FROM PUBLIC, paca_runtime" in quarantine
+    assert "ALTER TABLE public.%I OWNER TO CURRENT_USER" in quarantine
+    assert "pg_attrdef" in quarantine
+    assert "legacy_sequence_shared_default_dependency_requires_review" in quarantine
+    assert "legacy_sequence_shared_ownership_requires_review" in quarantine
+    assert "DROP TABLE" not in quarantine
+    assert "TRUNCATE" not in quarantine
+
+def test_apply_mode_requires_explicit_legacy_consumer_review() -> None:
+    env = {
+        "PACA_MIGRATION_BACKUP_VERIFIED": "true",
+        "PACA_MIGRATION_MAINTENANCE_CONFIRMED": "true",
+        "PACA_MIGRATION_LEGACY_CONSUMERS_REVIEWED": "false",
+        "PACA_MIGRATION_APPLY_CONFIRMATION": migration.APPLY_CONFIRMATION,
+        "PACA_MIGRATION_PREFLIGHT_SHA256": "c" * 64,
+    }
+    with pytest.raises(
+        migration.MigrationError,
+        match="legacy_consumer_review_acknowledgement_required",
+    ):
+        migration._require_apply_acknowledgements(env)
+
+    env["PACA_MIGRATION_LEGACY_CONSUMERS_REVIEWED"] = "true"
+    assert migration._require_apply_acknowledgements(env) == "c" * 64
+
+
+def test_apply_mode_requires_backup_and_maintenance_acknowledgements() -> None:
+    env = {
+        "PACA_MIGRATION_BACKUP_VERIFIED": "false",
+        "PACA_MIGRATION_MAINTENANCE_CONFIRMED": "true",
+        "PACA_MIGRATION_APPLY_CONFIRMATION": migration.APPLY_CONFIRMATION,
+        "PACA_MIGRATION_PREFLIGHT_SHA256": "c" * 64,
+    }
+    with pytest.raises(migration.MigrationError, match="backup_acknowledgement_required"):
+        migration._require_apply_acknowledgements(env)
+
+    env["PACA_MIGRATION_BACKUP_VERIFIED"] = "true"
+    env["PACA_MIGRATION_MAINTENANCE_CONFIRMED"] = "false"
+    with pytest.raises(migration.MigrationError, match="maintenance_mode_acknowledgement_required"):
+        migration._require_apply_acknowledgements(env)
+
+
+def test_apply_mode_requires_exact_confirmation_and_digest() -> None:
+    env = {
+        "PACA_MIGRATION_BACKUP_VERIFIED": "true",
+        "PACA_MIGRATION_MAINTENANCE_CONFIRMED": "true",
+        "PACA_MIGRATION_LEGACY_CONSUMERS_REVIEWED": "true",
+        "PACA_MIGRATION_APPLY_CONFIRMATION": "yes",
+        "PACA_MIGRATION_PREFLIGHT_SHA256": "c" * 64,
+    }
+    with pytest.raises(migration.MigrationError, match="explicit_migration_confirmation_required"):
+        migration._require_apply_acknowledgements(env)
+
+    env["PACA_MIGRATION_APPLY_CONFIRMATION"] = migration.APPLY_CONFIRMATION
+    env["PACA_MIGRATION_PREFLIGHT_SHA256"] = "not-a-digest"
+    with pytest.raises(migration.MigrationError, match="preflight_inventory_sha256_required"):
+        migration._require_apply_acknowledgements(env)
+
+
+def test_role_bootstrap_reads_password_from_environment_not_psql_arguments() -> None:
+    role_bootstrap = (
+        pathlib.Path(__file__).resolve().parents[1]
+        / "db-init"
+        / "000-runtime-role.sh"
+    ).read_text(encoding="utf-8")
+
+    assert "\\getenv runtime_password PACA_RUNTIME_PASSWORD" in role_bootstrap
+    assert '--set=runtime_password="$PACA_RUNTIME_PASSWORD"' not in role_bootstrap
+    assert "PASSWORD %L" in role_bootstrap
+
+
+def test_key_bootstrap_reads_material_from_environment_not_shell_interpolation() -> None:
+    key_bootstrap = (
+        pathlib.Path(__file__).resolve().parents[1]
+        / "db-init"
+        / "003-tenant-context-key.sh"
+    ).read_text(encoding="utf-8")
+
+    assert "\\getenv paca_hmac_key PACA_TENANT_CONTEXT_HMAC_KEY" in key_bootstrap
+    assert "decode('$PACA_TENANT_CONTEXT_HMAC_KEY'" not in key_bootstrap
+
+
+def test_preflight_is_the_default_and_never_runs_migrations(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    calls: list[str] = []
+    identity_json = json.dumps(_admin_identity())
+
+    def fake_run(args, child_env, *, label, timeout=600):
+        calls.append(label)
+        if label == "database_identity_preflight":
+            return identity_json + "\n"
+        if label == "read_only_privilege_inventory":
+            return "=== inventory ===\nrole=paca_runtime\n"
+        if label == "legacy_row_count_preflight":
+            return json.dumps({
+                "incidents": 4,
+                "policy_assignments": 2,
+                "policy_versions": 7,
+            }) + "\n"
+        raise AssertionError(f"unexpected operation: {label}")
+
+    class FakeTemporaryDirectory:
+        def __enter__(self) -> str:
+            return "/tmp"
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+    monkeypatch.setattr(migration, "_run", fake_run)
+    monkeypatch.setattr(
+        migration.tempfile,
+        "TemporaryDirectory",
+        lambda **_kwargs: FakeTemporaryDirectory(),
+    )
+    monkeypatch.setattr(migration.pathlib.Path, "write_text", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(migration.os, "chmod", lambda *_args, **_kwargs: None)
+
+    result = migration.migrate(_env())
+
+    captured = capsys.readouterr().out
+    assert result["event"] == "PACA_MIGRATION_PREFLIGHT_PASS"
+    assert result["legacy_row_counts"] == {
+        "incidents": 4,
+        "policy_assignments": 2,
+        "policy_versions": 7,
+    }
+    assert "PACA_MIGRATION_PREFLIGHT_PASS" in captured
+    assert "Legacy operational relation row counts" in captured
+    assert calls == [
+        "database_identity_preflight",
+        "read_only_privilege_inventory",
+        "legacy_row_count_preflight",
+    ]
+    assert not any(label.startswith("migration_") for label in calls)
+
+
+def test_environment_allowlist_excludes_unrelated_secrets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    parsed = migration._parse_database_url(ADMIN_URL, expected_user="postgres")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "not-forwarded")
+    monkeypatch.setenv("PACA_BACKUP_ENCRYPTION_KEY_HEX", "not-forwarded")
+    monkeypatch.setenv("PACA_TENANT_CONTEXT_HMAC_KEY", "hmac-secret")
+    child = migration._child_environment(
+        parsed,
+        "/tmp/ca.pem",
+        {"PACA_RUNTIME_PASSWORD": RUNTIME_PASSWORD},
+    )
+
+    assert "AWS_SECRET_ACCESS_KEY" not in child
+    assert "PACA_BACKUP_ENCRYPTION_KEY_HEX" not in child
+    assert "PACA_TENANT_CONTEXT_HMAC_KEY" not in child
+    assert child["PACA_RUNTIME_PASSWORD"] == RUNTIME_PASSWORD

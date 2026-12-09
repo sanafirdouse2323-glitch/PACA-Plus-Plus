@@ -9,7 +9,8 @@ set -Eeuo pipefail
 
 # Idempotent so an administrator can re-run this after backing up an existing volume.
 psql --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" \
-  --set=ON_ERROR_STOP=1 --set=runtime_password="$PACA_RUNTIME_PASSWORD" <<'SQL'
+  --set=ON_ERROR_STOP=1 <<'SQL'
+\getenv runtime_password PACA_RUNTIME_PASSWORD
 BEGIN;
 SELECT format(
   'CREATE ROLE paca_runtime LOGIN PASSWORD %L NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS NOREPLICATION',

@@ -301,6 +301,196 @@ BEGIN
     END IF;
 END
 $paca_secure_legacy_registry$;
+
+-- Pre-gateway operational relations remain available for administrator review.
+-- Preserve their names and rows, but remove stale PUBLIC/runtime access.
+DO $paca_quarantine_legacy_operational_tables$
+DECLARE
+    target_relation text;
+    target_column record;
+    target_sequence record;
+BEGIN
+    FOREACH target_relation IN ARRAY ARRAY[
+        'ai_applications_legacy',
+        'ai_application_reviews_legacy',
+        'incidents',
+        'policy_assignments',
+        'policy_versions'
+    ]
+    LOOP
+        IF EXISTS (
+            SELECT 1
+            FROM pg_class AS relation
+            JOIN pg_namespace AS ns ON ns.oid = relation.relnamespace
+            WHERE ns.nspname = 'public'
+              AND relation.relname = target_relation
+              AND relation.relkind IN ('r', 'p')
+        ) THEN
+            EXECUTE format(
+                'ALTER TABLE public.%I OWNER TO CURRENT_USER',
+                target_relation
+            );
+        END IF;
+
+        IF EXISTS (
+            SELECT 1
+            FROM pg_class AS relation
+            JOIN pg_namespace AS ns ON ns.oid = relation.relnamespace
+            WHERE ns.nspname = 'public'
+              AND relation.relname = target_relation
+              AND relation.relkind IN ('r', 'p', 'v', 'm', 'f')
+        ) THEN
+            EXECUTE format(
+                'REVOKE ALL ON TABLE public.%I FROM PUBLIC, paca_runtime',
+                target_relation
+            );
+
+            -- Table-level REVOKE does not clear explicit per-column ACLs.
+            FOR target_column IN
+                SELECT attribute.attname
+                FROM pg_class AS relation
+                JOIN pg_namespace AS ns ON ns.oid = relation.relnamespace
+                JOIN pg_attribute AS attribute ON attribute.attrelid = relation.oid
+                WHERE ns.nspname = 'public'
+                  AND relation.relname = target_relation
+                  AND attribute.attnum > 0
+                  AND NOT attribute.attisdropped
+            LOOP
+                EXECUTE format(
+                    'REVOKE ALL (%I) ON TABLE public.%I FROM PUBLIC, paca_runtime',
+                    target_column.attname,
+                    target_relation
+                );
+            END LOOP;
+        END IF;
+    END LOOP;
+
+    -- Include both OWNED BY sequences and sequences referenced by a legacy
+    -- column DEFAULT. A default dependency can exist without an ownership link.
+    -- If a sequence is shared with a non-legacy relation, stop and require an
+    -- operator-led dependency review rather than breaking another consumer.
+    FOR target_sequence IN
+        SELECT sequence_ns.nspname, sequence_relation.relname
+        FROM pg_class AS sequence_relation
+        JOIN pg_namespace AS sequence_ns
+          ON sequence_ns.oid = sequence_relation.relnamespace
+        WHERE sequence_relation.relkind = 'S'
+          AND (
+              EXISTS (
+                  SELECT 1
+                  FROM pg_depend AS ownership_dependency
+                  JOIN pg_class AS owning_relation
+                    ON owning_relation.oid = ownership_dependency.refobjid
+                  JOIN pg_namespace AS owning_ns
+                    ON owning_ns.oid = owning_relation.relnamespace
+                  WHERE ownership_dependency.classid = 'pg_class'::regclass
+                    AND ownership_dependency.objid = sequence_relation.oid
+                    AND ownership_dependency.refclassid = 'pg_class'::regclass
+                    AND ownership_dependency.deptype IN ('a', 'i')
+                    AND owning_ns.nspname = 'public'
+                    AND owning_relation.relname IN (
+                        'ai_applications_legacy',
+                        'ai_application_reviews_legacy',
+                        'incidents',
+                        'policy_assignments',
+                        'policy_versions'
+                    )
+              )
+              OR EXISTS (
+                  SELECT 1
+                  FROM pg_depend AS default_dependency
+                  JOIN pg_attrdef AS column_default
+                    ON default_dependency.classid = 'pg_attrdef'::regclass
+                   AND default_dependency.objid = column_default.oid
+                  JOIN pg_class AS default_relation
+                    ON default_relation.oid = column_default.adrelid
+                  JOIN pg_namespace AS default_ns
+                    ON default_ns.oid = default_relation.relnamespace
+                  WHERE default_dependency.refclassid = 'pg_class'::regclass
+                    AND default_dependency.refobjid = sequence_relation.oid
+                    AND default_ns.nspname = 'public'
+                    AND default_relation.relname IN (
+                        'ai_applications_legacy',
+                        'ai_application_reviews_legacy',
+                        'incidents',
+                        'policy_assignments',
+                        'policy_versions'
+                    )
+              )
+          )
+    LOOP
+        IF EXISTS (
+            SELECT 1
+            FROM pg_depend AS default_dependency
+            JOIN pg_attrdef AS column_default
+              ON default_dependency.classid = 'pg_attrdef'::regclass
+             AND default_dependency.objid = column_default.oid
+            JOIN pg_class AS dependent_relation
+              ON dependent_relation.oid = column_default.adrelid
+            JOIN pg_namespace AS dependent_ns
+              ON dependent_ns.oid = dependent_relation.relnamespace
+            WHERE default_dependency.refclassid = 'pg_class'::regclass
+              AND default_dependency.refobjid = to_regclass(
+                  format('%I.%I', target_sequence.nspname, target_sequence.relname)
+              )
+              AND NOT (
+                  dependent_ns.nspname = 'public'
+                  AND dependent_relation.relname IN (
+                      'ai_applications_legacy',
+                      'ai_application_reviews_legacy',
+                      'incidents',
+                      'policy_assignments',
+                      'policy_versions'
+                  )
+              )
+        ) THEN
+            RAISE EXCEPTION
+                'legacy_sequence_shared_default_dependency_requires_review:%',
+                format('%I.%I', target_sequence.nspname, target_sequence.relname);
+        END IF;
+
+        IF EXISTS (
+            SELECT 1
+            FROM pg_depend AS ownership_dependency
+            JOIN pg_class AS owning_relation
+              ON owning_relation.oid = ownership_dependency.refobjid
+            JOIN pg_namespace AS owning_ns
+              ON owning_ns.oid = owning_relation.relnamespace
+            WHERE ownership_dependency.classid = 'pg_class'::regclass
+              AND ownership_dependency.objid = to_regclass(
+                  format('%I.%I', target_sequence.nspname, target_sequence.relname)
+              )
+              AND ownership_dependency.refclassid = 'pg_class'::regclass
+              AND ownership_dependency.deptype IN ('a', 'i')
+              AND NOT (
+                  owning_ns.nspname = 'public'
+                  AND owning_relation.relname IN (
+                      'ai_applications_legacy',
+                      'ai_application_reviews_legacy',
+                      'incidents',
+                      'policy_assignments',
+                      'policy_versions'
+                  )
+              )
+        ) THEN
+            RAISE EXCEPTION
+                'legacy_sequence_shared_ownership_requires_review:%',
+                format('%I.%I', target_sequence.nspname, target_sequence.relname);
+        END IF;
+
+        EXECUTE format(
+            'ALTER SEQUENCE %I.%I OWNER TO CURRENT_USER',
+            target_sequence.nspname,
+            target_sequence.relname
+        );
+        EXECUTE format(
+            'REVOKE ALL ON SEQUENCE %I.%I FROM PUBLIC, paca_runtime',
+            target_sequence.nspname,
+            target_sequence.relname
+        );
+    END LOOP;
+END
+$paca_quarantine_legacy_operational_tables$;
 REVOKE ALL ON FUNCTION public.paca_reject_audit_mutation() FROM PUBLIC, paca_runtime;
 REVOKE ALL ON FUNCTION public.paca_reject_ai_application_review_mutation() FROM PUBLIC, paca_runtime;
 REVOKE ALL ON FUNCTION public.paca_reject_execution_workload_rebind() FROM PUBLIC, paca_runtime;
