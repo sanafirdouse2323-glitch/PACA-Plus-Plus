@@ -100,6 +100,28 @@ WHERE ns.nspname NOT LIKE 'pg_%'
   AND ns.nspname <> 'information_schema'
 ORDER BY ns.nspname, rel.relname, grantee, acl.privilege_type;
 
+\echo '=== Explicit non-system column ACL entries ==='
+SELECT ns.nspname AS schema_name,
+       relation.relname AS relation_name,
+       attribute.attname AS column_name,
+       pg_get_userbyid(relation.relowner) AS object_owner,
+       CASE WHEN acl.grantee = 0 THEN 'PUBLIC'
+            ELSE COALESCE(grantee_role.rolname, 'OID:' || acl.grantee::text) END AS grantee,
+       pg_get_userbyid(acl.grantor) AS grantor,
+       acl.privilege_type,
+       acl.is_grantable
+FROM pg_attribute AS attribute
+JOIN pg_class AS relation ON relation.oid = attribute.attrelid
+JOIN pg_namespace AS ns ON ns.oid = relation.relnamespace
+CROSS JOIN LATERAL aclexplode(attribute.attacl) AS acl
+LEFT JOIN pg_roles AS grantee_role ON grantee_role.oid = acl.grantee
+WHERE attribute.attnum > 0
+  AND NOT attribute.attisdropped
+  AND attribute.attacl IS NOT NULL
+  AND ns.nspname NOT LIKE 'pg_%'
+  AND ns.nspname <> 'information_schema'
+ORDER BY ns.nspname, relation.relname, attribute.attnum, grantee, acl.privilege_type;
+
 \echo '=== All non-system routine ACL entries and owners (including extension routines) ==='
 SELECT ns.nspname AS schema_name,
        proc.proname AS routine_name,
@@ -289,6 +311,66 @@ WHERE sequence_relation.relkind = 'S'
   )
 ORDER BY owning_ns.nspname, owning_relation.relname,
          sequence_ns.nspname, sequence_relation.relname;
+
+\echo '=== Catalog dependency edges involving legacy PACA operational relations ==='
+SELECT target.relname AS legacy_relation,
+       pg_describe_object(dependency.classid, dependency.objid, dependency.objsubid) AS dependent_object,
+       pg_describe_object(dependency.refclassid, dependency.refobjid, dependency.refobjsubid) AS referenced_object,
+       dependency.deptype
+FROM pg_depend AS dependency
+JOIN pg_class AS target ON target.oid = dependency.refobjid
+JOIN pg_namespace AS target_ns ON target_ns.oid = target.relnamespace
+WHERE dependency.refclassid = 'pg_class'::regclass
+  AND target_ns.nspname = 'public'
+  AND target.relname IN ('incidents', 'policy_assignments', 'policy_versions')
+ORDER BY target.relname, dependent_object;
+
+\echo '=== Sequence dependencies in legacy operational column defaults ==='
+SELECT target.relname AS table_name,
+       attribute.attname AS column_name,
+       sequence_ns.nspname AS sequence_schema,
+       sequence_relation.relname AS sequence_name,
+       pg_get_userbyid(sequence_relation.relowner) AS sequence_owner,
+       dependency.deptype
+FROM pg_depend AS dependency
+JOIN pg_attrdef AS column_default
+  ON dependency.classid = 'pg_attrdef'::regclass
+ AND dependency.objid = column_default.oid
+JOIN pg_class AS target ON target.oid = column_default.adrelid
+JOIN pg_namespace AS target_ns ON target_ns.oid = target.relnamespace
+JOIN pg_attribute AS attribute
+  ON attribute.attrelid = target.oid
+ AND attribute.attnum = column_default.adnum
+JOIN pg_class AS sequence_relation
+  ON dependency.refclassid = 'pg_class'::regclass
+ AND dependency.refobjid = sequence_relation.oid
+ AND sequence_relation.relkind = 'S'
+JOIN pg_namespace AS sequence_ns ON sequence_ns.oid = sequence_relation.relnamespace
+WHERE target_ns.nspname = 'public'
+  AND target.relname IN ('incidents', 'policy_assignments', 'policy_versions')
+ORDER BY target.relname, attribute.attnum, sequence_ns.nspname, sequence_relation.relname;
+
+\echo '=== Stored routines with source-text references to legacy PACA operational names ==='
+SELECT ns.nspname AS routine_schema,
+       proc.proname AS routine_name,
+       pg_get_function_identity_arguments(proc.oid) AS identity_arguments,
+       pg_get_userbyid(proc.proowner) AS routine_owner,
+       proc.prosecdef AS security_definer,
+       array_remove(ARRAY[
+           CASE WHEN lower(COALESCE(proc.prosrc, '')) ~ '(^|[^a-z0-9_])incidents([^a-z0-9_]|$)' THEN 'incidents' END,
+           CASE WHEN lower(COALESCE(proc.prosrc, '')) ~ '(^|[^a-z0-9_])policy_assignments([^a-z0-9_]|$)' THEN 'policy_assignments' END,
+           CASE WHEN lower(COALESCE(proc.prosrc, '')) ~ '(^|[^a-z0-9_])policy_versions([^a-z0-9_]|$)' THEN 'policy_versions' END
+       ], NULL) AS referenced_names
+FROM pg_proc AS proc
+JOIN pg_namespace AS ns ON ns.oid = proc.pronamespace
+WHERE ns.nspname NOT LIKE 'pg_%'
+  AND ns.nspname <> 'information_schema'
+  AND (
+      lower(COALESCE(proc.prosrc, '')) ~ '(^|[^a-z0-9_])incidents([^a-z0-9_]|$)'
+      OR lower(COALESCE(proc.prosrc, '')) ~ '(^|[^a-z0-9_])policy_assignments([^a-z0-9_]|$)'
+      OR lower(COALESCE(proc.prosrc, '')) ~ '(^|[^a-z0-9_])policy_versions([^a-z0-9_]|$)'
+  )
+ORDER BY ns.nspname, proc.proname, identity_arguments;
 
 \echo '=== Non-system views and materialized views with relation dependencies ==='
 SELECT dependent_ns.nspname AS view_schema,
