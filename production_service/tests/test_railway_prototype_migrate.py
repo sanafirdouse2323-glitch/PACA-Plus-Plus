@@ -166,7 +166,7 @@ def test_preupgrade_inventory_captures_legacy_column_and_consumer_dependencies()
 
     assert "Explicit non-system column ACL entries" in inventory
     assert "attribute.attacl" in inventory
-    assert "Catalog dependency edges involving legacy PACA operational relations" in inventory
+    assert "Inbound and outbound catalog dependency edges for legacy PACA relations" in inventory
     assert "Sequence dependencies in legacy operational column defaults" in inventory
     assert "Stored routines with source-text references" in inventory
 
