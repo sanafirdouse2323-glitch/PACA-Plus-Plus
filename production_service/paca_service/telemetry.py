@@ -13,6 +13,8 @@ from uuid import uuid4
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from .metrics import observe_http_request
+
 _TRACEPARENT_RE = re.compile(r"^00-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$")
 
 @dataclass(frozen=True)
@@ -147,6 +149,16 @@ class RequestObservabilityMiddleware:
             duration_ms = round((time.perf_counter() - started) * 1000, 3)
             route = scope.get("route")
             route_template = getattr(route, "path", None) or "unmatched"
+            try:
+                observe_http_request(
+                    scope.get("method", "UNKNOWN"),
+                    route_template,
+                    status_code,
+                    duration_ms,
+                )
+            except Exception:
+                # Metrics must never change the authorization or effect outcome.
+                self.logger.exception("http_metrics_observation_failed")
             self.logger.info(
                 "http_request_completed",
                 extra={
