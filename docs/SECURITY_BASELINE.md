@@ -57,7 +57,7 @@ This is a threat-informed engineering baseline, not a certification, compliance 
 
 ### Request correlation and ingress controls
 
-The FastAPI path now returns a generated request ID and W3C traceparent context, logs bounded request completion fields as JSON, and propagates request ID/traceparent to OPA and configured downstream HTTP calls. This is correlation only: there is no OpenTelemetry SDK/exporter, database span instrumentation, Prometheus endpoint or metrics/alerting backend.
+The FastAPI path returns a generated request ID and W3C traceparent context, emits bounded JSON request-completion logs, and propagates request ID/traceparent to OPA and configured downstream HTTP calls. An optional authenticated Prometheus endpoint exposes request counters and latency histograms; it is disabled by default and uses multiprocess aggregation in the supplied Docker images. This is not a full OpenTelemetry SDK/exporter, database span instrumentation, tenant quota system or metrics alerting backend.
 
 The API request-body/header boundary is not a rate limiter. A sample Nginx edge configuration at `production_service/ingress/nginx-paca.conf` applies per-source-IP request-rate and concurrent-connection limits. It is not enabled by Compose or Railway automatically, does not provide tenant quotas and must be deployed with trusted-proxy CIDRs configured correctly. The deployment operator remains responsible for service/tenant quotas, WAF/ingress controls and abuse monitoring.
 
