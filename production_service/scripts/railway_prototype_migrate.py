@@ -708,6 +708,8 @@ def _require_apply_acknowledgements(env: dict[str, str]) -> str:
         raise MigrationError("verified_backup_acknowledgement_required")
     if env.get("PACA_MIGRATION_MAINTENANCE_CONFIRMED", "").strip().lower() != "true":
         raise MigrationError("maintenance_mode_acknowledgement_required")
+    if env.get("PACA_MIGRATION_LEGACY_CONSUMERS_REVIEWED", "").strip().lower() != "true":
+        raise MigrationError("legacy_consumer_review_acknowledgement_required")
     if env.get("PACA_MIGRATION_APPLY_CONFIRMATION", "") != APPLY_CONFIRMATION:
         raise MigrationError("explicit_migration_confirmation_required")
     expected_digest = env.get("PACA_MIGRATION_PREFLIGHT_SHA256", "").strip().lower()
