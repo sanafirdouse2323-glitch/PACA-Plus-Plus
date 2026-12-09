@@ -7,7 +7,11 @@ import urllib.error
 import urllib.request
 
 
-MODULE_PATH = pathlib.Path(__file__).resolve().parents[1] / "paca_service" / "maintenance.py"
+MODULE_PATH = (
+    pathlib.Path(__file__).resolve().parents[1]
+    / "paca_service"
+    / "maintenance.py"
+)
 SPEC = importlib.util.spec_from_file_location("paca_maintenance", MODULE_PATH)
 assert SPEC is not None and SPEC.loader is not None
 maintenance = importlib.util.module_from_spec(SPEC)
