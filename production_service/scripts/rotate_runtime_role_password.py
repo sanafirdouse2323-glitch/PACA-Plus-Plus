@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
+from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlsplit
+
 import json
 import os
 import subprocess
 import tempfile
-from collections.abc import Mapping
-from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlsplit
 
 
 ROLE_NAME = "paca_runtime"
