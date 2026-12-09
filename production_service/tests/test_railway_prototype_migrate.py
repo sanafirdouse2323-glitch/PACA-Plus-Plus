@@ -109,17 +109,58 @@ def test_admin_identity_preflight_rejects_non_admin_and_memberships() -> None:
         migration._check_identity_report(report, "railway")
 
 
-def test_apply_mode_requires_backup_acknowledgement_and_exact_inventory_digest(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_apply_mode_requires_backup_and_maintenance_acknowledgements() -> None:
     env = {
-        **_env(),
-        "PACA_MIGRATION_MODE": "apply",
+        "PACA_MIGRATION_BACKUP_VERIFIED": "false",
+        "PACA_MIGRATION_MAINTENANCE_CONFIRMED": "true",
         "PACA_MIGRATION_APPLY_CONFIRMATION": migration.APPLY_CONFIRMATION,
         "PACA_MIGRATION_PREFLIGHT_SHA256": "c" * 64,
     }
     with pytest.raises(migration.MigrationError, match="backup_acknowledgement_required"):
-        migration.migrate(env)
+        migration._require_apply_acknowledgements(env)
+
+    env["PACA_MIGRATION_BACKUP_VERIFIED"] = "true"
+    env["PACA_MIGRATION_MAINTENANCE_CONFIRMED"] = "false"
+    with pytest.raises(migration.MigrationError, match="maintenance_mode_acknowledgement_required"):
+        migration._require_apply_acknowledgements(env)
+
+
+def test_apply_mode_requires_exact_confirmation_and_digest() -> None:
+    env = {
+        "PACA_MIGRATION_BACKUP_VERIFIED": "true",
+        "PACA_MIGRATION_MAINTENANCE_CONFIRMED": "true",
+        "PACA_MIGRATION_APPLY_CONFIRMATION": "yes",
+        "PACA_MIGRATION_PREFLIGHT_SHA256": "c" * 64,
+    }
+    with pytest.raises(migration.MigrationError, match="explicit_migration_confirmation_required"):
+        migration._require_apply_acknowledgements(env)
+
+    env["PACA_MIGRATION_APPLY_CONFIRMATION"] = migration.APPLY_CONFIRMATION
+    env["PACA_MIGRATION_PREFLIGHT_SHA256"] = "not-a-digest"
+    with pytest.raises(migration.MigrationError, match="preflight_inventory_sha256_required"):
+        migration._require_apply_acknowledgements(env)
+
+
+def test_role_bootstrap_reads_password_from_environment_not_psql_arguments() -> None:
+    role_bootstrap = (
+        pathlib.Path(__file__).resolve().parents[1]
+        / "db-init"
+        / "000-runtime-role.sh"
+    ).read_text(encoding="utf-8")
+
+    assert "\\getenv runtime_password PACA_RUNTIME_PASSWORD" in role_bootstrap
+    assert '--set=runtime_password="$PACA_RUNTIME_PASSWORD"' not in role_bootstrap
+
+
+def test_key_bootstrap_reads_material_from_environment_not_shell_interpolation() -> None:
+    key_bootstrap = (
+        pathlib.Path(__file__).resolve().parents[1]
+        / "db-init"
+        / "003-tenant-context-key.sh"
+    ).read_text(encoding="utf-8")
+
+    assert "\\getenv paca_hmac_key PACA_TENANT_CONTEXT_HMAC_KEY" in key_bootstrap
+    assert "decode('$PACA_TENANT_CONTEXT_HMAC_KEY'" not in key_bootstrap
 
 
 def test_preflight_is_the_default_and_never_runs_migrations(
