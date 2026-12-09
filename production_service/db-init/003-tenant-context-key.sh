@@ -18,9 +18,11 @@ fi
 
 # The key ID and key are restricted to safe character sets above, so shell
 # expansion into this administrator-only SQL input cannot change statement structure.
-psql --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" --set=ON_ERROR_STOP=1 <<SQL
+psql --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" --set=ON_ERROR_STOP=1 <<'SQL'
+\getenv paca_key_id PACA_TENANT_CONTEXT_KEY_ID
+\getenv paca_hmac_key PACA_TENANT_CONTEXT_HMAC_KEY
 INSERT INTO paca_private.tenant_context_keys (key_id, key_material, enabled)
-VALUES ('$PACA_TENANT_CONTEXT_KEY_ID', decode('$PACA_TENANT_CONTEXT_HMAC_KEY', 'hex'), TRUE)
+VALUES (:'paca_key_id', decode(:'paca_hmac_key', 'hex'), TRUE)
 ON CONFLICT (key_id) DO UPDATE
 SET key_material = EXCLUDED.key_material, enabled = TRUE;
 SQL
