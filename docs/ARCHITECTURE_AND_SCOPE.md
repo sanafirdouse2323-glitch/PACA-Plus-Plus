@@ -2,24 +2,33 @@
 
 This document is the repository-level source of truth for product positioning and implementation boundaries. Package-specific READMEs and threat models add detail; they must not be read as merging separate implementations.
 
-## 1. Primary purpose
+## 1. Canonical seven-layer architecture
 
-PACA++'s **product vision is an integrated Enterprise AI Security prototype** covering AI-system inventory, governance, policy administration, data protection, authorization, risk, monitoring, incident response and evidence. The intended lifecycle and completion criteria are specified in [Enterprise Prototype Scope and Completion Roadmap](ENTERPRISE_PROTOTYPE_ROADMAP.md). That roadmap is a target specification, not evidence that every capability is implemented. The currently implemented security-engineering foundation is policy-aware authorization at the protected-action boundary: it binds an authorization decision to the authenticated principal, tenant, action, resource, arguments, trusted context and policy revision in force when an effect is attempted.
+PACA++ has one authoritative protected-action enforcement path: the production FastAPI gateway. The seven layers describe responsibilities around that path; they are not seven separate authorization engines.
 
-The central enforcement sequence is:
+1. **Production gateway — enforcement authority.** `production_service/` is the policy-enforcement point (PEP). It authenticates requests, obtains trusted context, calls OPA and dispatches only configured protected effects.
+2. **Identity — OIDC and trusted ownership.** The gateway validates configured RS256 access tokens and derives tenant/principal identity from verified issuer claims. Resource ownership and authorization attributes come from trusted server-side data, not model/request assertions.
+3. **Policy — OPA/Rego.** OPA is the policy decision point (PDP). Decisions must be well-formed and carry the exact expected policy revision; undefined, unavailable and stale decisions fail closed.
+4. **Execution — permits and recovery.** Short-lived permits bind the request, identity, trusted context and policy revision. PostgreSQL claims local idempotency/execution state; uncertain remote outcomes become `unknown` and require reconciliation.
+5. **Agent integration — mediated protected tools.** The Python client and LangGraph adapter route declared protected operations through the gateway. A host must not expose a direct alternate route to the same protected effects. Host-specific authentication, ownership and bypass validation remain integration responsibilities.
+6. **Evidence — tenant-scoped audit.** The service persists structured tenant-scoped audit events. An optional S3 Object Lock exporter supports independently administered retention, but the live bucket, IAM/KMS permissions, custody and retention policy require deployment validation.
+7. **Operations — repeatable deployment and controls.** Dockerfiles, Compose, deployment runbooks, health/readiness checks and CI support controlled setup and validation. They do not replace ingress rate limits, production monitoring, enforced branch rules, live recovery drills or independent review.
 
-1. Authenticate the caller using a configured trusted identity provider; the production service requires an access-only token-purpose claim (`token_use=access` by default) in addition to signature, issuer and audience validation.
-2. Obtain authorization facts from a trusted server-side source.
-3. Evaluate the request against a policy decision point.
-4. Issue a short-lived permit bound to the request and decision.
-5. At execution, verify the permit, request fingerprint, current context and current policy revision.
-6. Atomically claim local execution/idempotency state before invoking the configured adapter.
-7. Persist the outcome or mark it unknown when the remote outcome cannot safely be determined.
-8. Persist audit information in the relevant component's audit store. The prototype includes a separate at-least-once outbox exporter that requires an independently operated HTTPS receiver. The production service persists structured audit events but does not provision an independent WORM/SIEM receiver; deployments requiring independent retention must integrate and verify that export path.
+The product vision also covers AI-system inventory, governance, data protection, risk, monitoring and incident response. The [Enterprise Prototype Scope and Completion Roadmap](ENTERPRISE_PROTOTYPE_ROADMAP.md) tracks these broader capabilities separately. A documented target is not evidence of implementation; use runtime code and exact-commit tests to establish status.
 
-This is an authorization architecture. It is not itself an identity provider or a replacement for an organization's complete IAM lifecycle.
+### Request-to-effect sequence
 
-## 2. Three distinct areas — correct claims
+1. Validate the OIDC access token.
+2. Resolve trusted tenant, principal, resource ownership and authorization facts.
+3. Ask OPA to evaluate the requested action and current context.
+4. Issue a short-lived permit bound to the request and policy revision.
+5. Re-check the permit, request binding, trusted context and current policy before execution.
+6. Atomically claim local execution/idempotency state and dispatch through one server-configured adapter.
+7. Persist the result or mark it `unknown`, and persist the associated audit event.
+
+The gateway is not an identity provider or a replacement for an organization's complete IAM lifecycle.
+
+## 2. Product scope and implementation boundaries
 
 ### Enterprise AI Security — product direction
 
