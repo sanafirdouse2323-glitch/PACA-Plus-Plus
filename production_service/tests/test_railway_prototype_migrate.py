@@ -150,6 +150,7 @@ def test_role_bootstrap_reads_password_from_environment_not_psql_arguments() -> 
 
     assert "\\getenv runtime_password PACA_RUNTIME_PASSWORD" in role_bootstrap
     assert '--set=runtime_password="$PACA_RUNTIME_PASSWORD"' not in role_bootstrap
+    assert "PASSWORD %L" in role_bootstrap
 
 
 def test_key_bootstrap_reads_material_from_environment_not_shell_interpolation() -> None:
