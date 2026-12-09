@@ -365,30 +365,119 @@ BEGIN
         END IF;
     END LOOP;
 
+    -- Include both OWNED BY sequences and sequences referenced by a legacy
+    -- column DEFAULT. A default dependency can exist without an ownership link.
+    -- If a sequence is shared with a non-legacy relation, stop and require an
+    -- operator-led dependency review rather than breaking another consumer.
     FOR target_sequence IN
         SELECT sequence_ns.nspname, sequence_relation.relname
         FROM pg_class AS sequence_relation
         JOIN pg_namespace AS sequence_ns
           ON sequence_ns.oid = sequence_relation.relnamespace
-        JOIN pg_depend AS dependency
-          ON dependency.classid = 'pg_class'::regclass
-         AND dependency.objid = sequence_relation.oid
-         AND dependency.refclassid = 'pg_class'::regclass
-         AND dependency.deptype IN ('a', 'i')
-        JOIN pg_class AS owning_relation
-          ON owning_relation.oid = dependency.refobjid
-        JOIN pg_namespace AS owning_ns
-          ON owning_ns.oid = owning_relation.relnamespace
         WHERE sequence_relation.relkind = 'S'
-          AND owning_ns.nspname = 'public'
-          AND owning_relation.relname IN (
-              'ai_applications_legacy',
-              'ai_application_reviews_legacy',
-              'incidents',
-              'policy_assignments',
-              'policy_versions'
+          AND (
+              EXISTS (
+                  SELECT 1
+                  FROM pg_depend AS ownership_dependency
+                  JOIN pg_class AS owning_relation
+                    ON owning_relation.oid = ownership_dependency.refobjid
+                  JOIN pg_namespace AS owning_ns
+                    ON owning_ns.oid = owning_relation.relnamespace
+                  WHERE ownership_dependency.classid = 'pg_class'::regclass
+                    AND ownership_dependency.objid = sequence_relation.oid
+                    AND ownership_dependency.refclassid = 'pg_class'::regclass
+                    AND ownership_dependency.deptype IN ('a', 'i')
+                    AND owning_ns.nspname = 'public'
+                    AND owning_relation.relname IN (
+                        'ai_applications_legacy',
+                        'ai_application_reviews_legacy',
+                        'incidents',
+                        'policy_assignments',
+                        'policy_versions'
+                    )
+              )
+              OR EXISTS (
+                  SELECT 1
+                  FROM pg_depend AS default_dependency
+                  JOIN pg_attrdef AS column_default
+                    ON default_dependency.classid = 'pg_attrdef'::regclass
+                   AND default_dependency.objid = column_default.oid
+                  JOIN pg_class AS default_relation
+                    ON default_relation.oid = column_default.adrelid
+                  JOIN pg_namespace AS default_ns
+                    ON default_ns.oid = default_relation.relnamespace
+                  WHERE default_dependency.refclassid = 'pg_class'::regclass
+                    AND default_dependency.refobjid = sequence_relation.oid
+                    AND default_ns.nspname = 'public'
+                    AND default_relation.relname IN (
+                        'ai_applications_legacy',
+                        'ai_application_reviews_legacy',
+                        'incidents',
+                        'policy_assignments',
+                        'policy_versions'
+                    )
+              )
           )
     LOOP
+        IF EXISTS (
+            SELECT 1
+            FROM pg_depend AS default_dependency
+            JOIN pg_attrdef AS column_default
+              ON default_dependency.classid = 'pg_attrdef'::regclass
+             AND default_dependency.objid = column_default.oid
+            JOIN pg_class AS dependent_relation
+              ON dependent_relation.oid = column_default.adrelid
+            JOIN pg_namespace AS dependent_ns
+              ON dependent_ns.oid = dependent_relation.relnamespace
+            WHERE default_dependency.refclassid = 'pg_class'::regclass
+              AND default_dependency.refobjid = to_regclass(
+                  format('%I.%I', target_sequence.nspname, target_sequence.relname)
+              )
+              AND NOT (
+                  dependent_ns.nspname = 'public'
+                  AND dependent_relation.relname IN (
+                      'ai_applications_legacy',
+                      'ai_application_reviews_legacy',
+                      'incidents',
+                      'policy_assignments',
+                      'policy_versions'
+                  )
+              )
+        ) THEN
+            RAISE EXCEPTION
+                'legacy_sequence_shared_default_dependency_requires_review:%',
+                format('%I.%I', target_sequence.nspname, target_sequence.relname);
+        END IF;
+
+        IF EXISTS (
+            SELECT 1
+            FROM pg_depend AS ownership_dependency
+            JOIN pg_class AS owning_relation
+              ON owning_relation.oid = ownership_dependency.refobjid
+            JOIN pg_namespace AS owning_ns
+              ON owning_ns.oid = owning_relation.relnamespace
+            WHERE ownership_dependency.classid = 'pg_class'::regclass
+              AND ownership_dependency.objid = to_regclass(
+                  format('%I.%I', target_sequence.nspname, target_sequence.relname)
+              )
+              AND ownership_dependency.refclassid = 'pg_class'::regclass
+              AND ownership_dependency.deptype IN ('a', 'i')
+              AND NOT (
+                  owning_ns.nspname = 'public'
+                  AND owning_relation.relname IN (
+                      'ai_applications_legacy',
+                      'ai_application_reviews_legacy',
+                      'incidents',
+                      'policy_assignments',
+                      'policy_versions'
+                  )
+              )
+        ) THEN
+            RAISE EXCEPTION
+                'legacy_sequence_shared_ownership_requires_review:%',
+                format('%I.%I', target_sequence.nspname, target_sequence.relname);
+        END IF;
+
         EXECUTE format(
             'ALTER SEQUENCE %I.%I OWNER TO CURRENT_USER',
             target_sequence.nspname,
