@@ -126,7 +126,7 @@ def test_preflight_rejects_non_superuser_or_live_runtime_sessions(
         migration._check_identity_report(report, "railway")
 
 
-def test_postflight_checks_legacy_table_and_sequence_privileges() -> None:
+def test_postflight_checks_legacy_table_column_and_sequence_privileges() -> None:
     legacy_objects = (
         "ai_applications_legacy",
         "ai_application_reviews_legacy",
@@ -139,14 +139,39 @@ def test_postflight_checks_legacy_table_and_sequence_privileges() -> None:
         assert object_name in migration.RUNTIME_POSTFLIGHT_SQL
     for field in (
         "legacy_runtime_table_privileges",
+        "legacy_runtime_column_privileges",
         "legacy_relations_owned_by_runtime",
         "legacy_runtime_sequence_privileges",
         "legacy_sequences_owned_by_runtime",
     ):
         assert field in migration.POSTFLIGHT_SQL
         assert field in migration.RUNTIME_POSTFLIGHT_SQL
+    assert "legacy_operational_relations_missing" in migration.POSTFLIGHT_SQL
+    assert "has_any_column_privilege" in migration.POSTFLIGHT_SQL
+    assert "has_any_column_privilege" in migration.RUNTIME_POSTFLIGHT_SQL
+    assert "CASE\\n              WHEN sequence_relation.relkind = 'S' THEN (" in migration.POSTFLIGHT_SQL
+    assert "CASE\\n              WHEN sequence_relation.relkind = 'S' THEN (" in migration.RUNTIME_POSTFLIGHT_SQL
     assert "admin_is_superuser" in migration.ADMIN_IDENTITY_SQL
     assert "runtime_sessions" in migration.ADMIN_IDENTITY_SQL
+
+
+def test_apply_mode_requires_explicit_legacy_consumer_review() -> None:
+    env = {
+        "PACA_MIGRATION_BACKUP_VERIFIED": "true",
+        "PACA_MIGRATION_MAINTENANCE_CONFIRMED": "true",
+        "PACA_MIGRATION_LEGACY_CONSUMERS_REVIEWED": "false",
+        "PACA_MIGRATION_APPLY_CONFIRMATION": migration.APPLY_CONFIRMATION,
+        "PACA_MIGRATION_PREFLIGHT_SHA256": "c" * 64,
+    }
+    with pytest.raises(
+        migration.MigrationError,
+        match="legacy_consumer_review_acknowledgement_required",
+    ):
+        migration._require_apply_acknowledgements(env)
+
+    env["PACA_MIGRATION_LEGACY_CONSUMERS_REVIEWED"] = "true"
+    assert migration._require_apply_acknowledgements(env) == "c" * 64
+
 
 def test_apply_mode_requires_backup_and_maintenance_acknowledgements() -> None:
     env = {
@@ -168,6 +193,7 @@ def test_apply_mode_requires_exact_confirmation_and_digest() -> None:
     env = {
         "PACA_MIGRATION_BACKUP_VERIFIED": "true",
         "PACA_MIGRATION_MAINTENANCE_CONFIRMED": "true",
+        "PACA_MIGRATION_LEGACY_CONSUMERS_REVIEWED": "true",
         "PACA_MIGRATION_APPLY_CONFIRMATION": "yes",
         "PACA_MIGRATION_PREFLIGHT_SHA256": "c" * 64,
     }
