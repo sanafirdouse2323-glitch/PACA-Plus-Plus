@@ -470,7 +470,7 @@ def test_http_adapter_propagates_request_and_trace_correlation(monkeypatch):
     monkeypatch.setattr(module, "current_request_id", lambda: "request-correlation-1")
     monkeypatch.setattr(
         module,
-        "current_traceparent_header",
+        "child_traceparent_header",
         lambda: "00-4bf92f3577b34da6a3ce929d0e0e4736-1234567890abcdef-01",
     )
     adapter = HttpAPIAdapter(
