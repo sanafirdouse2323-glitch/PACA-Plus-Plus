@@ -179,8 +179,19 @@ def test_preflight_is_the_default_and_never_runs_migrations(
             return "=== inventory ===\nrole=paca_runtime\n"
         raise AssertionError(f"unexpected operation: {label}")
 
+    class FakeTemporaryDirectory:
+        def __enter__(self) -> str:
+            return "/tmp"
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
     monkeypatch.setattr(migration, "_run", fake_run)
-    monkeypatch.setattr(migration.tempfile, "TemporaryDirectory", lambda **_kwargs: "/tmp")
+    monkeypatch.setattr(
+        migration.tempfile,
+        "TemporaryDirectory",
+        lambda **_kwargs: FakeTemporaryDirectory(),
+    )
     monkeypatch.setattr(migration.pathlib.Path, "write_text", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(migration.os, "chmod", lambda *_args, **_kwargs: None)
 
