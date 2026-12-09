@@ -1,9 +1,10 @@
 """Temporary fail-closed HTTP maintenance listener for schema upgrades."""
 
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 import urllib.parse
+
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 MAINTENANCE_PAYLOAD = {
