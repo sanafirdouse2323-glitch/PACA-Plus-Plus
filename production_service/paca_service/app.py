@@ -4,6 +4,7 @@ import base64
 import binascii
 import csv
 import io
+import hmac
 import logging
 import re
 from contextlib import asynccontextmanager
@@ -50,6 +51,7 @@ from .evidence_vault import (
 from .governance_console import create_governance_console_router
 from .http_boundary import RequestBoundaryMiddleware
 from .telemetry import RequestObservabilityMiddleware
+from .metrics import render_prometheus_metrics
 from .opa import OPAClient, PolicyEngineUnavailable
 from .security import InvalidCanonicalValue, canonical_digest
 from .security_analyst import AnalystConfig, SecurityAnalyst
@@ -907,6 +909,25 @@ def create_app(
 
     def request_id(request: Request) -> str:
         return request.state.request_id
+
+    if settings.metrics_enabled:
+        @app.get("/metrics", include_in_schema=False)
+        def prometheus_metrics(authorization: str | None = Header(default=None)) -> Response:
+            scheme, separator, supplied = (authorization or "").partition(" ")
+            expected = settings.metrics_bearer_token or ""
+            if (
+                scheme.lower() != "bearer"
+                or not separator
+                or not supplied
+                or not hmac.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8"))
+            ):
+                raise HTTPException(
+                    status_code=401,
+                    detail={"code": "metrics_bearer_token_required"},
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+            payload, content_type = render_prometheus_metrics()
+            return Response(content=payload, headers={"Content-Type": content_type})
 
     def require_governance_role(principal: Principal, *, write: bool = False) -> None:
         permitted = {"admin", "security"} if write else {"admin", "security", "auditor"}
