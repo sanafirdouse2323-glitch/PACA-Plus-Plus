@@ -89,7 +89,7 @@ The HMAC/RLS boundary is designed to constrain a party holding only the restrict
 
 ### Utilities that are not active gateway controls
 
-`production_service/paca_service/dpop.py` contains a DPoP proof-validation utility and its unit tests, but the current FastAPI request path does not invoke it. `production_service/paca_service/telemetry.py` contains a traceparent parser/generator and its unit tests, but the current gateway does not wire it into request middleware or propagate spans through OPA, PostgreSQL and downstream adapters. Do not treat either utility as an active gateway security or tracing control.
+`production_service/paca_service/dpop.py` contains a DPoP proof-validation utility and its unit tests, but the current FastAPI request path does not invoke it. Request correlation is wired: the gateway generates request IDs, propagates W3C traceparent headers to OPA and configured HTTP adapters, emits allow-listed JSON request logs and offers an optional authenticated Prometheus `/metrics` endpoint (disabled by default). This is not a full OpenTelemetry SDK/exporter or database span integration.
 
 ### Agent integration boundary
 
