@@ -7,7 +7,6 @@ import types
 
 import pytest
 
-
 SCRIPT_PATH = (
     pathlib.Path(__file__).resolve().parents[1]
     / "scripts"
