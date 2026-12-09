@@ -277,7 +277,7 @@ def test_preupgrade_inventory_captures_legacy_column_and_consumer_dependencies()
     assert "Inbound and outbound catalog dependency edges for legacy PACA relations" in inventory
     assert "Sequence dependencies in legacy PACA column defaults" in inventory
     assert "Stored routines with source-text references" in inventory
-    assert "Stored routines with source-text references to sequences used by legacy operational tables" in inventory
+    assert "Stored routines with source-text references to sequences used by legacy PACA tables" in inventory
 
     legacy_names = (
         "ai_applications",
