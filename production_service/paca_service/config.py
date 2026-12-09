@@ -494,7 +494,7 @@ class Settings:
                 "PACA_API_OAUTH_CLIENT_SECRET": api_oauth_client_secret,
                 "PACA_SECURITY_ANALYST_API_KEY": analyst_key,
             }
-            for setting_name, protected_value in protected_credentials.items():
+            for protected_value in protected_credentials.values():
                 if protected_value and hmac.compare_digest(
                     metrics_token.encode("utf-8"), protected_value.encode("utf-8")
                 ):
