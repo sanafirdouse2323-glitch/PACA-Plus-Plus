@@ -285,7 +285,7 @@ WHERE constraint_row.conrelid <> 0
   AND ns.nspname <> 'information_schema'
 ORDER BY ns.nspname, relation.relname, constraint_row.conname;
 
-\echo '=== Sequences owned by legacy PACA operational tables ==='
+\echo '=== Sequences owned by legacy PACA tables ==='
 SELECT owning_ns.nspname AS table_schema,
        owning_relation.relname AS table_name,
        sequence_ns.nspname AS sequence_schema,
@@ -303,11 +303,9 @@ JOIN pg_namespace AS owning_ns ON owning_ns.oid = owning_relation.relnamespace
 WHERE sequence_relation.relkind = 'S'
   AND owning_ns.nspname = 'public'
   AND owning_relation.relname IN (
-      'ai_applications_legacy',
-      'ai_application_reviews_legacy',
-      'incidents',
-      'policy_assignments',
-      'policy_versions'
+      'ai_applications', 'ai_application_reviews',
+      'ai_applications_legacy', 'ai_application_reviews_legacy',
+      'incidents', 'policy_assignments', 'policy_versions'
   )
 ORDER BY owning_ns.nspname, owning_relation.relname,
          sequence_ns.nspname, sequence_relation.relname;
@@ -323,7 +321,9 @@ JOIN pg_class AS target ON target.oid = dependency.refobjid
 JOIN pg_namespace AS target_ns ON target_ns.oid = target.relnamespace
 WHERE dependency.refclassid = 'pg_class'::regclass
   AND target_ns.nspname = 'public'
-  AND target.relname IN ('incidents', 'policy_assignments', 'policy_versions')
+  AND target.relname IN ('ai_applications', 'ai_application_reviews',
+      'ai_applications_legacy', 'ai_application_reviews_legacy',
+      'incidents', 'policy_assignments', 'policy_versions')
 UNION ALL
 SELECT target.relname AS legacy_relation,
        'outbound'::text AS dependency_direction,
@@ -335,10 +335,12 @@ JOIN pg_class AS target ON target.oid = dependency.objid
 JOIN pg_namespace AS target_ns ON target_ns.oid = target.relnamespace
 WHERE dependency.classid = 'pg_class'::regclass
   AND target_ns.nspname = 'public'
-  AND target.relname IN ('incidents', 'policy_assignments', 'policy_versions')
+  AND target.relname IN ('ai_applications', 'ai_application_reviews',
+      'ai_applications_legacy', 'ai_application_reviews_legacy',
+      'incidents', 'policy_assignments', 'policy_versions')
 ORDER BY legacy_relation, dependency_direction, dependent_object;
 
-\echo '=== Sequence dependencies in legacy operational column defaults ==='
+\echo '=== Sequence dependencies in legacy PACA column defaults ==='
 SELECT target.relname AS table_name,
        attribute.attname AS column_name,
        sequence_ns.nspname AS sequence_schema,
@@ -360,16 +362,22 @@ JOIN pg_class AS sequence_relation
  AND sequence_relation.relkind = 'S'
 JOIN pg_namespace AS sequence_ns ON sequence_ns.oid = sequence_relation.relnamespace
 WHERE target_ns.nspname = 'public'
-  AND target.relname IN ('incidents', 'policy_assignments', 'policy_versions')
+  AND target.relname IN ('ai_applications', 'ai_application_reviews',
+      'ai_applications_legacy', 'ai_application_reviews_legacy',
+      'incidents', 'policy_assignments', 'policy_versions')
 ORDER BY target.relname, attribute.attnum, sequence_ns.nspname, sequence_relation.relname;
 
-\echo '=== Stored routines with source-text references to legacy PACA operational names ==='
+\echo '=== Stored routines with source-text references to legacy PACA relation names ==='
 SELECT ns.nspname AS routine_schema,
        proc.proname AS routine_name,
        pg_get_function_identity_arguments(proc.oid) AS identity_arguments,
        pg_get_userbyid(proc.proowner) AS routine_owner,
        proc.prosecdef AS security_definer,
        array_remove(ARRAY[
+           CASE WHEN lower(COALESCE(proc.prosrc, '')) ~ '(^|[^a-z0-9_])ai_applications([^a-z0-9_]|$)' THEN 'ai_applications' END,
+           CASE WHEN lower(COALESCE(proc.prosrc, '')) ~ '(^|[^a-z0-9_])ai_application_reviews([^a-z0-9_]|$)' THEN 'ai_application_reviews' END,
+           CASE WHEN lower(COALESCE(proc.prosrc, '')) ~ '(^|[^a-z0-9_])ai_applications_legacy([^a-z0-9_]|$)' THEN 'ai_applications_legacy' END,
+           CASE WHEN lower(COALESCE(proc.prosrc, '')) ~ '(^|[^a-z0-9_])ai_application_reviews_legacy([^a-z0-9_]|$)' THEN 'ai_application_reviews_legacy' END,
            CASE WHEN lower(COALESCE(proc.prosrc, '')) ~ '(^|[^a-z0-9_])incidents([^a-z0-9_]|$)' THEN 'incidents' END,
            CASE WHEN lower(COALESCE(proc.prosrc, '')) ~ '(^|[^a-z0-9_])policy_assignments([^a-z0-9_]|$)' THEN 'policy_assignments' END,
            CASE WHEN lower(COALESCE(proc.prosrc, '')) ~ '(^|[^a-z0-9_])policy_versions([^a-z0-9_]|$)' THEN 'policy_versions' END
@@ -379,10 +387,13 @@ JOIN pg_namespace AS ns ON ns.oid = proc.pronamespace
 WHERE ns.nspname NOT LIKE 'pg_%'
   AND ns.nspname <> 'information_schema'
   AND (
-      lower(COALESCE(proc.prosrc, '')) ~ '(^|[^a-z0-9_])incidents([^a-z0-9_]|$)'
+      lower(COALESCE(proc.prosrc, '')) ~ '(^|[^a-z0-9_])ai_applications([^a-z0-9_]|$)'
+      OR lower(COALESCE(proc.prosrc, '')) ~ '(^|[^a-z0-9_])ai_application_reviews([^a-z0-9_]|$)'
+      OR lower(COALESCE(proc.prosrc, '')) ~ '(^|[^a-z0-9_])ai_applications_legacy([^a-z0-9_]|$)'
+      OR lower(COALESCE(proc.prosrc, '')) ~ '(^|[^a-z0-9_])ai_application_reviews_legacy([^a-z0-9_]|$)'
+      OR lower(COALESCE(proc.prosrc, '')) ~ '(^|[^a-z0-9_])incidents([^a-z0-9_]|$)'
       OR lower(COALESCE(proc.prosrc, '')) ~ '(^|[^a-z0-9_])policy_assignments([^a-z0-9_]|$)'
-      OR lower(COALESCE(proc.prosrc, '')) ~ '(^|[^a-z0-9_])policy_versions([^a-z0-9_]|$)'
-  )
+      OR lower(COALESCE(proc.prosrc, '')) ~ '(^|[^a-z0-9_])policy_versions([^a-z0-9_]|$)'  )
 ORDER BY ns.nspname, proc.proname, identity_arguments;
 
 \echo '=== Stored routines with source-text references to sequences used by legacy operational tables ==='
@@ -406,7 +417,9 @@ WITH legacy_sequences AS (
     WHERE sequence_relation.relkind = 'S'
       AND owning_ns.nspname = 'public'
       AND owning_relation.relname IN (
-          'incidents', 'policy_assignments', 'policy_versions'
+          'ai_applications', 'ai_application_reviews',
+      'ai_applications_legacy', 'ai_application_reviews_legacy',
+      'incidents', 'policy_assignments', 'policy_versions'
       )
     UNION
     SELECT DISTINCT
@@ -429,7 +442,9 @@ WITH legacy_sequences AS (
     WHERE sequence_relation.relkind = 'S'
       AND default_ns.nspname = 'public'
       AND default_relation.relname IN (
-          'incidents', 'policy_assignments', 'policy_versions'
+          'ai_applications', 'ai_application_reviews',
+      'ai_applications_legacy', 'ai_application_reviews_legacy',
+      'incidents', 'policy_assignments', 'policy_versions'
       )
 )
 SELECT routine_ns.nspname AS routine_schema,
