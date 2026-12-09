@@ -9,6 +9,7 @@ import httpx
 
 from .config import is_trusted_private_opa_url
 from .service_tokens import ClientCredentialsTokenProvider, TokenProviderUnavailable
+from .telemetry import current_request_id, current_traceparent_header
 
 
 class PolicyEngineUnavailable(RuntimeError):
@@ -90,6 +91,12 @@ class OPAClient:
 
     def evaluate(self, input_document: dict[str, Any]) -> PolicyDecision:
         headers = {}
+        traceparent = current_traceparent_header()
+        request_id = current_request_id()
+        if traceparent:
+            headers["traceparent"] = traceparent
+        if request_id:
+            headers["X-Request-ID"] = request_id
         try:
             access_token = self.bearer_token
             if self.token_provider is not None:
