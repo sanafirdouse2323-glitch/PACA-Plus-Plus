@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import pathlib
+import types
 
 import pytest
 
@@ -109,6 +110,64 @@ def test_psql_arguments_never_contain_the_database_password() -> None:
     assert NEW_PASSWORD not in " ".join(args)
     assert parsed["password"] not in args
 
+
+
+def test_psql_process_receives_only_allowlisted_environment(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ca_path = tmp_path / "railway-postgres-ca.pem"
+    ca_path.write_text(CA_PEM, encoding="ascii")
+    monkeypatch.setenv("DATABASE_URL", ADMIN_URL)
+    monkeypatch.setenv("PACA_TENANT_CONTEXT_HMAC_KEY", "unrelated-hmac-secret")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "unrelated-object-store-secret")
+    monkeypatch.setenv("PACA_BACKUP_ESCROW_PRIVATE_KEY_PEM", "unrelated-escrow-secret")
+    captured: dict[str, object] = {}
+
+    def fake_subprocess_run(args, **kwargs):
+        captured["args"] = args
+        captured["env"] = kwargs["env"]
+        return types.SimpleNamespace(returncode=0, stdout="ok", stderr="")
+
+    monkeypatch.setattr(rotation.subprocess, "run", fake_subprocess_run)
+
+    result = rotation._run_psql(
+        ADMIN_URL,
+        str(ca_path),
+        sql="SELECT current_user;",
+        label="environment_allowlist_test",
+    )
+
+    child_env = captured["env"]
+    assert result == "ok"
+    assert isinstance(child_env, dict)
+    assert child_env["PGPASSWORD"] == "admin-secret"
+    assert child_env["PGSSLMODE"] == "verify-full"
+    assert child_env["PGSSLROOTCERT"] == str(ca_path)
+    assert "PACA_TENANT_CONTEXT_HMAC_KEY" not in child_env
+    assert "AWS_SECRET_ACCESS_KEY" not in child_env
+    assert "PACA_BACKUP_ESCROW_PRIVATE_KEY_PEM" not in child_env
+    assert "DATABASE_URL" not in child_env
+    assert NEW_PASSWORD not in " ".join(captured["args"])
+
+
+def test_psql_rejects_unapproved_extra_environment_variables(
+    tmp_path: pathlib.Path,
+) -> None:
+    ca_path = tmp_path / "railway-postgres-ca.pem"
+    ca_path.write_text(CA_PEM, encoding="ascii")
+
+    with pytest.raises(
+        rotation.RotationError,
+        match="subprocess_environment_contains_unapproved_variables",
+    ):
+        rotation._run_psql(
+            ADMIN_URL,
+            str(ca_path),
+            sql="SELECT current_user;",
+            extra_env={"AWS_SECRET_ACCESS_KEY": "not-allowed"},
+            label="environment_allowlist_rejection_test",
+        )
 
 def test_rotation_updates_role_then_verifies_new_runtime_login(
     monkeypatch: pytest.MonkeyPatch,
