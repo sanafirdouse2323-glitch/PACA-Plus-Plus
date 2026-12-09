@@ -238,9 +238,22 @@ def test_preupgrade_inventory_captures_legacy_column_and_consumer_dependencies()
     assert "Explicit non-system column ACL entries" in inventory
     assert "attribute.attacl" in inventory
     assert "Inbound and outbound catalog dependency edges for legacy PACA relations" in inventory
-    assert "Sequence dependencies in legacy operational column defaults" in inventory
+    assert "Sequence dependencies in legacy PACA column defaults" in inventory
     assert "Stored routines with source-text references" in inventory
     assert "Stored routines with source-text references to sequences used by legacy operational tables" in inventory
+
+    legacy_names = (
+        "ai_applications",
+        "ai_application_reviews",
+        "ai_applications_legacy",
+        "ai_application_reviews_legacy",
+        "incidents",
+        "policy_assignments",
+        "policy_versions",
+    )
+    for relation_name in legacy_names:
+        assert relation_name in inventory
+    assert "legacy PACA relation names" in inventory
 
 
 def test_legacy_quarantine_revokes_column_access_and_preserves_relations() -> None:
