@@ -845,9 +845,11 @@ def _preflight(
 
     inventory_output = (
         inventory_output.rstrip()
-        + "\\n=== Legacy operational relation row counts ===\\n"
+        + chr(10)
+        + "=== Legacy operational relation row counts ==="
+        + chr(10)
         + json.dumps(legacy_row_counts, sort_keys=True, separators=(",", ":"))
-        + "\\n"
+        + chr(10)
     )
     inventory_digest = hashlib.sha256(inventory_output.encode("utf-8")).hexdigest()
     return inventory_output, inventory_digest, legacy_row_counts
