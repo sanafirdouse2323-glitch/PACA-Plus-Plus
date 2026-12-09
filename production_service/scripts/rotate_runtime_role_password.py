@@ -8,7 +8,6 @@ import subprocess
 import tempfile
 import urllib.parse
 
-
 ROLE_NAME = "paca_runtime"
 
 # Only database connection settings are inherited by psql. Backup, object-store,
