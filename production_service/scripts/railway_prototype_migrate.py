@@ -543,7 +543,7 @@ def migrate(env: dict[str, str]) -> dict:
         os.chmod(ca_path, 0o600)
 
         admin_env = _child_environment(admin_database, str(ca_path))
-        inventory, digest, identity = _preflight(
+        inventory, digest = _preflight(
             admin_database,
             str(ca_path),
             admin_env,
