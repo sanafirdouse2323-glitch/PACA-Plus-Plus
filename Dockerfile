@@ -2,7 +2,8 @@ FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1 \\\n    PROMETHEUS_MULTIPROC_DIR=/tmp/paca-prometheus
+    PIP_NO_CACHE_DIR=1 \
+    PROMETHEUS_MULTIPROC_DIR=/tmp/paca-prometheus
 
 RUN groupadd --system paca \
     && useradd --system --gid paca --home-dir /app paca \
