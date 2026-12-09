@@ -1,3 +1,5 @@
+"""One-shot, least-privilege rotation of the PACA PostgreSQL runtime password."""
+
 import collections.abc
 import json
 import os
@@ -6,8 +8,6 @@ import subprocess
 import tempfile
 import urllib.parse
 
-
-"""One-shot, least-privilege rotation of the PACA PostgreSQL runtime password."""
 
 ROLE_NAME = "paca_runtime"
 
