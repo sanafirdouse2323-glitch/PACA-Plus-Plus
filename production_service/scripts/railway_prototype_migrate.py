@@ -426,13 +426,12 @@ def _preflight(
         "read_only_privilege_inventory",
     )
     inventory_digest = hashlib.sha256(inventory_output.encode("utf-8")).hexdigest()
-    return inventory_output, inventory_digest, identity
+    return inventory_output, inventory_digest
 
 
 def _verify_postflight(
     admin_database: dict[str, str | int],
     runtime_database: dict[str, str | int],
-    ca_path: str,
     admin_env: dict[str, str],
     runtime_env: dict[str, str],
     expected_database: str,
@@ -643,7 +642,6 @@ def migrate(env: dict[str, str]) -> dict:
         verification = _verify_postflight(
             admin_database,
             runtime_database,
-            str(ca_path),
             admin_env,
             runtime_env,
             expected_database,
