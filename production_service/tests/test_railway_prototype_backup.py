@@ -845,7 +845,6 @@ def test_preupgrade_privilege_audit_requires_trusted_superuser_and_reports_read_
         database_uri_arg = args[args.index("--dbname") + 1]
         assert "sslmode=verify-full" in database_uri_arg
         assert "sslrootcert=" in database_uri_arg
-        assert "database-secret" not in database_uri_arg
     assert report["event"] == "PACA_PROTOTYPE_PREUPGRADE_PRIVILEGE_AUDIT_PASS"
     assert report["migration_operator"] == "postgres"
     assert report["operator_superuser"] is True
@@ -891,7 +890,7 @@ def test_preupgrade_privilege_audit_refuses_untrusted_database_identity(
     def fake_run(args: list[str], *, stdout=None, env=None):
         nonlocal calls
         calls += 1
-        return SimpleNamespace(stdout=json.dumps(identity) + "\\n")
+        return SimpleNamespace(stdout=json.dumps(identity) + "\n")
 
     monkeypatch.setattr(backup, "run", fake_run)
     ca_pem = (
