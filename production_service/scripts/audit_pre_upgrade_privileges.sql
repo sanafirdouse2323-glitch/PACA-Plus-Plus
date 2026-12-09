@@ -39,6 +39,8 @@ ORDER BY member_role.rolname, granted_role.rolname;
 
 \echo '=== All database ACL entries for the current database ==='
 SELECT db.datname,
+       db.datistemplate,
+       (db.datname = current_database()) AS is_current_database,
        pg_get_userbyid(db.datdba) AS object_owner,
        CASE WHEN acl.grantee = 0 THEN 'PUBLIC'
             ELSE COALESCE(grantee_role.rolname, 'OID:' || acl.grantee::text) END AS grantee,
@@ -50,7 +52,7 @@ CROSS JOIN LATERAL aclexplode(
     COALESCE(db.datacl, acldefault('d', db.datdba))
 ) AS acl
 LEFT JOIN pg_roles AS grantee_role ON grantee_role.oid = acl.grantee
-WHERE db.datname = current_database()
+WHERE NOT db.datistemplate
 ORDER BY grantee, acl.privilege_type;
 
 \echo '=== All non-system schema ACL entries ==='
