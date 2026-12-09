@@ -137,7 +137,6 @@ SELECT jsonb_build_object(
         JOIN pg_class AS owning_relation ON owning_relation.oid = dependency.refobjid
         JOIN pg_namespace AS owning_ns ON owning_ns.oid = owning_relation.relnamespace
         WHERE sequence_relation.relkind = 'S'
-          AND sequence_ns.nspname = 'public'
           AND owning_ns.nspname = 'public'
           AND owning_relation.relname IN (
               'ai_applications_legacy',
@@ -165,7 +164,6 @@ SELECT jsonb_build_object(
         JOIN pg_namespace AS owning_ns ON owning_ns.oid = owning_relation.relnamespace
         JOIN pg_roles AS owner_role ON owner_role.oid = sequence_relation.relowner
         WHERE sequence_relation.relkind = 'S'
-          AND sequence_ns.nspname = 'public'
           AND owning_ns.nspname = 'public'
           AND owning_relation.relname IN (
               'ai_applications_legacy',
@@ -354,7 +352,6 @@ SELECT jsonb_build_object(
         JOIN pg_class AS owning_relation ON owning_relation.oid = dependency.refobjid
         JOIN pg_namespace AS owning_ns ON owning_ns.oid = owning_relation.relnamespace
         WHERE sequence_relation.relkind = 'S'
-          AND sequence_ns.nspname = 'public'
           AND owning_ns.nspname = 'public'
           AND owning_relation.relname IN (
               'ai_applications_legacy',
@@ -382,7 +379,6 @@ SELECT jsonb_build_object(
         JOIN pg_namespace AS owning_ns ON owning_ns.oid = owning_relation.relnamespace
         JOIN pg_roles AS owner_role ON owner_role.oid = sequence_relation.relowner
         WHERE sequence_relation.relkind = 'S'
-          AND sequence_ns.nspname = 'public'
           AND owning_ns.nspname = 'public'
           AND owning_relation.relname IN (
               'ai_applications_legacy',

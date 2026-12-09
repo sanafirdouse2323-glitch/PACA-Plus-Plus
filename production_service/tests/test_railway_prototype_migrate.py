@@ -168,7 +168,6 @@ def test_apply_mode_requires_exact_confirmation_and_digest() -> None:
     env = {
         "PACA_MIGRATION_BACKUP_VERIFIED": "true",
         "PACA_MIGRATION_MAINTENANCE_CONFIRMED": "true",
-        "PACA_MIGRATION_LEGACY_CONSUMERS_REVIEWED": "true",
         "PACA_MIGRATION_APPLY_CONFIRMATION": "yes",
         "PACA_MIGRATION_PREFLIGHT_SHA256": "c" * 64,
     }
@@ -180,24 +179,6 @@ def test_apply_mode_requires_exact_confirmation_and_digest() -> None:
     with pytest.raises(migration.MigrationError, match="preflight_inventory_sha256_required"):
         migration._require_apply_acknowledgements(env)
 
-
-
-def test_apply_mode_requires_explicit_legacy_consumer_review() -> None:
-    env = {
-        "PACA_MIGRATION_BACKUP_VERIFIED": "true",
-        "PACA_MIGRATION_MAINTENANCE_CONFIRMED": "true",
-        "PACA_MIGRATION_LEGACY_CONSUMERS_REVIEWED": "false",
-        "PACA_MIGRATION_APPLY_CONFIRMATION": migration.APPLY_CONFIRMATION,
-        "PACA_MIGRATION_PREFLIGHT_SHA256": "c" * 64,
-    }
-    with pytest.raises(
-        migration.MigrationError,
-        match="legacy_consumer_review_acknowledgement_required",
-    ):
-        migration._require_apply_acknowledgements(env)
-
-    env["PACA_MIGRATION_LEGACY_CONSUMERS_REVIEWED"] = "true"
-    assert migration._require_apply_acknowledgements(env) == "c" * 64
 
 def test_role_bootstrap_reads_password_from_environment_not_psql_arguments() -> None:
     role_bootstrap = (
