@@ -286,9 +286,13 @@ admin_psql "$RESTORE_DB" --tuples-only --no-align \
 INCIDENTS_ROWS_BEFORE="$(admin_psql "$RESTORE_DB" --tuples-only --no-align -c "SELECT count(*) FROM public.incidents")"
 POLICY_ASSIGNMENTS_ROWS_BEFORE="$(admin_psql "$RESTORE_DB" --tuples-only --no-align -c "SELECT count(*) FROM public.policy_assignments")"
 POLICY_VERSIONS_ROWS_BEFORE="$(admin_psql "$RESTORE_DB" --tuples-only --no-align -c "SELECT count(*) FROM public.policy_versions")"
+AI_APPLICATIONS_ROWS_BEFORE="$(admin_psql "$RESTORE_DB" --tuples-only --no-align -c "SELECT count(*) FROM public.ai_applications")"
+AI_APPLICATION_REVIEWS_ROWS_BEFORE="$(admin_psql "$RESTORE_DB" --tuples-only --no-align -c "SELECT count(*) FROM public.ai_application_reviews")"
 [[ "$INCIDENTS_ROWS_BEFORE" =~ ^[0-9]+$ ]]
 [[ "$POLICY_ASSIGNMENTS_ROWS_BEFORE" =~ ^[0-9]+$ ]]
 [[ "$POLICY_VERSIONS_ROWS_BEFORE" =~ ^[0-9]+$ ]]
+[[ "$AI_APPLICATIONS_ROWS_BEFORE" =~ ^[0-9]+$ ]]
+[[ "$AI_APPLICATION_REVIEWS_ROWS_BEFORE" =~ ^[0-9]+$ ]]
 
 # Apply the candidate migrations to the restored copy as the trusted administrator.
 admin_psql "$RESTORE_DB" --file production_service/paca_service/schema.sql
@@ -573,7 +577,7 @@ SQL
 # Execute the exact SQL postflight statements shipped by the migration helper
 # against this restored PostgreSQL database. SET SESSION AUTHORIZATION exercises
 # the runtime view of the checks without requiring a second test credential.
-python3 - "$WORK_DIR" <<'PY'
+python3 - "$WORK_DIR" "$INCIDENTS_ROWS_BEFORE" "$POLICY_ASSIGNMENTS_ROWS_BEFORE" "$POLICY_VERSIONS_ROWS_BEFORE" "$AI_APPLICATIONS_ROWS_BEFORE" "$AI_APPLICATION_REVIEWS_ROWS_BEFORE" <<'PY'
 import importlib.util
 import pathlib
 import sys
@@ -584,7 +588,16 @@ assert spec is not None and spec.loader is not None
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 work_dir = pathlib.Path(sys.argv[1])
-(work_dir / "admin-postflight.sql").write_text(module.POSTFLIGHT_SQL, encoding="utf-8")
+expected = {
+    "incidents": int(sys.argv[2]),
+    "policy_assignments": int(sys.argv[3]),
+    "policy_versions": int(sys.argv[4]),
+    "ai_applications_legacy": int(sys.argv[5]),
+    "ai_application_reviews_legacy": int(sys.argv[6]),
+}
+(work_dir / "admin-postflight.sql").write_text(
+    module._postflight_sql(expected), encoding="utf-8"
+)
 (work_dir / "runtime-postflight.sql").write_text(
     "SET SESSION AUTHORIZATION paca_runtime;\n" + module.RUNTIME_POSTFLIGHT_SQL,
     encoding="utf-8",
@@ -594,7 +607,7 @@ admin_psql "$RESTORE_DB" --quiet --tuples-only --no-align \
   --file "$WORK_DIR/admin-postflight.sql" > "$WORK_DIR/admin-postflight.json"
 admin_psql "$RESTORE_DB" --quiet --tuples-only --no-align \
   --file "$WORK_DIR/runtime-postflight.sql" > "$WORK_DIR/runtime-postflight.json"
-python3 - "$WORK_DIR" "$INCIDENTS_ROWS_BEFORE" "$POLICY_ASSIGNMENTS_ROWS_BEFORE" "$POLICY_VERSIONS_ROWS_BEFORE" <<'PY'
+python3 - "$WORK_DIR" "$INCIDENTS_ROWS_BEFORE" "$POLICY_ASSIGNMENTS_ROWS_BEFORE" "$POLICY_VERSIONS_ROWS_BEFORE" "$AI_APPLICATIONS_ROWS_BEFORE" "$AI_APPLICATION_REVIEWS_ROWS_BEFORE" <<'PY'
 import json
 import pathlib
 import sys
@@ -604,11 +617,17 @@ expected = {
     "incidents": int(sys.argv[2]),
     "policy_assignments": int(sys.argv[3]),
     "policy_versions": int(sys.argv[4]),
+    "ai_applications_legacy": int(sys.argv[5]),
+    "ai_application_reviews_legacy": int(sys.argv[6]),
 }
 admin = json.loads((work_dir / "admin-postflight.json").read_text(encoding="utf-8"))
 runtime = json.loads((work_dir / "runtime-postflight.json").read_text(encoding="utf-8"))
 assert admin["legacy_row_counts"] == expected
 assert admin["legacy_operational_relations_missing"] == []
+assert admin["legacy_registry_relations_present"] == [
+    "ai_application_reviews_legacy",
+    "ai_applications_legacy",
+]
 assert admin["legacy_runtime_table_privileges"] == []
 assert admin["legacy_runtime_column_privileges"] == []
 assert admin["legacy_relations_owned_by_runtime"] == []
