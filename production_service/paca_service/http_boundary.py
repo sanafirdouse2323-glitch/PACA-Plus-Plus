@@ -21,6 +21,7 @@ _CRITICAL_HEADERS = frozenset({
     b"transfer-encoding",
     b"host",
     b"content-type",
+    b"traceparent",
 })
 
 
