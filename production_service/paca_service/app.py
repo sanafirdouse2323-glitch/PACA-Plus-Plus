@@ -3,8 +3,8 @@ from __future__ import annotations
 import base64
 import binascii
 import csv
-import io
 import hmac
+import io
 import logging
 import re
 from contextlib import asynccontextmanager
@@ -50,7 +50,6 @@ from .evidence_vault import (
 )
 from .governance_console import create_governance_console_router
 from .http_boundary import RequestBoundaryMiddleware
-from .telemetry import RequestObservabilityMiddleware
 from .metrics import render_prometheus_metrics
 from .opa import OPAClient, PolicyEngineUnavailable
 from .security import InvalidCanonicalValue, canonical_digest
@@ -67,6 +66,7 @@ from .store import (
     RiskVersionConflict,
     WorkloadApprovalError,
 )
+from .telemetry import RequestObservabilityMiddleware
 
 logger = logging.getLogger("paca_service")
 _ACTION_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.:-]{0,127}$")
