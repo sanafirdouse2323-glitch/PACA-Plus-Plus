@@ -43,7 +43,9 @@ OAuth service-token configuration is optional for local Compose/loopback OPA and
 
 A 4xx response is not proof that no side effect occurred. A route may set `effect_not_applied_statuses` to a unique list of 400–499 status codes only when that specific upstream endpoint contract explicitly guarantees those responses are returned before any effect is applied. Review and test that contract before using the option. Do not set it merely because an error is in the 4xx range. Unknown outcomes must be reconciled with the downstream system; PACA does not automatically retry them.
 
-The API rejects duplicate `Authorization`, `Idempotency-Key`, `Content-Length`, `Transfer-Encoding`, `Host`, and `Content-Type` headers, rejects conflicting request framing, and limits request bodies to 1 MiB. The downstream HTTP adapter streams response bodies and stops reading after its configured response-size limit. These application checks supplement rather than replace ingress-level body, concurrency, and rate limits.
+The API rejects duplicate `Authorization`, `Idempotency-Key`, `Content-Length`, `Transfer-Encoding`, `Host`, `Content-Type`, and `traceparent` headers, rejects conflicting request framing, and limits request bodies to 1 MiB. The downstream HTTP adapter streams response bodies and stops reading after its configured response-size limit. These application checks supplement rather than replace ingress-level body, concurrency, and rate limits.
+
+For a single-host prototype, `ingress/nginx-paca.conf` is an optional edge template with per-source-IP request-rate/concurrent-connection limits, body-size and timeout controls, and loopback-only health/metrics endpoints. It is not included in the Compose stack or automatically deployed by Railway; operators must install it (or equivalent controls) and configure trusted proxy CIDRs correctly. It does not implement tenant/principal quotas.
 
 The API binds to loopback on port 8000. OPA is private on the Compose control-plane network. For remote OPA and effect routes, configure distinct OAuth clients or distinct pre-provisioned service tokens, and inject secrets through a secrets manager. Do not reuse the same identity/client secret for OPA and downstream APIs, and never reuse an end-user token. Do not expose the API externally before configuring and validating TLS ingress, rate/request limits, secrets management, egress controls, backups/restore, audit retention, monitoring, and incident response.
 
@@ -162,7 +164,7 @@ The harness is not the production FastAPI gateway or a customer host. Its passin
 
 `paca_service/dpop.py` contains a DPoP proof-validation utility with unit tests. It is not currently invoked by the FastAPI request path, so incoming API calls are not protected by DPoP validation in this gateway revision.
 
-`paca_service/telemetry.py` contains a traceparent parser/generator with unit tests. It is not currently wired into request middleware or propagated through OPA, PostgreSQL and downstream calls. Do not treat it as end-to-end distributed tracing.
+`paca_service/telemetry.py` is wired into FastAPI request handling. It creates a request ID, parses or generates W3C trace context, returns both identifiers in response headers, writes allow-listed JSON request-completion logs, and propagates unique child traceparent values plus the request ID to OPA and configured HTTP adapters. An optional authenticated `/metrics` endpoint exposes low-cardinality request counters and latency histograms when `PACA_METRICS_ENABLED=true` and a separate token of at least 32 characters is configured; it is disabled by default. The supplied Docker images configure Prometheus multiprocess storage, and the sample Nginx ingress restricts `/metrics` to loopback. This provides correlation, structured logs and basic request metrics, not a full OpenTelemetry SDK/exporter, database spans, per-tenant quotas, dashboards or alert rules.
 
 ## Residual limits
 
