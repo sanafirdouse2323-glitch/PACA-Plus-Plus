@@ -26,7 +26,7 @@ def test_opa_client_propagates_request_and_trace_correlation(monkeypatch):
     monkeypatch.setattr(opa_module, "current_request_id", lambda: "request-correlation-2")
     monkeypatch.setattr(
         opa_module,
-        "current_traceparent_header",
+        "child_traceparent_header",
         lambda: "00-4bf92f3577b34da6a3ce929d0e0e4736-fedcba0987654321-01",
     )
     http_client = httpx.Client(transport=httpx.MockTransport(responder))
