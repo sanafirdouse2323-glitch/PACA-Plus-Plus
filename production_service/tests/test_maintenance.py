@@ -6,7 +6,6 @@ import threading
 import urllib.error
 import urllib.request
 
-
 MODULE_PATH = (
     pathlib.Path(__file__).resolve().parents[1]
     / "paca_service"
