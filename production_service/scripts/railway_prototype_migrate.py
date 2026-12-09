@@ -1028,6 +1028,14 @@ def _preflight(
     inventory_output = (
         inventory_output.rstrip()
         + chr(10)
+        + "=== Legacy AI registry table shape ==="
+        + chr(10)
+        + json.dumps(registry_shape, sort_keys=True, separators=(",", ":"))
+        + chr(10)
+        + "=== Legacy AI registry archive count sources ==="
+        + chr(10)
+        + json.dumps(registry_count_sources, sort_keys=True, separators=(",", ":"))
+        + chr(10)
         + "=== Legacy operational relation row counts ==="
         + chr(10)
         + json.dumps(operational_row_counts, sort_keys=True, separators=(",", ":"))
