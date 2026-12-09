@@ -418,6 +418,8 @@ def test_preflight_is_the_default_and_never_runs_migrations(
     }
     assert "PACA_MIGRATION_PREFLIGHT_PASS" in captured
     assert "Legacy operational relation row counts" in captured
+    assert "Legacy AI registry table shape" in captured
+    assert "Legacy AI registry archive count sources" in captured
     assert "Legacy AI registry archive row counts" in captured
     assert calls == [
         "database_identity_preflight",
