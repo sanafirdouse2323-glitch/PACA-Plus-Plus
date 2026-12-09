@@ -148,9 +148,14 @@ def test_postflight_checks_legacy_table_column_and_sequence_privileges() -> None
         assert field in migration.RUNTIME_POSTFLIGHT_SQL
     assert "legacy_operational_relations_missing" in migration.POSTFLIGHT_SQL
     assert "has_any_column_privilege" in migration.POSTFLIGHT_SQL
-    assert "has_any_column_privilege" in migration.RUNTIME_POSTFLIGHT_SQL
-    assert "CASE\n              WHEN sequence_relation.relkind = 'S' THEN (" in migration.POSTFLIGHT_SQL
-    assert "CASE\n              WHEN sequence_relation.relkind = 'S' THEN (" in migration.RUNTIME_POSTFLIGHT_SQL
+    assert "has_any_column_privilege(current_user, relation.oid, 'SELECT')" in migration.RUNTIME_POSTFLIGHT_SQL
+    assert "has_any_column_privilege('current_user'" not in migration.RUNTIME_POSTFLIGHT_SQL
+    assert "pg_attrdef" in migration.POSTFLIGHT_SQL
+    assert "pg_attrdef" in migration.RUNTIME_POSTFLIGHT_SQL
+    assert "legacy_row_counts" in migration.POSTFLIGHT_SQL
+    assert "count(*) FROM public.incidents" in migration.LEGACY_ROW_COUNTS_SQL
+    assert "count(*) FROM public.policy_assignments" in migration.LEGACY_ROW_COUNTS_SQL
+    assert "count(*) FROM public.policy_versions" in migration.LEGACY_ROW_COUNTS_SQL
     assert "admin_is_superuser" in migration.ADMIN_IDENTITY_SQL
     assert "runtime_sessions" in migration.ADMIN_IDENTITY_SQL
 
@@ -191,6 +196,9 @@ def test_legacy_quarantine_revokes_column_access_and_preserves_relations() -> No
     assert "REVOKE ALL ON TABLE public.%I FROM PUBLIC, paca_runtime" in quarantine
     assert "REVOKE ALL (%I) ON TABLE public.%I FROM PUBLIC, paca_runtime" in quarantine
     assert "ALTER TABLE public.%I OWNER TO CURRENT_USER" in quarantine
+    assert "pg_attrdef" in quarantine
+    assert "legacy_sequence_shared_default_dependency_requires_review" in quarantine
+    assert "legacy_sequence_shared_ownership_requires_review" in quarantine
     assert "DROP TABLE" not in quarantine
     assert "TRUNCATE" not in quarantine
 
@@ -281,6 +289,12 @@ def test_preflight_is_the_default_and_never_runs_migrations(
             return identity_json + "\n"
         if label == "read_only_privilege_inventory":
             return "=== inventory ===\nrole=paca_runtime\n"
+        if label == "legacy_row_count_preflight":
+            return json.dumps({
+                "incidents": 4,
+                "policy_assignments": 2,
+                "policy_versions": 7,
+            }) + "\n"
         raise AssertionError(f"unexpected operation: {label}")
 
     class FakeTemporaryDirectory:
@@ -303,8 +317,18 @@ def test_preflight_is_the_default_and_never_runs_migrations(
 
     captured = capsys.readouterr().out
     assert result["event"] == "PACA_MIGRATION_PREFLIGHT_PASS"
+    assert result["legacy_row_counts"] == {
+        "incidents": 4,
+        "policy_assignments": 2,
+        "policy_versions": 7,
+    }
     assert "PACA_MIGRATION_PREFLIGHT_PASS" in captured
-    assert calls == ["database_identity_preflight", "read_only_privilege_inventory"]
+    assert "Legacy operational relation row counts" in captured
+    assert calls == [
+        "database_identity_preflight",
+        "read_only_privilege_inventory",
+        "legacy_row_count_preflight",
+    ]
     assert not any(label.startswith("migration_") for label in calls)
 
 
