@@ -10,7 +10,7 @@ import httpx
 
 from .adapter_base import EffectOutcomeUnknown, EffectRejected, EffectRequest, ExecutionAdapter
 from .service_tokens import ClientCredentialsTokenProvider, TokenProviderUnavailable
-from .telemetry import current_request_id, current_traceparent_header
+from .telemetry import child_traceparent_header, current_request_id
 
 
 class HttpAPIAdapter(ExecutionAdapter):
@@ -132,7 +132,7 @@ class HttpAPIAdapter(ExecutionAdapter):
             "Idempotency-Key": request.execution_id,
             "X-PACA-Tenant-ID": request.principal.tenant_id,
         }
-        traceparent = current_traceparent_header()
+        traceparent = child_traceparent_header()
         request_id = current_request_id()
         if traceparent:
             headers["traceparent"] = traceparent
