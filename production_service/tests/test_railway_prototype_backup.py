@@ -862,12 +862,22 @@ def test_preupgrade_privilege_audit_requires_trusted_superuser_and_reports_read_
         "=== Non-internal triggers in non-system schemas ===",
         "=== Row-level security policies in non-system schemas ===",
         "=== Constraints on non-system relations ===",
-        "=== Sequences owned by legacy PACA operational tables ===",
+        "=== Sequences owned by legacy PACA tables ===",
         "=== Non-system views and materialized views with relation dependencies ===",
         "=== Current database sessions",
     ):
         assert section in sql_text
     assert "WHERE acl.grantee = 0" not in sql_text
+    for legacy_name in (
+        "ai_applications",
+        "ai_application_reviews",
+        "ai_applications_legacy",
+        "ai_application_reviews_legacy",
+        "incidents",
+        "policy_assignments",
+        "policy_versions",
+    ):
+        assert legacy_name in sql_text
     assert report["migration_operator"] == "postgres"
     assert report["operator_superuser"] is True
     assert report["changes_applied"] is False
