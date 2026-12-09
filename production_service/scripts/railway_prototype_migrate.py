@@ -89,6 +89,45 @@ SELECT jsonb_build_object(
 COMMIT;
 """
 
+# Detect the historical text-ID registry shape before schema.sql renames it.
+# These checks are catalogue-only and never infer a table's shape from its name.
+LEGACY_REGISTRY_SHAPE_SQL = r"""
+BEGIN READ ONLY;
+SET LOCAL statement_timeout = '10s';
+SELECT jsonb_build_object(
+    'ai_applications_old_shape', EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'ai_applications'
+          AND column_name = 'application_id'
+          AND udt_name = 'text'
+    ),
+    'ai_applications_legacy_exists',
+        to_regclass('public.ai_applications_legacy') IS NOT NULL,
+    'ai_application_reviews_old_shape', (
+        EXISTS (
+            SELECT 1
+            FROM information_schema.columns
+            WHERE table_schema = 'public'
+              AND table_name = 'ai_application_reviews'
+              AND column_name = 'application_id'
+              AND udt_name = 'text'
+        )
+        OR EXISTS (
+            SELECT 1
+            FROM information_schema.columns
+            WHERE table_schema = 'public'
+              AND table_name = 'ai_application_reviews'
+              AND column_name = 'reviewer_id'
+        )
+    ),
+    'ai_application_reviews_legacy_exists',
+        to_regclass('public.ai_application_reviews_legacy') IS NOT NULL
+)::text;
+COMMIT;
+"""
+
 POSTFLIGHT_SQL = r"""
 \getenv paca_hmac_key PACA_TENANT_CONTEXT_HMAC_KEY
 \getenv paca_key_id PACA_TENANT_CONTEXT_KEY_ID
@@ -114,7 +153,19 @@ SELECT jsonb_build_object(
     'legacy_row_counts', jsonb_build_object(
         'incidents', (SELECT count(*) FROM public.incidents),
         'policy_assignments', (SELECT count(*) FROM public.policy_assignments),
-        'policy_versions', (SELECT count(*) FROM public.policy_versions)
+        'policy_versions', (SELECT count(*) FROM public.policy_versions),
+        /* __OPTIONAL_LEGACY_REGISTRY_ROW_COUNTS__ */
+    ),
+    'legacy_registry_relations_present', (
+        SELECT COALESCE(jsonb_agg(relation.relname ORDER BY relation.relname), '[]'::jsonb)
+        FROM pg_class AS relation
+        JOIN pg_namespace AS ns ON ns.oid = relation.relnamespace
+        WHERE ns.nspname = 'public'
+          AND relation.relname IN (
+              'ai_applications_legacy',
+              'ai_application_reviews_legacy'
+          )
+          AND relation.relkind IN ('r', 'p', 'v', 'm', 'f')
     ),
     'legacy_runtime_table_privileges', (
         SELECT COALESCE(jsonb_agg(relation.relname ORDER BY relation.relname), '[]'::jsonb)
@@ -814,12 +865,86 @@ def _execute_sql_file(
     )
 
 
+def _legacy_registry_count_sources(shape: dict) -> dict[str, str | None]:
+    expected_keys = {
+        "ai_applications_old_shape",
+        "ai_applications_legacy_exists",
+        "ai_application_reviews_old_shape",
+        "ai_application_reviews_legacy_exists",
+    }
+    if set(shape) != expected_keys or any(type(value) is not bool for value in shape.values()):
+        raise MigrationError("legacy_registry_shape_preflight_invalid")
+
+    if (
+        shape["ai_applications_old_shape"]
+        and shape["ai_applications_legacy_exists"]
+    ) or (
+        shape["ai_application_reviews_old_shape"]
+        and shape["ai_application_reviews_legacy_exists"]
+    ):
+        # schema.sql deliberately refuses this ambiguous name collision.
+        # Stop before DDL so the operator can reconcile both tables first.
+        raise MigrationError("legacy_registry_name_collision_review_required")
+
+    return {
+        "ai_applications_legacy": (
+            "public.ai_applications"
+            if shape["ai_applications_old_shape"]
+            else "public.ai_applications_legacy"
+            if shape["ai_applications_legacy_exists"]
+            else None
+        ),
+        "ai_application_reviews_legacy": (
+            "public.ai_application_reviews"
+            if shape["ai_application_reviews_old_shape"]
+            else "public.ai_application_reviews_legacy"
+            if shape["ai_application_reviews_legacy_exists"]
+            else None
+        ),
+    }
+
+
+def _legacy_registry_counts_sql(
+    sources: dict[str, str | None],
+) -> str:
+    fields = [
+        f"    '{name}', (SELECT count(*) FROM {source})"
+        for name, source in sources.items()
+        if source is not None
+    ]
+    if not fields:
+        raise MigrationError("legacy_registry_row_count_not_required")
+    return (
+        "BEGIN READ ONLY;\n"
+        "SET LOCAL statement_timeout = '120s';\n"
+        "SELECT jsonb_build_object(\n"
+        + ",\n".join(fields)
+        + "\n)::text;\nCOMMIT;\n"
+    )
+
+
+def _postflight_sql(expected_legacy_row_counts: dict[str, int | None]) -> str:
+    marker = "        /* __OPTIONAL_LEGACY_REGISTRY_ROW_COUNTS__ */"
+    optional_fields = []
+    for name in ("ai_applications_legacy", "ai_application_reviews_legacy"):
+        row_count = expected_legacy_row_counts.get(name)
+        expression = (
+            f"(SELECT count(*) FROM public.{name})"
+            if row_count is not None
+            else "NULL"
+        )
+        optional_fields.append(f"        '{name}', {expression}")
+    if POSTFLIGHT_SQL.count(marker) != 1:
+        raise MigrationError("postflight_registry_count_template_invalid")
+    return POSTFLIGHT_SQL.replace(marker, ",\n".join(optional_fields))
+
+
 def _preflight(
     admin_database: dict[str, str | int],
     ca_path: str,
     child_env: dict[str, str],
     expected_database: str,
-) -> tuple[str, str, dict[str, int]]:
+) -> tuple[str, str, dict[str, int | None]]:
     identity_output = _run(
         _psql_args(admin_database, sql=ADMIN_IDENTITY_SQL, tuples_only=True),
         child_env,
@@ -842,25 +967,82 @@ def _preflight(
         label="legacy_row_count_preflight",
         timeout=150,
     )
-    legacy_row_counts = _json_report(counts_output, "legacy_row_count_preflight")
+    operational_row_counts = _json_report(counts_output, "legacy_row_count_preflight")
     expected_relations = {"incidents", "policy_assignments", "policy_versions"}
     if (
-        set(legacy_row_counts) != expected_relations
+        set(operational_row_counts) != expected_relations
         or any(
             not isinstance(row_count, int)
             or isinstance(row_count, bool)
             or row_count < 0
-            for row_count in legacy_row_counts.values()
+            for row_count in operational_row_counts.values()
         )
     ):
         raise MigrationError("legacy_row_count_preflight_invalid")
 
+    registry_shape_output = _run(
+        _psql_args(admin_database, sql=LEGACY_REGISTRY_SHAPE_SQL, tuples_only=True),
+        child_env,
+        label="legacy_registry_shape_preflight",
+        timeout=30,
+    )
+    registry_shape = _json_report(
+        registry_shape_output, "legacy_registry_shape_preflight"
+    )
+    registry_count_sources = _legacy_registry_count_sources(registry_shape)
+    required_registry_counts = {
+        name for name, source in registry_count_sources.items() if source is not None
+    }
+    captured_registry_counts: dict[str, int] = {}
+    if required_registry_counts:
+        registry_counts_sql = _legacy_registry_counts_sql(registry_count_sources)
+        registry_counts_output = _run(
+            _psql_args(admin_database, sql=registry_counts_sql, tuples_only=True),
+            child_env,
+            label="legacy_registry_row_count_preflight",
+            timeout=150,
+        )
+        captured_registry_counts = _json_report(
+            registry_counts_output, "legacy_registry_row_count_preflight"
+        )
+        if (
+            set(captured_registry_counts) != required_registry_counts
+            or any(
+                not isinstance(row_count, int)
+                or isinstance(row_count, bool)
+                or row_count < 0
+                for row_count in captured_registry_counts.values()
+            )
+        ):
+            raise MigrationError("legacy_registry_row_count_preflight_invalid")
+
+    registry_row_counts = {
+        name: captured_registry_counts.get(name)
+        for name in (
+            "ai_applications_legacy",
+            "ai_application_reviews_legacy",
+        )
+    }
+    legacy_row_counts = {**operational_row_counts, **registry_row_counts}
+
     inventory_output = (
         inventory_output.rstrip()
         + chr(10)
+        + "=== Legacy AI registry table shape ==="
+        + chr(10)
+        + json.dumps(registry_shape, sort_keys=True, separators=(",", ":"))
+        + chr(10)
+        + "=== Legacy AI registry archive count sources ==="
+        + chr(10)
+        + json.dumps(registry_count_sources, sort_keys=True, separators=(",", ":"))
+        + chr(10)
         + "=== Legacy operational relation row counts ==="
         + chr(10)
-        + json.dumps(legacy_row_counts, sort_keys=True, separators=(",", ":"))
+        + json.dumps(operational_row_counts, sort_keys=True, separators=(",", ":"))
+        + chr(10)
+        + "=== Legacy AI registry archive row counts ==="
+        + chr(10)
+        + json.dumps(registry_row_counts, sort_keys=True, separators=(",", ":"))
         + chr(10)
     )
     inventory_digest = hashlib.sha256(inventory_output.encode("utf-8")).hexdigest()
@@ -874,11 +1056,13 @@ def _verify_postflight(
     runtime_env: dict[str, str],
     expected_database: str,
     expected_key_id: str,
-    expected_legacy_row_counts: dict[str, int],
+    expected_legacy_row_counts: dict[str, int | None],
 ) -> dict:
     with tempfile.TemporaryDirectory(prefix="paca-migration-postflight-") as temporary:
         sql_file = pathlib.Path(temporary) / "postflight.sql"
-        sql_file.write_text(POSTFLIGHT_SQL, encoding="utf-8")
+        sql_file.write_text(
+            _postflight_sql(expected_legacy_row_counts), encoding="utf-8"
+        )
         os.chmod(sql_file, 0o600)
         admin_output = _run(
             _psql_args(admin_database, sql_file=str(sql_file), tuples_only=True),
@@ -894,6 +1078,15 @@ def _verify_postflight(
         or admin_report.get("admin_user") != "postgres"
         or admin_report.get("admin_is_superuser") is not True
         or admin_report.get("legacy_operational_relations_missing") != []
+        or admin_report.get("legacy_registry_relations_present")
+        != sorted(
+            name
+            for name in (
+                "ai_applications_legacy",
+                "ai_application_reviews_legacy",
+            )
+            if expected_legacy_row_counts.get(name) is not None
+        )
         or admin_report.get("legacy_row_counts") != expected_legacy_row_counts
         or admin_report.get("legacy_runtime_table_privileges") != []
         or admin_report.get("legacy_runtime_column_privileges") != []
@@ -949,6 +1142,14 @@ def _verify_postflight(
         "required_tables_missing": [],
         "tables_without_rls": [],
         "legacy_operational_relations_missing": [],
+        "legacy_registry_relations_present": sorted(
+            name
+            for name in (
+                "ai_applications_legacy",
+                "ai_application_reviews_legacy",
+            )
+            if expected_legacy_row_counts.get(name) is not None
+        ),
         "legacy_row_counts": expected_legacy_row_counts,
         "legacy_runtime_table_privileges": [],
         "legacy_runtime_column_privileges": [],
