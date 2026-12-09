@@ -182,6 +182,7 @@ SELECT jsonb_build_object(
         FROM (
             SELECT DISTINCT
                 sequence_relation.oid,
+                sequence_relation.relkind,
                 sequence_ns.nspname AS sequence_schema,
                 sequence_relation.relname,
                 sequence_relation.relowner
@@ -207,6 +208,7 @@ SELECT jsonb_build_object(
             UNION
             SELECT DISTINCT
                 sequence_relation.oid,
+                sequence_relation.relkind,
                 sequence_ns.nspname AS sequence_schema,
                 sequence_relation.relname,
                 sequence_relation.relowner
@@ -232,9 +234,11 @@ SELECT jsonb_build_object(
             'policy_versions')
         ) AS legacy_sequence
 
-        WHERE has_sequence_privilege('paca_runtime', legacy_sequence.oid, 'USAGE')
-           OR has_sequence_privilege('paca_runtime', legacy_sequence.oid, 'SELECT')
-           OR has_sequence_privilege('paca_runtime', legacy_sequence.oid, 'UPDATE')
+        WHERE CASE WHEN legacy_sequence.relkind = 'S' THEN (
+            has_sequence_privilege('paca_runtime', legacy_sequence.oid, 'USAGE')
+            OR has_sequence_privilege('paca_runtime', legacy_sequence.oid, 'SELECT')
+            OR has_sequence_privilege('paca_runtime', legacy_sequence.oid, 'UPDATE')
+        ) ELSE FALSE END
     ),
     'legacy_sequences_owned_by_runtime', (
         SELECT COALESCE(
@@ -244,6 +248,7 @@ SELECT jsonb_build_object(
         FROM (
             SELECT DISTINCT
                 sequence_relation.oid,
+                sequence_relation.relkind,
                 sequence_ns.nspname AS sequence_schema,
                 sequence_relation.relname,
                 sequence_relation.relowner
@@ -269,6 +274,7 @@ SELECT jsonb_build_object(
             UNION
             SELECT DISTINCT
                 sequence_relation.oid,
+                sequence_relation.relkind,
                 sequence_ns.nspname AS sequence_schema,
                 sequence_relation.relname,
                 sequence_relation.relowner
@@ -491,6 +497,7 @@ SELECT jsonb_build_object(
         FROM (
             SELECT DISTINCT
                 sequence_relation.oid,
+                sequence_relation.relkind,
                 sequence_ns.nspname AS sequence_schema,
                 sequence_relation.relname,
                 sequence_relation.relowner
@@ -516,6 +523,7 @@ SELECT jsonb_build_object(
             UNION
             SELECT DISTINCT
                 sequence_relation.oid,
+                sequence_relation.relkind,
                 sequence_ns.nspname AS sequence_schema,
                 sequence_relation.relname,
                 sequence_relation.relowner
@@ -541,9 +549,11 @@ SELECT jsonb_build_object(
             'policy_versions')
         ) AS legacy_sequence
 
-        WHERE has_sequence_privilege(current_user, legacy_sequence.oid, 'USAGE')
-           OR has_sequence_privilege(current_user, legacy_sequence.oid, 'SELECT')
-           OR has_sequence_privilege(current_user, legacy_sequence.oid, 'UPDATE')
+        WHERE CASE WHEN legacy_sequence.relkind = 'S' THEN (
+            has_sequence_privilege(current_user, legacy_sequence.oid, 'USAGE')
+            OR has_sequence_privilege(current_user, legacy_sequence.oid, 'SELECT')
+            OR has_sequence_privilege(current_user, legacy_sequence.oid, 'UPDATE')
+        ) ELSE FALSE END
     ),
     'legacy_sequences_owned_by_runtime', (
         SELECT COALESCE(
@@ -553,6 +563,7 @@ SELECT jsonb_build_object(
         FROM (
             SELECT DISTINCT
                 sequence_relation.oid,
+                sequence_relation.relkind,
                 sequence_ns.nspname AS sequence_schema,
                 sequence_relation.relname,
                 sequence_relation.relowner
@@ -578,6 +589,7 @@ SELECT jsonb_build_object(
             UNION
             SELECT DISTINCT
                 sequence_relation.oid,
+                sequence_relation.relkind,
                 sequence_ns.nspname AS sequence_schema,
                 sequence_relation.relname,
                 sequence_relation.relowner
