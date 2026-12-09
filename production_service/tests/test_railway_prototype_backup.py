@@ -7,6 +7,7 @@ import hmac
 import importlib.util
 import io
 import json
+import os
 import tarfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -573,6 +574,43 @@ def test_database_audit_query_is_read_only_and_never_selects_hmac_material() -> 
     assert "relrowsecurity" in sql
     assert "paca_private" in runtime_sql
     assert "private_key_select" in runtime_sql
+    assert "has_schema_privilege(current_user, private_schema.oid, 'USAGE')" in runtime_sql
+    assert "has_table_privilege(current_user, private_table.oid, 'SELECT')" in runtime_sql
+    assert "FROM pg_namespace AS private_schema" in runtime_sql
+    assert "has_table_privilege(current_user, 'paca_private.tenant_context_keys'" not in runtime_sql
+
+
+def test_runtime_audit_sql_executes_as_restricted_runtime_role() -> None:
+    """Exercise the read-only probe once the least-privilege CI fixture exists."""
+    database_url = os.environ.get("PACA_TEST_DATABASE_URL", "").strip()
+    admin_database_url = os.environ.get("PACA_TEST_ADMIN_DATABASE_URL", "").strip()
+    if not database_url or not admin_database_url:
+        pytest.skip("requires the post-bootstrap least-privilege PostgreSQL CI fixture")
+
+    fixture = backup.run([
+        "psql", "--no-psqlrc", "--tuples-only", "--no-align",
+        "--set=ON_ERROR_STOP=1", "--dbname", admin_database_url,
+        "-c", "SELECT to_regclass('paca_private.tenant_context_keys') IS NOT NULL",
+    ])
+    if fixture.stdout.strip().lower() not in {"t", "true"}:
+        pytest.skip("least-privilege PostgreSQL fixture has not been bootstrapped yet")
+
+    result = backup.run([
+        "psql", "--no-psqlrc", "--quiet", "--tuples-only", "--no-align",
+        "--set=ON_ERROR_STOP=1", "--dbname", database_url,
+        "-c", backup.RUNTIME_AUDIT_SQL,
+    ])
+    rows = [
+        line.strip()
+        for line in result.stdout.splitlines()
+        if line.strip().startswith("{") and line.strip().endswith("}")
+    ]
+    assert len(rows) == 1
+    report = json.loads(rows[0])
+    assert report["current_user"] == "paca_runtime"
+    assert report["session_user"] == "paca_runtime"
+    assert report["private_schema_usage"] is False
+    assert report["private_key_select"] is False
 
 
 def test_database_audit_rejects_hmac_key_that_is_not_the_only_enabled_key(

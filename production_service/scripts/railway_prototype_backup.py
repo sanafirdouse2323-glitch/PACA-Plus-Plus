@@ -465,7 +465,21 @@ SELECT jsonb_build_object(
     'public_schema_usage', has_schema_privilege(current_user, 'public', 'USAGE'),
     'public_schema_create', has_schema_privilege(current_user, 'public', 'CREATE'),
     'private_schema_usage', has_schema_privilege(current_user, 'paca_private', 'USAGE'),
-    'private_key_select', has_table_privilege(current_user, 'paca_private.tenant_context_keys', 'SELECT'),
+    'private_key_select', COALESCE((
+        SELECT CASE
+            WHEN has_schema_privilege(current_user, private_schema.oid, 'USAGE') THEN
+                COALESCE((
+                    SELECT has_table_privilege(current_user, private_table.oid, 'SELECT')
+                    FROM pg_class AS private_table
+                    WHERE private_table.relnamespace = private_schema.oid
+                      AND private_table.relname = 'tenant_context_keys'
+                      AND private_table.relkind IN ('r', 'p')
+                ), FALSE)
+            ELSE FALSE
+        END
+        FROM pg_namespace AS private_schema
+        WHERE private_schema.nspname = 'paca_private'
+    ), FALSE),
     'row_security_setting', current_setting('row_security'),
     'memberships', (
         SELECT COALESCE(jsonb_agg(parent.rolname ORDER BY parent.rolname), '[]'::jsonb)
