@@ -9,7 +9,6 @@ import subprocess
 import tempfile
 import urllib.parse
 
-
 ROLE_NAME = "paca_runtime"
 EXPECTED_DATABASE = "railway"
 APPLY_CONFIRMATION = "APPLY_PACA_SCHEMA_MIGRATIONS"
