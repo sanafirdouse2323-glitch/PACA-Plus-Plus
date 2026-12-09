@@ -1,9 +1,9 @@
 """Temporary fail-closed HTTP maintenance listener for schema upgrades."""
 
-import http.server
 import json
 import os
 import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 MAINTENANCE_PAYLOAD = {
@@ -12,7 +12,7 @@ MAINTENANCE_PAYLOAD = {
 }
 
 
-class MaintenanceHandler(http.server.BaseHTTPRequestHandler):
+class MaintenanceHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def _write_response(self, status: int, payload: dict, *, include_body: bool) -> None:
@@ -84,7 +84,7 @@ class MaintenanceHandler(http.server.BaseHTTPRequestHandler):
 
 def main() -> None:
     port = int(os.environ.get("PORT", "8000"))
-    server = http.server.ThreadingHTTPServer(("0.0.0.0", port), MaintenanceHandler)
+    server = ThreadingHTTPServer(("0.0.0.0", port), MaintenanceHandler)
     server.serve_forever(poll_interval=0.25)
 
 
