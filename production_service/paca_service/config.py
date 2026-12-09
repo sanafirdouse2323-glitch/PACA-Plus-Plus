@@ -228,11 +228,25 @@ class Settings:
 
     enforce_ai_application_registry: bool = False
     enforce_enterprise_policy: bool = False
+    metrics_enabled: bool = False
+    metrics_bearer_token: str | None = field(default=None, repr=False)
 
     @classmethod
     def from_env(cls, environ: dict[str, str] | None = None) -> Settings:
         env = dict(os.environ if environ is None else environ)
         demo_console_enabled = _strict_bool(env, "PACA_DEMO_CONSOLE_ENABLED", False)
+        metrics_enabled = _strict_bool(env, "PACA_METRICS_ENABLED", False)
+        raw_metrics_token = env.get("PACA_METRICS_BEARER_TOKEN", "")
+        metrics_token = raw_metrics_token or None
+        if metrics_token is not None and (
+            metrics_token.strip() != metrics_token
+            or any(ch.isspace() for ch in metrics_token)
+        ):
+            raise ConfigurationError("PACA_METRICS_BEARER_TOKEN must not contain whitespace.")
+        if metrics_enabled and (metrics_token is None or len(metrics_token) < 32):
+            raise ConfigurationError(
+                "PACA_METRICS_ENABLED=true requires a distinct bearer token of at least 32 characters."
+            )
         database_url = _validate_database_url(_required(env, "PACA_DATABASE_URL"))
         enforce_ai_application_registry = _strict_bool(
             env, "PACA_ENFORCE_AI_APPLICATION_REGISTRY", default=False
@@ -525,5 +539,7 @@ class Settings:
             evidence_encryption_key_id=evidence_key_id,
             enforce_ai_application_registry=enforce_ai_application_registry,
             enforce_enterprise_policy=enforce_enterprise_policy,
+            metrics_enabled=metrics_enabled,
+            metrics_bearer_token=metrics_token,
         )
 
