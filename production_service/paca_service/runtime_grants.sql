@@ -307,9 +307,12 @@ $paca_secure_legacy_registry$;
 DO $paca_quarantine_legacy_operational_tables$
 DECLARE
     target_relation text;
+    target_column record;
     target_sequence record;
 BEGIN
     FOREACH target_relation IN ARRAY ARRAY[
+        'ai_applications_legacy',
+        'ai_application_reviews_legacy',
         'incidents',
         'policy_assignments',
         'policy_versions'
@@ -341,6 +344,24 @@ BEGIN
                 'REVOKE ALL ON TABLE public.%I FROM PUBLIC, paca_runtime',
                 target_relation
             );
+
+            -- Table-level REVOKE does not clear explicit per-column ACLs.
+            FOR target_column IN
+                SELECT attribute.attname
+                FROM pg_class AS relation
+                JOIN pg_namespace AS ns ON ns.oid = relation.relnamespace
+                JOIN pg_attribute AS attribute ON attribute.attrelid = relation.oid
+                WHERE ns.nspname = 'public'
+                  AND relation.relname = target_relation
+                  AND attribute.attnum > 0
+                  AND NOT attribute.attisdropped
+            LOOP
+                EXECUTE format(
+                    'REVOKE ALL (%I) ON TABLE public.%I FROM PUBLIC, paca_runtime',
+                    target_column.attname,
+                    target_relation
+                );
+            END LOOP;
         END IF;
     END LOOP;
 
