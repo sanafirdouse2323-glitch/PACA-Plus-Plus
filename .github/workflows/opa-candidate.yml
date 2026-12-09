@@ -1,0 +1,69 @@
+name: PACA++ dedicated OPA candidate checks
+
+on:
+  push:
+    branches:
+      - codex/paca-plus-plus-opa-ai-security
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "Dockerfile"
+      - "data.json"
+      - "policies/**"
+      - "production_service/opa/**"
+      - "production_service/paca_deploy.py"
+      - ".github/workflows/opa-candidate.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  deployed-root-bundle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the dedicated OPA deployment branch
+        uses: actions/checkout@v4
+
+      - name: Check out the exact API candidate that consumes this OPA revision
+        uses: actions/checkout@v4
+        with:
+          ref: 08b8c90f09586d1caa85c3720958cb5d7e54b4de
+          path: app-source
+
+      - name: Set up Python for the API policy revision verifier
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Verify deploy-root policy and data match the API candidate
+        run: |
+          set -euo pipefail
+          cmp policies/authz.rego app-source/production_service/opa/policies/authz.rego
+          cmp data.json app-source/production_service/opa/data.json
+          cd app-source/production_service
+          python paca_deploy.py policy-check
+
+      - name: Test the exact deploy-root policy bundle with the API candidate regression suite
+        env:
+          OPA_IMAGE: openpolicyagent/opa:1.21.3@sha256:22a9db16423b94d2acbd4a94da3bebeb79583ed6a52ac15cad459d3de2dbbc4d
+        run: |
+          set -euo pipefail
+          bundle="$RUNNER_TEMP/paca-opa-candidate"
+          mkdir -p "$bundle/policies" "$bundle/tests"
+          cp policies/authz.rego "$bundle/policies/authz.rego"
+          cp data.json "$bundle/data.json"
+          cp app-source/production_service/opa/tests/authz_test.rego "$bundle/tests/authz_test.rego"
+          docker run --rm -v "$bundle:/bundle:ro" "$OPA_IMAGE" test --bundle /bundle -v
+
+      - name: Test the API candidate remote OPA authentication policy
+        env:
+          OPA_IMAGE: openpolicyagent/opa:1.21.3@sha256:22a9db16423b94d2acbd4a94da3bebeb79583ed6a52ac15cad459d3de2dbbc4d
+        run: |
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE/app-source/production_service/opa/remote_auth:/policies:ro" \
+            "$OPA_IMAGE" test --bundle /policies -v
+
+      - name: Build the exact Dockerfile used by the dedicated Railway OPA service
+        run: docker build --file Dockerfile --tag paca-opa-candidate:ci .
