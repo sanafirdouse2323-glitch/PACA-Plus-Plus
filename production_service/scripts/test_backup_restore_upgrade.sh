@@ -570,4 +570,60 @@ SELECT
       'public.paca_reject_ai_risk_mitigation_evidence_blob_mutation()','EXECUTE'));
 SQL
 
+# Execute the exact SQL postflight statements shipped by the migration helper
+# against this restored PostgreSQL database. SET SESSION AUTHORIZATION exercises
+# the runtime view of the checks without requiring a second test credential.
+python3 - "$WORK_DIR" <<'PY'
+import importlib.util
+import pathlib
+import sys
+
+script = pathlib.Path("production_service/scripts/railway_prototype_migrate.py")
+spec = importlib.util.spec_from_file_location("paca_migration_postflight_test", script)
+assert spec is not None and spec.loader is not None
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+work_dir = pathlib.Path(sys.argv[1])
+(work_dir / "admin-postflight.sql").write_text(module.POSTFLIGHT_SQL, encoding="utf-8")
+(work_dir / "runtime-postflight.sql").write_text(
+    "SET SESSION AUTHORIZATION paca_runtime;\\n" + module.RUNTIME_POSTFLIGHT_SQL,
+    encoding="utf-8",
+)
+PY
+admin_psql "$RESTORE_DB" --quiet --tuples-only --no-align \
+  --file "$WORK_DIR/admin-postflight.sql" > "$WORK_DIR/admin-postflight.json"
+admin_psql "$RESTORE_DB" --quiet --tuples-only --no-align \
+  --file "$WORK_DIR/runtime-postflight.sql" > "$WORK_DIR/runtime-postflight.json"
+python3 - "$WORK_DIR" "$INCIDENTS_ROWS_BEFORE" "$POLICY_ASSIGNMENTS_ROWS_BEFORE" "$POLICY_VERSIONS_ROWS_BEFORE" <<'PY'
+import json
+import pathlib
+import sys
+
+work_dir = pathlib.Path(sys.argv[1])
+expected = {
+    "incidents": int(sys.argv[2]),
+    "policy_assignments": int(sys.argv[3]),
+    "policy_versions": int(sys.argv[4]),
+}
+admin = json.loads((work_dir / "admin-postflight.json").read_text(encoding="utf-8"))
+runtime = json.loads((work_dir / "runtime-postflight.json").read_text(encoding="utf-8"))
+assert admin["legacy_row_counts"] == expected
+assert admin["legacy_operational_relations_missing"] == []
+assert admin["legacy_runtime_table_privileges"] == []
+assert admin["legacy_runtime_column_privileges"] == []
+assert admin["legacy_relations_owned_by_runtime"] == []
+assert admin["legacy_runtime_sequence_privileges"] == []
+assert admin["legacy_sequences_owned_by_runtime"] == []
+assert admin["hmac_key_store"]["configured_key_exists"] is True
+assert admin["hmac_key_store"]["configured_key_only_enabled"] is True
+assert runtime["current_user"] == "paca_runtime"
+assert runtime["session_user"] == "paca_runtime"
+assert runtime["legacy_runtime_table_privileges"] == []
+assert runtime["legacy_runtime_column_privileges"] == []
+assert runtime["legacy_relations_owned_by_runtime"] == []
+assert runtime["legacy_runtime_sequence_privileges"] == []
+assert runtime["legacy_sequences_owned_by_runtime"] == []
+assert runtime["role_least_privilege"] is True
+PY
+
 echo "PASS: synthetic pre-upgrade PACA++ database backup restored and migrated with seeded data, legacy registry history/FK, and signing key preserved."
