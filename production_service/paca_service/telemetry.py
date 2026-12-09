@@ -110,12 +110,14 @@ class RequestObservabilityMiddleware:
             await self.app(scope, receive, send)
             return
 
-        headers = {
-            name.lower(): value.decode("latin-1")
+        trace_headers = [
+            value.decode("latin-1")
             for name, value in scope.get("headers", [])
             if name.lower() == b"traceparent"
-        }
-        trace_context = TraceparentParser.parse_or_create(headers.get("traceparent"))
+        ]
+        # A duplicate trace context is ambiguous; start a new local trace.
+        incoming_traceparent = trace_headers[0] if len(trace_headers) == 1 else None
+        trace_context = TraceparentParser.parse_or_create(incoming_traceparent)
         request_id = uuid4().hex
         state = scope.setdefault("state", {})
         state["request_id"] = request_id
