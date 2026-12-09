@@ -492,6 +492,87 @@ SELECT jsonb_build_object(
 COMMIT;
 """
 
+def audit_pre_upgrade_privileges_read_only(database_url: str, ca_pem: str) -> dict[str, object]:
+    """Run the checked-in, read-only ACL/ownership inventory as a trusted administrator."""
+    sql_path = Path(__file__).with_name("audit_pre_upgrade_privileges.sql")
+    if not sql_path.is_file():
+        raise RuntimeError("read-only pre-upgrade privilege inventory SQL is unavailable")
+    sql_text = sql_path.read_text(encoding="utf-8")
+    if (
+        "BEGIN TRANSACTION READ ONLY;" not in sql_text
+        or not sql_text.rstrip().endswith("COMMIT;")
+    ):
+        raise RuntimeError("pre-upgrade privilege inventory is not an explicitly read-only transaction")
+
+    with tempfile.TemporaryDirectory(prefix="paca-preupgrade-audit-") as temporary:
+        ca_path = write_ca_certificate(ca_pem, Path(temporary) / "railway-postgres-ca.pem")
+        secure_url = secure_database_uri(database_url, str(ca_path))
+        identity_result = run([
+            "psql", "--no-psqlrc", "--quiet", "--tuples-only", "--no-align",
+            "--set=ON_ERROR_STOP=1", "--dbname", secure_url, "-c",
+            """
+            SELECT jsonb_build_object(
+                'database', current_database(),
+                'current_user', current_user,
+                'session_user', session_user,
+                'superuser', COALESCE(
+                    (SELECT rolsuper FROM pg_roles WHERE rolname = current_user),
+                    FALSE
+                )
+            )::text;
+            """,
+        ])
+        identity_lines = [
+            line.strip()
+            for line in identity_result.stdout.splitlines()
+            if line.strip().startswith("{") and line.strip().endswith("}")
+        ]
+        if len(identity_lines) != 1:
+            raise RuntimeError("pre-upgrade privilege audit returned an unexpected identity result")
+        try:
+            identity = json.loads(identity_lines[0])
+        except json.JSONDecodeError:
+            raise RuntimeError("pre-upgrade privilege audit returned an invalid identity document") from None
+        if not isinstance(identity, dict):
+            raise TypeError("pre-upgrade privilege audit returned an invalid identity document")
+        if (
+            identity.get("current_user") != identity.get("session_user")
+            or identity.get("current_user") == "paca_runtime"
+            or identity.get("superuser") is not True
+        ):
+            raise RuntimeError(
+                "pre-upgrade privilege audit requires a direct trusted superuser session; "
+                "no inventory was run"
+            )
+
+        inventory_result = run([
+            "psql", "--no-psqlrc", "--quiet", "--set=ON_ERROR_STOP=1",
+            "--dbname", secure_url, "--file", str(sql_path),
+        ])
+        inventory = inventory_result.stdout
+        if not isinstance(inventory, str) or not inventory.strip():
+            raise RuntimeError("pre-upgrade privilege inventory returned no output")
+        if len(inventory) > 500_000:
+            raise RuntimeError(
+                "pre-upgrade privilege inventory exceeds the safe log-output limit; "
+                "no inventory was reported"
+            )
+
+        return {
+            "event": "PACA_PROTOTYPE_PREUPGRADE_PRIVILEGE_AUDIT_PASS",
+            "database": identity.get("database"),
+            "migration_operator": identity.get("current_user"),
+            "session_identity": identity.get("session_user"),
+            "operator_superuser": True,
+            "inventory_sql_sha256": hashlib.sha256(sql_text.encode("utf-8")).hexdigest(),
+            "inventory_output_sha256": hashlib.sha256(inventory.encode("utf-8")).hexdigest(),
+            "inventory_output": inventory.strip(),
+            "changes_applied": False,
+            "sensitive_key_material_returned": False,
+            "connection_credentials_returned": False,
+        }
+
+
 def audit_database_read_only(
     database_url: str,
     ca_pem: str,
@@ -901,7 +982,23 @@ def restore_test(bundle_dir: Path, manifest: dict) -> dict:
 def main() -> None:
     # Ensure a normal Railway stop takes the backup cleanup path.
     signal.signal(signal.SIGTERM, terminate_for_cleanup)
+    preupgrade_audit_only = os.environ.get(
+        "PACA_PREUPGRADE_PRIVILEGE_AUDIT_ONLY", ""
+    ).strip().lower()
     database_audit_only = os.environ.get("PACA_DATABASE_AUDIT_ONLY", "").strip().lower()
+    if preupgrade_audit_only not in {"", "true", "false"}:
+        raise RuntimeError("PACA_PREUPGRADE_PRIVILEGE_AUDIT_ONLY must be true or false")
+    if database_audit_only not in {"", "true", "false"}:
+        raise RuntimeError("PACA_DATABASE_AUDIT_ONLY must be true or false")
+    if preupgrade_audit_only == "true" and database_audit_only == "true":
+        raise RuntimeError("select only one read-only database audit mode")
+    if preupgrade_audit_only == "true":
+        inventory = audit_pre_upgrade_privileges_read_only(
+            required("DATABASE_URL"),
+            required("DB_CA_PEM"),
+        )
+        print(json.dumps(inventory, separators=(",", ":"), sort_keys=True), flush=True)
+        return
     if database_audit_only == "true":
         database_audit = audit_database_read_only(
             required("DATABASE_URL"),
@@ -912,8 +1009,6 @@ def main() -> None:
         )
         print(json.dumps(database_audit, separators=(",", ":"), sort_keys=True), flush=True)
         return
-    if database_audit_only not in {"", "false"}:
-        raise RuntimeError("PACA_DATABASE_AUDIT_ONLY must be true or false")
 
     # The encryption key is deliberately stored as a Railway service secret,
     # separately from the S3 backup object. Never print or archive the key.
