@@ -6,11 +6,15 @@ database administrator, identity-provider, or incident-response controls.
 
 ## Current services
 
-The prototype uses three separate Railway services:
+The backend Railway project has three core runtime services:
 
-- `paca-api`: PACA FastAPI gateway from the repository `main` branch, rooted at `production_service/`.
-- `paca-opa`: pinned OPA 1.21.3 image from the dedicated `codex/paca-plus-plus-opa-ai-security` branch. The OPA service builds from that branch's root `Dockerfile` and listens on Railway's HTTP port (`8080`).
-- `Postgres`: Railway PostgreSQL with a persistent volume.
+- `paca-api`: PACA FastAPI authorization and protected-action gateway, rooted at `production_service/`.
+- `paca-opa`: pinned OPA 1.21.3 policy decision service, built from the dedicated `codex/paca-plus-plus-opa-ai-security` branch's root `Dockerfile`. It listens on Railway's HTTP port (`8080`) and is reachable privately as `opa.railway.internal:8080`.
+- `Postgres`: Railway PostgreSQL with the persistent application data volume.
+
+The Railway project also has a separate one-shot utility service currently named `paca-migration-runner`. Its configured entrypoint runs `production_service/scripts/railway_prototype_backup.py` for database/backup audits, encrypted backups and isolated restore verification. **It does not apply SQL schema migrations and is not a continuously running API service.** Its service name is historical and should not be interpreted as a migration capability. It has no scheduled execution unless a schedule is explicitly configured.
+
+The public `PACA-Plus-Plus-Demo` website is in a different Railway project. It is intentionally isolated and is not part of this backend project or its live request path.
 
 Do not merge the dedicated OPA branch into `main`; it is intentionally isolated
 so the policy service cannot accidentally build the API image.
