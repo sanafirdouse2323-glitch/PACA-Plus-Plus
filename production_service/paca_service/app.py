@@ -49,6 +49,7 @@ from .evidence_vault import (
 )
 from .governance_console import create_governance_console_router
 from .http_boundary import RequestBoundaryMiddleware
+from .telemetry import RequestObservabilityMiddleware
 from .opa import OPAClient, PolicyEngineUnavailable
 from .security import InvalidCanonicalValue, canonical_digest
 from .security_analyst import AnalystConfig, SecurityAnalyst
@@ -882,12 +883,7 @@ def create_app(
     app.include_router(create_governance_console_router())
     bearer = HTTPBearer(auto_error=False)
 
-    @app.middleware("http")
-    async def request_identifier(request: Request, call_next: Any) -> Response:
-        request.state.request_id = uuid4().hex
-        response = await call_next(request)
-        response.headers["X-Request-ID"] = request.state.request_id
-        return response
+    app.add_middleware(RequestObservabilityMiddleware)
 
     def current_principal(
         credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
