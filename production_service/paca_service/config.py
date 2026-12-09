@@ -485,6 +485,23 @@ class Settings:
         analyst_timeout = _positive_float(
             env, "PACA_SECURITY_ANALYST_TIMEOUT_SECONDS", "8", 30
         )
+        if metrics_token is not None:
+            protected_credentials = {
+                "PACA_TENANT_CONTEXT_HMAC_KEY": raw_context_key,
+                "PACA_OPA_BEARER_TOKEN": opa_bearer_token,
+                "PACA_OPA_OAUTH_CLIENT_SECRET": opa_oauth_client_secret,
+                "PACA_API_BEARER_TOKEN": api_bearer_token,
+                "PACA_API_OAUTH_CLIENT_SECRET": api_oauth_client_secret,
+                "PACA_SECURITY_ANALYST_API_KEY": analyst_key,
+            }
+            for setting_name, protected_value in protected_credentials.items():
+                if protected_value and hmac.compare_digest(
+                    metrics_token.encode("utf-8"), protected_value.encode("utf-8")
+                ):
+                    raise ConfigurationError(
+                        "PACA_METRICS_BEARER_TOKEN must not reuse another PACA credential."
+                    )
+
         raw_evidence_key = env.get("PACA_EVIDENCE_ENCRYPTION_KEY_HEX", "").strip()
         evidence_key_id = env.get("PACA_EVIDENCE_ENCRYPTION_KEY_ID", "v1").strip()
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", evidence_key_id):
