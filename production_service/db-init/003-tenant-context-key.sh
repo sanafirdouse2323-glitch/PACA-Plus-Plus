@@ -16,8 +16,8 @@ if [[ ! "$PACA_TENANT_CONTEXT_KEY_ID" =~ ^[A-Za-z0-9._-]{1,32}$ ]]; then
   exit 1
 fi
 
-# The key ID and key are restricted to safe character sets above, so shell
-# expansion into this administrator-only SQL input cannot change statement structure.
+# psql reads the validated key material from its process environment. The
+# actual secret is never interpolated into the shell command or process arguments.
 psql --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" --set=ON_ERROR_STOP=1 <<'SQL'
 \getenv paca_key_id PACA_TENANT_CONTEXT_KEY_ID
 \getenv paca_hmac_key PACA_TENANT_CONTEXT_HMAC_KEY
