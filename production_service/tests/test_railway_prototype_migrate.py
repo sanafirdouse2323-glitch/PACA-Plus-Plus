@@ -198,6 +198,43 @@ def test_registry_row_count_sources_and_postflight_are_shape_gated() -> None:
     assert "legacy_registry_relations_present" in postflight_sql
 
 
+def test_registry_preflight_supports_absent_and_already_archived_tables() -> None:
+    absent = {
+        "ai_applications_old_shape": False,
+        "ai_applications_legacy_exists": False,
+        "ai_application_reviews_old_shape": False,
+        "ai_application_reviews_legacy_exists": False,
+    }
+    assert migration._legacy_registry_count_sources(absent) == {
+        "ai_applications_legacy": None,
+        "ai_application_reviews_legacy": None,
+    }
+    absent_postflight = migration._postflight_sql({
+        "incidents": 0,
+        "policy_assignments": 0,
+        "policy_versions": 0,
+        "ai_applications_legacy": None,
+        "ai_application_reviews_legacy": None,
+    })
+    assert "'ai_applications_legacy', NULL" in absent_postflight
+    assert "'ai_application_reviews_legacy', NULL" in absent_postflight
+
+    archived = {
+        "ai_applications_old_shape": False,
+        "ai_applications_legacy_exists": True,
+        "ai_application_reviews_old_shape": False,
+        "ai_application_reviews_legacy_exists": True,
+    }
+    sources = migration._legacy_registry_count_sources(archived)
+    assert sources == {
+        "ai_applications_legacy": "public.ai_applications_legacy",
+        "ai_application_reviews_legacy": "public.ai_application_reviews_legacy",
+    }
+    counts_sql = migration._legacy_registry_counts_sql(sources)
+    assert "count(*) FROM public.ai_applications_legacy" in counts_sql
+    assert "count(*) FROM public.ai_application_reviews_legacy" in counts_sql
+
+
 def test_registry_preflight_rejects_ambiguous_archive_name_collision() -> None:
     shape = {
         "ai_applications_old_shape": True,
