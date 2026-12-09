@@ -3,10 +3,8 @@
 import importlib.util
 import json
 import pathlib
-import types
 
 import pytest
-
 
 SCRIPT_PATH = (
     pathlib.Path(__file__).resolve().parents[1]
