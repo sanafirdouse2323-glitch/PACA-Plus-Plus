@@ -581,10 +581,19 @@ def test_database_audit_query_is_read_only_and_never_selects_hmac_material() -> 
 
 
 def test_runtime_audit_sql_executes_as_restricted_runtime_role() -> None:
-    """Exercise the read-only runtime probe with paca_private USAGE revoked."""
+    """Exercise the read-only probe once the least-privilege CI fixture exists."""
     database_url = os.environ.get("PACA_TEST_DATABASE_URL", "").strip()
-    if not database_url:
+    admin_database_url = os.environ.get("PACA_TEST_ADMIN_DATABASE_URL", "").strip()
+    if not database_url or not admin_database_url:
         pytest.skip("requires the post-bootstrap least-privilege PostgreSQL CI fixture")
+
+    fixture = backup.run([
+        "psql", "--no-psqlrc", "--tuples-only", "--no-align",
+        "--set=ON_ERROR_STOP=1", "--dbname", admin_database_url,
+        "-c", "SELECT to_regclass('paca_private.tenant_context_keys') IS NOT NULL",
+    ])
+    if fixture.stdout.strip().lower() not in {"t", "true"}:
+        pytest.skip("least-privilege PostgreSQL fixture has not been bootstrapped yet")
 
     result = backup.run([
         "psql", "--no-psqlrc", "--quiet", "--tuples-only", "--no-align",
