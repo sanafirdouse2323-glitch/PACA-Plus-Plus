@@ -654,3 +654,15 @@ def test_metrics_configuration_fails_closed_without_valid_token(token: str):
         Settings.from_env(
             base_env(PACA_METRICS_ENABLED="true", PACA_METRICS_BEARER_TOKEN=token)
         )
+
+
+def test_metrics_token_must_not_reuse_another_service_credential():
+    token = "shared-secret-" + ("x" * 40)
+    with pytest.raises(ConfigurationError, match="must not reuse another PACA credential"):
+        Settings.from_env(
+            base_env(
+                PACA_METRICS_ENABLED="true",
+                PACA_METRICS_BEARER_TOKEN=token,
+                PACA_OPA_BEARER_TOKEN=token,
+            )
+        )
