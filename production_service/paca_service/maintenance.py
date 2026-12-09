@@ -3,7 +3,6 @@
 import json
 import os
 import urllib.parse
-
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
