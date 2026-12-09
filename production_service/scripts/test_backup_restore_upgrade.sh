@@ -586,7 +586,7 @@ spec.loader.exec_module(module)
 work_dir = pathlib.Path(sys.argv[1])
 (work_dir / "admin-postflight.sql").write_text(module.POSTFLIGHT_SQL, encoding="utf-8")
 (work_dir / "runtime-postflight.sql").write_text(
-    "SET SESSION AUTHORIZATION paca_runtime;\\n" + module.RUNTIME_POSTFLIGHT_SQL,
+    "SET SESSION AUTHORIZATION paca_runtime;\n" + module.RUNTIME_POSTFLIGHT_SQL,
     encoding="utf-8",
 )
 PY
