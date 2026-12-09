@@ -140,7 +140,7 @@ def _parse_database_url(value: str, *, expected_user: str | None = None) -> dict
     }
 
 
-def _psql_args(database: Mapping[str, str | int], *, sql: str | None = None,
+def _psql_args(database: collections.abc.Mapping[str, str | int], *, sql: str | None = None,
                sql_file: str | None = None) -> list[str]:
     if (sql is None) == (sql_file is None):
         raise ValueError("provide exactly one of sql or sql_file")
@@ -173,7 +173,7 @@ def _run_psql(
     *,
     sql: str | None = None,
     sql_file: str | None = None,
-    extra_env: Mapping[str, str] | None = None,
+    extra_env: collections.abc.Mapping[str, str] | None = None,
     label: str,
 ) -> str:
     database = _parse_database_url(database_url)
@@ -214,7 +214,7 @@ def _expect_json_report(value: str, label: str) -> dict:
     return report
 
 
-def rotate_runtime_role_password(env: Mapping[str, str]) -> dict:
+def rotate_runtime_role_password(env: collections.abc.Mapping[str, str]) -> dict:
     """Rotate paca_runtime using the admin DSN, then verify the new login read-only.
 
     The password is read from the service environment by psql's \\getenv command.
