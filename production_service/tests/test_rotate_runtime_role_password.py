@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import importlib.util
 import json
 import pathlib
@@ -7,6 +5,8 @@ import types
 
 import pytest
 
+
+"""Tests for the PACA PostgreSQL runtime-password rotation helper."""
 
 SCRIPT_PATH = (
     pathlib.Path(__file__).resolve().parents[1]
