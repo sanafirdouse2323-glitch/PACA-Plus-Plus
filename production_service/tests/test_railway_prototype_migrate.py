@@ -50,6 +50,8 @@ def _admin_identity() -> dict:
             "replication": False,
         },
         "runtime_memberships": 0,
+        "admin_is_superuser": True,
+        "runtime_sessions": 0,
     }
 
 
@@ -106,6 +108,45 @@ def test_admin_identity_preflight_rejects_non_admin_and_memberships() -> None:
     with pytest.raises(migration.MigrationError, match="role_preflight_failed"):
         migration._check_identity_report(report, "railway")
 
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("admin_is_superuser", False), ("runtime_sessions", 1)],
+)
+def test_preflight_rejects_non_superuser_or_live_runtime_sessions(
+    field: str, value: object
+) -> None:
+    report = _admin_identity()
+    report[field] = value
+    with pytest.raises(
+        migration.MigrationError,
+        match="database_admin_or_runtime_role_preflight_failed",
+    ):
+        migration._check_identity_report(report, "railway")
+
+
+def test_postflight_checks_legacy_table_and_sequence_privileges() -> None:
+    legacy_objects = (
+        "ai_applications_legacy",
+        "ai_application_reviews_legacy",
+        "incidents",
+        "policy_assignments",
+        "policy_versions",
+    )
+    for object_name in legacy_objects:
+        assert object_name in migration.POSTFLIGHT_SQL
+        assert object_name in migration.RUNTIME_POSTFLIGHT_SQL
+    for field in (
+        "legacy_runtime_table_privileges",
+        "legacy_relations_owned_by_runtime",
+        "legacy_runtime_sequence_privileges",
+        "legacy_sequences_owned_by_runtime",
+    ):
+        assert field in migration.POSTFLIGHT_SQL
+        assert field in migration.RUNTIME_POSTFLIGHT_SQL
+    assert "admin_is_superuser" in migration.ADMIN_IDENTITY_SQL
+    assert "runtime_sessions" in migration.ADMIN_IDENTITY_SQL
 
 def test_apply_mode_requires_backup_and_maintenance_acknowledgements() -> None:
     env = {

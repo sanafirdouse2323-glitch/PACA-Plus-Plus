@@ -32,6 +32,28 @@ def test_maintenance_listener_only_keeps_readiness_alive() -> None:
             body = response.read().decode("utf-8")
             assert '"status":"maintenance"' in body
 
+        head_request = urllib.request.Request(base + "/readyz", method="HEAD")
+        with urllib.request.urlopen(head_request, timeout=2) as response:
+            assert response.status == 200
+            assert response.headers["Content-Length"] == str(len(body))
+            assert response.read() == b""
+
+        options_request = urllib.request.Request(base + "/readyz", method="OPTIONS")
+        try:
+            urllib.request.urlopen(options_request, timeout=2)
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 503
+        else:
+            raise AssertionError("OPTIONS /readyz must be blocked during maintenance")
+
+        unsupported_request = urllib.request.Request(base + "/readyz", method="TRACE")
+        try:
+            urllib.request.urlopen(unsupported_request, timeout=2)
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 503
+        else:
+            raise AssertionError("unsupported method was not blocked during maintenance")
+
         try:
             urllib.request.urlopen(base + "/v1/authorizations", timeout=2)
         except urllib.error.HTTPError as exc:

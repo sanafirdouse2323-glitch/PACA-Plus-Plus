@@ -128,6 +128,57 @@ VALUES
    'Legacy reviewer history must survive dump and restore.', 'legacy-condition');
 SQL
 
+# Recreate the three stale operational table ACLs visible in the production
+# privilege inventory. Add a synthetic BIGSERIAL column so attached-sequence
+# ownership and grants are exercised even if the historical schema lacks one.
+admin_psql "$SOURCE_DB" <<'SQL'
+DO $paca_legacy_operational_acl_fixture$
+DECLARE
+    target_relation text;
+    target_sequence text;
+BEGIN
+    FOREACH target_relation IN ARRAY ARRAY[
+        'incidents',
+        'policy_assignments',
+        'policy_versions'
+    ]
+    LOOP
+        IF NOT EXISTS (
+            SELECT 1 FROM pg_class AS relation
+            JOIN pg_namespace AS ns ON ns.oid = relation.relnamespace
+            WHERE ns.nspname = 'public'
+              AND relation.relname = target_relation
+              AND relation.relkind IN ('r', 'p')
+        ) THEN
+            EXECUTE format(
+                'CREATE TABLE public.%I (fixture_id text PRIMARY KEY)',
+                target_relation
+            );
+        END IF;
+        EXECUTE format(
+            'ALTER TABLE public.%I ADD COLUMN IF NOT EXISTS paca_upgrade_fixture_id BIGSERIAL',
+            target_relation
+        );
+        target_sequence := pg_get_serial_sequence(
+            format('public.%I', target_relation),
+            'paca_upgrade_fixture_id'
+        );
+        IF target_sequence IS NULL THEN
+            RAISE EXCEPTION 'legacy sequence fixture was not created for %', target_relation;
+        END IF;
+        EXECUTE format(
+            'GRANT SELECT, INSERT, UPDATE ON TABLE public.%I TO paca_runtime',
+            target_relation
+        );
+        EXECUTE format(
+            'GRANT USAGE, SELECT, UPDATE ON SEQUENCE %s TO paca_runtime',
+            target_sequence
+        );
+    END LOOP;
+END
+$paca_legacy_operational_acl_fixture$;
+SQL
+
 # Model a previous installation in which the restricted runtime role acquired
 # ownership of sensitive schemas/tables/functions. The new grants migration must
 # reclaim those objects after restore.
@@ -183,6 +234,12 @@ admin_psql "$RESTORE_DB" --tuples-only --no-align \
 admin_psql "$RESTORE_DB" --tuples-only --no-align \
   -c "SELECT count(*)=1 FROM public.ai_application_reviews WHERE application_id='legacy-app:not-a-uuid' AND reviewer_id='legacy-reviewer-ci'" | grep -qx t
 
+# Confirm the legacy table and attached-sequence grants exist before migration.
+admin_psql "$RESTORE_DB" --tuples-only --no-align \
+  -c "SELECT count(*)=3 FROM pg_class relation JOIN pg_namespace ns ON ns.oid=relation.relnamespace WHERE ns.nspname='public' AND relation.relname IN ('incidents','policy_assignments','policy_versions') AND relation.relkind IN ('r','p') AND has_table_privilege('paca_runtime',relation.oid,'SELECT') AND has_table_privilege('paca_runtime',relation.oid,'INSERT') AND has_table_privilege('paca_runtime',relation.oid,'UPDATE')" | grep -qx t
+admin_psql "$RESTORE_DB" --tuples-only --no-align \
+  -c "SELECT count(*)=3 FROM pg_class sequence_relation JOIN pg_namespace sequence_ns ON sequence_ns.oid=sequence_relation.relnamespace JOIN pg_depend dependency ON dependency.classid='pg_class'::regclass AND dependency.objid=sequence_relation.oid AND dependency.refclassid='pg_class'::regclass AND dependency.deptype IN ('a','i') JOIN pg_class owning_relation ON owning_relation.oid=dependency.refobjid JOIN pg_namespace owning_ns ON owning_ns.oid=owning_relation.relnamespace WHERE sequence_relation.relkind='S' AND sequence_ns.nspname='public' AND owning_ns.nspname='public' AND owning_relation.relname IN ('incidents','policy_assignments','policy_versions') AND has_sequence_privilege('paca_runtime',sequence_relation.oid,'USAGE') AND has_sequence_privilege('paca_runtime',sequence_relation.oid,'SELECT') AND has_sequence_privilege('paca_runtime',sequence_relation.oid,'UPDATE')" | grep -qx t
+
 # Apply the candidate migrations to the restored copy as the trusted administrator.
 admin_psql "$RESTORE_DB" --file production_service/paca_service/schema.sql
 admin_psql "$RESTORE_DB" --file production_service/paca_service/security_monitoring.sql
@@ -207,6 +264,13 @@ admin_psql "$RESTORE_DB" --tuples-only --no-align \
 admin_psql "$RESTORE_DB" --tuples-only --no-align \
   -c "SELECT NOT has_function_privilege('paca_runtime','public.paca_lock_active_ai_application_policy(text,text,uuid)','EXECUTE') AND NOT has_function_privilege('paca_runtime','public.paca_create_ai_application_policy(text,text,text,uuid,uuid,uuid,text,jsonb,text)','EXECUTE')" | grep -qx t
 admin_psql "$RESTORE_DB" --file production_service/paca_service/runtime_grants.sql
+
+# The table names and rows remain, but neither PUBLIC nor paca_runtime retain
+# privileges. Every attached sequence is also re-owned and revoked.
+admin_psql "$RESTORE_DB" --tuples-only --no-align \
+  -c "SELECT count(*)=3 FROM pg_class relation JOIN pg_namespace ns ON ns.oid=relation.relnamespace WHERE ns.nspname='public' AND relation.relname IN ('incidents','policy_assignments','policy_versions') AND relation.relkind IN ('r','p') AND NOT has_table_privilege('paca_runtime',relation.oid,'SELECT') AND NOT has_table_privilege('paca_runtime',relation.oid,'INSERT') AND NOT has_table_privilege('paca_runtime',relation.oid,'UPDATE') AND NOT has_table_privilege('paca_runtime',relation.oid,'DELETE') AND NOT has_table_privilege('paca_runtime',relation.oid,'TRUNCATE') AND NOT has_table_privilege('paca_runtime',relation.oid,'REFERENCES') AND NOT has_table_privilege('paca_runtime',relation.oid,'TRIGGER')" | grep -qx t
+admin_psql "$RESTORE_DB" --tuples-only --no-align \
+  -c "SELECT count(*)=3 FROM pg_class sequence_relation JOIN pg_namespace sequence_ns ON sequence_ns.oid=sequence_relation.relnamespace JOIN pg_depend dependency ON dependency.classid='pg_class'::regclass AND dependency.objid=sequence_relation.oid AND dependency.refclassid='pg_class'::regclass AND dependency.deptype IN ('a','i') JOIN pg_class owning_relation ON owning_relation.oid=dependency.refobjid JOIN pg_namespace owning_ns ON owning_ns.oid=owning_relation.relnamespace WHERE sequence_relation.relkind='S' AND sequence_ns.nspname='public' AND owning_ns.nspname='public' AND owning_relation.relname IN ('incidents','policy_assignments','policy_versions') AND NOT has_sequence_privilege('paca_runtime',sequence_relation.oid,'USAGE') AND NOT has_sequence_privilege('paca_runtime',sequence_relation.oid,'SELECT') AND NOT has_sequence_privilege('paca_runtime',sequence_relation.oid,'UPDATE') AND pg_get_userbyid(sequence_relation.relowner)<>'paca_runtime'" | grep -qx t
 
 # Verify the old state survived, its FK is still validated, ownership/ACLs were
 # repaired, the signing key remains, the new registry is UUID-backed, and the
@@ -234,6 +298,7 @@ SELECT
  AND (SELECT pg_get_userbyid(nspowner)<>'paca_runtime' FROM pg_namespace WHERE nspname='paca_private')
  AND (SELECT count(*)=0 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_roles r ON r.oid=c.relowner
       WHERE n.nspname='public' AND c.relname IN ('protected_resources','authz_permits','authz_executions','audit_events','audit_events_event_id_seq') AND r.rolname='paca_runtime')
+ AND (SELECT count(*)=3 FROM pg_class relation JOIN pg_namespace ns ON ns.oid=relation.relnamespace WHERE ns.nspname='public' AND relation.relname IN ('incidents','policy_assignments','policy_versions') AND relation.relkind IN ('r','p'))
  AND (SELECT NOT has_schema_privilege('paca_runtime','paca_private','USAGE'))
  AND (SELECT NOT has_table_privilege('paca_runtime','public.ai_applications_legacy','SELECT')
       AND NOT has_table_privilege('paca_runtime','public.ai_applications_legacy','INSERT')

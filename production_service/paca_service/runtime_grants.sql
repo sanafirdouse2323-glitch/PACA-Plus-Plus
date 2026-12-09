@@ -301,6 +301,86 @@ BEGIN
     END IF;
 END
 $paca_secure_legacy_registry$;
+
+-- Pre-gateway operational relations remain available for administrator review.
+-- Preserve their names and rows, but remove stale PUBLIC/runtime access.
+DO $paca_quarantine_legacy_operational_tables$
+DECLARE
+    target_relation text;
+    target_sequence record;
+BEGIN
+    FOREACH target_relation IN ARRAY ARRAY[
+        'incidents',
+        'policy_assignments',
+        'policy_versions'
+    ]
+    LOOP
+        IF EXISTS (
+            SELECT 1
+            FROM pg_class AS relation
+            JOIN pg_namespace AS ns ON ns.oid = relation.relnamespace
+            WHERE ns.nspname = 'public'
+              AND relation.relname = target_relation
+              AND relation.relkind IN ('r', 'p')
+        ) THEN
+            EXECUTE format(
+                'ALTER TABLE public.%I OWNER TO CURRENT_USER',
+                target_relation
+            );
+        END IF;
+
+        IF EXISTS (
+            SELECT 1
+            FROM pg_class AS relation
+            JOIN pg_namespace AS ns ON ns.oid = relation.relnamespace
+            WHERE ns.nspname = 'public'
+              AND relation.relname = target_relation
+              AND relation.relkind IN ('r', 'p', 'v', 'm', 'f')
+        ) THEN
+            EXECUTE format(
+                'REVOKE ALL ON TABLE public.%I FROM PUBLIC, paca_runtime',
+                target_relation
+            );
+        END IF;
+    END LOOP;
+
+    FOR target_sequence IN
+        SELECT sequence_ns.nspname, sequence_relation.relname
+        FROM pg_class AS sequence_relation
+        JOIN pg_namespace AS sequence_ns
+          ON sequence_ns.oid = sequence_relation.relnamespace
+        JOIN pg_depend AS dependency
+          ON dependency.classid = 'pg_class'::regclass
+         AND dependency.objid = sequence_relation.oid
+         AND dependency.refclassid = 'pg_class'::regclass
+         AND dependency.deptype IN ('a', 'i')
+        JOIN pg_class AS owning_relation
+          ON owning_relation.oid = dependency.refobjid
+        JOIN pg_namespace AS owning_ns
+          ON owning_ns.oid = owning_relation.relnamespace
+        WHERE sequence_relation.relkind = 'S'
+          AND owning_ns.nspname = 'public'
+          AND owning_relation.relname IN (
+              'ai_applications_legacy',
+              'ai_application_reviews_legacy',
+              'incidents',
+              'policy_assignments',
+              'policy_versions'
+          )
+    LOOP
+        EXECUTE format(
+            'ALTER SEQUENCE %I.%I OWNER TO CURRENT_USER',
+            target_sequence.nspname,
+            target_sequence.relname
+        );
+        EXECUTE format(
+            'REVOKE ALL ON SEQUENCE %I.%I FROM PUBLIC, paca_runtime',
+            target_sequence.nspname,
+            target_sequence.relname
+        );
+    END LOOP;
+END
+$paca_quarantine_legacy_operational_tables$;
 REVOKE ALL ON FUNCTION public.paca_reject_audit_mutation() FROM PUBLIC, paca_runtime;
 REVOKE ALL ON FUNCTION public.paca_reject_ai_application_review_mutation() FROM PUBLIC, paca_runtime;
 REVOKE ALL ON FUNCTION public.paca_reject_execution_workload_rebind() FROM PUBLIC, paca_runtime;
