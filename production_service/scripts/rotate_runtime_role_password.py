@@ -11,6 +11,24 @@ import urllib.parse
 
 ROLE_NAME = "paca_runtime"
 
+# Only database connection settings are inherited by psql. Backup, object-store,
+# tenant HMAC, escrow and unrelated application secrets stay in this process.
+_SUBPROCESS_ENV_KEYS = {
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TZ",
+    "TMPDIR",
+    "TMP",
+    "TEMP",
+    "SYSTEMROOT",
+}
+_ALLOWED_EXTRA_ENV_KEYS = {"PACA_RUNTIME_PASSWORD"}
+
 _ADMIN_PREFLIGHT_SQL = """
 SELECT jsonb_build_object(
     'current_user', current_user,
@@ -177,8 +195,15 @@ def _run_psql(
     label: str,
 ) -> str:
     database = _parse_database_url(database_url)
-    child_env = os.environ.copy()
+    child_env = {
+        name: value
+        for name, value in os.environ.items()
+        if name in _SUBPROCESS_ENV_KEYS
+    }
     if extra_env:
+        unexpected = set(extra_env) - _ALLOWED_EXTRA_ENV_KEYS
+        if unexpected:
+            raise RotationError("subprocess_environment_contains_unapproved_variables")
         child_env.update(extra_env)
     child_env.update({
         "PGPASSWORD": str(database["password"]),
