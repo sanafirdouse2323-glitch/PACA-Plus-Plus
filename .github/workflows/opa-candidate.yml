@@ -40,8 +40,11 @@ jobs:
       - name: Verify deploy-root policy and data match the API candidate
         run: |
           set -euo pipefail
+          cmp policies/authz.rego production_service/opa/policies/authz.rego
+          cmp data.json production_service/opa/data.json
           cmp policies/authz.rego app-source/production_service/opa/policies/authz.rego
           cmp data.json app-source/production_service/opa/data.json
+          cmp production_service/opa/tests/authz_test.rego app-source/production_service/opa/tests/authz_test.rego
           cd app-source/production_service
           python paca_deploy.py policy-check
 
@@ -54,7 +57,7 @@ jobs:
           mkdir -p "$bundle/policies" "$bundle/tests"
           cp policies/authz.rego "$bundle/policies/authz.rego"
           cp data.json "$bundle/data.json"
-          cp app-source/production_service/opa/tests/authz_test.rego "$bundle/tests/authz_test.rego"
+          cp production_service/opa/tests/authz_test.rego "$bundle/tests/authz_test.rego"
           docker run --rm -v "$bundle:/bundle:ro" "$OPA_IMAGE" test --bundle /bundle -v
 
       - name: Test the API candidate remote OPA authentication policy
