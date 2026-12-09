@@ -129,13 +129,14 @@ VALUES
 SQL
 
 # Recreate the three stale operational table ACLs visible in the production
-# privilege inventory. Add a synthetic BIGSERIAL column so attached-sequence
-# ownership and grants are exercised even if the historical schema lacks one.
+# privilege inventory. Exercise both attached BIGSERIAL sequences and independent
+# sequences referenced only by a legacy column DEFAULT.
 admin_psql "$SOURCE_DB" <<'SQL'
 DO $paca_legacy_operational_acl_fixture$
 DECLARE
     target_relation text;
     target_sequence text;
+    target_unowned_sequence text;
 BEGIN
     FOREACH target_relation IN ARRAY ARRAY[
         'incidents',
@@ -171,6 +172,25 @@ BEGIN
         IF target_sequence IS NULL THEN
             RAISE EXCEPTION 'legacy sequence fixture was not created for %', target_relation;
         END IF;
+
+        -- Exercise a sequence referenced by a column default but deliberately
+        -- not attached with OWNED BY. This dependency is easy to miss when
+        -- scanning only sequence ownership links.
+        target_unowned_sequence := format('paca_upgrade_%s_default_seq', target_relation);
+        EXECUTE format(
+            'CREATE SEQUENCE IF NOT EXISTS public.%I',
+            target_unowned_sequence
+        );
+        EXECUTE format(
+            'ALTER TABLE public.%I ADD COLUMN IF NOT EXISTS paca_upgrade_default_id BIGINT',
+            target_relation
+        );
+        EXECUTE format(
+            'ALTER TABLE public.%I ALTER COLUMN paca_upgrade_default_id SET DEFAULT nextval(%L::regclass)',
+            target_relation,
+            format('public.%I', target_unowned_sequence)
+        );
+
         EXECUTE format(
             'GRANT SELECT, INSERT, UPDATE ON TABLE public.%I TO paca_runtime',
             target_relation
@@ -187,8 +207,12 @@ BEGIN
             target_relation
         );
         EXECUTE format(
-            'GRANT USAGE, SELECT, UPDATE ON SEQUENCE %s TO paca_runtime',
+            'GRANT USAGE, SELECT, UPDATE ON SEQUENCE %s TO paca_runtime, PUBLIC',
             target_sequence
+        );
+        EXECUTE format(
+            'GRANT USAGE, SELECT, UPDATE ON SEQUENCE public.%I TO paca_runtime, PUBLIC',
+            target_unowned_sequence
         );
     END LOOP;
 END
@@ -255,6 +279,8 @@ admin_psql "$RESTORE_DB" --tuples-only --no-align \
   -c "SELECT count(*)=3 FROM pg_class relation JOIN pg_namespace ns ON ns.oid=relation.relnamespace WHERE ns.nspname='public' AND relation.relname IN ('incidents','policy_assignments','policy_versions') AND relation.relkind IN ('r','p') AND has_table_privilege('paca_runtime',relation.oid,'SELECT') AND has_table_privilege('paca_runtime',relation.oid,'INSERT') AND has_table_privilege('paca_runtime',relation.oid,'UPDATE') AND has_any_column_privilege('paca_runtime',relation.oid,'SELECT') AND has_any_column_privilege('paca_runtime',relation.oid,'UPDATE')" | grep -qx t
 admin_psql "$RESTORE_DB" --tuples-only --no-align \
   -c "SELECT count(*)=3 FROM pg_class sequence_relation JOIN pg_namespace sequence_ns ON sequence_ns.oid=sequence_relation.relnamespace JOIN pg_depend dependency ON dependency.classid='pg_class'::regclass AND dependency.objid=sequence_relation.oid AND dependency.refclassid='pg_class'::regclass AND dependency.deptype IN ('a','i') JOIN pg_class owning_relation ON owning_relation.oid=dependency.refobjid JOIN pg_namespace owning_ns ON owning_ns.oid=owning_relation.relnamespace WHERE sequence_relation.relkind='S' AND sequence_ns.nspname='public' AND owning_ns.nspname='public' AND owning_relation.relname IN ('incidents','policy_assignments','policy_versions') AND CASE WHEN sequence_relation.relkind='S' THEN (has_sequence_privilege('paca_runtime',sequence_relation.oid,'USAGE') AND has_sequence_privilege('paca_runtime',sequence_relation.oid,'SELECT') AND has_sequence_privilege('paca_runtime',sequence_relation.oid,'UPDATE')) ELSE FALSE END" | grep -qx t
+admin_psql "$RESTORE_DB" --tuples-only --no-align \
+  -c "SELECT count(*)=3 FROM pg_class sequence_relation JOIN pg_namespace sequence_ns ON sequence_ns.oid=sequence_relation.relnamespace JOIN pg_depend default_dependency ON default_dependency.refclassid='pg_class'::regclass AND default_dependency.refobjid=sequence_relation.oid JOIN pg_attrdef column_default ON default_dependency.classid='pg_attrdef'::regclass AND default_dependency.objid=column_default.oid JOIN pg_class owning_relation ON owning_relation.oid=column_default.adrelid JOIN pg_namespace owning_ns ON owning_ns.oid=owning_relation.relnamespace WHERE sequence_relation.relkind='S' AND sequence_ns.nspname='public' AND owning_ns.nspname='public' AND owning_relation.relname IN ('incidents','policy_assignments','policy_versions') AND NOT EXISTS (SELECT 1 FROM pg_depend ownership_dependency WHERE ownership_dependency.classid='pg_class'::regclass AND ownership_dependency.objid=sequence_relation.oid AND ownership_dependency.refclassid='pg_class'::regclass AND ownership_dependency.deptype IN ('a','i')) AND has_sequence_privilege('paca_runtime',sequence_relation.oid,'USAGE') AND has_sequence_privilege('paca_runtime',sequence_relation.oid,'SELECT') AND has_sequence_privilege('paca_runtime',sequence_relation.oid,'UPDATE')" | grep -qx t
 
 # Capture exact row counts from the restored test database before applying DDL.
 INCIDENTS_ROWS_BEFORE="$(admin_psql "$RESTORE_DB" --tuples-only --no-align -c "SELECT count(*) FROM public.incidents")"
@@ -295,6 +321,8 @@ admin_psql "$RESTORE_DB" --tuples-only --no-align \
   -c "SELECT count(*)=3 FROM pg_class relation JOIN pg_namespace ns ON ns.oid=relation.relnamespace WHERE ns.nspname='public' AND relation.relname IN ('incidents','policy_assignments','policy_versions') AND relation.relkind IN ('r','p') AND NOT has_table_privilege('paca_runtime',relation.oid,'SELECT') AND NOT has_table_privilege('paca_runtime',relation.oid,'INSERT') AND NOT has_table_privilege('paca_runtime',relation.oid,'UPDATE') AND NOT has_table_privilege('paca_runtime',relation.oid,'DELETE') AND NOT has_table_privilege('paca_runtime',relation.oid,'TRUNCATE') AND NOT has_table_privilege('paca_runtime',relation.oid,'REFERENCES') AND NOT has_table_privilege('paca_runtime',relation.oid,'TRIGGER') AND NOT has_any_column_privilege('paca_runtime',relation.oid,'SELECT') AND NOT has_any_column_privilege('paca_runtime',relation.oid,'INSERT') AND NOT has_any_column_privilege('paca_runtime',relation.oid,'UPDATE') AND NOT has_any_column_privilege('paca_runtime',relation.oid,'REFERENCES')" | grep -qx t
 admin_psql "$RESTORE_DB" --tuples-only --no-align \
   -c "SELECT count(*)=3 FROM pg_class sequence_relation JOIN pg_namespace sequence_ns ON sequence_ns.oid=sequence_relation.relnamespace JOIN pg_depend dependency ON dependency.classid='pg_class'::regclass AND dependency.objid=sequence_relation.oid AND dependency.refclassid='pg_class'::regclass AND dependency.deptype IN ('a','i') JOIN pg_class owning_relation ON owning_relation.oid=dependency.refobjid JOIN pg_namespace owning_ns ON owning_ns.oid=owning_relation.relnamespace WHERE sequence_relation.relkind='S' AND sequence_ns.nspname='public' AND owning_ns.nspname='public' AND owning_relation.relname IN ('incidents','policy_assignments','policy_versions') AND CASE WHEN sequence_relation.relkind='S' THEN (NOT has_sequence_privilege('paca_runtime',sequence_relation.oid,'USAGE') AND NOT has_sequence_privilege('paca_runtime',sequence_relation.oid,'SELECT') AND NOT has_sequence_privilege('paca_runtime',sequence_relation.oid,'UPDATE')) ELSE FALSE END AND pg_get_userbyid(sequence_relation.relowner)<>'paca_runtime'" | grep -qx t
+admin_psql "$RESTORE_DB" --tuples-only --no-align \
+  -c "SELECT count(*)=3 FROM pg_class sequence_relation JOIN pg_namespace sequence_ns ON sequence_ns.oid=sequence_relation.relnamespace JOIN pg_depend default_dependency ON default_dependency.refclassid='pg_class'::regclass AND default_dependency.refobjid=sequence_relation.oid JOIN pg_attrdef column_default ON default_dependency.classid='pg_attrdef'::regclass AND default_dependency.objid=column_default.oid JOIN pg_class owning_relation ON owning_relation.oid=column_default.adrelid JOIN pg_namespace owning_ns ON owning_ns.oid=owning_relation.relnamespace WHERE sequence_relation.relkind='S' AND sequence_ns.nspname='public' AND owning_ns.nspname='public' AND owning_relation.relname IN ('incidents','policy_assignments','policy_versions') AND NOT EXISTS (SELECT 1 FROM pg_depend ownership_dependency WHERE ownership_dependency.classid='pg_class'::regclass AND ownership_dependency.objid=sequence_relation.oid AND ownership_dependency.refclassid='pg_class'::regclass AND ownership_dependency.deptype IN ('a','i')) AND NOT has_sequence_privilege('paca_runtime',sequence_relation.oid,'USAGE') AND NOT has_sequence_privilege('paca_runtime',sequence_relation.oid,'SELECT') AND NOT has_sequence_privilege('paca_runtime',sequence_relation.oid,'UPDATE') AND pg_get_userbyid(sequence_relation.relowner)<>'paca_runtime'" | grep -qx t
 
 # Quarantine must preserve the legacy operational relations and exact row counts.
 admin_psql "$RESTORE_DB" --tuples-only --no-align \
