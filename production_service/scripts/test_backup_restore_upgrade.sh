@@ -313,10 +313,32 @@ admin_psql "$RESTORE_DB" --tuples-only --no-align \
   -c "SELECT count(*)=3 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relname IN ('ai_application_policies','ai_application_policy_versions','ai_application_policy_history') AND c.relrowsecurity AND c.relforcerowsecurity AND NOT has_table_privilege('paca_runtime',c.oid,'SELECT') AND NOT has_table_privilege('paca_runtime',c.oid,'INSERT') AND NOT has_table_privilege('paca_runtime',c.oid,'UPDATE') AND NOT has_table_privilege('paca_runtime',c.oid,'DELETE')" | grep -qx t
 admin_psql "$RESTORE_DB" --tuples-only --no-align \
   -c "SELECT NOT has_function_privilege('paca_runtime','public.paca_lock_active_ai_application_policy(text,text,uuid)','EXECUTE') AND NOT has_function_privilege('paca_runtime','public.paca_create_ai_application_policy(text,text,text,uuid,uuid,uuid,text,jsonb,text)','EXECUTE')" | grep -qx t
+# Prove that an external default dependency causes the quarantine transaction
+# to abort without partially changing legacy ACLs or sequence ownership. This
+# table is disposable test scaffolding; no legacy relation or row is modified.
+admin_psql "$RESTORE_DB" <<'SQL'
+CREATE TABLE public.paca_legacy_sequence_consumer_fixture (consumer_id BIGINT);
+ALTER TABLE public.paca_legacy_sequence_consumer_fixture
+  ALTER COLUMN consumer_id
+  SET DEFAULT nextval('public.paca_upgrade_incidents_default_seq'::regclass);
+SQL
+if admin_psql "$RESTORE_DB" --file production_service/paca_service/runtime_grants.sql \
+  > "$WORK_DIR/shared-sequence-rejection.txt" 2>&1; then
+  echo "shared legacy sequence dependency was not rejected" >&2
+  exit 1
+fi
+grep -q "legacy_sequence_shared_default_dependency_requires_review" \
+  "$WORK_DIR/shared-sequence-rejection.txt"
+admin_psql "$RESTORE_DB" --tuples-only --no-align \
+  -c "SELECT has_table_privilege('paca_runtime','public.incidents','SELECT') AND has_sequence_privilege('paca_runtime','public.paca_upgrade_incidents_default_seq','USAGE') AND (SELECT pg_get_userbyid(relowner)='postgres' FROM pg_class WHERE oid='public.paca_upgrade_incidents_default_seq'::regclass)" | grep -qx t
+admin_psql "$RESTORE_DB" -c "DROP TABLE public.paca_legacy_sequence_consumer_fixture;"
+
+# With the synthetic external dependency removed, the same reviewed migration
+# must complete and quarantine the owned and default-only legacy sequences.
 admin_psql "$RESTORE_DB" --file production_service/paca_service/runtime_grants.sql
 
 # The table names and rows remain, but neither PUBLIC nor paca_runtime retain
-# privileges. Every attached sequence is also re-owned and revoked.
+# privileges. Owned and default-referenced sequences are also re-owned and revoked.
 admin_psql "$RESTORE_DB" --tuples-only --no-align \
   -c "SELECT count(*)=3 FROM pg_class relation JOIN pg_namespace ns ON ns.oid=relation.relnamespace WHERE ns.nspname='public' AND relation.relname IN ('incidents','policy_assignments','policy_versions') AND relation.relkind IN ('r','p') AND NOT has_table_privilege('paca_runtime',relation.oid,'SELECT') AND NOT has_table_privilege('paca_runtime',relation.oid,'INSERT') AND NOT has_table_privilege('paca_runtime',relation.oid,'UPDATE') AND NOT has_table_privilege('paca_runtime',relation.oid,'DELETE') AND NOT has_table_privilege('paca_runtime',relation.oid,'TRUNCATE') AND NOT has_table_privilege('paca_runtime',relation.oid,'REFERENCES') AND NOT has_table_privilege('paca_runtime',relation.oid,'TRIGGER') AND NOT has_any_column_privilege('paca_runtime',relation.oid,'SELECT') AND NOT has_any_column_privilege('paca_runtime',relation.oid,'INSERT') AND NOT has_any_column_privilege('paca_runtime',relation.oid,'UPDATE') AND NOT has_any_column_privilege('paca_runtime',relation.oid,'REFERENCES')" | grep -qx t
 admin_psql "$RESTORE_DB" --tuples-only --no-align \
