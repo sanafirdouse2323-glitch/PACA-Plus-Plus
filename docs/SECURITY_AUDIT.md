@@ -246,3 +246,39 @@ This section records a read-only inspection of the backend Railway project `paca
 ### Decision
 
 The backend is **not ready to resume protected API traffic or apply schema migrations** on the evidence above. Keep the API in maintenance mode and preserve the staged Railway patch unchanged until a current-main API/OPA pair, matching policy revision, backup/restore evidence, reviewed migration preflight and external-consumer attestation are all verified. This snapshot is an operational evidence record, not a production approval or independent security assessment.
+
+
+## 12. Backup execution and legacy-consumer follow-up (10 December 2026)
+
+### Backup runner execution result
+
+- The runner service remains the one-shot utility in the `paca-plus-plus-prototype` production environment, service `paca-migration-runner`. Its configured start command is `/opt/paca-venv/bin/python /app/railway_prototype_backup.py`; its image is built from `production_service/Dockerfile.backup-runner`.
+- The runner's four mode flags were set to `false` for the pre-upgrade audit, database audit, escrow-only and backup-audit-only modes, then the existing runner build was redeployed as `fecd06e8-0d82-4db3-8cea-881066e25ba5`. Railway reports deployment `SUCCESS`, but the deployment log contains only VM boot/stop messages and no `PACA_PROTOTYPE_BACKUP_RESTORE_PASS` evidence record or backup object key.
+- The Railway PostgreSQL volume-backup listing still reports zero backups and zero schedules. The connected Railway inspection did not enumerate objects in the separate `paca-prod-backups` bucket. Therefore this runner invocation is **not accepted as proof of a completed encrypted backup or isolated restore**, and no backup object is claimed to exist.
+- To avoid leaving the one-shot runner in backup-creation mode for an accidental future redeploy, `PACA_PREUPGRADE_PRIVILEGE_AUDIT_ONLY` was set back to `true` without triggering another deployment. No database schema, application data, database credentials, encryption keys, or bucket credentials were changed. The other three mode flags remain `false`; the pre-upgrade audit mode exits before any backup mode is considered.
+- The backup/restore gate remains blocked until a runner execution emits and independently verifies the encrypted backup and `PACA_PROTOTYPE_BACKUP_RESTORE_PASS` recovery-evidence record, including the exact backup/evidence object keys, encrypted and plaintext hashes, database object counts and isolated restore result. A deployment status of `SUCCESS` alone is insufficient.
+
+### Legacy-consumer source review
+
+The 9 December read-only production inventory found five stored routines whose source text references the legacy AI registry relation names:
+
+- `paca_guard_ai_application_update()`
+- `paca_lock_ai_application_for_execution(text, uuid)`
+- `paca_register_ai_application(...)`
+- `paca_reject_ai_application_review_mutation()`
+- `paca_review_ai_application(...)`
+
+A source search on the reviewed `main` tree identifies these as PACA-managed routines in `production_service/paca_service/schema.sql`. The lock, register and review routines are invoked by the authoritative `production_service/paca_service/store.py` implementation; the guard/reject routines are trigger functions associated with registry mutation protection. The inventory also found the standalone legacy sequence dependency from `ai_application_reviews.review_id` to `public.ai_application_reviews_review_id_seq`; PR #122 and #123 already add preservation and counter-continuity checks for that observed shape.
+
+This is useful first-party source mapping, but it is **not** the required external-consumer attestation. It does not prove that no offline integration, scheduled task, operator script, external service or client reconnects to the old names. The live catalogue inventory recorded zero active sessions at that snapshot; that does not rule out dormant consumers. The required `PACA_MIGRATION_LEGACY_CONSUMERS_REVIEWED=true` remains unset/unattested and must not be inferred from this source search.
+
+### Current CI and PR state
+
+- All four push workflows on merge commit `7f37ed2dce07a5b376009613f00a925c231c2e9a` completed successfully: production service, prototype/hardening, LangGraph adapter and compiler regressions.
+- PR #112 exact-head workflows passed, but its branch is 18 commits ahead and 22 behind the current main baseline and GitHub reports it is not mergeable.
+- PR #113 exact-head workflows passed, but its branch is 77 commits ahead and 22 behind current main; GitHub currently reports it is not mergeable. Both PRs share an older merge base (`8b92f94a07c4b7ea6ca4161e290a4a542f53c07c`). Their CI results are evidence for their historical heads only, not validation against the current base.
+- No force-push, synthetic merge commit, or automatic conflict resolution was attempted. Both changesets require a real rebase/merge conflict review and full CI on the reconciled commit before merge.
+
+### Updated decision
+
+The repository CI baseline is green. The live encrypted backup/restore proof is still unverified; the external legacy-consumer review remains outstanding; and the migration preflight digest must be generated from a fresh read-only preflight after those prerequisites are addressed. Keep production schema unchanged and API in maintenance mode. Do not set the migration apply flags or run DDL.
