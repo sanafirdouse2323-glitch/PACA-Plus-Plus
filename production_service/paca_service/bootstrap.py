@@ -17,7 +17,7 @@ from .database_tls import database_url_with_sslrootcert
 from .opa import OPAClient
 from .service_tokens import ClientCredentialsTokenProvider
 from .store import PostgresStore
-from .telemetry import JsonLogFormatter
+from .telemetry import JsonLogFormatter, suppress_sensitive_access_logs
 
 _root_logger = logging.getLogger()
 if not any(getattr(handler, "_paca_json_handler", False) for handler in _root_logger.handlers):
@@ -26,6 +26,7 @@ if not any(getattr(handler, "_paca_json_handler", False) for handler in _root_lo
     _json_handler._paca_json_handler = True
     _root_logger.addHandler(_json_handler)
 _root_logger.setLevel(logging.INFO)
+suppress_sensitive_access_logs()
 
 settings = Settings.from_env()
 store = PostgresStore(
