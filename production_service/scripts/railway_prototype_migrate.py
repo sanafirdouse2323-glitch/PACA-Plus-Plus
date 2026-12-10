@@ -1161,8 +1161,8 @@ def _postflight_sql(expected_legacy_row_counts: dict[str, int | None]) -> str:
 def _migration_bundle_manifest(
     bundle_root: pathlib.Path | None = None,
     helper_path: pathlib.Path | None = None,
-) -> tuple[list[dict[str, str | int]], str]:
-    """Hash every file that defines the reviewed migration execution bundle."""
+) -> tuple[list[dict[str, str | int]], str, dict[str, bytes]]:
+    """Hash and snapshot every file that defines the reviewed migration execution bundle."""
     module_path = pathlib.Path(__file__).resolve()
     if bundle_root is None:
         image_root = module_path.parent
@@ -1202,6 +1202,7 @@ def _migration_bundle_manifest(
 
     root_resolved = root.resolve()
     manifest: list[dict[str, str | int]] = []
+    contents_by_label: dict[str, bytes] = {}
     for label, path in files:
         if path.is_symlink() or not path.is_file():
             raise MigrationError("migration_bundle_file_missing")
@@ -1212,6 +1213,7 @@ def _migration_bundle_manifest(
             content = path.read_bytes()
         except OSError as exc:
             raise MigrationError("migration_bundle_file_unreadable") from exc
+        contents_by_label[label] = content
         manifest.append({
             "path": label,
             "size_bytes": len(content),
@@ -1221,7 +1223,7 @@ def _migration_bundle_manifest(
     canonical_manifest = json.dumps(
         manifest, sort_keys=True, separators=(",", ":")
     ).encode("utf-8")
-    return manifest, hashlib.sha256(canonical_manifest).hexdigest()
+    return manifest, hashlib.sha256(canonical_manifest).hexdigest(), contents_by_label
 
 
 def _preflight(
@@ -1229,7 +1231,8 @@ def _preflight(
     ca_path: str,
     child_env: dict[str, str],
     expected_database: str,
-) -> tuple[str, str, dict[str, int | None], str]:
+) -> tuple[str, str, dict[str, int | None], str, dict[str, bytes]]:
+    bundle_manifest, bundle_digest, bundle_contents = _migration_bundle_manifest()
     identity_output = _run(
         _psql_args(admin_database, sql=ADMIN_IDENTITY_SQL, tuples_only=True),
         child_env,
@@ -1239,13 +1242,19 @@ def _preflight(
     identity = _json_report(identity_output, "database_identity_preflight")
     _check_identity_report(identity, expected_database)
 
-    inventory_output = _execute_sql_file(
-        admin_database,
-        ca_path,
-        child_env,
-        "/app/audit_pre_upgrade_privileges.sql",
-        "read_only_privilege_inventory",
-    )
+    with tempfile.TemporaryDirectory(prefix="paca-migration-inventory-") as inventory_temp:
+        inventory_file = pathlib.Path(inventory_temp) / "audit_pre_upgrade_privileges.sql"
+        inventory_file.write_bytes(
+            bundle_contents["preflight/audit_pre_upgrade_privileges.sql"]
+        )
+        os.chmod(inventory_file, 0o600)
+        inventory_output = _execute_sql_file(
+            admin_database,
+            ca_path,
+            child_env,
+            str(inventory_file),
+            "read_only_privilege_inventory",
+        )
     counts_output = _run(
         _psql_args(admin_database, sql=LEGACY_ROW_COUNTS_SQL, tuples_only=True),
         child_env,
@@ -1332,7 +1341,6 @@ def _preflight(
         + json.dumps(registry_row_counts, sort_keys=True, separators=(",", ":"))
         + chr(10)
     )
-    bundle_manifest, bundle_digest = _migration_bundle_manifest()
     inventory_output = (
         inventory_output.rstrip()
         + chr(10)
@@ -1346,7 +1354,13 @@ def _preflight(
         + chr(10)
     )
     preflight_digest = hashlib.sha256(inventory_output.encode("utf-8")).hexdigest()
-    return inventory_output, preflight_digest, legacy_row_counts, bundle_digest
+    return (
+        inventory_output,
+        preflight_digest,
+        legacy_row_counts,
+        bundle_digest,
+        bundle_contents,
+    )
 
 
 def _verify_postflight(
@@ -1511,7 +1525,7 @@ def migrate(env: dict[str, str]) -> dict:
         os.chmod(ca_path, 0o600)
 
         admin_env = _child_environment(admin_database, str(ca_path))
-        inventory, digest, legacy_row_counts, bundle_digest = _preflight(
+        inventory, digest, legacy_row_counts, bundle_digest, bundle_contents = _preflight(
             admin_database,
             str(ca_path),
             admin_env,
@@ -1586,26 +1600,36 @@ def migrate(env: dict[str, str]) -> dict:
         # These exact bootstrap scripts are copied from db-init. They must run
         # as the trusted administrator; the paca_runtime account is never used
         # for schema DDL or key provisioning.
+        runtime_role_script = root / "000-runtime-role.sh"
+        runtime_role_script.write_bytes(bundle_contents["bootstrap/000-runtime-role.sh"])
+        os.chmod(runtime_role_script, 0o600)
         _run(
-            ["bash", "/app/000-runtime-role.sh"],
+            ["bash", str(runtime_role_script)],
             admin_env,
             label="runtime_role_bootstrap",
             timeout=60,
         )
 
         completed = []
-        for name, path in MIGRATIONS:
+        for name, source_path in MIGRATIONS:
+            migration_file = root / f"{name}.sql"
+            migration_label = f"migrations/{pathlib.Path(source_path).name}"
+            migration_file.write_bytes(bundle_contents[migration_label])
+            os.chmod(migration_file, 0o600)
             _execute_sql_file(
                 admin_database,
                 str(ca_path),
                 admin_env,
-                path,
+                str(migration_file),
                 f"migration_{name}",
             )
             completed.append(name)
 
+        key_bootstrap_script = root / "003-tenant-context-key.sh"
+        key_bootstrap_script.write_bytes(bundle_contents["bootstrap/003-tenant-context-key.sh"])
+        os.chmod(key_bootstrap_script, 0o600)
         _run(
-            ["bash", "/app/003-tenant-context-key.sh"],
+            ["bash", str(key_bootstrap_script)],
             admin_env,
             label="tenant_context_key_provisioning",
             timeout=60,
