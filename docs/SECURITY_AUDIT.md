@@ -307,7 +307,7 @@ These responses are consistent with the configured maintenance listener: only `G
 ### Current main and CI qualification
 
 - The latest main commit is `7d489903ec25a0729227f0c8702c530a483a820e`, a documentation-only successor to `7f37ed2dce07a5b376009613f00a925c231c2e9a`.
-- All four code workflows passed on the preceding code commit `7f37ed2dce07a5b376009613f00a925c231c2e9a`. The documentation-only commits did not produce new workflow runs in the available workflow query; do not describe them as freshly CI-tested code changes.
+- All four code workflows passed on the preceding code commit `7f37ed2dce07a5b376009613f00a925c231c2e9a`. The latest documentation-only main commit `b2c00a594d6592d85e367148aca78287aa21f2f3` also triggered all four push workflows: compiler regressions, prototype/hardening and LangGraph adapter completed successfully; production-service validation was still running at the time of this follow-up. This is a workflow status record, not evidence that the documentation changes altered application code.
 - PR #112 and #113 remain open and diverged from current main; their historical green runs are not current-base validation.
 
 ### Decision
