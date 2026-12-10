@@ -764,6 +764,12 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                                     "payload": {"message": "Card 4111111111111111"},
                                     "expected_outcome": "block",
                                 },
+                                {
+                                    "action": "file.export",
+                                    "channel": "input",
+                                    "payload": {"message": "Routine synthetic support request"},
+                                    "expected_outcome": "block",
+                                },
                             ]
                         },
                     )
