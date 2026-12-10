@@ -182,7 +182,9 @@ SELECT jsonb_build_object(
     )
 )::text;
 COMMIT;
-"""\n\nPOSTFLIGHT_SQL = r"""
+"""
+
+POSTFLIGHT_SQL = r"""
 \getenv paca_hmac_key PACA_TENANT_CONTEXT_HMAC_KEY
 \getenv paca_key_id PACA_TENANT_CONTEXT_KEY_ID
 BEGIN READ ONLY;
