@@ -1481,7 +1481,7 @@ def _require_apply_acknowledgements(env: dict[str, str]) -> str:
         raise MigrationError("explicit_migration_confirmation_required")
     expected_digest = env.get("PACA_MIGRATION_PREFLIGHT_SHA256", "").strip().lower()
     if not re.fullmatch(r"[0-9a-f]{64}", expected_digest):
-        raise MigrationError("preflight_inventory_sha256_required")
+        raise MigrationError("preflight_sha256_required")
     return expected_digest
 
 
@@ -1626,7 +1626,8 @@ def migrate(env: dict[str, str]) -> dict:
             "migrations": completed,
             "migration_count": len(completed),
             "postflight": verification,
-            "preflight_inventory_sha256": digest,
+            "preflight_sha256": digest,
+            "migration_bundle_sha256": bundle_digest,
         }
         print(json.dumps(report, separators=(",", ":"), sort_keys=True), flush=True)
         return report
