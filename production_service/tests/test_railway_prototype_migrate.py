@@ -648,6 +648,60 @@ def test_key_bootstrap_reads_material_from_environment_not_shell_interpolation()
     assert "decode('$PACA_TENANT_CONTEXT_HMAC_KEY'" not in key_bootstrap
 
 
+def test_migration_bundle_manifest_binds_all_execution_inputs(tmp_path: pathlib.Path) -> None:
+    (tmp_path / "migrations").mkdir()
+    (tmp_path / "railway_prototype_migrate.py").write_text("helper-v1", encoding="utf-8")
+    (tmp_path / "Dockerfile.backup-runner").write_text("docker-v1", encoding="utf-8")
+    (tmp_path / "audit_pre_upgrade_privileges.sql").write_text("inventory-v1", encoding="utf-8")
+    (tmp_path / "000-runtime-role.sh").write_text("role-v1", encoding="utf-8")
+    (tmp_path / "003-tenant-context-key.sh").write_text("key-v1", encoding="utf-8")
+    for name, _path in migration.MIGRATIONS:
+        filename = pathlib.Path(_path).name
+        (tmp_path / "migrations" / filename).write_text(f"{name}-v1", encoding="utf-8")
+
+    helper_path = tmp_path / "railway_prototype_migrate.py"
+    manifest, digest = migration._migration_bundle_manifest(tmp_path, helper_path)
+    assert len(manifest) == 14
+    assert len(digest) == 64
+    assert manifest[0]["path"] == "helper/railway_prototype_migrate.py"
+    assert manifest[1]["path"] == "image/Dockerfile.backup-runner"
+    assert manifest[-1]["path"] == f"migrations/{pathlib.Path(migration.MIGRATIONS[-1][1]).name}"
+
+    for relative_path in (
+        "railway_prototype_migrate.py",
+        "Dockerfile.backup-runner",
+        "audit_pre_upgrade_privileges.sql",
+        "000-runtime-role.sh",
+        "003-tenant-context-key.sh",
+        f"migrations/{pathlib.Path(migration.MIGRATIONS[0][1]).name}",
+        f"migrations/{pathlib.Path(migration.MIGRATIONS[-1][1]).name}",
+    ):
+        target = tmp_path / relative_path
+        before = digest
+        target.write_text(target.read_text(encoding="utf-8") + "-changed", encoding="utf-8")
+        _changed_manifest, digest = migration._migration_bundle_manifest(tmp_path, helper_path)
+        assert digest != before, relative_path
+
+
+def test_migration_bundle_manifest_fails_closed_on_missing_file(tmp_path: pathlib.Path) -> None:
+    (tmp_path / "migrations").mkdir()
+    for filename in (
+        "railway_prototype_migrate.py",
+        "Dockerfile.backup-runner",
+        "audit_pre_upgrade_privileges.sql",
+        "000-runtime-role.sh",
+        "003-tenant-context-key.sh",
+    ):
+        (tmp_path / filename).write_text("fixture", encoding="utf-8")
+    for _name, path in migration.MIGRATIONS:
+        (tmp_path / "migrations" / pathlib.Path(path).name).write_text("fixture", encoding="utf-8")
+    (tmp_path / "migrations" / pathlib.Path(migration.MIGRATIONS[-1][1]).name).unlink()
+    with pytest.raises(migration.MigrationError, match="migration_bundle_file_missing"):
+        migration._migration_bundle_manifest(
+            tmp_path, tmp_path / "railway_prototype_migrate.py"
+        )
+
+
 def test_preflight_is_the_default_and_never_runs_migrations(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -726,6 +780,9 @@ def test_preflight_is_the_default_and_never_runs_migrations(
     assert "Legacy AI registry/risk table shape" in captured
     assert "Legacy AI registry/risk archive count sources" in captured
     assert "Legacy AI registry/risk archive row counts" in captured
+    assert "Migration bundle SHA-256 manifest" in captured
+    assert len(result["preflight_sha256"]) == 64
+    assert len(result["migration_bundle_sha256"]) == 64
     assert calls == [
         "database_identity_preflight",
         "read_only_privilege_inventory",
