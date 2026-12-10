@@ -63,7 +63,7 @@ The current draft hardening candidate adds:
 - CodeQL Python security analysis.
 - Trivy image vulnerability inventory for the API, OPA and backup-runner images.
 - SPDX JSON SBOM generation for those three images.
-- A pinned pip-audit scan of the production-service, agent-runtime and prototype Python dependency graphs.
+- A pinned pip-audit scan of the production-service, agent-runtime, prototype and backup-runner Python dependency graphs.
 - Weekly Dependabot updates for Python, Docker and GitHub Actions dependencies.
 
 These checks are new candidate controls and must complete successfully on the final PR head. Trivy is initially configured to report and upload findings without failing the build (exit-code 0); findings must be reviewed and triaged before a severity-based blocking threshold is introduced. The pip-audit job is blocking for known vulnerable Python dependencies.
@@ -74,3 +74,7 @@ These checks are new candidate controls and must complete successfully on the fi
 - No LICENSE file or declared repository license is present on main. The repository owner must choose and approve a license before inviting external reuse, redistribution or commercial adoption. Do not infer permission from public visibility.
 - Python project dependencies still use version ranges in their manifests; pip-audit detects known vulnerabilities in the resolved dependency graph, but this is not a hash-locked, reproducible dependency installation. A reviewed lockfile and hash-enforced release install remain a separate release gate.
 - A successful scan is not a substitute for independent security review, threat-model validation, live cloud configuration review or penetration testing.
+
+## Dependency audit remediation record — 10 December 2026
+
+The first production-service dependency audit identified cryptography 47.0.0 with seven advisory records spanning CVE-2026-69247, CVE-2026-69248, CVE-2026-69249 and GHSA-537c-gmf6-5ccf. The integrated candidate raises the production-service cryptography lower bound to 51.0.1 and introduces a dedicated backup-runner requirements manifest with the same fixed version line. The backup runner is now included in the pip-audit matrix. This remediation is not considered complete until the new exact-head audit reports zero known vulnerabilities and the full production-service and backup-runner image builds pass.
