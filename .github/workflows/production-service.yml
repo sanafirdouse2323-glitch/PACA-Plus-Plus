@@ -429,7 +429,7 @@ jobs:
           grep -Fq "Version: 1.23.2" <<< "$version"
           docker run --rm \
             --volume "$GITHUB_WORKSPACE/production_service/opa/tests:/tests:ro" \
-            --entrypoint /opa paca-opa:ci test --bundle /bundle /tests -v
+            --entrypoint /opa paca-opa:ci test --data /bundle/data.json /bundle/policies /tests -v
       - name: Start pinned OPA for real decision-client smoke test
         run: |
           set -euo pipefail
@@ -754,7 +754,7 @@ jobs:
           docker run --rm \
             -v "$GITHUB_WORKSPACE/production_service/opa/tests:/tests:ro" \
             paca-opa:ci \
-            test --bundle /bundle /tests -v
+            test --data /bundle/data.json /bundle/policies /tests -v
       - name: Test the remote OPA JWT authentication policy
         run: |
           docker run --rm \
