@@ -114,6 +114,7 @@ SELECT jsonb_build_object(
         )
     ),
     'ai_application_reviews_legacy_exists', to_regclass('public.ai_application_reviews_legacy') IS NOT NULL,
+    'ai_risks_exists', to_regclass('public.ai_risks') IS NOT NULL,
     'ai_risks_old_shape', (
         EXISTS (
             SELECT 1 FROM information_schema.columns
@@ -142,6 +143,7 @@ SELECT jsonb_build_object(
         )
     ),
     'ai_risks_legacy_exists', to_regclass('public.ai_risks_legacy') IS NOT NULL,
+    'ai_risk_history_exists', to_regclass('public.ai_risk_history') IS NOT NULL,
     'ai_risk_history_old_shape', (
         EXISTS (
             SELECT 1 FROM information_schema.columns
@@ -199,7 +201,9 @@ SELECT jsonb_build_object(
         WHERE ns.nspname = 'public'
           AND relation.relname IN (
               'ai_applications_legacy',
-              'ai_application_reviews_legacy'
+              'ai_application_reviews_legacy',
+              'ai_risks_legacy',
+              'ai_risk_history_legacy'
           )
           AND relation.relkind IN ('r', 'p', 'v', 'm', 'f')
     ),
@@ -935,13 +939,32 @@ def _legacy_registry_count_sources(shape: dict) -> dict[str, str | None]:
         "ai_applications_legacy_exists",
         "ai_application_reviews_old_shape",
         "ai_application_reviews_legacy_exists",
+        "ai_risks_exists",
         "ai_risks_old_shape",
         "ai_risks_legacy_exists",
+        "ai_risk_history_exists",
         "ai_risk_history_old_shape",
         "ai_risk_history_legacy_exists",
     }
     if set(shape) != expected_keys or any(type(value) is not bool for value in shape.values()):
         raise MigrationError("legacy_registry_shape_preflight_invalid")
+
+    if (
+        shape["ai_risks_old_shape"]
+        and shape["ai_risk_history_exists"]
+        and not shape["ai_risk_history_old_shape"]
+    ):
+        raise MigrationError("legacy_ai_risk_history_shape_review_required")
+    if (
+        shape["ai_risk_history_old_shape"]
+        and not shape["ai_risks_old_shape"]
+    ):
+        raise MigrationError("legacy_ai_risks_missing_for_history_review_required")
+    if (
+        shape["ai_risk_history_exists"]
+        and not shape["ai_risks_exists"]
+    ):
+        raise MigrationError("ai_risk_history_without_ai_risks_review_required")
 
     if (
         shape["ai_applications_old_shape"]
@@ -1014,7 +1037,12 @@ def _legacy_registry_counts_sql(
 def _postflight_sql(expected_legacy_row_counts: dict[str, int | None]) -> str:
     marker = "        /* __OPTIONAL_LEGACY_REGISTRY_ROW_COUNTS__ */"
     optional_fields = []
-    for name in ("ai_applications_legacy", "ai_application_reviews_legacy", "ai_risks_legacy", "ai_risk_history_legacy"):
+    for name in (
+        "ai_applications_legacy",
+        "ai_application_reviews_legacy",
+        "ai_risks_legacy",
+        "ai_risk_history_legacy",
+    ):
         row_count = expected_legacy_row_counts.get(name)
         expression = (
             f"(SELECT count(*) FROM public.{name})"
