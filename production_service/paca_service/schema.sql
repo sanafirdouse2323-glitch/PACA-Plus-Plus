@@ -1599,23 +1599,41 @@ FROM PUBLIC, paca_runtime;
 
 -- A legacy text registry is retained for administrators, not for the runtime.
 DO $paca_quarantine_legacy_registry$
+DECLARE
+    target_relation text;
+    target_column record;
 BEGIN
-    IF to_regclass('public.ai_applications_legacy') IS NOT NULL THEN
-        ALTER TABLE public.ai_applications_legacy OWNER TO CURRENT_USER;
-        EXECUTE 'REVOKE ALL ON TABLE public.ai_applications_legacy FROM PUBLIC, paca_runtime';
-    END IF;
-    IF to_regclass('public.ai_application_reviews_legacy') IS NOT NULL THEN
-        ALTER TABLE public.ai_application_reviews_legacy OWNER TO CURRENT_USER;
-        EXECUTE 'REVOKE ALL ON TABLE public.ai_application_reviews_legacy FROM PUBLIC, paca_runtime';
-    END IF;
-    IF to_regclass('public.ai_risks_legacy') IS NOT NULL THEN
-        ALTER TABLE public.ai_risks_legacy OWNER TO CURRENT_USER;
-        EXECUTE 'REVOKE ALL ON TABLE public.ai_risks_legacy FROM PUBLIC, paca_runtime';
-    END IF;
-    IF to_regclass('public.ai_risk_history_legacy') IS NOT NULL THEN
-        ALTER TABLE public.ai_risk_history_legacy OWNER TO CURRENT_USER;
-        EXECUTE 'REVOKE ALL ON TABLE public.ai_risk_history_legacy FROM PUBLIC, paca_runtime';
-    END IF;
+    FOREACH target_relation IN ARRAY ARRAY[
+        'ai_applications_legacy',
+        'ai_application_reviews_legacy',
+        'ai_risks_legacy',
+        'ai_risk_history_legacy'
+    ]
+    LOOP
+        IF to_regclass(format('public.%I', target_relation)) IS NOT NULL THEN
+            EXECUTE format('ALTER TABLE public.%I OWNER TO CURRENT_USER', target_relation);
+            EXECUTE format(
+                'REVOKE ALL ON TABLE public.%I FROM PUBLIC, paca_runtime',
+                target_relation
+            );
+            FOR target_column IN
+                SELECT attribute.attname
+                FROM pg_class AS relation
+                JOIN pg_namespace AS ns ON ns.oid = relation.relnamespace
+                JOIN pg_attribute AS attribute ON attribute.attrelid = relation.oid
+                WHERE ns.nspname = 'public'
+                  AND relation.relname = target_relation
+                  AND attribute.attnum > 0
+                  AND NOT attribute.attisdropped
+            LOOP
+                EXECUTE format(
+                    'REVOKE ALL (%I) ON TABLE public.%I FROM PUBLIC, paca_runtime',
+                    target_column.attname,
+                    target_relation
+                );
+            END LOOP;
+        END IF;
+    END LOOP;
 END
 $paca_quarantine_legacy_registry$;
 
