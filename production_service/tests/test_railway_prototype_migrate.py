@@ -660,7 +660,8 @@ def test_migration_bundle_manifest_binds_all_execution_inputs(tmp_path: pathlib.
         (tmp_path / "migrations" / filename).write_text(f"{name}-v1", encoding="utf-8")
 
     helper_path = tmp_path / "railway_prototype_migrate.py"
-    manifest, digest = migration._migration_bundle_manifest(tmp_path, helper_path)
+    manifest, digest, contents = migration._migration_bundle_manifest(tmp_path, helper_path)
+    assert contents["migrations/schema.sql"] == b"schema-v1"
     assert len(manifest) == 14
     assert len(digest) == 64
     assert manifest[0]["path"] == "helper/railway_prototype_migrate.py"
@@ -679,7 +680,7 @@ def test_migration_bundle_manifest_binds_all_execution_inputs(tmp_path: pathlib.
         target = tmp_path / relative_path
         before = digest
         target.write_text(target.read_text(encoding="utf-8") + "-changed", encoding="utf-8")
-        _changed_manifest, digest = migration._migration_bundle_manifest(tmp_path, helper_path)
+        _changed_manifest, digest, _changed_contents = migration._migration_bundle_manifest(tmp_path, helper_path)
         assert digest != before, relative_path
 
 
@@ -760,6 +761,7 @@ def test_preflight_is_the_default_and_never_runs_migrations(
         lambda **_kwargs: FakeTemporaryDirectory(),
     )
     monkeypatch.setattr(migration.pathlib.Path, "write_text", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(migration.pathlib.Path, "write_bytes", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(migration.os, "chmod", lambda *_args, **_kwargs: None)
 
     result = migration.migrate(_env())
