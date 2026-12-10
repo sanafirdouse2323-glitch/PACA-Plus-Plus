@@ -46,9 +46,9 @@ jobs:
           --health-retries 20
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 (Node 24)
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6 (Node 24)
         with:
           python-version: "3.12"
           cache: pip
@@ -660,7 +660,7 @@ jobs:
         run: pytest production_service/tests/test_oidc_integration.py -q
       - name: Upload measured OIDC/OPA/PostgreSQL/LangGraph benchmark report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 (Node 24)
         with:
           name: paca-real-service-security-benchmark
           path: ${{ runner.temp }}/paca-security-benchmark.json
@@ -705,9 +705,9 @@ jobs:
       PACA_BENCHMARK_REPORT_PATH: /tmp/paca-local-oidc-demo-benchmark.json
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 (Node 24)
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6 (Node 24)
         with:
           python-version: "3.12"
           cache: pip
@@ -720,7 +720,7 @@ jobs:
         run: bash scripts/run-local-oidc-demo.sh
       - name: Upload local demonstration benchmark
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 (Node 24)
         with:
           name: paca-local-oidc-demo-benchmark
           path: /tmp/paca-local-oidc-demo-benchmark.json
@@ -731,9 +731,9 @@ jobs:
     timeout-minutes: 25
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 (Node 24)
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6 (Node 24)
         with:
           python-version: "3.12"
           cache: pip
@@ -754,7 +754,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 (Node 24)
       - name: Build pinned OPA 1.23.2 policy image
         run: docker build --file production_service/opa/Dockerfile --tag paca-opa:ci .
       - name: Verify content-addressed application OPA policy revision
