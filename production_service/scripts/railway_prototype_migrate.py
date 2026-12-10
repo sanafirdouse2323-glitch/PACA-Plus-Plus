@@ -185,6 +185,59 @@ SELECT jsonb_build_object(
               AND column_name = 'version'
         )
     ),
+    'ai_risks_legacy_application_fk_valid', (
+        (
+            NOT (
+                EXISTS (
+                    SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public' AND table_name = 'ai_risks'
+                      AND column_name = 'application_id' AND udt_name = 'text'
+                )
+            )
+            OR EXISTS (
+                SELECT 1
+                FROM pg_constraint AS risk_application_fk
+                WHERE risk_application_fk.contype = 'f'
+                  AND risk_application_fk.conrelid = to_regclass('public.ai_risks')
+                  AND risk_application_fk.confrelid = CASE
+                      WHEN EXISTS (
+                          SELECT 1 FROM information_schema.columns
+                          WHERE table_schema = 'public' AND table_name = 'ai_applications'
+                            AND column_name = 'application_id' AND udt_name = 'text'
+                      ) THEN to_regclass('public.ai_applications')
+                      ELSE to_regclass('public.ai_applications_legacy')
+                  END
+                  AND risk_application_fk.convalidated
+                  AND risk_application_fk.conkey = ARRAY[
+                      (SELECT attnum FROM pg_attribute WHERE attrelid = risk_application_fk.conrelid AND attname = 'tenant_id' AND NOT attisdropped),
+                      (SELECT attnum FROM pg_attribute WHERE attrelid = risk_application_fk.conrelid AND attname = 'application_id' AND NOT attisdropped)
+                  ]::smallint[]
+                  AND risk_application_fk.confkey = ARRAY[
+                      (SELECT attnum FROM pg_attribute WHERE attrelid = risk_application_fk.confrelid AND attname = 'tenant_id' AND NOT attisdropped),
+                      (SELECT attnum FROM pg_attribute WHERE attrelid = risk_application_fk.confrelid AND attname = 'application_id' AND NOT attisdropped)
+                  ]::smallint[]
+            )
+        )
+        AND (
+            to_regclass('public.ai_risks_legacy') IS NULL
+            OR EXISTS (
+                SELECT 1
+                FROM pg_constraint AS risk_application_fk
+                WHERE risk_application_fk.contype = 'f'
+                  AND risk_application_fk.conrelid = to_regclass('public.ai_risks_legacy')
+                  AND risk_application_fk.confrelid = to_regclass('public.ai_applications_legacy')
+                  AND risk_application_fk.convalidated
+                  AND risk_application_fk.conkey = ARRAY[
+                      (SELECT attnum FROM pg_attribute WHERE attrelid = risk_application_fk.conrelid AND attname = 'tenant_id' AND NOT attisdropped),
+                      (SELECT attnum FROM pg_attribute WHERE attrelid = risk_application_fk.conrelid AND attname = 'application_id' AND NOT attisdropped)
+                  ]::smallint[]
+                  AND risk_application_fk.confkey = ARRAY[
+                      (SELECT attnum FROM pg_attribute WHERE attrelid = risk_application_fk.confrelid AND attname = 'tenant_id' AND NOT attisdropped),
+                      (SELECT attnum FROM pg_attribute WHERE attrelid = risk_application_fk.confrelid AND attname = 'application_id' AND NOT attisdropped)
+                  ]::smallint[]
+            )
+        )
+    ),
     'ai_risk_history_exists', to_regclass('public.ai_risk_history') IS NOT NULL,
     'ai_risk_history_old_shape', (
         EXISTS (
@@ -1017,6 +1070,7 @@ def _legacy_registry_count_sources(shape: dict) -> dict[str, str | None]:
         "ai_risks_old_shape",
         "ai_risks_legacy_exists",
         "ai_risks_current_shape",
+        "ai_risks_legacy_application_fk_valid",
         "ai_risk_history_exists",
         "ai_risk_history_old_shape",
         "ai_risk_history_legacy_exists",
@@ -1024,6 +1078,14 @@ def _legacy_registry_count_sources(shape: dict) -> dict[str, str | None]:
     }
     if set(shape) != expected_keys or any(type(value) is not bool for value in shape.values()):
         raise MigrationError("legacy_registry_shape_preflight_invalid")
+
+    if (
+        (shape["ai_risks_old_shape"] or shape["ai_risks_legacy_exists"])
+        and not shape["ai_risks_legacy_application_fk_valid"]
+    ):
+        raise MigrationError(
+            "legacy_ai_risk_application_foreign_key_review_required"
+        )
 
     if (
         shape["ai_risks_old_shape"]
