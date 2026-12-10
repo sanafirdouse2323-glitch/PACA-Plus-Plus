@@ -341,7 +341,7 @@ PR #128 — [Preserve legacy AI risk register during schema migration](https://g
 - Expanded pre-upgrade dependency/privilege and backup inventories.
 - PostgreSQL 18 workflow and backup/restore fixtures covering seeded legacy rows, both RLS policies, FK preservation, all legacy indexes, ownership and ACL cleanup.
 
-The latest PR #128 head is `74a805c07f24e50ac04145caae964fe3d1e6e217`. Its four workflow runs must complete successfully on this exact head before the PR is marked validated or merged.
+The latest PR #128 head is `46c474dd6c00a7cea9e4d2988ed2298610fb3465`. Its four workflow runs must complete successfully on this exact head before the PR is marked validated or merged.
 
 ### Backup, restore and migration status
 
