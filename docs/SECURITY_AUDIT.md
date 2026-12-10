@@ -239,8 +239,8 @@ This section records a read-only inspection of the backend Railway project `paca
 ### Open pull requests and repository validation
 
 - `main` at `7d802d6cc83712d238d4acf938b77fd4a33629dd` has four successful push workflows: production service, prototype/hardening, LangGraph adapter and compiler regressions.
-- PR #112 remains open. Its head is 18 commits ahead of and 21 commits behind current `main`; GitHub reports it is not mergeable. Its retrieved PR-head workflow runs passed, but the branch must be reconciled with current `main` and revalidated before merge.
-- PR #113 remains open. Its head is 77 commits ahead of and 21 commits behind current `main`; GitHub reports it is mergeable, but its retrieved PR-head workflow runs target the older branch base. It changes 40 files and includes production-service telemetry/configuration, workflow and ingress-template changes. Reconcile it with current `main`, rerun the complete checks on the updated head, and review the production-service diff before merge.
+- PR #112 remains open. Its head is 18 commits ahead of and 22 commits behind current `main`; GitHub reports it is not mergeable. Its retrieved PR-head workflow runs passed, but the branch must be reconciled with current `main` and revalidated before merge.
+- PR #113 remains open. Its head is 77 commits ahead of and 22 commits behind current `main`; GitHub currently reports it is not mergeable. Its retrieved PR-head workflow runs passed on the older branch base. It changes 40 files and includes production-service telemetry/configuration, workflow and ingress-template changes. Reconcile it with current `main`, rerun the complete checks on the updated head, and review the production-service diff before merge.
 - Required branch-protection enforcement remains unverified. Green workflow runs are evidence that those jobs passed; they are not proof that GitHub blocks merges when checks fail.
 
 ### Decision
@@ -282,3 +282,34 @@ This is useful first-party source mapping, but it is **not** the required extern
 ### Updated decision
 
 The repository CI baseline is green. The live encrypted backup/restore proof is still unverified; the external legacy-consumer review remains outstanding; and the migration preflight digest must be generated from a fresh read-only preflight after those prerequisites are addressed. Keep production schema unchanged and API in maintenance mode. Do not set the migration apply flags or run DDL.
+
+
+## 13. Maintenance traffic and runner audit follow-up (10 December 2026)
+
+### API HTTP behavior
+
+The API's last-24-hour Railway HTTP metrics show four requests, all 5xx. Individual request logs identify the four responses:
+
+- `POST /v1/authorizations` — 503.
+- `POST /readyz` — 503.
+- `GET /` — 503.
+- `GET /favicon.ico` — 503.
+
+These responses are consistent with the configured maintenance listener: only `GET` and `HEAD /readyz` are permitted to return 200; ordinary routes and unsupported methods return 503. The `/readyz` 5xx was a POST, not a failed GET readiness probe. Railway deployment logs show successful `GET /readyz` health checks on the earlier maintenance deployments, including the 9 December maintenance deployment. Thus the observed 5xx traffic does not by itself demonstrate a broken readiness probe. It does confirm that normal protected API traffic is intentionally unavailable. No protected authorization or execution success is claimed.
+
+### Read-only backup-bucket audit attempt
+
+- A second runner invocation was configured with `PACA_BACKUP_AUDIT_ONLY=true`, with the pre-upgrade, database-audit and escrow-only flags false, and deployed as `ed401c43-5b90-41c1-8e71-a92c972544c6`.
+- Railway reports deployment `SUCCESS`, but its captured runtime log contains only VM boot, a blank output record and VM stop. It contains neither `PACA_PROTOTYPE_BACKUP_AUDIT_PASS` nor `PACA_PROTOTYPE_BACKUP_AUDIT_EMPTY`. Therefore this invocation does not establish that the S3 prefix was enumerated or that any encrypted backup/evidence pair was authenticated and restored.
+- After the read-only attempt, the runner flags were restored to the safe pre-upgrade audit mode: `PACA_PREUPGRADE_PRIVILEGE_AUDIT_ONLY=true`, with `PACA_DATABASE_AUDIT_ONLY=false`, `PACA_BACKUP_ESCROW_ONLY=false` and `PACA_BACKUP_AUDIT_ONLY=false`. No further runner redeploy was triggered by that variable reset.
+- The live S3 backup state remains unverified. The Railway PostgreSQL volume-backup listing still returns zero backups and zero schedules. Do not infer that the S3 bucket is empty; its objects were not enumerated through the available inspection.
+
+### Current main and CI qualification
+
+- The latest main commit is `7d489903ec25a0729227f0c8702c530a483a820e`, a documentation-only successor to `7f37ed2dce07a5b376009613f00a925c231c2e9a`.
+- All four code workflows passed on the preceding code commit `7f37ed2dce07a5b376009613f00a925c231c2e9a`. The documentation-only commits did not produce new workflow runs in the available workflow query; do not describe them as freshly CI-tested code changes.
+- PR #112 and #113 remain open and diverged from current main; their historical green runs are not current-base validation.
+
+### Decision
+
+The API is behaving consistently with its deliberate maintenance lockout, not serving the normal gateway. The runner deployment statuses alone did not yield backup or audit evidence. Keep the API in maintenance mode, do not accept the staged API/OPA patch, and do not execute migration preflight as the final approved digest or apply DDL until a verifiable encrypted backup/restore and the external legacy-consumer attestation are obtained.
