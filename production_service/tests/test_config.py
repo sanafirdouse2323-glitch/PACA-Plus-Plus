@@ -682,7 +682,7 @@ def test_metrics_token_must_not_reuse_database_password():
 
 
 def test_metrics_token_must_not_reuse_evidence_encryption_key():
-    token = "ab" * 32
+    token = "AB" * 32
     with pytest.raises(ConfigurationError, match="must not reuse another PACA credential"):
         Settings.from_env(
             base_env(
