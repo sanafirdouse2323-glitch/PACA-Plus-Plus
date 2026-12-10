@@ -3614,6 +3614,9 @@ def test_enterprise_policy_requires_test_and_independent_review_then_redacts_bef
                     {"action": "file.read", "channel": "input",
                      "payload": {"message": "4111 1111 1111 1111"},
                      "expected_outcome": "block"},
+                    {"action": "file.export", "channel": "input",
+                     "payload": {"message": "ordinary synthetic text"},
+                     "expected_outcome": "block"},
                 ]
             },
         )
