@@ -1124,6 +1124,159 @@ REVOKE ALL ON FUNCTION public.paca_review_ai_application(
 ) FROM PUBLIC, paca_runtime;
 
 
+-- Preserve the older enterprise risk register before creating the current
+-- tenant-scoped UUID risk model. The deployed legacy shape has text application
+-- IDs and different risk/history columns; CREATE TABLE IF NOT EXISTS would
+-- otherwise leave those incompatible relations in place.
+DO $paca_preserve_legacy_ai_risk_register$
+DECLARE
+    v_risk_oid oid := to_regclass('public.ai_risks');
+    v_history_oid oid := to_regclass('public.ai_risk_history');
+    v_risk_is_legacy boolean := FALSE;
+    v_history_is_legacy boolean := FALSE;
+    v_index record;
+    v_new_index_name text;
+    v_unexpected_risk_fks integer;
+    v_unexpected_history_fks integer;
+BEGIN
+    IF v_risk_oid IS NOT NULL THEN
+        SELECT
+            EXISTS (
+                SELECT 1 FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'ai_risks'
+                  AND column_name = 'application_id' AND udt_name = 'text'
+            )
+            AND EXISTS (
+                SELECT 1 FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'ai_risks'
+                  AND column_name = 'owner_id'
+            )
+            AND EXISTS (
+                SELECT 1 FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'ai_risks'
+                  AND column_name = 'mitigation'
+            )
+            AND EXISTS (
+                SELECT 1 FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'ai_risks'
+                  AND column_name = 'severity'
+            )
+            AND EXISTS (
+                SELECT 1 FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'ai_risks'
+                  AND column_name = 'residual_risk'
+            )
+        INTO v_risk_is_legacy;
+
+        IF NOT v_risk_is_legacy AND NOT (
+            EXISTS (
+                SELECT 1 FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'ai_risks'
+                  AND column_name = 'owner_subject'
+            )
+            AND EXISTS (
+                SELECT 1 FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'ai_risks'
+                  AND column_name = 'mitigation_plan'
+            )
+            AND EXISTS (
+                SELECT 1 FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'ai_risks'
+                  AND column_name = 'version'
+            )
+        ) THEN
+            RAISE EXCEPTION 'ai_risks_unrecognized_schema_review_required';
+        END IF;
+
+        IF v_risk_is_legacy THEN
+            IF to_regclass('public.ai_risks_legacy') IS NOT NULL THEN
+                RAISE EXCEPTION 'both legacy and archived ai_risks tables exist; manual migration review required';
+            END IF;
+
+            SELECT count(*)::integer
+            INTO v_unexpected_risk_fks
+            FROM pg_constraint
+            WHERE contype = 'f'
+              AND confrelid = v_risk_oid
+              AND conrelid <> COALESCE(v_history_oid, 0::oid);
+            IF v_unexpected_risk_fks > 0 THEN
+                RAISE EXCEPTION 'legacy_ai_risk_external_foreign_key_review_required';
+            END IF;
+
+            IF v_history_oid IS NOT NULL THEN
+                SELECT
+                    EXISTS (
+                        SELECT 1 FROM information_schema.columns
+                        WHERE table_schema = 'public' AND table_name = 'ai_risk_history'
+                          AND column_name = 'reviewer_id'
+                    )
+                    AND EXISTS (
+                        SELECT 1 FROM information_schema.columns
+                        WHERE table_schema = 'public' AND table_name = 'ai_risk_history'
+                          AND column_name = 'severity'
+                    )
+                    AND EXISTS (
+                        SELECT 1 FROM information_schema.columns
+                        WHERE table_schema = 'public' AND table_name = 'ai_risk_history'
+                          AND column_name = 'residual_risk'
+                    )
+                INTO v_history_is_legacy;
+
+                IF NOT v_history_is_legacy THEN
+                    RAISE EXCEPTION 'legacy_ai_risk_history_shape_review_required';
+                END IF;
+                IF to_regclass('public.ai_risk_history_legacy') IS NOT NULL THEN
+                    RAISE EXCEPTION 'both legacy and archived ai_risk_history tables exist; manual migration review required';
+                END IF;
+
+                SELECT count(*)::integer
+                INTO v_unexpected_history_fks
+                FROM pg_constraint
+                WHERE contype = 'f'
+                  AND confrelid = v_history_oid;
+                IF v_unexpected_history_fks > 0 THEN
+                    RAISE EXCEPTION 'legacy_ai_risk_history_external_foreign_key_review_required';
+                END IF;
+
+                FOR v_index IN
+                    SELECT index_relation.relname
+                    FROM pg_index AS index_row
+                    JOIN pg_class AS index_relation ON index_relation.oid = index_row.indexrelid
+                    WHERE index_row.indrelid = v_history_oid
+                    ORDER BY index_relation.relname
+                LOOP
+                    v_new_index_name := 'paca_legacy_ai_risk_history_' || substr(md5(v_index.relname), 1, 12);
+                    IF to_regclass(format('public.%I', v_new_index_name)) IS NOT NULL THEN
+                        RAISE EXCEPTION 'legacy_ai_risk_history_index_name_collision:%', v_new_index_name;
+                    END IF;
+                    EXECUTE format('ALTER INDEX public.%I RENAME TO %I', v_index.relname, v_new_index_name);
+                END LOOP;
+
+                ALTER TABLE public.ai_risk_history RENAME TO ai_risk_history_legacy;
+            END IF;
+
+            FOR v_index IN
+                SELECT index_relation.relname
+                FROM pg_index AS index_row
+                JOIN pg_class AS index_relation ON index_relation.oid = index_row.indexrelid
+                WHERE index_row.indrelid = v_risk_oid
+                ORDER BY index_relation.relname
+            LOOP
+                v_new_index_name := 'paca_legacy_ai_risks_' || substr(md5(v_index.relname), 1, 12);
+                IF to_regclass(format('public.%I', v_new_index_name)) IS NOT NULL THEN
+                    RAISE EXCEPTION 'legacy_ai_risks_index_name_collision:%', v_new_index_name;
+                END IF;
+                EXECUTE format('ALTER INDEX public.%I RENAME TO %I', v_index.relname, v_new_index_name);
+            END LOOP;
+
+            ALTER TABLE public.ai_risks RENAME TO ai_risks_legacy;
+        END IF;
+    ELSIF v_history_oid IS NOT NULL THEN
+        RAISE EXCEPTION 'ai_risk_history_without_ai_risks_review_required';
+    END IF;
+END
+$paca_preserve_legacy_ai_risk_register$;
+
 -- Tenant-scoped AI risk register. Risk changes are made only through signed-context
 -- SECURITY DEFINER functions; the runtime receives read-only table access.
 CREATE TABLE IF NOT EXISTS public.ai_risks (
@@ -1454,6 +1607,14 @@ BEGIN
     IF to_regclass('public.ai_application_reviews_legacy') IS NOT NULL THEN
         ALTER TABLE public.ai_application_reviews_legacy OWNER TO CURRENT_USER;
         EXECUTE 'REVOKE ALL ON TABLE public.ai_application_reviews_legacy FROM PUBLIC, paca_runtime';
+    END IF;
+    IF to_regclass('public.ai_risks_legacy') IS NOT NULL THEN
+        ALTER TABLE public.ai_risks_legacy OWNER TO CURRENT_USER;
+        EXECUTE 'REVOKE ALL ON TABLE public.ai_risks_legacy FROM PUBLIC, paca_runtime';
+    END IF;
+    IF to_regclass('public.ai_risk_history_legacy') IS NOT NULL THEN
+        ALTER TABLE public.ai_risk_history_legacy OWNER TO CURRENT_USER;
+        EXECUTE 'REVOKE ALL ON TABLE public.ai_risk_history_legacy FROM PUBLIC, paca_runtime';
     END IF;
 END
 $paca_quarantine_legacy_registry$;
