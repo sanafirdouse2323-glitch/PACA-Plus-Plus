@@ -154,8 +154,11 @@ class S3ObjectLockSink:
             or not 1 <= retention_days <= 36500
         ):
             raise ValueError("audit_object_lock_retention_days_invalid")
-        if not isinstance(kms_key_id, str) or not kms_key_id.strip():
-            raise ValueError("audit_s3_kms_key_id_required")
+        if not isinstance(kms_key_id, str) or not re.fullmatch(
+            r"arn:[a-z0-9-]+:kms:[a-z0-9-]+:\d{12}:key/[0-9a-fA-F-]{36}",
+            kms_key_id,
+        ):
+            raise ValueError("audit_s3_kms_key_arn_required")
         self.client = client
         self.bucket = bucket
         self.prefix = prefix.strip("/")
@@ -195,6 +198,10 @@ class S3ObjectLockSink:
         expected_checksum = base64.b64encode(bytes.fromhex(digest)).decode("ascii")
         if head.get("ChecksumSHA256") != expected_checksum:
             raise AuditExportError("audit_s3_existing_object_checksum_mismatch")
+        if head.get("ServerSideEncryption") != "aws:kms":
+            raise AuditExportError("audit_s3_existing_object_sse_kms_required")
+        if head.get("SSEKMSKeyId") != self.kms_key_id:
+            raise AuditExportError("audit_s3_existing_object_kms_key_mismatch")
         if head.get("ObjectLockMode") != "COMPLIANCE":
             raise AuditExportError("audit_s3_existing_object_not_compliance_locked")
         retained_until = head.get("ObjectLockRetainUntilDate")
