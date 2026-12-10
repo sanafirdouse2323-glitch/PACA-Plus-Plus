@@ -265,7 +265,7 @@ jobs:
             -c "SELECT count(*) = 1 FROM pg_policies WHERE schemaname='public' AND tablename='ai_risks_legacy' AND policyname='ai_risks_tenant_legacy_isolation'" \
             | grep -qx t
           psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
-            -c "SELECT to_regclass('public.ai_risks_pkey') IS NOT NULL AND to_regclass('public.ai_risk_history_pkey') IS NOT NULL AND count(*) = 2 FROM pg_class WHERE relname LIKE 'paca_legacy_ai_risks_%' OR relname LIKE 'paca_legacy_ai_risk_history_%'" \
+            -c "SELECT to_regclass('public.ai_risks_pkey') IS NOT NULL AND to_regclass('public.ai_risk_history_pkey') IS NOT NULL AND count(*) = 4 FROM pg_class WHERE relname LIKE 'paca_legacy_ai_risks_%' OR relname LIKE 'paca_legacy_ai_risk_history_%'" \
             | grep -qx t
           psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
             -c "SELECT NOT has_table_privilege('paca_runtime','public.ai_risks_legacy','SELECT') AND NOT has_table_privilege('paca_runtime','public.ai_risk_history_legacy','SELECT')" \
