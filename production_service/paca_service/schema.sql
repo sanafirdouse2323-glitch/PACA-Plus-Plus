@@ -1134,6 +1134,7 @@ DECLARE
     v_history_oid oid := to_regclass('public.ai_risk_history');
     v_risk_is_legacy boolean := FALSE;
     v_history_is_legacy boolean := FALSE;
+    v_history_is_current boolean := FALSE;
     v_index record;
     v_new_index_name text;
     v_unexpected_risk_fks integer;
@@ -1172,6 +1173,16 @@ BEGIN
             EXISTS (
                 SELECT 1 FROM information_schema.columns
                 WHERE table_schema = 'public' AND table_name = 'ai_risks'
+                  AND column_name = 'application_id' AND udt_name = 'uuid'
+            )
+            AND EXISTS (
+                SELECT 1 FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'ai_risks'
+                  AND column_name = 'risk_id' AND udt_name = 'uuid'
+            )
+            AND EXISTS (
+                SELECT 1 FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'ai_risks'
                   AND column_name = 'owner_subject'
             )
             AND EXISTS (
@@ -1186,6 +1197,56 @@ BEGIN
             )
         ) THEN
             RAISE EXCEPTION 'ai_risks_unrecognized_schema_review_required';
+        END IF;
+
+        IF NOT v_risk_is_legacy AND v_history_oid IS NOT NULL THEN
+            SELECT
+                EXISTS (
+                    SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public' AND table_name = 'ai_risk_history'
+                      AND column_name = 'reviewer_id'
+                )
+                AND EXISTS (
+                    SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public' AND table_name = 'ai_risk_history'
+                      AND column_name = 'severity'
+                )
+                AND EXISTS (
+                    SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public' AND table_name = 'ai_risk_history'
+                      AND column_name = 'residual_risk'
+                )
+            INTO v_history_is_legacy;
+
+            SELECT
+                EXISTS (
+                    SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public' AND table_name = 'ai_risk_history'
+                      AND column_name = 'actor_subject'
+                )
+                AND EXISTS (
+                    SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public' AND table_name = 'ai_risk_history'
+                      AND column_name = 'event_type'
+                )
+                AND EXISTS (
+                    SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public' AND table_name = 'ai_risk_history'
+                      AND column_name = 'rationale'
+                )
+                AND EXISTS (
+                    SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public' AND table_name = 'ai_risk_history'
+                      AND column_name = 'new_state'
+                )
+            INTO v_history_is_current;
+
+            IF v_history_is_legacy THEN
+                RAISE EXCEPTION 'legacy_ai_risk_history_without_legacy_ai_risks_review_required';
+            END IF;
+            IF NOT v_history_is_current THEN
+                RAISE EXCEPTION 'ai_risk_history_unrecognized_schema_review_required';
+            END IF;
         END IF;
 
         IF v_risk_is_legacy THEN
