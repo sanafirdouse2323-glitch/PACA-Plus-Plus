@@ -355,6 +355,124 @@ def test_checkpoint_state_isolated_when_external_thread_id_is_reused_across_iden
     assert client_b.executions
 
 
+def test_checkpoint_state_history_and_update_apis_are_identity_scoped():
+    checkpointer = InMemorySaver()
+    store = InMemoryStore()
+    config = {"configurable": {
+        "thread_id": "caller-visible-shared-thread",
+        "checkpoint_id": "attacker-selected-history",
+        "checkpoint_ns": "untrusted-namespace",
+        "_paca_verified_tenant_id": "caller-forged-tenant",
+        "_paca_verified_principal_id": "caller-forged-principal",
+    }}
+    graph_a = build_graph(
+        FakeModel([tool_call(), AIMessage(content="Tenant A completed.")]),
+        FakePACAClient(tenant_id="tenant-a", principal_id="alice"),
+        checkpointer=checkpointer,
+        store=store,
+        thread_identity_resolver=lambda _cfg: ("tenant-a", "alice", "server-thread-17"),
+    )
+    graph_a.invoke({"messages": [HumanMessage(content="Tenant A request")]}, config)
+
+    graph_b = build_graph(
+        FakeModel([]),
+        FakePACAClient(tenant_id="tenant-b", principal_id="bob"),
+        checkpointer=checkpointer,
+        store=store,
+        thread_identity_resolver=lambda _cfg: ("tenant-b", "bob", "server-thread-17"),
+    )
+
+    # State inspection and history must resolve the same server-owned identity
+    # scope as invoke(); caller-selected checkpoint IDs/namespaces are discarded.
+    before = graph_b.get_state(config)
+    history = list(graph_b.get_state_history(config))
+    assert all(
+        getattr(message, "content", None) != "Tenant A completed."
+        for message in before.values.get("messages", [])
+    )
+    assert all(
+        getattr(message, "content", None) != "Tenant A completed."
+        for snapshot in history
+        for message in snapshot.values.get("messages", [])
+    )
+
+    graph_b.update_state(
+        config,
+        {"messages": [HumanMessage(content="Tenant B private update")]},
+    )
+    tenant_b_state = graph_b.get_state(config)
+    tenant_a_state = graph_a.get_state(config)
+    assert any(
+        getattr(message, "content", None) == "Tenant B private update"
+        for message in tenant_b_state.values.get("messages", [])
+    )
+    assert all(
+        getattr(message, "content", None) != "Tenant B private update"
+        for message in tenant_a_state.values.get("messages", [])
+    )
+
+
+def test_async_checkpoint_state_history_and_update_apis_are_identity_scoped():
+    import asyncio
+
+    checkpointer = InMemorySaver()
+    store = InMemoryStore()
+    config = {"configurable": {
+        "thread_id": "caller-visible-shared-thread",
+        "checkpoint_id": "attacker-selected-history",
+        "checkpoint_ns": "untrusted-namespace",
+        "_paca_verified_tenant_id": "caller-forged-tenant",
+        "_paca_verified_principal_id": "caller-forged-principal",
+    }}
+    graph_a = build_graph(
+        FakeModel([tool_call(), AIMessage(content="Tenant A async fixture.")]),
+        FakePACAClient(tenant_id="tenant-a", principal_id="alice"),
+        checkpointer=checkpointer,
+        store=store,
+        thread_identity_resolver=lambda _cfg: ("tenant-a", "alice", "server-thread-17"),
+    )
+    graph_a.invoke({"messages": [HumanMessage(content="Tenant A request")]}, config)
+    graph_b = build_graph(
+        FakeModel([]),
+        FakePACAClient(tenant_id="tenant-b", principal_id="bob"),
+        checkpointer=checkpointer,
+        store=store,
+        thread_identity_resolver=lambda _cfg: ("tenant-b", "bob", "server-thread-17"),
+    )
+
+    async def exercise_async_state_apis():
+        before = await graph_b.aget_state(config)
+        history = [
+            snapshot async for snapshot in graph_b.aget_state_history(config)
+        ]
+        await graph_b.aupdate_state(
+            config,
+            {"messages": [HumanMessage(content="Tenant B async update")]},
+        )
+        after = await graph_b.aget_state(config)
+        return before, history, after
+
+    before, history, after = asyncio.run(exercise_async_state_apis())
+    assert all(
+        getattr(message, "content", None) != "Tenant A async fixture."
+        for message in before.values.get("messages", [])
+    )
+    assert all(
+        getattr(message, "content", None) != "Tenant A async fixture."
+        for snapshot in history
+        for message in snapshot.values.get("messages", [])
+    )
+    assert any(
+        getattr(message, "content", None) == "Tenant B async update"
+        for message in after.values.get("messages", [])
+    )
+    tenant_a_state = graph_a.get_state(config)
+    assert all(
+        getattr(message, "content", None) != "Tenant B async update"
+        for message in tenant_a_state.values.get("messages", [])
+    )
+
+
 def test_gateway_identity_must_match_resolved_checkpoint_owner_before_journal_write():
     client = FakePACAClient(tenant_id="tenant-b", principal_id="bob")
     model = FakeModel([tool_call()])
