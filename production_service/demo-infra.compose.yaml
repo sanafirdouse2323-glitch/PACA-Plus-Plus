@@ -2,7 +2,7 @@
 # This is not the production deployment Compose file.
 services:
   postgres:
-    image: postgres:17-alpine
+    image: postgres:18.7-alpine3.25
     environment:
       POSTGRES_DB: paca_test
       POSTGRES_USER: postgres

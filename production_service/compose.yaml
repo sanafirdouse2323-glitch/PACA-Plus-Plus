@@ -1,6 +1,6 @@
 services:
   database:
-    image: postgres:17-alpine
+    image: postgres:18.7-alpine3.25
     environment:
       POSTGRES_DB: paca
       POSTGRES_USER: paca

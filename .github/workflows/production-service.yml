@@ -32,7 +32,7 @@ jobs:
     services:
       postgres:
         # Match the Railway PostgreSQL 18 major version for migration integration tests.
-        image: postgres:18-alpine
+        image: postgres:18.7-alpine3.25
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
