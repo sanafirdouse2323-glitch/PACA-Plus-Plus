@@ -265,6 +265,12 @@ jobs:
             -c "SELECT count(*) = 1 FROM pg_constraint WHERE conrelid='public.ai_risk_history_legacy'::regclass AND confrelid='public.ai_risks_legacy'::regclass AND contype='f' AND convalidated" \
             | grep -qx t
           psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
+            -c "SELECT count(*) = 1 FROM pg_constraint WHERE conrelid='public.ai_risks_legacy'::regclass AND confrelid='public.ai_applications_legacy'::regclass AND contype='f' AND convalidated" \
+            | grep -qx t
+          psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
+            -c "SELECT count(*) = 1 FROM pg_constraint WHERE conrelid='public.ai_risks'::regclass AND confrelid='public.ai_applications'::regclass AND contype='f' AND convalidated" \
+            | grep -qx t
+          psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
             -c "SELECT c.relrowsecurity AND c.relforcerowsecurity FROM pg_class c WHERE c.oid='public.ai_risks_legacy'::regclass" \
             | grep -qx t
           psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
