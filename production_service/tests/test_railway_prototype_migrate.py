@@ -343,6 +343,28 @@ def test_registry_preflight_rejects_unknown_existing_risk_shape() -> None:
         migration._legacy_registry_count_sources(shape)
 
 
+def test_registry_preflight_rejects_orphaned_legacy_risk_history_archive() -> None:
+    shape = {
+        "ai_applications_old_shape": False,
+        "ai_applications_legacy_exists": False,
+        "ai_application_reviews_old_shape": False,
+        "ai_application_reviews_legacy_exists": False,
+        "ai_risks_exists": True,
+        "ai_risks_old_shape": True,
+        "ai_risks_legacy_exists": False,
+        "ai_risks_current_shape": False,
+        "ai_risk_history_exists": False,
+        "ai_risk_history_old_shape": False,
+        "ai_risk_history_legacy_exists": True,
+        "ai_risk_history_current_shape": False,
+    }
+    with pytest.raises(
+        migration.MigrationError,
+        match="legacy_ai_risk_history_archive_without_source_review_required",
+    ):
+        migration._legacy_registry_count_sources(shape)
+
+
 def test_registry_preflight_rejects_inconsistent_legacy_risk_pair() -> None:
     shape = {
         "ai_applications_old_shape": False,
