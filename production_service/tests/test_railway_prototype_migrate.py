@@ -490,6 +490,12 @@ def test_preflight_is_the_default_and_never_runs_migrations(
                 "ai_applications_legacy_exists": False,
                 "ai_application_reviews_old_shape": True,
                 "ai_application_reviews_legacy_exists": False,
+                "ai_risks_exists": False,
+                "ai_risks_old_shape": False,
+                "ai_risks_legacy_exists": False,
+                "ai_risk_history_exists": False,
+                "ai_risk_history_old_shape": False,
+                "ai_risk_history_legacy_exists": False,
             }) + "\n"
         if label == "legacy_registry_row_count_preflight":
             return json.dumps({
@@ -524,6 +530,8 @@ def test_preflight_is_the_default_and_never_runs_migrations(
         "policy_versions": 7,
         "ai_applications_legacy": 1,
         "ai_application_reviews_legacy": 1,
+        "ai_risks_legacy": None,
+        "ai_risk_history_legacy": None,
     }
     assert "PACA_MIGRATION_PREFLIGHT_PASS" in captured
     assert "Legacy operational relation row counts" in captured
