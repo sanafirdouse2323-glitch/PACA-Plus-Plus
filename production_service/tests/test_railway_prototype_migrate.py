@@ -621,7 +621,7 @@ def test_apply_mode_requires_exact_confirmation_and_digest() -> None:
 
     env["PACA_MIGRATION_APPLY_CONFIRMATION"] = migration.APPLY_CONFIRMATION
     env["PACA_MIGRATION_PREFLIGHT_SHA256"] = "not-a-digest"
-    with pytest.raises(migration.MigrationError, match="preflight_inventory_sha256_required"):
+    with pytest.raises(migration.MigrationError, match="preflight_sha256_required"):
         migration._require_apply_acknowledgements(env)
 
 
