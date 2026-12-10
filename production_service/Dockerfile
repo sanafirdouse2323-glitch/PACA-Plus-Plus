@@ -14,7 +14,8 @@ COPY pyproject.toml /app/pyproject.toml
 COPY requirements.lock /app/requirements.lock
 COPY paca_service /app/paca_service
 RUN pip install --no-cache-dir --require-hashes -r /app/requirements.lock \
-    && pip install --no-cache-dir --no-build-isolation --no-deps .
+    && pip install --no-cache-dir --no-build-isolation --no-deps . \\
+    && pip uninstall -y setuptools wheel
 
 USER paca
 EXPOSE 8000
