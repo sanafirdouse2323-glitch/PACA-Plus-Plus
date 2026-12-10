@@ -1025,16 +1025,6 @@ def _legacy_registry_count_sources(shape: dict) -> dict[str, str | None]:
     if set(shape) != expected_keys or any(type(value) is not bool for value in shape.values()):
         raise MigrationError("legacy_registry_shape_preflight_invalid")
 
-    if shape["ai_risks_exists"] and not (
-        shape["ai_risks_old_shape"] or shape["ai_risks_current_shape"]
-    ):
-        raise MigrationError("ai_risks_unrecognized_schema_review_required")
-    if shape["ai_risk_history_exists"] and not (
-        shape["ai_risk_history_old_shape"] or shape["ai_risk_history_current_shape"]
-    ):
-        raise MigrationError(
-            "ai_risk_history_unrecognized_schema_review_required"
-        )
     if (
         shape["ai_risks_old_shape"]
         and shape["ai_risk_history_exists"]
@@ -1048,6 +1038,16 @@ def _legacy_registry_count_sources(shape: dict) -> dict[str, str | None]:
         raise MigrationError(
             "legacy_ai_risk_history_without_legacy_ai_risks_review_required"
         )
+    if shape["ai_risks_exists"] and not (
+        shape["ai_risks_old_shape"] or shape["ai_risks_current_shape"]
+    ):
+        raise MigrationError("ai_risks_unrecognized_schema_review_required")
+    if shape["ai_risk_history_exists"] and not (
+        shape["ai_risk_history_old_shape"] or shape["ai_risk_history_current_shape"]
+    ):
+        raise MigrationError(
+            "ai_risk_history_unrecognized_schema_review_required"
+        )
     if (
         shape["ai_risk_history_old_shape"]
         and not shape["ai_risks_old_shape"]
@@ -1058,12 +1058,6 @@ def _legacy_registry_count_sources(shape: dict) -> dict[str, str | None]:
         and not shape["ai_risks_exists"]
     ):
         raise MigrationError("ai_risk_history_without_ai_risks_review_required")
-    if (
-        shape["ai_risks_current_shape"]
-        and shape["ai_risk_history_exists"]
-        and not shape["ai_risk_history_current_shape"]
-    ):
-        raise MigrationError("ai_risk_history_unrecognized_schema_review_required")
     if (
         shape["ai_risk_history_current_shape"]
         and not shape["ai_risks_current_shape"]
