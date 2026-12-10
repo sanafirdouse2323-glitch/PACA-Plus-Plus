@@ -119,6 +119,16 @@ SELECT jsonb_build_object(
         EXISTS (
             SELECT 1 FROM information_schema.columns
             WHERE table_schema = 'public' AND table_name = 'ai_risks'
+              AND column_name = 'tenant_id' AND udt_name = 'text'
+        )
+        AND EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'ai_risks'
+              AND column_name = 'risk_id' AND udt_name = 'uuid'
+        )
+        AND EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'ai_risks'
               AND column_name = 'application_id' AND udt_name = 'text'
         )
         AND EXISTS (
@@ -145,6 +155,11 @@ SELECT jsonb_build_object(
     'ai_risks_legacy_exists', to_regclass('public.ai_risks_legacy') IS NOT NULL,
     'ai_risks_current_shape', (
         EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'ai_risks'
+              AND column_name = 'tenant_id' AND udt_name = 'text'
+        )
+        AND EXISTS (
             SELECT 1 FROM information_schema.columns
             WHERE table_schema = 'public' AND table_name = 'ai_risks'
               AND column_name = 'application_id' AND udt_name = 'uuid'
@@ -175,6 +190,11 @@ SELECT jsonb_build_object(
         EXISTS (
             SELECT 1 FROM information_schema.columns
             WHERE table_schema = 'public' AND table_name = 'ai_risk_history'
+              AND column_name = 'risk_id' AND udt_name = 'uuid'
+        )
+        AND EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'ai_risk_history'
               AND column_name = 'reviewer_id'
         )
         AND EXISTS (
@@ -191,6 +211,11 @@ SELECT jsonb_build_object(
     'ai_risk_history_legacy_exists', to_regclass('public.ai_risk_history_legacy') IS NOT NULL,
     'ai_risk_history_current_shape', (
         EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'ai_risk_history'
+              AND column_name = 'risk_id' AND udt_name = 'uuid'
+        )
+        AND EXISTS (
             SELECT 1 FROM information_schema.columns
             WHERE table_schema = 'public' AND table_name = 'ai_risk_history'
               AND column_name = 'actor_subject'
