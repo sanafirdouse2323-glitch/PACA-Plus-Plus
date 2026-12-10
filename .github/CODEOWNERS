@@ -1,0 +1,4 @@
+# Route review requests to the repository maintainer.
+# CODEOWNERS does not itself enforce approvals; configure a protected-branch
+# ruleset that requires Code Owner review and the required CI checks.
+* @sanafirdouse2323-glitch

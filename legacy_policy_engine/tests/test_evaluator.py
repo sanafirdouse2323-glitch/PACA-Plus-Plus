@@ -1,4 +1,7 @@
+import pytest
+
 from paca import evaluate_policy
+from paca.evaluator_asp import _compare
 from paca.fuzzer import PolicyEngine as RegisteredPolicyEngine
 
 
@@ -45,3 +48,21 @@ def test_registered_policy_engine_evaluates_and_compiles_policies():
     assert result.passed is True
     assert engine.compile()[0]["action"] == "readFile"
     assert engine.to_policy_set().name == "registered-policies"
+
+
+
+def test_matches_operator_supports_regular_expression_within_limits():
+    assert _compare("report-42", "matches", r"^report-[0-9]+$") is True
+    assert _compare("report-x", "matches", r"^report-[0-9]+$") is False
+
+
+def test_matches_operator_rejects_oversized_pattern_and_input():
+    with pytest.raises(ValueError, match="pattern exceeds"):
+        _compare("value", "matches", "a" * 257)
+    with pytest.raises(ValueError, match="input exceeds"):
+        _compare("a" * 8193, "matches", "a")
+
+
+def test_matches_operator_times_out_on_pathological_backtracking_pattern():
+    with pytest.raises(ValueError, match="exceeded its time budget"):
+        _compare("a" * 4096 + "!", "matches", r"^(a+)+$")
