@@ -733,6 +733,22 @@ LEGACY_REVIEW_SEQUENCE_NEXT="$(admin_psql "$RESTORE_DB" --tuples-only --no-align
 echo "Legacy review sequence after migration: next=$LEGACY_REVIEW_SEQUENCE_NEXT expected=$((AI_APPLICATION_REVIEWS_SEQUENCE_LAST_VALUE_BEFORE + 1))"
 [[ "$LEGACY_REVIEW_SEQUENCE_NEXT" -eq $((AI_APPLICATION_REVIEWS_SEQUENCE_LAST_VALUE_BEFORE + 1)) ]]
 
+# Legacy risk data, history FK, tenant RLS and every legacy index must survive
+# the schema transition. The new active register must have its current UUID shape.
+admin_psql "$RESTORE_DB" --tuples-only --no-align \
+  -c "SELECT count(*)=1 FROM public.ai_risks_legacy WHERE tenant_id='legacy-tenant-ci' AND application_id='legacy-app:not-a-uuid' AND owner_id='legacy-risk-owner'" | grep -qx t
+admin_psql "$RESTORE_DB" --tuples-only --no-align \
+  -c "SELECT count(*)=1 FROM public.ai_risk_history_legacy WHERE history_id=7001 AND reviewer_id='legacy-risk-reviewer'" | grep -qx t
+admin_psql "$RESTORE_DB" --tuples-only --no-align \
+  -c "SELECT count(*)=1 FROM pg_constraint WHERE conrelid='public.ai_risk_history_legacy'::regclass AND confrelid='public.ai_risks_legacy'::regclass AND contype='f' AND convalidated" | grep -qx t
+admin_psql "$RESTORE_DB" --tuples-only --no-align \
+  -c "SELECT data_type='uuid' FROM information_schema.columns WHERE table_schema='public' AND table_name='ai_risks' AND column_name='application_id'" | grep -qx t
+admin_psql "$RESTORE_DB" --tuples-only --no-align \
+  -c "SELECT to_regclass('public.ai_risks_pkey') IS NOT NULL AND to_regclass('public.ai_risk_history_pkey') IS NOT NULL AND (SELECT count(*)=4 FROM pg_class WHERE relname LIKE 'paca_legacy_ai_risks_%' OR relname LIKE 'paca_legacy_ai_risk_history_%')" | grep -qx t
+admin_psql "$RESTORE_DB" --tuples-only --no-align \
+  -c "SELECT NOT has_table_privilege('paca_runtime','public.ai_risks_legacy','SELECT') AND NOT has_table_privilege('paca_runtime','public.ai_risk_history_legacy','SELECT')" | grep -qx t
+
+
 # Execute the exact SQL postflight statements shipped by the migration helper
 # against this restored PostgreSQL database. SET SESSION AUTHORIZATION exercises
 # the runtime view of the checks without requiring a second test credential.
