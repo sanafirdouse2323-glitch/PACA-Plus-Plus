@@ -1132,7 +1132,14 @@ DO $paca_preserve_legacy_ai_risk_register$
 DECLARE
     v_risk_oid oid := to_regclass('public.ai_risks');
     v_history_oid oid := to_regclass('public.ai_risk_history');
+    v_archived_risk_oid oid := to_regclass('public.ai_risks_legacy');
+    v_archived_history_oid oid := to_regclass('public.ai_risk_history_legacy');
+    v_risk_columns jsonb;
+    v_history_columns jsonb;
+    v_archived_risk_columns jsonb;
+    v_archived_history_columns jsonb;
     v_risk_is_legacy boolean := FALSE;
+    v_risk_is_current boolean := FALSE;
     v_history_is_legacy boolean := FALSE;
     v_history_is_current boolean := FALSE;
     v_index record;
@@ -1140,277 +1147,154 @@ DECLARE
     v_unexpected_risk_fks integer;
     v_unexpected_history_fks integer;
 BEGIN
-    IF v_risk_oid IS NOT NULL THEN
-        SELECT
-            EXISTS (
-                SELECT 1 FROM information_schema.columns
-                WHERE table_schema = 'public' AND table_name = 'ai_risks'
-                  AND column_name = 'tenant_id' AND udt_name = 'text'
+    -- Validate any tables already archived by a prior successful run. An
+    -- archive name alone is not evidence that the relation has the supported
+    -- legacy layout or preserved key relationships.
+    IF v_archived_risk_oid IS NOT NULL THEN
+        SELECT COALESCE(jsonb_object_agg(
+            column_name, jsonb_build_object(
+                'type', udt_name, 'nullable', is_nullable = 'YES'
             )
-            AND EXISTS (
-                SELECT 1 FROM information_schema.columns
-                WHERE table_schema = 'public' AND table_name = 'ai_risks'
-                  AND column_name = 'risk_id' AND udt_name = 'uuid'
-            )
-            AND EXISTS (
-                SELECT 1 FROM information_schema.columns
-                WHERE table_schema = 'public' AND table_name = 'ai_risks'
-                  AND column_name = 'application_id' AND udt_name = 'text'
-            )
-            AND EXISTS (
-                SELECT 1 FROM information_schema.columns
-                WHERE table_schema = 'public' AND table_name = 'ai_risks'
-                  AND column_name = 'owner_id'
-            )
-            AND EXISTS (
-                SELECT 1 FROM information_schema.columns
-                WHERE table_schema = 'public' AND table_name = 'ai_risks'
-                  AND column_name = 'mitigation'
-            )
-            AND EXISTS (
-                SELECT 1 FROM information_schema.columns
-                WHERE table_schema = 'public' AND table_name = 'ai_risks'
-                  AND column_name = 'severity'
-            )
-            AND EXISTS (
-                SELECT 1 FROM information_schema.columns
-                WHERE table_schema = 'public' AND table_name = 'ai_risks'
-                  AND column_name = 'residual_risk'
-            )
-        INTO v_risk_is_legacy;
+        ), '{}'::jsonb)
+        INTO v_archived_risk_columns
+        FROM information_schema.columns
+        WHERE table_schema='public' AND table_name='ai_risks_legacy';
 
-        IF NOT v_risk_is_legacy AND NOT (
-            EXISTS (
-                SELECT 1 FROM information_schema.columns
-                WHERE table_schema = 'public' AND table_name = 'ai_risks'
-                  AND column_name = 'tenant_id' AND udt_name = 'text'
+        IF v_archived_risk_columns <> '{"risk_id":{"type":"uuid","nullable":false},"tenant_id":{"type":"text","nullable":false},"application_id":{"type":"text","nullable":false},"title":{"type":"text","nullable":false},"severity":{"type":"text","nullable":false},"likelihood":{"type":"text","nullable":false},"impact":{"type":"text","nullable":false},"mitigation":{"type":"text","nullable":false},"owner_id":{"type":"text","nullable":false},"residual_risk":{"type":"text","nullable":false},"status":{"type":"text","nullable":false},"created_at":{"type":"timestamptz","nullable":false},"updated_at":{"type":"timestamptz","nullable":false}}'::jsonb
+           OR NOT EXISTS (SELECT 1 FROM pg_constraint AS pk WHERE pk.contype='p' AND pk.conrelid=v_archived_risk_oid AND pk.conkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=v_archived_risk_oid AND attname='risk_id' AND NOT attisdropped)]::smallint[])
+           OR to_regclass('public.ai_applications_legacy') IS NULL
+           OR NOT EXISTS (SELECT 1 FROM pg_constraint AS fk WHERE fk.contype='f' AND fk.conrelid=v_archived_risk_oid AND fk.confrelid=to_regclass('public.ai_applications_legacy') AND fk.convalidated AND fk.conkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=v_archived_risk_oid AND attname='tenant_id' AND NOT attisdropped), (SELECT attnum FROM pg_attribute WHERE attrelid=v_archived_risk_oid AND attname='application_id' AND NOT attisdropped)]::smallint[] AND fk.confkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=to_regclass('public.ai_applications_legacy') AND attname='tenant_id' AND NOT attisdropped), (SELECT attnum FROM pg_attribute WHERE attrelid=to_regclass('public.ai_applications_legacy') AND attname='application_id' AND NOT attisdropped)]::smallint[]) THEN
+            RAISE EXCEPTION 'archived_ai_risks_schema_or_key_review_required';
+        END IF;
+    END IF;
+
+    IF v_archived_history_oid IS NOT NULL THEN
+        SELECT COALESCE(jsonb_object_agg(
+            column_name, jsonb_build_object(
+                'type', udt_name, 'nullable', is_nullable = 'YES'
             )
-            AND EXISTS (
-                SELECT 1 FROM information_schema.columns
-                WHERE table_schema = 'public' AND table_name = 'ai_risks'
-                  AND column_name = 'application_id' AND udt_name = 'uuid'
+        ), '{}'::jsonb)
+        INTO v_archived_history_columns
+        FROM information_schema.columns
+        WHERE table_schema='public' AND table_name='ai_risk_history_legacy';
+
+        IF v_archived_history_columns <> '{"history_id":{"type":"int8","nullable":false},"tenant_id":{"type":"text","nullable":false},"risk_id":{"type":"uuid","nullable":false},"severity":{"type":"text","nullable":false},"likelihood":{"type":"text","nullable":false},"impact":{"type":"text","nullable":false},"mitigation":{"type":"text","nullable":false},"residual_risk":{"type":"text","nullable":false},"status":{"type":"text","nullable":false},"reviewer_id":{"type":"text","nullable":false},"created_at":{"type":"timestamptz","nullable":false}}'::jsonb
+           OR NOT EXISTS (SELECT 1 FROM pg_constraint AS pk WHERE pk.contype='p' AND pk.conrelid=v_archived_history_oid AND pk.conkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=v_archived_history_oid AND attname='history_id' AND NOT attisdropped)]::smallint[])
+           OR v_archived_risk_oid IS NULL
+           OR NOT EXISTS (SELECT 1 FROM pg_constraint AS fk WHERE fk.contype='f' AND fk.conrelid=v_archived_history_oid AND fk.confrelid=v_archived_risk_oid AND fk.convalidated AND fk.conkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=v_archived_history_oid AND attname='risk_id' AND NOT attisdropped)]::smallint[] AND fk.confkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=v_archived_risk_oid AND attname='risk_id' AND NOT attisdropped)]::smallint[]) THEN
+            RAISE EXCEPTION 'archived_ai_risk_history_schema_or_key_review_required';
+        END IF;
+    END IF;
+
+    IF v_risk_oid IS NOT NULL THEN
+        SELECT COALESCE(jsonb_object_agg(
+            column_name, jsonb_build_object(
+                'type', udt_name, 'nullable', is_nullable = 'YES'
             )
-            AND EXISTS (
-                SELECT 1 FROM information_schema.columns
-                WHERE table_schema = 'public' AND table_name = 'ai_risks'
-                  AND column_name = 'risk_id' AND udt_name = 'uuid'
-            )
-            AND EXISTS (
-                SELECT 1 FROM information_schema.columns
-                WHERE table_schema = 'public' AND table_name = 'ai_risks'
-                  AND column_name = 'owner_subject'
-            )
-            AND EXISTS (
-                SELECT 1 FROM information_schema.columns
-                WHERE table_schema = 'public' AND table_name = 'ai_risks'
-                  AND column_name = 'mitigation_plan'
-            )
-            AND EXISTS (
-                SELECT 1 FROM information_schema.columns
-                WHERE table_schema = 'public' AND table_name = 'ai_risks'
-                  AND column_name = 'version'
-            )
-        ) THEN
-            RAISE EXCEPTION 'ai_risks_unrecognized_schema_review_required';
+        ), '{}'::jsonb)
+        INTO v_risk_columns
+        FROM information_schema.columns
+        WHERE table_schema='public' AND table_name='ai_risks';
+
+        v_risk_is_legacy :=
+            v_risk_columns = '{"risk_id":{"type":"uuid","nullable":false},"tenant_id":{"type":"text","nullable":false},"application_id":{"type":"text","nullable":false},"title":{"type":"text","nullable":false},"severity":{"type":"text","nullable":false},"likelihood":{"type":"text","nullable":false},"impact":{"type":"text","nullable":false},"mitigation":{"type":"text","nullable":false},"owner_id":{"type":"text","nullable":false},"residual_risk":{"type":"text","nullable":false},"status":{"type":"text","nullable":false},"created_at":{"type":"timestamptz","nullable":false},"updated_at":{"type":"timestamptz","nullable":false}}'::jsonb
+            AND EXISTS (SELECT 1 FROM pg_constraint AS pk WHERE pk.contype='p' AND pk.conrelid=v_risk_oid AND pk.conkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=v_risk_oid AND attname='risk_id' AND NOT attisdropped)]::smallint[]);
+
+        v_risk_is_current :=
+            v_risk_columns = '{"tenant_id":{"type":"text","nullable":false},"risk_id":{"type":"uuid","nullable":false},"application_id":{"type":"uuid","nullable":false},"category":{"type":"text","nullable":false},"title":{"type":"text","nullable":false},"description":{"type":"text","nullable":false},"likelihood":{"type":"int2","nullable":false},"impact":{"type":"int2","nullable":false},"mitigation_plan":{"type":"text","nullable":false},"owner_subject":{"type":"text","nullable":false},"review_due_at":{"type":"timestamptz","nullable":true},"status":{"type":"text","nullable":false},"residual_likelihood":{"type":"int2","nullable":true},"residual_impact":{"type":"int2","nullable":true},"version":{"type":"int4","nullable":false},"created_by":{"type":"text","nullable":false},"created_at":{"type":"timestamptz","nullable":false},"updated_at":{"type":"timestamptz","nullable":false}}'::jsonb
+            AND EXISTS (SELECT 1 FROM pg_constraint AS pk WHERE pk.contype='p' AND pk.conrelid=v_risk_oid AND pk.conkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=v_risk_oid AND attname='tenant_id' AND NOT attisdropped), (SELECT attnum FROM pg_attribute WHERE attrelid=v_risk_oid AND attname='risk_id' AND NOT attisdropped)]::smallint[])
+            AND EXISTS (SELECT 1 FROM pg_constraint AS fk WHERE fk.contype='f' AND fk.conrelid=v_risk_oid AND fk.confrelid=to_regclass('public.ai_applications') AND fk.convalidated AND fk.conkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=v_risk_oid AND attname='tenant_id' AND NOT attisdropped), (SELECT attnum FROM pg_attribute WHERE attrelid=v_risk_oid AND attname='application_id' AND NOT attisdropped)]::smallint[] AND fk.confkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=to_regclass('public.ai_applications') AND attname='tenant_id' AND NOT attisdropped), (SELECT attnum FROM pg_attribute WHERE attrelid=to_regclass('public.ai_applications') AND attname='application_id' AND NOT attisdropped)]::smallint[]);
+
+        IF NOT v_risk_is_legacy AND NOT v_risk_is_current THEN
+            RAISE EXCEPTION 'ai_risks_unrecognized_schema_or_key_review_required';
         END IF;
 
-        IF NOT v_risk_is_legacy AND v_history_oid IS NOT NULL THEN
-            SELECT
-                EXISTS (
-                    SELECT 1 FROM information_schema.columns
-                    WHERE table_schema = 'public' AND table_name = 'ai_risk_history'
-                      AND column_name = 'reviewer_id'
+        IF v_risk_is_current AND v_history_oid IS NOT NULL THEN
+            SELECT COALESCE(jsonb_object_agg(
+                column_name, jsonb_build_object(
+                    'type', udt_name, 'nullable', is_nullable = 'YES'
                 )
-                AND EXISTS (
-                    SELECT 1 FROM information_schema.columns
-                    WHERE table_schema = 'public' AND table_name = 'ai_risk_history'
-                      AND column_name = 'severity'
-                )
-                AND EXISTS (
-                    SELECT 1 FROM information_schema.columns
-                    WHERE table_schema = 'public' AND table_name = 'ai_risk_history'
-                      AND column_name = 'residual_risk'
-                )
-            INTO v_history_is_legacy;
+            ), '{}'::jsonb)
+            INTO v_history_columns
+            FROM information_schema.columns
+            WHERE table_schema='public' AND table_name='ai_risk_history';
 
-            SELECT
-                EXISTS (
-                    SELECT 1 FROM information_schema.columns
-                    WHERE table_schema = 'public' AND table_name = 'ai_risk_history'
-                      AND column_name = 'risk_id' AND udt_name = 'uuid'
-                )
-                AND EXISTS (
-                    SELECT 1 FROM information_schema.columns
-                    WHERE table_schema = 'public' AND table_name = 'ai_risk_history'
-                      AND column_name = 'actor_subject'
-                )
-                AND EXISTS (
-                    SELECT 1 FROM information_schema.columns
-                    WHERE table_schema = 'public' AND table_name = 'ai_risk_history'
-                      AND column_name = 'event_type'
-                )
-                AND EXISTS (
-                    SELECT 1 FROM information_schema.columns
-                    WHERE table_schema = 'public' AND table_name = 'ai_risk_history'
-                      AND column_name = 'rationale'
-                )
-                AND EXISTS (
-                    SELECT 1 FROM information_schema.columns
-                    WHERE table_schema = 'public' AND table_name = 'ai_risk_history'
-                      AND column_name = 'new_state'
-                )
-            INTO v_history_is_current;
+            v_history_is_current :=
+                v_history_columns = '{"history_id":{"type":"int8","nullable":false},"tenant_id":{"type":"text","nullable":false},"risk_id":{"type":"uuid","nullable":false},"actor_subject":{"type":"text","nullable":false},"event_type":{"type":"text","nullable":false},"rationale":{"type":"text","nullable":false},"previous_state":{"type":"jsonb","nullable":true},"new_state":{"type":"jsonb","nullable":false},"occurred_at":{"type":"timestamptz","nullable":false}}'::jsonb
+                AND EXISTS (SELECT 1 FROM pg_constraint AS pk WHERE pk.contype='p' AND pk.conrelid=v_history_oid AND pk.conkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=v_history_oid AND attname='history_id' AND NOT attisdropped)]::smallint[])
+                AND EXISTS (SELECT 1 FROM pg_constraint AS fk WHERE fk.contype='f' AND fk.conrelid=v_history_oid AND fk.confrelid=v_risk_oid AND fk.convalidated AND fk.conkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=v_history_oid AND attname='tenant_id' AND NOT attisdropped), (SELECT attnum FROM pg_attribute WHERE attrelid=v_history_oid AND attname='risk_id' AND NOT attisdropped)]::smallint[] AND fk.confkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=v_risk_oid AND attname='tenant_id' AND NOT attisdropped), (SELECT attnum FROM pg_attribute WHERE attrelid=v_risk_oid AND attname='risk_id' AND NOT attisdropped)]::smallint[]);
 
-            IF v_history_is_legacy THEN
-                RAISE EXCEPTION 'legacy_ai_risk_history_without_legacy_ai_risks_review_required';
-            END IF;
             IF NOT v_history_is_current THEN
-                RAISE EXCEPTION 'ai_risk_history_unrecognized_schema_review_required';
+                RAISE EXCEPTION 'ai_risk_history_unrecognized_schema_or_key_review_required';
             END IF;
         END IF;
 
         IF v_risk_is_legacy THEN
-            IF to_regclass('public.ai_risks_legacy') IS NOT NULL THEN
+            IF v_archived_risk_oid IS NOT NULL THEN
                 RAISE EXCEPTION 'both legacy and archived ai_risks tables exist; manual migration review required';
             END IF;
-            IF v_history_oid IS NULL
-               AND to_regclass('public.ai_risk_history_legacy') IS NOT NULL THEN
+            IF v_history_oid IS NULL AND v_archived_history_oid IS NOT NULL THEN
                 RAISE EXCEPTION 'legacy_ai_risk_history_archive_without_source_review_required';
             END IF;
 
             SELECT count(*)::integer
             INTO v_unexpected_risk_fks
             FROM pg_constraint
-            WHERE contype = 'f'
-              AND confrelid = v_risk_oid
-              AND conrelid <> COALESCE(v_history_oid, 0::oid);
+            WHERE contype='f'
+              AND confrelid=v_risk_oid
+              AND conrelid <> COALESCE(v_history_oid,0::oid);
             IF v_unexpected_risk_fks > 0 THEN
                 RAISE EXCEPTION 'legacy_ai_risk_external_foreign_key_review_required';
             END IF;
 
-            -- The legacy risk table must retain its tenant/application FK to
-            -- the archived application registry. Do not silently quarantine
-            -- a detached or differently-bound risk register.
             IF to_regclass('public.ai_applications_legacy') IS NULL
-               OR NOT EXISTS (
-                    SELECT 1
-                    FROM pg_constraint AS risk_application_fk
-                    WHERE risk_application_fk.contype = 'f'
-                      AND risk_application_fk.conrelid = v_risk_oid
-                      AND risk_application_fk.confrelid = to_regclass('public.ai_applications_legacy')
-                      AND risk_application_fk.convalidated
-                      AND risk_application_fk.conkey = ARRAY[
-                          (
-                              SELECT attnum FROM pg_attribute
-                              WHERE attrelid = v_risk_oid
-                                AND attname = 'tenant_id'
-                                AND NOT attisdropped
-                          ),
-                          (
-                              SELECT attnum FROM pg_attribute
-                              WHERE attrelid = v_risk_oid
-                                AND attname = 'application_id'
-                                AND NOT attisdropped
-                          )
-                      ]::smallint[]
-                      AND risk_application_fk.confkey = ARRAY[
-                          (
-                              SELECT attnum FROM pg_attribute
-                              WHERE attrelid = to_regclass('public.ai_applications_legacy')
-                                AND attname = 'tenant_id'
-                                AND NOT attisdropped
-                          ),
-                          (
-                              SELECT attnum FROM pg_attribute
-                              WHERE attrelid = to_regclass('public.ai_applications_legacy')
-                                AND attname = 'application_id'
-                                AND NOT attisdropped
-                          )
-                      ]::smallint[]
-                ) THEN
+               OR NOT EXISTS (SELECT 1 FROM pg_constraint AS fk WHERE fk.contype='f' AND fk.conrelid=v_risk_oid AND fk.confrelid=to_regclass('public.ai_applications_legacy') AND fk.convalidated AND fk.conkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=v_risk_oid AND attname='tenant_id' AND NOT attisdropped), (SELECT attnum FROM pg_attribute WHERE attrelid=v_risk_oid AND attname='application_id' AND NOT attisdropped)]::smallint[] AND fk.confkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=to_regclass('public.ai_applications_legacy') AND attname='tenant_id' AND NOT attisdropped), (SELECT attnum FROM pg_attribute WHERE attrelid=to_regclass('public.ai_applications_legacy') AND attname='application_id' AND NOT attisdropped)]::smallint[]) THEN
                 RAISE EXCEPTION 'legacy_ai_risk_application_foreign_key_review_required';
             END IF;
 
             IF v_history_oid IS NOT NULL THEN
-                SELECT
-                    EXISTS (
-                        SELECT 1 FROM information_schema.columns
-                        WHERE table_schema = 'public' AND table_name = 'ai_risk_history'
-                          AND column_name = 'risk_id' AND udt_name = 'uuid'
+                SELECT COALESCE(jsonb_object_agg(
+                    column_name, jsonb_build_object(
+                        'type', udt_name, 'nullable', is_nullable = 'YES'
                     )
-                    AND EXISTS (
-                        SELECT 1 FROM information_schema.columns
-                        WHERE table_schema = 'public' AND table_name = 'ai_risk_history'
-                          AND column_name = 'reviewer_id'
-                    )
-                    AND EXISTS (
-                        SELECT 1 FROM information_schema.columns
-                        WHERE table_schema = 'public' AND table_name = 'ai_risk_history'
-                          AND column_name = 'severity'
-                    )
-                    AND EXISTS (
-                        SELECT 1 FROM information_schema.columns
-                        WHERE table_schema = 'public' AND table_name = 'ai_risk_history'
-                          AND column_name = 'residual_risk'
-                    )
-                INTO v_history_is_legacy;
+                ), '{}'::jsonb)
+                INTO v_history_columns
+                FROM information_schema.columns
+                WHERE table_schema='public' AND table_name='ai_risk_history';
+
+                v_history_is_legacy :=
+                    v_history_columns = '{"history_id":{"type":"int8","nullable":false},"tenant_id":{"type":"text","nullable":false},"risk_id":{"type":"uuid","nullable":false},"severity":{"type":"text","nullable":false},"likelihood":{"type":"text","nullable":false},"impact":{"type":"text","nullable":false},"mitigation":{"type":"text","nullable":false},"residual_risk":{"type":"text","nullable":false},"status":{"type":"text","nullable":false},"reviewer_id":{"type":"text","nullable":false},"created_at":{"type":"timestamptz","nullable":false}}'::jsonb
+                    AND EXISTS (SELECT 1 FROM pg_constraint AS pk WHERE pk.contype='p' AND pk.conrelid=v_history_oid AND pk.conkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=v_history_oid AND attname='history_id' AND NOT attisdropped)]::smallint[])
+                    AND EXISTS (SELECT 1 FROM pg_constraint AS fk WHERE fk.contype='f' AND fk.conrelid=v_history_oid AND fk.confrelid=v_risk_oid AND fk.convalidated AND fk.conkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=v_history_oid AND attname='risk_id' AND NOT attisdropped)]::smallint[] AND fk.confkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=v_risk_oid AND attname='risk_id' AND NOT attisdropped)]::smallint[]);
 
                 IF NOT v_history_is_legacy THEN
-                    RAISE EXCEPTION 'legacy_ai_risk_history_shape_review_required';
+                    RAISE EXCEPTION 'legacy_ai_risk_history_schema_or_key_review_required';
                 END IF;
-                IF to_regclass('public.ai_risk_history_legacy') IS NOT NULL THEN
+                IF v_archived_history_oid IS NOT NULL THEN
                     RAISE EXCEPTION 'both legacy and archived ai_risk_history tables exist; manual migration review required';
                 END IF;
 
                 SELECT count(*)::integer
                 INTO v_unexpected_history_fks
                 FROM pg_constraint
-                WHERE contype = 'f'
-                  AND confrelid = v_history_oid;
+                WHERE contype='f'
+                  AND confrelid=v_history_oid;
                 IF v_unexpected_history_fks > 0 THEN
                     RAISE EXCEPTION 'legacy_ai_risk_history_external_foreign_key_review_required';
-                END IF;
-                IF NOT EXISTS (
-                    SELECT 1
-                    FROM pg_constraint
-                    WHERE contype = 'f'
-                      AND conrelid = v_history_oid
-                      AND confrelid = v_risk_oid
-                      AND convalidated
-                      AND conkey = ARRAY[
-                          (
-                              SELECT attnum
-                              FROM pg_attribute
-                              WHERE attrelid = v_history_oid
-                                AND attname = 'risk_id'
-                                AND NOT attisdropped
-                          )
-                      ]::smallint[]
-                      AND confkey = ARRAY[
-                          (
-                              SELECT attnum
-                              FROM pg_attribute
-                              WHERE attrelid = v_risk_oid
-                                AND attname = 'risk_id'
-                                AND NOT attisdropped
-                          )
-                      ]::smallint[]
-                ) THEN
-                    RAISE EXCEPTION 'legacy_ai_risk_history_risk_foreign_key_review_required';
                 END IF;
 
                 FOR v_index IN
                     SELECT index_relation.relname
                     FROM pg_index AS index_row
-                    JOIN pg_class AS index_relation ON index_relation.oid = index_row.indexrelid
-                    WHERE index_row.indrelid = v_history_oid
+                    JOIN pg_class AS index_relation ON index_relation.oid=index_row.indexrelid
+                    WHERE index_row.indrelid=v_history_oid
                     ORDER BY index_relation.relname
                 LOOP
-                    v_new_index_name := 'paca_legacy_ai_risk_history_' || substr(md5(v_index.relname), 1, 12);
-                    IF to_regclass(format('public.%I', v_new_index_name)) IS NOT NULL THEN
-                        RAISE EXCEPTION 'legacy_ai_risk_history_index_name_collision:%', v_new_index_name;
+                    v_new_index_name := 'paca_legacy_ai_risk_history_' || substr(md5(v_index.relname),1,12);
+                    IF to_regclass(format('public.%I',v_new_index_name)) IS NOT NULL THEN
+                        RAISE EXCEPTION 'legacy_ai_risk_history_index_name_collision:%',v_new_index_name;
                     END IF;
-                    EXECUTE format('ALTER INDEX public.%I RENAME TO %I', v_index.relname, v_new_index_name);
+                    EXECUTE format('ALTER INDEX public.%I RENAME TO %I',v_index.relname,v_new_index_name);
                 END LOOP;
 
                 ALTER TABLE public.ai_risk_history RENAME TO ai_risk_history_legacy;
@@ -1419,15 +1303,15 @@ BEGIN
             FOR v_index IN
                 SELECT index_relation.relname
                 FROM pg_index AS index_row
-                JOIN pg_class AS index_relation ON index_relation.oid = index_row.indexrelid
-                WHERE index_row.indrelid = v_risk_oid
+                JOIN pg_class AS index_relation ON index_relation.oid=index_row.indexrelid
+                WHERE index_row.indrelid=v_risk_oid
                 ORDER BY index_relation.relname
             LOOP
-                v_new_index_name := 'paca_legacy_ai_risks_' || substr(md5(v_index.relname), 1, 12);
-                IF to_regclass(format('public.%I', v_new_index_name)) IS NOT NULL THEN
-                    RAISE EXCEPTION 'legacy_ai_risks_index_name_collision:%', v_new_index_name;
+                v_new_index_name := 'paca_legacy_ai_risks_' || substr(md5(v_index.relname),1,12);
+                IF to_regclass(format('public.%I',v_new_index_name)) IS NOT NULL THEN
+                    RAISE EXCEPTION 'legacy_ai_risks_index_name_collision:%',v_new_index_name;
                 END IF;
-                EXECUTE format('ALTER INDEX public.%I RENAME TO %I', v_index.relname, v_new_index_name);
+                EXECUTE format('ALTER INDEX public.%I RENAME TO %I',v_index.relname,v_new_index_name);
             END LOOP;
 
             ALTER TABLE public.ai_risks RENAME TO ai_risks_legacy;
