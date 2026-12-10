@@ -1,0 +1,120 @@
+name: PACA++ security and supply-chain analysis
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  codeql:
+    name: CodeQL Python analysis
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: python
+          queries: security-extended
+      - name: Analyze Python
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: /language:python
+
+  container-supply-chain:
+    name: Container vulnerability inventory and SBOM
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Build production API image
+        run: docker build --file production_service/Dockerfile --tag paca-api:ci production_service
+      - name: Build OPA policy image
+        run: docker build --file production_service/opa/Dockerfile --tag paca-opa:ci .
+      - name: Build PostgreSQL backup runner image
+        run: docker build --file production_service/Dockerfile.backup-runner --tag paca-backup-runner:ci .
+      - name: Scan production API image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: paca-api:ci
+          format: sarif
+          output: trivy-api.sarif
+          vuln-type: os,library
+          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "0"
+      - name: Upload API image findings
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: trivy-api.sarif
+          category: trivy-api-image
+      - name: Scan OPA image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: paca-opa:ci
+          format: sarif
+          output: trivy-opa.sarif
+          vuln-type: os,library
+          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "0"
+      - name: Upload OPA image findings
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: trivy-opa.sarif
+          category: trivy-opa-image
+      - name: Scan backup runner image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: paca-backup-runner:ci
+          format: sarif
+          output: trivy-backup-runner.sarif
+          vuln-type: os,library
+          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "0"
+      - name: Upload backup runner findings
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: trivy-backup-runner.sarif
+          category: trivy-backup-runner-image
+      - name: Generate production API SBOM
+        uses: anchore/sbom-action@3ad7283483fc7af8ff2b4ea19663c2d5ca935e26 # v0.24.2
+        with:
+          image: paca-api:ci
+          format: spdx-json
+          output-file: sbom-api.spdx.json
+      - name: Generate OPA SBOM
+        uses: anchore/sbom-action@3ad7283483fc7af8ff2b4ea19663c2d5ca935e26 # v0.24.2
+        with:
+          image: paca-opa:ci
+          format: spdx-json
+          output-file: sbom-opa.spdx.json
+      - name: Generate backup runner SBOM
+        uses: anchore/sbom-action@3ad7283483fc7af8ff2b4ea19663c2d5ca935e26 # v0.24.2
+        with:
+          image: paca-backup-runner:ci
+          format: spdx-json
+          output-file: sbom-backup-runner.spdx.json
+      - name: Upload SBOMs
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: paca-container-sboms
+          path: "*.spdx.json"
+          if-no-files-found: error
+          retention-days: 30
