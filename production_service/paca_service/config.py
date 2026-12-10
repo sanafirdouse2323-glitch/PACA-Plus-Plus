@@ -497,7 +497,7 @@ class Settings:
                 "PACA_API_OAUTH_CLIENT_SECRET": api_oauth_client_secret,
                 "PACA_SECURITY_ANALYST_API_KEY": analyst_key,
                 "PACA_DATABASE_URL password": decoded_database_password,
-                "PACA_EVIDENCE_ENCRYPTION_KEY_HEX": raw_evidence_key or None,
+                "PACA_EVIDENCE_ENCRYPTION_KEY_HEX": raw_evidence_key.lower() or None,
             }
             for protected_value in protected_credentials.values():
                 if protected_value and hmac.compare_digest(
