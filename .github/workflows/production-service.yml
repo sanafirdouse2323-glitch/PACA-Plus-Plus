@@ -741,18 +741,20 @@ jobs:
 
   opa-policy:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+      - name: Build pinned OPA 1.23.2 policy image
+        run: docker build --file production_service/opa/Dockerfile --tag paca-opa:ci .
       - name: Verify content-addressed application OPA policy revision
         run: python production_service/paca_deploy.py policy-check
       - name: Check and test Rego policy with pinned OPA
         run: |
           docker run --rm \
-            -v "$GITHUB_WORKSPACE/production_service/opa:/policies:ro" \
+            -v "$GITHUB_WORKSPACE/production_service/opa/tests:/tests:ro" \
             paca-opa:ci \
-            test --bundle /policies -v
+            test --bundle /bundle /tests -v
       - name: Test the remote OPA JWT authentication policy
         run: |
           docker run --rm \
