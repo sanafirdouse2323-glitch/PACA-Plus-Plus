@@ -45,7 +45,8 @@ jobs:
           python-version: "3.12"
       - name: Install package and JWT verification dependency
         run: |
-          python -m pip install -e ".[web,test]"
+          python -m pip install --require-hashes -r prototype/requirements.lock
+          python -m pip install --no-build-isolation --no-deps -e prototype
           python -m pip check
       - name: Apply PostgreSQL schema migration to integration database
         env:

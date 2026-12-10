@@ -32,8 +32,8 @@ jobs:
       - name: Compile runtime and test lockfiles with hashes
         run: |
           mkdir -p generated-locks
-          pip-compile --generate-hashes --output-file generated-locks/production-service-runtime.txt production_service/pyproject.toml
-          pip-compile --generate-hashes --extra dev --extra audit-export --output-file generated-locks/production-service-test.txt production_service/pyproject.toml
+          pip-compile --all-build-deps --generate-hashes --output-file generated-locks/production-service-runtime.txt production_service/pyproject.toml
+          pip-compile --all-build-deps --generate-hashes --extra dev --extra audit-export --output-file generated-locks/production-service-test.txt production_service/pyproject.toml
           pip-compile --generate-hashes --output-file generated-locks/backup-runner.txt production_service/requirements-backup-runner.txt
           pip-compile --generate-hashes --output-file generated-locks/agent-runtime.txt agent/requirements-langgraph.txt
           pip-compile --generate-hashes --extra web --extra test --output-file generated-locks/prototype.txt prototype/pyproject.toml
@@ -102,16 +102,18 @@ jobs:
           python -m pip install --upgrade pip
           case "$COMPONENT" in
             production-service)
-              python -m pip install -e "production_service[dev,audit-export]"
+              python -m pip install --require-hashes -r production_service/requirements-test.lock
+              python -m pip install --no-build-isolation --no-deps -e production_service
               ;;
             agent-runtime)
-              python -m pip install -r agent/requirements-langgraph.txt
+              python -m pip install --require-hashes -r agent/requirements-langgraph.lock
               ;;
             prototype)
-              python -m pip install -e "prototype[web,test]"
+              python -m pip install --require-hashes -r prototype/requirements.lock
+              python -m pip install --no-build-isolation --no-deps -e prototype
               ;;
             backup-runner)
-              python -m pip install -r production_service/requirements-backup-runner.txt
+              python -m pip install --require-hashes -r production_service/requirements-backup-runner.lock
               ;;
             *)
               echo "Unknown component: $COMPONENT" >&2

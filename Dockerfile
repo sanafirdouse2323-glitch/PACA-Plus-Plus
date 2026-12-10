@@ -12,8 +12,10 @@ RUN groupadd --system paca \
 
 WORKDIR /app
 COPY production_service/pyproject.toml /app/pyproject.toml
+COPY production_service/requirements.lock /app/requirements.lock
 COPY production_service/paca_service /app/paca_service
-RUN pip install --no-cache-dir .
+RUN pip install --no-cache-dir --require-hashes -r /app/requirements.lock \
+    && pip install --no-cache-dir --no-build-isolation --no-deps .
 
 USER paca
 EXPOSE 8000
