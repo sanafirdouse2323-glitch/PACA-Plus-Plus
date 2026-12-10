@@ -179,6 +179,12 @@ ALTER TABLE public.ai_risk_history FORCE ROW LEVEL SECURITY;
 CREATE POLICY ai_risk_history_tenant_legacy_isolation ON public.ai_risk_history
   USING (tenant_id = public.paca_current_tenant_id())
   WITH CHECK (tenant_id = public.paca_current_tenant_id());
+-- Simulate stale legacy ownership and explicit table/column grants.
+ALTER TABLE public.ai_risks OWNER TO paca_runtime;
+ALTER TABLE public.ai_risk_history OWNER TO paca_runtime;
+GRANT SELECT, INSERT, UPDATE ON public.ai_risks, public.ai_risk_history TO paca_runtime;
+GRANT SELECT (owner_id), UPDATE (owner_id) ON public.ai_risks TO paca_runtime;
+GRANT SELECT (reviewer_id) ON public.ai_risk_history TO PUBLIC;
 INSERT INTO public.ai_risks (
   risk_id, tenant_id, application_id, title, severity, likelihood,
   impact, mitigation, owner_id, residual_risk, status
@@ -746,7 +752,7 @@ admin_psql "$RESTORE_DB" --tuples-only --no-align \
 admin_psql "$RESTORE_DB" --tuples-only --no-align \
   -c "SELECT to_regclass('public.ai_risks_pkey') IS NOT NULL AND to_regclass('public.ai_risk_history_pkey') IS NOT NULL AND (SELECT count(*)=4 FROM pg_class WHERE relname LIKE 'paca_legacy_ai_risks_%' OR relname LIKE 'paca_legacy_ai_risk_history_%')" | grep -qx t
 admin_psql "$RESTORE_DB" --tuples-only --no-align \
-  -c "SELECT NOT has_table_privilege('paca_runtime','public.ai_risks_legacy','SELECT') AND NOT has_table_privilege('paca_runtime','public.ai_risk_history_legacy','SELECT')" | grep -qx t
+  -c "SELECT NOT has_table_privilege('paca_runtime','public.ai_risks_legacy','SELECT') AND NOT has_table_privilege('paca_runtime','public.ai_risk_history_legacy','SELECT') AND NOT has_any_column_privilege('paca_runtime','public.ai_risks_legacy','SELECT') AND NOT has_any_column_privilege('paca_runtime','public.ai_risk_history_legacy','SELECT') AND (SELECT pg_get_userbyid(relowner)<>'paca_runtime' FROM pg_class WHERE oid='public.ai_risks_legacy'::regclass) AND (SELECT pg_get_userbyid(relowner)<>'paca_runtime' FROM pg_class WHERE oid='public.ai_risk_history_legacy'::regclass)" | grep -qx t
 
 
 # Execute the exact SQL postflight statements shipped by the migration helper
