@@ -441,7 +441,7 @@ This table answers a different question from Section 8: **what does the current 
 
 This is the **prototype acceptance checklist** supplied for PACA++. It is separate from the 14 broader enterprise acceptance gates in Section 8 and the 14-work-area comparison in Section 9. The seven capabilities are assessed against the actual implementation and test coverage on `main` at `77e4d67207a38aadc431b537ec7b64ee6b1cc87d`.
 
-The latest whole-repository CI revalidation is recorded above against `b3e4327f38b57f71835b833cb1eafe2a1c67c4c9`; that commit's changes are limited to migration preflight/postflight preservation evidence and runbook guidance. It does not expand the seven capability claims or remove their stated limitations.
+The latest migration-safety change is PR #122, merged as `2241faf64dd7888443808057f4018d98e95217cd`. Its exact PR head `6064b3537992a384824fffbf9226636017b3f8ff` passed all four pull-request workflows: production service (48478623053), prototype/hardening (48478623135), LangGraph adapter (48478623070) and compiler regressions (48478623057). It preserves the archived review sequence/default dependency and rejects shared sequence consumers; it does not expand the seven capability claims or remove their stated limitations. Post-merge push validation on `2241faf64dd7888443808057f4018d98e95217cd` is still in progress at the time of this update.
 
 | # | Core capability | Finding | Implementation and evidence | Exact boundary to retain |
 |---:|---|---|---|---|
