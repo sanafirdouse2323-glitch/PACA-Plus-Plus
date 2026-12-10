@@ -293,6 +293,56 @@ def test_registry_preflight_supports_absent_and_already_archived_tables() -> Non
     assert "count(*) FROM public.ai_application_reviews_legacy" in counts_sql
 
 
+def test_registry_preflight_rejects_unverified_archived_risk_schema() -> None:
+    shape = {
+        "ai_applications_old_shape": False,
+        "ai_applications_legacy_exists": True,
+        "ai_application_reviews_old_shape": False,
+        "ai_application_reviews_legacy_exists": True,
+        "ai_risks_exists": False,
+        "ai_risks_old_shape": False,
+        "ai_risks_legacy_exists": True,
+        "ai_risks_legacy_shape_valid": False,
+        "ai_risks_current_shape": False,
+        "ai_risks_legacy_application_fk_valid": True,
+        "ai_risk_history_exists": False,
+        "ai_risk_history_old_shape": False,
+        "ai_risk_history_legacy_exists": False,
+        "ai_risk_history_legacy_shape_valid": False,
+        "ai_risk_history_current_shape": False,
+    }
+    with pytest.raises(
+        migration.MigrationError,
+        match="archived_ai_risks_schema_review_required",
+    ):
+        migration._legacy_registry_count_sources(shape)
+
+
+def test_registry_preflight_rejects_unverified_archived_risk_history_schema() -> None:
+    shape = {
+        "ai_applications_old_shape": False,
+        "ai_applications_legacy_exists": True,
+        "ai_application_reviews_old_shape": False,
+        "ai_application_reviews_legacy_exists": True,
+        "ai_risks_exists": False,
+        "ai_risks_old_shape": False,
+        "ai_risks_legacy_exists": True,
+        "ai_risks_legacy_shape_valid": True,
+        "ai_risks_current_shape": False,
+        "ai_risks_legacy_application_fk_valid": True,
+        "ai_risk_history_exists": False,
+        "ai_risk_history_old_shape": False,
+        "ai_risk_history_legacy_exists": True,
+        "ai_risk_history_legacy_shape_valid": False,
+        "ai_risk_history_current_shape": False,
+    }
+    with pytest.raises(
+        migration.MigrationError,
+        match="archived_ai_risk_history_schema_review_required",
+    ):
+        migration._legacy_registry_count_sources(shape)
+
+
 def test_registry_preflight_rejects_ambiguous_archive_name_collision() -> None:
     shape = {
         "ai_applications_old_shape": True,
