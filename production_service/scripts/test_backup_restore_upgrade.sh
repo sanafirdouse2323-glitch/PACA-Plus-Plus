@@ -404,13 +404,14 @@ admin_psql "$RESTORE_DB" \
   --set=review_sequence_oid="$AI_APPLICATION_REVIEWS_SEQUENCE_OID_BEFORE" \
   --set=review_sequence_last_value="$AI_APPLICATION_REVIEWS_SEQUENCE_LAST_VALUE_BEFORE" \
   --set=review_sequence_is_called="$AI_APPLICATION_REVIEWS_SEQUENCE_IS_CALLED_BEFORE" \
-  --tuples-only --no-align \
-  -c "SELECT
-        (SELECT oid = :'review_sequence_oid'::oid
-         FROM pg_class WHERE oid='public.ai_application_reviews_legacy_review_id_seq'::regclass),
-        (SELECT last_value = :'review_sequence_last_value'::bigint
-         AND is_called = :'review_sequence_is_called'::boolean
-         FROM public.ai_application_reviews_legacy_review_id_seq)"
+  --tuples-only --no-align <<'SQL'
+SELECT
+  (SELECT oid = :'review_sequence_oid'::oid
+   FROM pg_class WHERE oid='public.ai_application_reviews_legacy_review_id_seq'::regclass),
+  (SELECT last_value = :'review_sequence_last_value'::bigint
+   AND is_called = :'review_sequence_is_called'::boolean
+   FROM public.ai_application_reviews_legacy_review_id_seq);
+SQL
 admin_psql "$RESTORE_DB" --set=context_key_id="$PACA_TENANT_CONTEXT_KEY_ID" \
   --set=context_key="$PACA_TENANT_CONTEXT_HMAC_KEY" \
   --set=review_sequence_oid="$AI_APPLICATION_REVIEWS_SEQUENCE_OID_BEFORE" \
