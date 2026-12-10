@@ -1146,11 +1146,11 @@ def _preflight(
     inventory_output = (
         inventory_output.rstrip()
         + chr(10)
-        + "=== Legacy AI registry table shape ==="
+        + "=== Legacy AI registry/risk table shape ==="
         + chr(10)
         + json.dumps(registry_shape, sort_keys=True, separators=(",", ":"))
         + chr(10)
-        + "=== Legacy AI registry archive count sources ==="
+        + "=== Legacy AI registry/risk archive count sources ==="
         + chr(10)
         + json.dumps(registry_count_sources, sort_keys=True, separators=(",", ":"))
         + chr(10)
@@ -1158,7 +1158,7 @@ def _preflight(
         + chr(10)
         + json.dumps(operational_row_counts, sort_keys=True, separators=(",", ":"))
         + chr(10)
-        + "=== Legacy AI registry archive row counts ==="
+        + "=== Legacy AI registry/risk archive row counts ==="
         + chr(10)
         + json.dumps(registry_row_counts, sort_keys=True, separators=(",", ":"))
         + chr(10)
