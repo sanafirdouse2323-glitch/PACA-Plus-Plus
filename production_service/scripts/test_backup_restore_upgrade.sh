@@ -293,6 +293,12 @@ POLICY_ASSIGNMENTS_ROWS_BEFORE="$(admin_psql "$RESTORE_DB" --tuples-only --no-al
 POLICY_VERSIONS_ROWS_BEFORE="$(admin_psql "$RESTORE_DB" --tuples-only --no-align -c "SELECT count(*) FROM public.policy_versions")"
 AI_APPLICATIONS_ROWS_BEFORE="$(admin_psql "$RESTORE_DB" --tuples-only --no-align -c "SELECT count(*) FROM public.ai_applications")"
 AI_APPLICATION_REVIEWS_ROWS_BEFORE="$(admin_psql "$RESTORE_DB" --tuples-only --no-align -c "SELECT count(*) FROM public.ai_application_reviews")"
+AI_APPLICATION_REVIEWS_SEQUENCE_OID_BEFORE="$(admin_psql "$RESTORE_DB" --tuples-only --no-align -c "SELECT 'public.ai_application_reviews_review_id_seq'::regclass::oid")"
+AI_APPLICATION_REVIEWS_SEQUENCE_STATE_BEFORE="$(admin_psql "$RESTORE_DB" --tuples-only --no-align -c "SELECT last_value::text || ':' || is_called::text FROM public.ai_application_reviews_review_id_seq")"
+[[ "$AI_APPLICATION_REVIEWS_SEQUENCE_OID_BEFORE" =~ ^[0-9]+$ ]]
+[[ "$AI_APPLICATION_REVIEWS_SEQUENCE_STATE_BEFORE" =~ ^([0-9]+):(t|f)$ ]]
+AI_APPLICATION_REVIEWS_SEQUENCE_LAST_VALUE_BEFORE="${BASH_REMATCH[1]}"
+AI_APPLICATION_REVIEWS_SEQUENCE_IS_CALLED_BEFORE="${BASH_REMATCH[2]}"
 [[ "$INCIDENTS_ROWS_BEFORE" =~ ^[0-9]+$ ]]
 [[ "$POLICY_ASSIGNMENTS_ROWS_BEFORE" =~ ^[0-9]+$ ]]
 [[ "$POLICY_VERSIONS_ROWS_BEFORE" =~ ^[0-9]+$ ]]
@@ -386,7 +392,11 @@ admin_psql "$RESTORE_DB" --tuples-only --no-align \
 # repaired, the signing key remains, the new registry is UUID-backed, and the
 # mitigation/evidence tables, RLS policies, guards and least-privilege grants exist.
 admin_psql "$RESTORE_DB" --set=context_key_id="$PACA_TENANT_CONTEXT_KEY_ID" \
-  --set=context_key="$PACA_TENANT_CONTEXT_HMAC_KEY" --tuples-only --no-align <<'SQL' | grep -qx t
+  --set=context_key="$PACA_TENANT_CONTEXT_HMAC_KEY" \
+  --set=review_sequence_oid="$AI_APPLICATION_REVIEWS_SEQUENCE_OID_BEFORE" \
+  --set=review_sequence_last_value="$AI_APPLICATION_REVIEWS_SEQUENCE_LAST_VALUE_BEFORE" \
+  --set=review_sequence_is_called="$AI_APPLICATION_REVIEWS_SEQUENCE_IS_CALLED_BEFORE" \
+  --tuples-only --no-align <<'SQL' | grep -qx t
 SELECT
  (SELECT count(*)=1 FROM protected_resources WHERE tenant_id='upgrade-tenant-ci' AND resource_id='upgrade-file-ci')
  AND (SELECT count(*)=1 FROM authz_permits WHERE permit_id='00000000-0000-4000-8000-000000000010' AND status='succeeded')
@@ -399,6 +409,11 @@ SELECT
  AND (SELECT count(*)=1 FROM ai_application_reviews_legacy WHERE tenant_id='legacy-tenant-ci' AND application_id='legacy-app:not-a-uuid' AND reviewer_id='legacy-reviewer-ci')
  AND (SELECT count(*)=1 FROM pg_class WHERE oid='public.ai_application_reviews_legacy_review_id_seq'::regclass AND relkind='S')
  AND (SELECT count(*)=1 FROM pg_class WHERE oid='public.ai_application_reviews_review_id_seq'::regclass AND relkind='S')
+ AND (SELECT oid = :'review_sequence_oid'::oid
+      FROM pg_class WHERE oid='public.ai_application_reviews_legacy_review_id_seq'::regclass)
+ AND (SELECT last_value = :'review_sequence_last_value'::bigint
+      AND is_called = :'review_sequence_is_called'::boolean
+      FROM public.ai_application_reviews_legacy_review_id_seq)
  AND (SELECT count(*)=1 FROM pg_depend default_dependency
       JOIN pg_attrdef column_default ON default_dependency.classid='pg_attrdef'::regclass AND default_dependency.objid=column_default.oid
       WHERE default_dependency.refclassid='pg_class'::regclass
@@ -614,6 +629,15 @@ SELECT
       AND NOT has_function_privilege('paca_runtime',
       'public.paca_reject_ai_risk_mitigation_evidence_blob_mutation()','EXECUTE'));
 SQL
+
+# The renamed legacy sequence must remain usable and continue from its preserved
+# counter. The fixture inserted one review row through its legacy DEFAULT before
+# backup, so the next value must be exactly the previous counter plus one.
+[[ "$AI_APPLICATION_REVIEWS_SEQUENCE_IS_CALLED_BEFORE" == "t" ]]
+LEGACY_REVIEW_SEQUENCE_NEXT="$(admin_psql "$RESTORE_DB" --tuples-only --no-align \
+  -c "SELECT nextval('public.ai_application_reviews_legacy_review_id_seq'::regclass)")"
+[[ "$LEGACY_REVIEW_SEQUENCE_NEXT" =~ ^[0-9]+$ ]]
+[[ "$LEGACY_REVIEW_SEQUENCE_NEXT" -eq $((AI_APPLICATION_REVIEWS_SEQUENCE_LAST_VALUE_BEFORE + 1)) ]]
 
 # Execute the exact SQL postflight statements shipped by the migration helper
 # against this restored PostgreSQL database. SET SESSION AUTHORIZATION exercises
