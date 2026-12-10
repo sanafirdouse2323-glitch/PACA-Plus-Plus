@@ -420,7 +420,7 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/production_service
         run: pytest production_service/tests -q
-      - name: Build and verify the pinned OPA 1.23.1 service image
+      - name: Build and verify the pinned OPA 1.23.2 service image
         run: |
           set -euo pipefail
           docker build --file production_service/opa/Dockerfile --tag paca-opa:ci .
