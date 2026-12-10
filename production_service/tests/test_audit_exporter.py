@@ -113,7 +113,7 @@ def sink(client=None):
         bucket="independent-audit-bucket",
         prefix="paca/prod",
         retention_days=3650,
-        kms_key_id="arn:aws:kms:us-east-1:111122223333:key/example",
+        kms_key_id="arn:aws:kms:us-east-1:111122223333:key/12345678-1234-1234-1234-123456789abc",
         clock=lambda: datetime(2026, 11, 15, tzinfo=UTC),
     )
 
@@ -144,7 +144,7 @@ def test_s3_sink_uses_conditional_compliance_lock_kms_and_sha256_checksum():
     stored = client.objects[("independent-audit-bucket", key)]
     assert uploaded["ObjectLockRetainUntilDate"] >= stored["LastModified"] + timedelta(days=3650)
     assert uploaded["ServerSideEncryption"] == "aws:kms"
-    assert uploaded["SSEKMSKeyId"].endswith("key/example")
+    assert uploaded["SSEKMSKeyId"] == "arn:aws:kms:us-east-1:111122223333:key/12345678-1234-1234-1234-123456789abc"
     assert uploaded["Metadata"]["sha256"] == digest
     assert uploaded["ChecksumSHA256"] == base64.b64encode(bytes.fromhex(digest)).decode("ascii")
     assert uploaded["IfNoneMatch"] == "*"
