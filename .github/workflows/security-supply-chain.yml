@@ -34,10 +34,10 @@ jobs:
           mkdir -p generated-locks
           pip-compile --generate-hashes --output-file generated-locks/production-service-runtime-base.txt production_service/pyproject.toml
           printf '%s\n' '-r generated-locks/production-service-runtime-base.txt' '-r production_service/build-requirements.txt' > production-service-runtime.in
-          pip-compile --generate-hashes --output-file generated-locks/production-service-runtime.txt production-service-runtime.in
+          pip-compile --allow-unsafe --generate-hashes --output-file generated-locks/production-service-runtime.txt production-service-runtime.in
           pip-compile --generate-hashes --extra dev --extra audit-export --output-file generated-locks/production-service-test-base.txt production_service/pyproject.toml
           printf '%s\n' '-r generated-locks/production-service-test-base.txt' '-r production_service/build-requirements.txt' > production-service-test.in
-          pip-compile --generate-hashes --output-file generated-locks/production-service-test.txt production-service-test.in
+          pip-compile --allow-unsafe --generate-hashes --output-file generated-locks/production-service-test.txt production-service-test.in
           pip-compile --generate-hashes --extra web --extra test --output-file generated-locks/prototype-base.txt prototype/pyproject.toml
           printf '%s\n' '-r generated-locks/prototype-base.txt' '-r prototype/build-requirements.txt' > prototype.in
           pip-compile --allow-unsafe --generate-hashes --output-file generated-locks/prototype.txt prototype.in
