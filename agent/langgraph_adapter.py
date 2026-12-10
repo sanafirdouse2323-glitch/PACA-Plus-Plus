@@ -8,12 +8,13 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Annotated, Any, TypedDict
 from uuid import UUID
 
 from langchain_core.messages import AIMessage, BaseMessage
-from langchain_core.runnables import RunnableConfig
+from langchain_core.runnables import Runnable, RunnableConfig
 from langchain_core.tools import StructuredTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
@@ -142,8 +143,10 @@ def _load_or_create_permit(
     tool_call_id: str,
     resource_id: str,
     arguments: dict[str, Any],
+    expected_tenant_id: str,
+    expected_principal_id: str,
 ):
-    """Re-authorize, then access a journal scoped to gateway-verified identity."""
+    """Re-authorize and ensure gateway identity owns the resolved checkpoint."""
     # Always ask the gateway first, including on replay. This both obtains identity
     # from a JWT-verified response and prevents cached results surviving policy or
     # trusted-resource-context changes.
@@ -168,6 +171,10 @@ def _load_or_create_permit(
         or len(principal_id) > 256 or "\x00" in principal_id
     ):
         raise PACAFrameworkError("paca_authorization_response_missing_principal")
+    if tenant_id != expected_tenant_id or principal_id != expected_principal_id:
+        raise PACAFrameworkError(
+            "paca_gateway_identity_does_not_match_host_thread_owner"
+        )
     if not isinstance(context_digest, str) or not _DIGEST_RE.fullmatch(context_digest):
         raise PACAFrameworkError("paca_authorization_response_invalid_context_digest")
     if (
@@ -316,6 +323,10 @@ def build_paca_tools(
                 except (TypeError, ValueError) as exc:
                     raise PACAFrameworkError("paca_arguments_not_finite_json") from exc
 
+                expected_tenant_id = configurable.get("_paca_verified_tenant_id")
+                expected_principal_id = configurable.get("_paca_verified_principal_id")
+                if not isinstance(expected_tenant_id, str) or not isinstance(expected_principal_id, str):
+                    raise PACAFrameworkError("langgraph_verified_thread_identity_missing")
                 record, tenant_id, principal_id = _load_or_create_permit(
                     paca_client=paca_client,
                     operation_ledger=operation_ledger,
@@ -324,6 +335,8 @@ def build_paca_tools(
                     tool_call_id=tool_call_id,
                     resource_id=resource_id,
                     arguments=payload,
+                    expected_tenant_id=expected_tenant_id,
+                    expected_principal_id=expected_principal_id,
                 )
                 if record.status == "succeeded":
                     if record.result is None:
@@ -449,6 +462,80 @@ def build_paca_tools(
     return tools
 
 
+class IdentityScopedLangGraph(Runnable[Any, Any]):
+    """Compiled graph facade that scopes checkpoint access to a verified owned thread."""
+
+    def __init__(self, graph: Any, resolver: Callable[[RunnableConfig], tuple[str, str, str]]):
+        if not callable(resolver):
+            raise TypeError("thread_identity_resolver_required")
+        self._graph = graph
+        self._resolver = resolver
+
+    def _scoped_config(self, config: RunnableConfig | None) -> RunnableConfig:
+        if not isinstance(config, dict):
+            raise PACAFrameworkError("langgraph_config_required")
+        configurable = config.get("configurable")
+        if not isinstance(configurable, dict):
+            raise PACAFrameworkError("langgraph_configurable_required")
+        external_thread_id = configurable.get("thread_id")
+        if not isinstance(external_thread_id, str) or not external_thread_id.strip() or len(external_thread_id) > 256 or "\x00" in external_thread_id:
+            raise PACAFrameworkError("langgraph_thread_id_required")
+        try:
+            resolved = self._resolver(config)
+        except Exception as exc:
+            raise PACAFrameworkError("langgraph_thread_identity_resolution_failed") from exc
+        if not isinstance(resolved, tuple) or len(resolved) != 3:
+            raise PACAFrameworkError("langgraph_thread_identity_resolution_invalid")
+        tenant_id, principal_id, owned_thread_id = resolved
+        for label, value in (("tenant", tenant_id), ("principal", principal_id), ("owned_thread", owned_thread_id)):
+            if not isinstance(value, str) or not value.strip() or len(value) > 512 or "\x00" in value:
+                raise PACAFrameworkError(f"langgraph_{label}_scope_invalid")
+        material = f"paca-langgraph-checkpoint-v1\0{tenant_id}\0{principal_id}\0{owned_thread_id}"
+        scoped = dict(config)
+        scoped_configurable = dict(configurable)
+        # Caller-selected snapshot IDs/namespaces must not select another checkpoint.
+        for key in ("checkpoint_ns", "checkpoint_id", "checkpoint_map"):
+            scoped_configurable.pop(key, None)
+        scoped_configurable.update({
+            "thread_id": "paca-lg-" + _digest_text(material),
+            "_paca_verified_tenant_id": tenant_id,
+            "_paca_verified_principal_id": principal_id,
+        })
+        scoped["configurable"] = scoped_configurable
+        return scoped
+
+    def invoke(self, input: Any, config: RunnableConfig | None = None, **kwargs: Any) -> Any:
+        return self._graph.invoke(input, self._scoped_config(config), **kwargs)
+
+    async def ainvoke(self, input: Any, config: RunnableConfig | None = None, **kwargs: Any) -> Any:
+        return await self._graph.ainvoke(input, self._scoped_config(config), **kwargs)
+
+    def stream(self, input: Any, config: RunnableConfig | None = None, **kwargs: Any) -> Any:
+        return self._graph.stream(input, self._scoped_config(config), **kwargs)
+
+    async def astream(self, input: Any, config: RunnableConfig | None = None, **kwargs: Any) -> Any:
+        async for item in self._graph.astream(input, self._scoped_config(config), **kwargs):
+            yield item
+
+    def get_state(self, config: RunnableConfig, **kwargs: Any) -> Any:
+        return self._graph.get_state(self._scoped_config(config), **kwargs)
+
+    def get_state_history(self, config: RunnableConfig, **kwargs: Any) -> Any:
+        return self._graph.get_state_history(self._scoped_config(config), **kwargs)
+
+    def update_state(self, config: RunnableConfig, values: Any, **kwargs: Any) -> Any:
+        return self._graph.update_state(self._scoped_config(config), values, **kwargs)
+
+    async def aget_state(self, config: RunnableConfig, **kwargs: Any) -> Any:
+        return await self._graph.aget_state(self._scoped_config(config), **kwargs)
+
+    async def aget_state_history(self, config: RunnableConfig, **kwargs: Any) -> Any:
+        async for item in self._graph.aget_state_history(self._scoped_config(config), **kwargs):
+            yield item
+
+    async def aupdate_state(self, config: RunnableConfig, values: Any, **kwargs: Any) -> Any:
+        return await self._graph.aupdate_state(self._scoped_config(config), values, **kwargs)
+
 def build_paca_langgraph_agent(
     *,
     model: Any,
@@ -457,15 +544,18 @@ def build_paca_langgraph_agent(
     checkpointer: BaseCheckpointSaver,
     store: BaseStore,
     operation_ledger: Any,
+    thread_identity_resolver: Callable[[RunnableConfig], tuple[str, str, str]],
 ):
-    """Compile a serial-tool LangGraph agent with only PACA-backed effect tools.
+    """Compile an identity-scoped serial-tool LangGraph agent.
 
-    A durable checkpointer, BaseStore, and transactional operation ledger are
-    mandatory. The checkpointer preserves unfinished tool calls; the PostgreSQL
-    operation ledger stores the permit/key and serializes active effects across
-    workers. The BaseStore remains LangGraph's separate long-term store and is not
-    used as a compare-and-set journal.
+    The mandatory resolver authenticates the host session, verifies caller-visible
+    thread ownership, and returns (tenant_id, principal_id, server_controlled_thread_id).
+    The wrapper derives the checkpointer key from that verified tuple before any
+    graph history is read. Each protected tool also checks the gateway identity.
+    Custom host nodes must independently namespace any BaseStore access.
     """
+    if not callable(thread_identity_resolver):
+        raise TypeError("langgraph_thread_identity_resolver_required")
     if checkpointer is None:
         raise ValueError("langgraph_checkpointer_required")
     if store is None or not callable(getattr(store, "get", None)) or not callable(
@@ -519,4 +609,5 @@ def build_paca_langgraph_agent(
     builder.add_edge(START, "agent")
     builder.add_conditional_edges("agent", route_after_model, {"tools": "tools", END: END})
     builder.add_edge("tools", "agent")
-    return builder.compile(checkpointer=checkpointer, store=store)
+    compiled = builder.compile(checkpointer=checkpointer, store=store)
+    return IdentityScopedLangGraph(compiled, thread_identity_resolver)

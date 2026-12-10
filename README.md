@@ -18,6 +18,10 @@ The target lifecycle is:
 
 **Discover AI systems → Register them → Assess risk → Approve them → Apply policies → Protect data → Enforce access → Monitor activity → Respond to incidents.**
 
+
+
+**Canonical architecture:** PACA++ is organized around seven connected layers: (1) the production gateway as the authoritative enforcement point, (2) OIDC identity and trusted resource ownership, (3) OPA/Rego policy decisions, (4) permit-bound execution and idempotency, (5) gateway-mediated agent adapters, (6) tenant-scoped audit with optional independently administered immutable export, and (7) repeatable operations and CI. These are implementation boundaries, not a claim that every enterprise capability is complete. See [Architecture and Scope](docs/ARCHITECTURE_AND_SCOPE.md) for the precise contracts and limitations.
+
 The detailed [Enterprise Prototype Scope and Completion Roadmap](docs/ENTERPRISE_PROTOTYPE_ROADMAP.md) records all 11 target capability areas, their acceptance tests, the target architecture, cross-cutting engineering requirements, nine implementation phases, the integrated three-application demonstration, explicit out-of-scope items, definition of done and a 14-item completion tracker.
 
 ## Current implementation status
@@ -39,7 +43,7 @@ PR #101 established the earlier three-workload Keycloak/OPA/PostgreSQL demonstra
 **Governance and AI security console:** after deploying the updated production-service package, open `/governance` on the same origin as the API. It requires an access token issued for the configured PACA API. Dashboard reads allow `admin`, `security` or `auditor`; AI alert triage requires `admin` or `security`. The page does not implement interactive OIDC login; it accepts a short-lived access token in memory only. All API authorization and tenant isolation remain server-side. Configure `PACA_SECURITY_ANALYST_API_URL`, `PACA_SECURITY_ANALYST_MODEL` and the optional server-side API key to enable model analysis.
 The backend demonstration uses three synthetic applications: Synthetic Customer Support AI (approved), Synthetic Fraud Detection AI (approved), and Synthetic Document Processing AI (pending). It exercises registry-to-gateway enforcement, cross-department denial, allow/redact/block data handling, manually evaluated alerts, human-driven incident containment/suspension, workload authorization revocation, and persisted tenant-scoped governance-dashboard API data with CSV export. CI calls the dashboard API; it does not perform a browser end-to-end test of the `/governance` page. The standalone `demo_site/` remains a separate browser-local simulation and must not be presented as live telemetry.
 
-**Start here:** [Three-workload reviewer runbook](docs/THREE_WORKLOAD_DEMO.md) · [Portfolio demonstration guide](docs/PORTFOLIO_DEMO.md) · [Architecture and scope](docs/ARCHITECTURE_AND_SCOPE.md) · [Production-service deployment](production_service/DEPLOYMENT.md) · [Security review and evidence](docs/SECURITY_AUDIT.md).
+**Start here:** [Repository/component guide](REPOSITORY_GUIDE.md) · [Seven-layer architecture diagrams](docs/ARCHITECTURE_DIAGRAMS.md) · [HTTP API reference](docs/API_REFERENCE.md) · [Adapter development](docs/ADAPTER_DEVELOPMENT.md) · [Policy authoring](docs/POLICY_AUTHORING.md) · [Repository governance](docs/REPOSITORY_GOVERNANCE.md) · [Three-workload reviewer runbook](docs/THREE_WORKLOAD_DEMO.md) · [Production deployment](production_service/DEPLOYMENT.md) · [Security review](docs/SECURITY_AUDIT.md).
 
 ## Core authorization flow
 
@@ -89,7 +93,7 @@ The HMAC/RLS boundary is designed to constrain a party holding only the restrict
 
 ### Utilities that are not active gateway controls
 
-`production_service/paca_service/dpop.py` contains a DPoP proof-validation utility and its unit tests, but the current FastAPI request path does not invoke it. `production_service/paca_service/telemetry.py` contains a traceparent parser/generator and its unit tests, but the current gateway does not wire it into request middleware or propagate spans through OPA, PostgreSQL and downstream adapters. Do not treat either utility as an active gateway security or tracing control.
+`production_service/paca_service/dpop.py` contains a DPoP proof-validation utility and its unit tests, but the current FastAPI request path does not invoke it. Request correlation is wired: the gateway generates request IDs, propagates W3C traceparent headers to OPA and configured HTTP adapters, emits allow-listed JSON request logs and offers an optional authenticated Prometheus `/metrics` endpoint (disabled by default). This is not a full OpenTelemetry SDK/exporter or database span integration.
 
 ### Agent integration boundary
 

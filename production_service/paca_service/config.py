@@ -7,7 +7,7 @@ import re
 import ssl
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 
 class ConfigurationError(RuntimeError):
@@ -228,11 +228,25 @@ class Settings:
 
     enforce_ai_application_registry: bool = False
     enforce_enterprise_policy: bool = False
+    metrics_enabled: bool = False
+    metrics_bearer_token: str | None = field(default=None, repr=False)
 
     @classmethod
     def from_env(cls, environ: dict[str, str] | None = None) -> Settings:
         env = dict(os.environ if environ is None else environ)
         demo_console_enabled = _strict_bool(env, "PACA_DEMO_CONSOLE_ENABLED", False)
+        metrics_enabled = _strict_bool(env, "PACA_METRICS_ENABLED", False)
+        raw_metrics_token = env.get("PACA_METRICS_BEARER_TOKEN", "")
+        metrics_token = raw_metrics_token or None
+        if metrics_token is not None and (
+            metrics_token.strip() != metrics_token
+            or any(ch.isspace() for ch in metrics_token)
+        ):
+            raise ConfigurationError("PACA_METRICS_BEARER_TOKEN must not contain whitespace.")
+        if metrics_enabled and (metrics_token is None or len(metrics_token) < 32):
+            raise ConfigurationError(
+                "PACA_METRICS_ENABLED=true requires a distinct bearer token of at least 32 characters."
+            )
         database_url = _validate_database_url(_required(env, "PACA_DATABASE_URL"))
         enforce_ai_application_registry = _strict_bool(
             env, "PACA_ENFORCE_AI_APPLICATION_REGISTRY", default=False
@@ -472,6 +486,36 @@ class Settings:
             env, "PACA_SECURITY_ANALYST_TIMEOUT_SECONDS", "8", 30
         )
         raw_evidence_key = env.get("PACA_EVIDENCE_ENCRYPTION_KEY_HEX", "").strip()
+        database_password = urlsplit(database_url).password
+        decoded_database_password = unquote(database_password) if database_password else None
+        if metrics_token is not None:
+            protected_credentials = {
+                "PACA_TENANT_CONTEXT_HMAC_KEY": raw_context_key,
+                "PACA_OPA_BEARER_TOKEN": opa_bearer_token,
+                "PACA_OPA_OAUTH_CLIENT_SECRET": opa_oauth_client_secret,
+                "PACA_API_BEARER_TOKEN": api_bearer_token,
+                "PACA_API_OAUTH_CLIENT_SECRET": api_oauth_client_secret,
+                "PACA_SECURITY_ANALYST_API_KEY": analyst_key,
+                "PACA_DATABASE_URL password": decoded_database_password,
+                "PACA_EVIDENCE_ENCRYPTION_KEY_HEX": raw_evidence_key.lower() or None,
+            }
+            for protected_value in protected_credentials.values():
+                if protected_value and hmac.compare_digest(
+                    metrics_token.encode("utf-8"), protected_value.encode("utf-8")
+                ):
+                    raise ConfigurationError(
+                        "PACA_METRICS_BEARER_TOKEN must not reuse another PACA credential."
+                    )
+            if re.fullmatch(r"[0-9a-fA-F]{64}", metrics_token):
+                normalized_token = metrics_token.lower().encode("ascii")
+                for hex_credential in (raw_context_key, raw_evidence_key):
+                    if hex_credential and hmac.compare_digest(
+                        normalized_token, hex_credential.lower().encode("ascii")
+                    ):
+                        raise ConfigurationError(
+                            "PACA_METRICS_BEARER_TOKEN must not reuse another PACA credential."
+                        )
+
         evidence_key_id = env.get("PACA_EVIDENCE_ENCRYPTION_KEY_ID", "v1").strip()
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", evidence_key_id):
             raise ConfigurationError("PACA_EVIDENCE_ENCRYPTION_KEY_ID must be a safe identifier.")
@@ -525,5 +569,7 @@ class Settings:
             evidence_encryption_key_id=evidence_key_id,
             enforce_ai_application_registry=enforce_ai_application_registry,
             enforce_enterprise_policy=enforce_enterprise_policy,
+            metrics_enabled=metrics_enabled,
+            metrics_bearer_token=metrics_token,
         )
 
