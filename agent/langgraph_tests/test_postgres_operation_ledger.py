@@ -256,6 +256,9 @@ def test_postgres_checkpointer_and_operation_ledger_survive_process_reconstructi
                     checkpointer=checkpointer,
                     store=store,
                     operation_ledger=first_ledger,
+                    thread_identity_resolver=lambda _config: (
+                        "tenant-ledger-test", "principal-ledger-test", thread_id
+                    ),
                 )
                 with pytest.raises(PACARequestError):
                     graph.invoke(
@@ -282,6 +285,9 @@ def test_postgres_checkpointer_and_operation_ledger_survive_process_reconstructi
                 checkpointer=checkpointer,
                 store=store,
                 operation_ledger=restarted_ledger,
+                thread_identity_resolver=lambda _config: (
+                    "tenant-ledger-test", "principal-ledger-test", thread_id
+                ),
             )
             result = graph.invoke(None, config)
     finally:
