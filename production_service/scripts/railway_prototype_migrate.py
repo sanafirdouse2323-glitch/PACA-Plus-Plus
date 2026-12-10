@@ -1158,12 +1158,78 @@ def _postflight_sql(expected_legacy_row_counts: dict[str, int | None]) -> str:
     return POSTFLIGHT_SQL.replace(marker, ",\n".join(optional_fields))
 
 
+def _migration_bundle_manifest(
+    bundle_root: pathlib.Path | None = None,
+    helper_path: pathlib.Path | None = None,
+) -> tuple[list[dict[str, str | int]], str]:
+    """Hash every file that defines the reviewed migration execution bundle."""
+    module_path = pathlib.Path(__file__).resolve()
+    if bundle_root is None:
+        image_root = module_path.parent
+        root = image_root if (image_root / "migrations").is_dir() else image_root.parent
+    else:
+        root = pathlib.Path(bundle_root).resolve()
+
+    helper = (
+        module_path
+        if helper_path is None and bundle_root is None
+        else root / "railway_prototype_migrate.py"
+        if helper_path is None
+        else pathlib.Path(helper_path).resolve()
+    )
+    if (root / "migrations").is_dir():
+        migration_dir = root / "migrations"
+        inventory_path = root / "audit_pre_upgrade_privileges.sql"
+        role_bootstrap = root / "000-runtime-role.sh"
+        key_bootstrap = root / "003-tenant-context-key.sh"
+    else:
+        migration_dir = root / "paca_service"
+        inventory_path = root / "scripts" / "audit_pre_upgrade_privileges.sql"
+        role_bootstrap = root / "db-init" / "000-runtime-role.sh"
+        key_bootstrap = root / "db-init" / "003-tenant-context-key.sh"
+
+    files: list[tuple[str, pathlib.Path]] = [
+        ("helper/railway_prototype_migrate.py", helper),
+        ("image/Dockerfile.backup-runner", root / "Dockerfile.backup-runner"),
+        ("preflight/audit_pre_upgrade_privileges.sql", inventory_path),
+        ("bootstrap/000-runtime-role.sh", role_bootstrap),
+        ("bootstrap/003-tenant-context-key.sh", key_bootstrap),
+    ]
+    files.extend(
+        (f"migrations/{pathlib.Path(path).name}", migration_dir / pathlib.Path(path).name)
+        for _name, path in MIGRATIONS
+    )
+
+    root_resolved = root.resolve()
+    manifest: list[dict[str, str | int]] = []
+    for label, path in files:
+        if path.is_symlink() or not path.is_file():
+            raise MigrationError("migration_bundle_file_missing")
+        resolved_path = path.resolve()
+        if not resolved_path.is_relative_to(root_resolved):
+            raise MigrationError("migration_bundle_file_outside_root")
+        try:
+            content = path.read_bytes()
+        except OSError as exc:
+            raise MigrationError("migration_bundle_file_unreadable") from exc
+        manifest.append({
+            "path": label,
+            "size_bytes": len(content),
+            "sha256": hashlib.sha256(content).hexdigest(),
+        })
+
+    canonical_manifest = json.dumps(
+        manifest, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+    return manifest, hashlib.sha256(canonical_manifest).hexdigest()
+
+
 def _preflight(
     admin_database: dict[str, str | int],
     ca_path: str,
     child_env: dict[str, str],
     expected_database: str,
-) -> tuple[str, str, dict[str, int | None]]:
+) -> tuple[str, str, dict[str, int | None], str]:
     identity_output = _run(
         _psql_args(admin_database, sql=ADMIN_IDENTITY_SQL, tuples_only=True),
         child_env,
@@ -1266,8 +1332,21 @@ def _preflight(
         + json.dumps(registry_row_counts, sort_keys=True, separators=(",", ":"))
         + chr(10)
     )
-    inventory_digest = hashlib.sha256(inventory_output.encode("utf-8")).hexdigest()
-    return inventory_output, inventory_digest, legacy_row_counts
+    bundle_manifest, bundle_digest = _migration_bundle_manifest()
+    inventory_output = (
+        inventory_output.rstrip()
+        + chr(10)
+        + "=== Migration bundle SHA-256 manifest ==="
+        + chr(10)
+        + json.dumps(
+            {"bundle_sha256": bundle_digest, "files": bundle_manifest},
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        + chr(10)
+    )
+    preflight_digest = hashlib.sha256(inventory_output.encode("utf-8")).hexdigest()
+    return inventory_output, preflight_digest, legacy_row_counts, bundle_digest
 
 
 def _verify_postflight(
@@ -1432,7 +1511,7 @@ def migrate(env: dict[str, str]) -> dict:
         os.chmod(ca_path, 0o600)
 
         admin_env = _child_environment(admin_database, str(ca_path))
-        inventory, digest, legacy_row_counts = _preflight(
+        inventory, digest, legacy_row_counts, bundle_digest = _preflight(
             admin_database,
             str(ca_path),
             admin_env,
@@ -1448,7 +1527,8 @@ def migrate(env: dict[str, str]) -> dict:
                         "admin_user": "postgres",
                         "runtime_role_least_privilege": True,
                         "runtime_memberships": 0,
-                        "inventory_sha256": digest,
+                        "preflight_sha256": digest,
+                        "migration_bundle_sha256": bundle_digest,
                         "legacy_row_counts": legacy_row_counts,
                         "apply_mode": False,
                     },
@@ -1462,7 +1542,8 @@ def migrate(env: dict[str, str]) -> dict:
             print("--- END READ-ONLY PRE-UPGRADE PRIVILEGE INVENTORY ---", flush=True)
             return {
                 "event": "PACA_MIGRATION_PREFLIGHT_PASS",
-                "inventory_sha256": digest,
+                "preflight_sha256": digest,
+                "migration_bundle_sha256": bundle_digest,
                 "legacy_row_counts": legacy_row_counts,
             }
 
