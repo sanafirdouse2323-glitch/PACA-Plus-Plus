@@ -128,6 +128,44 @@ jobs:
           );
           CREATE INDEX ai_application_reviews_tenant_time_idx
               ON public.ai_application_reviews (tenant_id, created_at DESC);
+          -- Reproduce the older risk register that still points to the text-ID
+          -- application archive. The migration must preserve both tables and
+          -- their FK as legacy archives, then create the current UUID schema.
+          CREATE TABLE public.ai_risks (
+              risk_id uuid PRIMARY KEY,
+              tenant_id text NOT NULL,
+              application_id text NOT NULL,
+              title text NOT NULL,
+              severity text NOT NULL,
+              likelihood text NOT NULL,
+              impact text NOT NULL,
+              mitigation text NOT NULL,
+              owner_id text NOT NULL,
+              residual_risk text NOT NULL,
+              status text NOT NULL,
+              created_at timestamptz NOT NULL DEFAULT now(),
+              updated_at timestamptz NOT NULL DEFAULT now(),
+              FOREIGN KEY (tenant_id, application_id)
+                  REFERENCES public.ai_applications (tenant_id, application_id)
+          );
+          CREATE INDEX ai_risks_tenant_status_legacy_idx
+              ON public.ai_risks (tenant_id, status);
+          CREATE TABLE public.ai_risk_history (
+              history_id bigint PRIMARY KEY,
+              tenant_id text NOT NULL,
+              risk_id uuid NOT NULL,
+              severity text NOT NULL,
+              likelihood text NOT NULL,
+              impact text NOT NULL,
+              mitigation text NOT NULL,
+              residual_risk text NOT NULL,
+              status text NOT NULL,
+              reviewer_id text NOT NULL,
+              created_at timestamptz NOT NULL DEFAULT now(),
+              FOREIGN KEY (risk_id) REFERENCES public.ai_risks (risk_id)
+          );
+          CREATE INDEX ai_risk_history_risk_legacy_idx
+              ON public.ai_risk_history (risk_id, created_at DESC);
           ALTER TABLE public.ai_applications ENABLE ROW LEVEL SECURITY;
           ALTER TABLE public.ai_applications FORCE ROW LEVEL SECURITY;
           CREATE POLICY ai_applications_tenant_isolation ON public.ai_applications
@@ -136,6 +174,16 @@ jobs:
           ALTER TABLE public.ai_application_reviews ENABLE ROW LEVEL SECURITY;
           ALTER TABLE public.ai_application_reviews FORCE ROW LEVEL SECURITY;
           CREATE POLICY ai_application_reviews_tenant_isolation ON public.ai_application_reviews
+              USING (tenant_id = public.paca_current_tenant_id())
+              WITH CHECK (tenant_id = public.paca_current_tenant_id());
+          ALTER TABLE public.ai_risks ENABLE ROW LEVEL SECURITY;
+          ALTER TABLE public.ai_risks FORCE ROW LEVEL SECURITY;
+          CREATE POLICY ai_risks_tenant_legacy_isolation ON public.ai_risks
+              USING (tenant_id = public.paca_current_tenant_id())
+              WITH CHECK (tenant_id = public.paca_current_tenant_id());
+          ALTER TABLE public.ai_risk_history ENABLE ROW LEVEL SECURITY;
+          ALTER TABLE public.ai_risk_history FORCE ROW LEVEL SECURITY;
+          CREATE POLICY ai_risk_history_tenant_legacy_isolation ON public.ai_risk_history
               USING (tenant_id = public.paca_current_tenant_id())
               WITH CHECK (tenant_id = public.paca_current_tenant_id());
           INSERT INTO public.ai_applications (
@@ -154,6 +202,24 @@ jobs:
               'legacy-tenant-ci', 'legacy-app:not-a-uuid', 'pending', 'approved',
               'legacy-reviewer-ci', 'Legacy reviewer history must survive upgrade.',
               'legacy-condition'
+          );
+          INSERT INTO public.ai_risks (
+              risk_id, tenant_id, application_id, title, severity, likelihood,
+              impact, mitigation, owner_id, residual_risk, status
+          ) VALUES (
+              '00000000-0000-4000-8000-000000000101',
+              'legacy-tenant-ci', 'legacy-app:not-a-uuid', 'Legacy risk record',
+              'high', 'likely', 'high', 'Retain original mitigation text',
+              'legacy-risk-owner', 'medium', 'open'
+          );
+          INSERT INTO public.ai_risk_history (
+              history_id, tenant_id, risk_id, severity, likelihood, impact,
+              mitigation, residual_risk, status, reviewer_id
+          ) VALUES (
+              7001, 'legacy-tenant-ci',
+              '00000000-0000-4000-8000-000000000101',
+              'high', 'likely', 'high', 'Retain original mitigation text',
+              'medium', 'open', 'legacy-risk-reviewer'
           );
           SQL
           psql "$PACA_TEST_ADMIN_DATABASE_URL" -v ON_ERROR_STOP=1 -f production_service/paca_service/schema.sql
@@ -177,6 +243,32 @@ jobs:
             | grep -qx t
           psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
             -c "SELECT count(*) = 1 FROM public.ai_application_reviews_legacy WHERE tenant_id='legacy-tenant-ci' AND application_id='legacy-app:not-a-uuid' AND reviewer_id='legacy-reviewer-ci'" \
+            | grep -qx t
+          psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
+            -c "SELECT data_type = 'uuid' FROM information_schema.columns WHERE table_schema='public' AND table_name='ai_risks' AND column_name='application_id'" \
+            | grep -qx t
+          psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
+            -c "SELECT count(*) = 1 FROM public.ai_risks_legacy WHERE tenant_id='legacy-tenant-ci' AND application_id='legacy-app:not-a-uuid' AND owner_id='legacy-risk-owner'" \
+            | grep -qx t
+          psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
+            -c "SELECT count(*) = 1 FROM public.ai_risk_history_legacy WHERE history_id=7001 AND reviewer_id='legacy-risk-reviewer'" \
+            | grep -qx t
+          # The archived history FK must continue to target the archived risk
+          # table, while the new current risk register has its own schema.
+          psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
+            -c "SELECT count(*) = 1 FROM pg_constraint WHERE conrelid='public.ai_risk_history_legacy'::regclass AND confrelid='public.ai_risks_legacy'::regclass AND contype='f' AND convalidated" \
+            | grep -qx t
+          psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
+            -c "SELECT c.relrowsecurity AND c.relforcerowsecurity FROM pg_class c WHERE c.oid='public.ai_risks_legacy'::regclass" \
+            | grep -qx t
+          psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
+            -c "SELECT count(*) = 1 FROM pg_policies WHERE schemaname='public' AND tablename='ai_risks_legacy' AND policyname='ai_risks_tenant_legacy_isolation'" \
+            | grep -qx t
+          psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
+            -c "SELECT to_regclass('public.ai_risks_pkey') IS NOT NULL AND to_regclass('public.ai_risk_history_pkey') IS NOT NULL AND count(*) = 2 FROM pg_class WHERE relname LIKE 'paca_legacy_ai_risks_%' OR relname LIKE 'paca_legacy_ai_risk_history_%'" \
+            | grep -qx t
+          psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
+            -c "SELECT NOT has_table_privilege('paca_runtime','public.ai_risks_legacy','SELECT') AND NOT has_table_privilege('paca_runtime','public.ai_risk_history_legacy','SELECT')" \
             | grep -qx t
           # Renaming the referenced application table must preserve the
           # legacy review FK target and its validated state, not just both rows.
