@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from pathlib import Path
 from types import SimpleNamespace
 
 from paca_service.telemetry import (
@@ -146,3 +147,13 @@ def test_sensitive_access_loggers_are_suppressed():
     finally:
         access_logger.disabled = original_disabled
         httpx_logger.setLevel(original_httpx_level)
+
+
+def test_nginx_access_log_omits_raw_request_target():
+    config_path = Path(__file__).resolve().parents[1] / "ingress" / "nginx-paca.conf"
+    config = config_path.read_text(encoding="utf-8")
+    start = config.index("log_format paca_edge")
+    end = config.index(";", start)
+    access_log_format = config[start:end]
+    assert "$uri" not in access_log_format
+    assert "$request_uri" not in access_log_format
