@@ -1,0 +1,123 @@
+# Integrated Enterprise Hardening Release Gates
+
+**Scope:** PACA++ Enterprise AI Security in this repository only. This document does not apply to `PACA-Plus-Plus-New`.
+
+**Status:** Engineering candidate. This document is not a production-readiness declaration, certification, deployment approval, database-migration approval, or authorization to change Railway.
+
+## Authoritative enforcement boundary
+
+The production FastAPI gateway remains the authoritative protected-action path:
+
+1. OIDC/JWT identity validation.
+2. Trusted resource and tenant context.
+3. OPA/Rego policy decision.
+4. Permit binding to the action, resource, arguments/context digests and policy revision.
+5. Gateway-mediated execution with durable idempotency and ambiguous-outcome handling.
+6. Tenant-scoped persistence and audit evidence.
+
+A LangGraph adapter is an integration boundary, not a second policy engine. Every protected action must still pass through the gateway. Untrusted model output, user-selected thread IDs, tool arguments, and caller-supplied namespaces are not trusted identity or authorization facts.
+
+## Integrated release-candidate gates
+
+### Gate A — OPA runtime
+
+- Use the separately reviewed OPA 1.23.2 candidate image built from official static release assets with BuildKit SHA-256 verification for amd64 and arm64.
+- The exact final image must report OPA 1.23.2.
+- Run the repository's complete Rego unit/policy suite against the final image.
+- Run OPA allow, default-deny, remote JWT authentication, readiness, and API-to-OPA integration checks against that same image.
+- Confirm the application policy digest remains exactly the expected revision. Do not recalculate or silently change it to make tests pass.
+- Ensure production contains only intended policy/data bundle files, not test or remote-auth helper fixtures.
+- Treat OPA 1.23.2 as an upstream security maintenance update. Do not claim the current policy was exploitable unless the triggering rule pattern is demonstrated.
+
+### Gate B — LangGraph identity and checkpoint isolation
+
+- Resolve and authenticate the host session before every checkpoint operation.
+- Verify tenant, principal and conversation ownership using a trusted host resolver.
+- Derive server-controlled checkpoint keys from the resolved identity.
+- Strip caller-controlled checkpoint selectors and namespaces.
+- Apply the same identity boundary to invoke/ainvoke, stream/astream, state reads, history and updates.
+- Verify gateway identity agrees with the host-resolved owner before any protected operation-journal access.
+- Run shared-checkpointer adversarial tests with colliding caller-visible thread identifiers across tenants.
+- Explicitly document that custom `BaseStore` operations and arbitrary custom host nodes require their own tenant/principal namespace enforcement. A graph wrapper cannot protect against malicious code in the trusted host process that can directly access the underlying checkpointer/store.
+
+### Gate C — S3 audit evidence
+
+- Verify the server-returned SHA-256 checksum for the stored object, not merely caller-writable user metadata.
+- Verify SSE-KMS and the exact configured customer-managed KMS key ARN.
+- Verify Object Lock COMPLIANCE mode and retention from server-returned object timestamps.
+- Document and test required IAM/KMS permissions, including checksum retrieval permissions.
+- Test retry/idempotent export and mismatched checksum, encryption, key, lock mode and retention cases.
+- CI fakes do not prove live AWS bucket policy, KMS custody or Object Lock configuration.
+
+### Gate D — enterprise policy test evidence
+
+Policy activation evidence must distinguish policy-action authorization from data-protection transformation.
+
+A complete activation suite must include:
+- At least one action in the explicit allowed-action set.
+- At least one action not in the allowed-action set, expected to be denied specifically by action authorization.
+- Input redaction.
+- Input blocking.
+- Output redaction.
+- Output blocking.
+- Relevant tenant/application/department/environment scope-precedence and conflict cases.
+
+The report must identify the enforcement layer and reason code for each result. A DLP block must not be counted as proof that an unlisted action is denied. Runtime action authorization remains mandatory independently of test evidence.
+
+### Gate E — database migration integrity
+
+- Keep migration changes separate from the runtime hardening integration.
+- Preflight must bind evidence to the exact migration runner, manifest and SQL bundle bytes.
+- Apply only the exact immutable bundle whose digest was approved during preflight.
+- Preserve incompatible legacy relations and records; reject unknown consumers, ambiguous archive collisions, unexpected constraints, or signature drift.
+- Postflight must verify the exact current schema, constraints, grants, ownership, RLS and policy state.
+- Validate backup/restore in an isolated environment before any production change.
+- Production requires external consumer attestation, fresh read-only preflight, a verified recoverable backup, maintenance window, and explicit operational approval. Passing synthetic CI fixtures does not authorize production DDL.
+
+### Gate F — GitHub and supply-chain controls
+
+- Pin GitHub Actions to verified full commit SHAs.
+- Pin base images by immutable digest and validate the exact final runtime image.
+- Use a hash-locked Python dependency set for release builds.
+- Exclude secret, backup, local state and credential files in Docker build contexts via `.dockerignore`.
+- Add dependency and container vulnerability scanning, SBOM generation and release provenance appropriate to the prototype's deployment workflow.
+- Require review and CI checks on the exact commit before merging. CODEOWNERS text alone does not enforce branch protection.
+- The repository owner must enable and verify main-branch rules; a code change cannot configure remote repository protection automatically.
+
+### Gate G — Railway deployment contract
+
+The currently live and staged Railway configurations are distinct states. Never assume that source, Dockerfile, start command, ports, private networking and policy digest are independently interchangeable.
+
+Before a future controlled OPA cutover, verify as one reviewed change:
+- Exact repository, branch and commit.
+- Dockerfile path and build context.
+- Image entrypoint and any Railway start-command override.
+- Listener address and port.
+- Private-network endpoint and API OPA URL.
+- Expected policy revision in API configuration.
+- Health/readiness checks and rollback path.
+
+The candidate OPA image uses `/opa` as its executable. A Railway start-command override using bare `opa` is not compatible unless the executable is explicitly added to PATH. The current backend Railway environment contains a pre-existing staged patch; it must be reviewed as a whole and must not be overwritten or accepted as part of this repository-only engineering candidate.
+
+### Gate H — verification and reporting
+
+- Run every required repository workflow against the exact final candidate SHA.
+- Record workflow IDs, commit SHA, job results and relevant artifacts.
+- Re-run the full suite after any code change; prior green checks do not validate a changed commit.
+- Review changed files and scope against current main.
+- Report implemented, tested, externally configured and unverified controls separately.
+
+## Explicit non-goals and restrictions
+
+This hardening candidate does not:
+- Merge any pull request.
+- Deploy or modify Railway services, variables, domains, plans, backups, volumes, or database settings.
+- Accept or overwrite a pre-existing Railway staged patch.
+- Execute production DDL or change production data.
+- Claim a formal security certification or independent penetration-test result.
+- Claim complete protection of arbitrary custom agent code or arbitrary host-side storage access.
+- Transfer code or evidence from `PACA-Plus-Plus-New`.
+
+## Completion criteria
+
+The integrated candidate is ready for independent review only when Gates A–H have exact-commit evidence or explicitly recorded external blockers. A green workflow is evidence of that workflow's tests, not proof of production deployment safety or enterprise-wide security.
