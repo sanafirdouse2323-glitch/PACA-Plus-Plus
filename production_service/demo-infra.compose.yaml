@@ -30,10 +30,10 @@ services:
     security_opt: ["no-new-privileges:true"]
 
   opa:
-    image: openpolicyagent/opa:1.21.3@sha256:22a9db16423b94d2acbd4a94da3bebeb79583ed6a52ac15cad459d3de2dbbc4d
-    command: ["run", "--server", "--addr=0.0.0.0:8181", "--log-format=json", "/bundle"]
-    volumes:
-      - ./opa:/bundle:ro
+    image: paca-opa:1.23.2
+    build:
+      context: ..
+      dockerfile: production_service/opa/Dockerfile
     ports:
       - "127.0.0.1:${PACA_DEMO_OPA_PORT:-18181}:8181"
     read_only: true
