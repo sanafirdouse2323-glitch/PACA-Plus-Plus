@@ -630,3 +630,39 @@ def test_evidence_encryption_key_id_rejects_unsafe_values(key_id: str):
                 PACA_EVIDENCE_ENCRYPTION_KEY_HEX="cd" * 32,
             )
         )
+
+
+def test_metrics_are_disabled_by_default():
+    settings = Settings.from_env(base_env())
+    assert settings.metrics_enabled is False
+    assert settings.metrics_bearer_token is None
+
+
+def test_metrics_endpoint_requires_a_distinct_long_bearer_token():
+    token = "m" * 48
+    settings = Settings.from_env(
+        base_env(PACA_METRICS_ENABLED="true", PACA_METRICS_BEARER_TOKEN=token)
+    )
+    assert settings.metrics_enabled is True
+    assert settings.metrics_bearer_token == token
+    assert token not in repr(settings)
+
+
+@pytest.mark.parametrize("token", ["", "short", "m" * 31, "m" * 32 + " "])
+def test_metrics_configuration_fails_closed_without_valid_token(token: str):
+    with pytest.raises(ConfigurationError, match="PACA_METRICS"):
+        Settings.from_env(
+            base_env(PACA_METRICS_ENABLED="true", PACA_METRICS_BEARER_TOKEN=token)
+        )
+
+
+def test_metrics_token_must_not_reuse_another_service_credential():
+    token = "shared-secret-" + ("x" * 40)
+    with pytest.raises(ConfigurationError, match="must not reuse another PACA credential"):
+        Settings.from_env(
+            base_env(
+                PACA_METRICS_ENABLED="true",
+                PACA_METRICS_BEARER_TOKEN=token,
+                PACA_OPA_BEARER_TOKEN=token,
+            )
+        )

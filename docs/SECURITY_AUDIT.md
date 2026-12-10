@@ -97,7 +97,7 @@ The `production_service/` package contains:
 - The database append-only audit trigger constrains the runtime role; it is not immutable against a privileged database administrator. Independent retention requires operating and verifying the separate export destination.
 - OAuth token audience/resource acceptance, client registration, key/secret custody and server-side token validation remain deployment responsibilities.
 - The current FastAPI request path does **not** invoke `DPoPValidator`. The DPoP module is a standalone utility with unit tests, not an active sender-constrained-token control in the gateway.
-- The current FastAPI request path does **not** wire `TraceparentParser` into middleware or propagate W3C trace context across OPA, PostgreSQL and downstream adapters. The telemetry module is a standalone utility with unit tests, not an end-to-end tracing implementation.
+- **Historical finding at the implementation baseline reviewed above:** the FastAPI request path did not wire `TraceparentParser` into middleware or propagate W3C trace context. The follow-up operations branch adds request-ID and W3C trace-context middleware, propagates unique child traceparent values to OPA and HTTP adapters, emits allow-listed JSON request logs, and exposes optional authenticated Prometheus counters/histograms. It does not add a full OpenTelemetry SDK/exporter, database spans, or tenant-level rate/quota enforcement.
 - The former `production_service/compose.sandbox.yaml` profile was stale: it referenced a missing `agent/Dockerfile` and old gateway environment-variable names. It is removed from the supported path. The separate `agent/security_harness/` is a test harness using a mock gateway and synthetic services, not a production gateway deployment.
 
 ## 4. Prototype review
@@ -161,7 +161,7 @@ The baseline review found the following inconsistencies:
 |---|---|---|
 | `production_service/compose.sandbox.yaml` | Broken/stale Compose profile: missing `agent/Dockerfile`, old OIDC variable names and no current CI validation | Remove; point readers to the separate, explicitly scoped test harness |
 | Duplicate remote OPA paragraph in `production_service/README.md` | Same operational instruction repeated twice | Keep one copy |
-| `production_service/paca_service/dpop.py` and `telemetry.py` | Not imported by the current gateway request path, but each has its own unit tests and a discrete utility API | Retain as standalone utilities; do not advertise as active controls |
+| `production_service/paca_service/dpop.py` and `telemetry.py` | DPoP remains a standalone utility. `telemetry.py` is now wired for request IDs, W3C trace-context propagation, JSON request logs and optional authenticated Prometheus metrics; it is not a full OpenTelemetry SDK/exporter | Retain; advertise only the request-correlation and metrics behavior actually wired |
 | `archive/paca-plus-plus-new/snapshot/` | Text-only recovery archive, not live Python source | Retain as an explicitly scoped archive |
 | `compiler/` and `legacy_policy_engine/` | Different experimental parser/emitter and legacy policy-engine scopes; the legacy package is separately named and has independent CI tests | Retain as separate packages; neither is a duplicate or runtime dependency of the production gateway |
 | `prototype/THREAT_MODEL.md` | Intentionally covers only the legacy in-memory engine | Retain; its scope is correctly explicit |

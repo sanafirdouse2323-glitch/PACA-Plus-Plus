@@ -1929,6 +1929,33 @@ def execute(
     )
 
 
+def test_internal_metrics_endpoint_requires_its_separate_bearer_token():
+    token = "metrics-token-" + ("x" * 40)
+    settings = replace(
+        make_settings(),
+        metrics_enabled=True,
+        metrics_bearer_token=token,
+    )
+    store = FakeStore()
+    app = create_app(
+        settings=settings,
+        store=store,
+        opa=FakeOPA(),
+        authenticator=FakeAuthenticator(),  # type: ignore[arg-type]
+        adapter_router=AdapterRouter([RecordingAdapter()]),
+    )
+    with TestClient(app) as client:
+        missing = client.get("/metrics")
+        invalid = client.get("/metrics", headers={"Authorization": "Bearer wrong"})
+        valid = client.get("/metrics", headers={"Authorization": f"Bearer {token}"})
+
+    assert missing.status_code == 401
+    assert invalid.status_code == 401
+    assert valid.status_code == 200
+    assert "paca_http_requests_total" in valid.text
+    assert "paca_http_request_duration_seconds" in valid.text
+
+
 def test_authentication_is_required_before_authorization():
     app, store, _, _ = make_client()
     with TestClient(app) as client:
