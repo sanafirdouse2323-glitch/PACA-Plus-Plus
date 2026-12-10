@@ -96,8 +96,13 @@ CREATE TABLE public.ai_applications (
   PRIMARY KEY (tenant_id, application_id), UNIQUE (tenant_id, workload_subject)
 );
 CREATE INDEX ai_applications_workload_idx ON public.ai_applications (tenant_id, workload_subject);
+-- Reproduce the live legacy review_id sequence name and a DEFAULT
+-- dependency without OWNED BY, as observed in the production inventory.
+CREATE SEQUENCE public.ai_application_reviews_review_id_seq;
 CREATE TABLE public.ai_application_reviews (
-  review_id uuid PRIMARY KEY, tenant_id text NOT NULL, application_id text NOT NULL,
+  review_id bigint PRIMARY KEY
+    DEFAULT nextval('public.ai_application_reviews_review_id_seq'::regclass),
+  tenant_id text NOT NULL, application_id text NOT NULL,
   previous_status text NOT NULL, status text NOT NULL, reviewer_id text NOT NULL,
   rationale text NOT NULL, conditions text, created_at timestamptz NOT NULL DEFAULT now(),
   FOREIGN KEY (tenant_id, application_id)
@@ -121,11 +126,11 @@ VALUES
   ('legacy-app:not-a-uuid', 'legacy-tenant-ci', 'legacy-workload-ci', 'Legacy AI',
    'legacy-owner-ci', 'approved', 'preserve legacy application', 'legacy-provider', 'legacy');
 INSERT INTO public.ai_application_reviews
-  (review_id, tenant_id, application_id, previous_status, status, reviewer_id, rationale, conditions)
+  (tenant_id, application_id, previous_status, status, reviewer_id, rationale, conditions)
 VALUES
-  ('00000000-0000-4000-8000-000000000001', 'legacy-tenant-ci',
-   'legacy-app:not-a-uuid', 'pending', 'approved', 'legacy-reviewer-ci',
-   'Legacy reviewer history must survive dump and restore.', 'legacy-condition');
+  ('legacy-tenant-ci', 'legacy-app:not-a-uuid', 'pending', 'approved',
+   'legacy-reviewer-ci', 'Legacy reviewer history must survive dump and restore.',
+   'legacy-condition');
 SQL
 
 # Recreate the three stale operational table ACLs visible in the production
@@ -294,6 +299,25 @@ AI_APPLICATION_REVIEWS_ROWS_BEFORE="$(admin_psql "$RESTORE_DB" --tuples-only --n
 [[ "$AI_APPLICATIONS_ROWS_BEFORE" =~ ^[0-9]+$ ]]
 [[ "$AI_APPLICATION_REVIEWS_ROWS_BEFORE" =~ ^[0-9]+$ ]]
 
+# A shared legacy review sequence must block schema migration before any DDL
+# commits. Verify transaction rollback, remove only the disposable external
+# consumer fixture, then repeat against the isolated restored database.
+admin_psql "$RESTORE_DB" <<'SQL'
+CREATE TABLE public.paca_legacy_review_sequence_consumer_fixture (
+  consumer_id BIGINT DEFAULT nextval('public.ai_application_reviews_review_id_seq'::regclass)
+);
+SQL
+if admin_psql "$RESTORE_DB" --file production_service/paca_service/schema.sql \
+  > "$WORK_DIR/shared-review-sequence-rejection.txt" 2>&1; then
+  echo "shared legacy review sequence dependency was not rejected" >&2
+  exit 1
+fi
+grep -q "legacy_registry_review_sequence_shared_dependency_review_required" \
+  "$WORK_DIR/shared-review-sequence-rejection.txt"
+admin_psql "$RESTORE_DB" --tuples-only --no-align \
+  -c "SELECT to_regclass('public.ai_application_reviews') IS NOT NULL AND to_regclass('public.ai_application_reviews_legacy') IS NULL AND to_regclass('public.ai_application_reviews_review_id_seq') IS NOT NULL AND (SELECT count(*) = ${AI_APPLICATION_REVIEWS_ROWS_BEFORE} FROM public.ai_application_reviews)" | grep -qx t
+admin_psql "$RESTORE_DB" -c "DROP TABLE public.paca_legacy_review_sequence_consumer_fixture;"
+
 # Apply the candidate migrations to the restored copy as the trusted administrator.
 admin_psql "$RESTORE_DB" --file production_service/paca_service/schema.sql
 admin_psql "$RESTORE_DB" --file production_service/paca_service/security_monitoring.sql
@@ -373,6 +397,23 @@ SELECT
         AND encode(key_material,'hex')=lower(:'context_key'))
  AND (SELECT count(*)=1 FROM ai_applications_legacy WHERE tenant_id='legacy-tenant-ci' AND application_id='legacy-app:not-a-uuid')
  AND (SELECT count(*)=1 FROM ai_application_reviews_legacy WHERE tenant_id='legacy-tenant-ci' AND application_id='legacy-app:not-a-uuid' AND reviewer_id='legacy-reviewer-ci')
+ AND (SELECT count(*)=1 FROM pg_class WHERE oid='public.ai_application_reviews_legacy_review_id_seq'::regclass AND relkind='S')
+ AND (SELECT count(*)=1 FROM pg_class WHERE oid='public.ai_application_reviews_review_id_seq'::regclass AND relkind='S')
+ AND (SELECT count(*)=1 FROM pg_depend default_dependency
+      JOIN pg_attrdef column_default ON default_dependency.classid='pg_attrdef'::regclass AND default_dependency.objid=column_default.oid
+      WHERE default_dependency.refclassid='pg_class'::regclass
+        AND default_dependency.refobjid='public.ai_application_reviews_legacy_review_id_seq'::regclass
+        AND column_default.adrelid='public.ai_application_reviews_legacy'::regclass)
+ AND (SELECT count(*)=1 FROM pg_depend default_dependency
+      JOIN pg_attrdef column_default ON default_dependency.classid='pg_attrdef'::regclass AND default_dependency.objid=column_default.oid
+      WHERE default_dependency.refclassid='pg_class'::regclass
+        AND default_dependency.refobjid='public.ai_application_reviews_review_id_seq'::regclass
+        AND column_default.adrelid='public.ai_application_reviews'::regclass)
+ AND (SELECT pg_get_userbyid(relowner)<>'paca_runtime'
+      AND NOT has_sequence_privilege('paca_runtime','public.ai_application_reviews_legacy_review_id_seq','USAGE')
+      AND NOT has_sequence_privilege('paca_runtime','public.ai_application_reviews_legacy_review_id_seq','SELECT')
+      AND NOT has_sequence_privilege('paca_runtime','public.ai_application_reviews_legacy_review_id_seq','UPDATE')
+      FROM pg_class WHERE oid='public.ai_application_reviews_legacy_review_id_seq'::regclass)
  AND (SELECT count(*)=1 FROM pg_constraint WHERE conrelid='public.ai_application_reviews_legacy'::regclass AND confrelid='public.ai_applications_legacy'::regclass AND contype='f' AND convalidated)
  AND (SELECT relrowsecurity AND relforcerowsecurity FROM pg_class WHERE oid='public.ai_applications_legacy'::regclass)
  AND (SELECT relrowsecurity AND relforcerowsecurity FROM pg_class WHERE oid='public.ai_application_reviews_legacy'::regclass)
