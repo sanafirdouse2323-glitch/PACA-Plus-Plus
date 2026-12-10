@@ -7,7 +7,7 @@ import re
 import ssl
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 
 class ConfigurationError(RuntimeError):
@@ -485,6 +485,9 @@ class Settings:
         analyst_timeout = _positive_float(
             env, "PACA_SECURITY_ANALYST_TIMEOUT_SECONDS", "8", 30
         )
+        raw_evidence_key = env.get("PACA_EVIDENCE_ENCRYPTION_KEY_HEX", "").strip()
+        database_password = urlsplit(database_url).password
+        decoded_database_password = unquote(database_password) if database_password else None
         if metrics_token is not None:
             protected_credentials = {
                 "PACA_TENANT_CONTEXT_HMAC_KEY": raw_context_key,
@@ -493,6 +496,8 @@ class Settings:
                 "PACA_API_BEARER_TOKEN": api_bearer_token,
                 "PACA_API_OAUTH_CLIENT_SECRET": api_oauth_client_secret,
                 "PACA_SECURITY_ANALYST_API_KEY": analyst_key,
+                "PACA_DATABASE_URL password": decoded_database_password,
+                "PACA_EVIDENCE_ENCRYPTION_KEY_HEX": raw_evidence_key or None,
             }
             for protected_value in protected_credentials.values():
                 if protected_value and hmac.compare_digest(
@@ -502,7 +507,6 @@ class Settings:
                         "PACA_METRICS_BEARER_TOKEN must not reuse another PACA credential."
                     )
 
-        raw_evidence_key = env.get("PACA_EVIDENCE_ENCRYPTION_KEY_HEX", "").strip()
         evidence_key_id = env.get("PACA_EVIDENCE_ENCRYPTION_KEY_ID", "v1").strip()
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", evidence_key_id):
             raise ConfigurationError("PACA_EVIDENCE_ENCRYPTION_KEY_ID must be a safe identifier.")
