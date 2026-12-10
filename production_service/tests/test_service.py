@@ -3600,6 +3600,31 @@ def test_enterprise_policy_requires_test_and_independent_review_then_redacts_bef
         )
         assert review_before_test.status_code == 409
         assert premature_activation.status_code == 409
+
+        # A DLP block on an otherwise allowed action is not proof that the
+        # explicit action allow-list is enforced during policy activation.
+        dlp_only_tests = client.post(
+            f"/v1/policies/{policy_id}/versions/1/test",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "cases": [
+                    {"action": "file.read", "channel": "input",
+                     "payload": {"message": "ordinary synthetic text"},
+                     "expected_outcome": "allow"},
+                    {"action": "file.read", "channel": "input",
+                     "payload": {"message": "Contact user@example.test"},
+                     "expected_outcome": "redact"},
+                    {"action": "file.read", "channel": "input",
+                     "payload": {"message": "4111 1111 1111 1111"},
+                     "expected_outcome": "block"},
+                ]
+            },
+        )
+        assert dlp_only_tests.status_code == 422
+        assert dlp_only_tests.json()["detail"]["code"] == (
+            "policy_test_action_denial_case_required"
+        )
+
         tests = client.post(
             f"/v1/policies/{policy_id}/versions/1/test",
             headers=auth_headers("signed-by-security"),
