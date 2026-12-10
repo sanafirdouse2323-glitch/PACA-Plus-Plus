@@ -21,7 +21,7 @@ A LangGraph adapter is an integration boundary, not a second policy engine. Ever
 
 ### Gate A — OPA runtime
 
-- Use the separately reviewed OPA 1.23.2 candidate image built from official static release assets with BuildKit SHA-256 verification for amd64 and arm64.
+- The integrated draft candidate builds OPA 1.23.2 from official static release assets with BuildKit SHA-256 verification for amd64 and arm64. It is not yet merged or deployed.
 - The exact final image must report OPA 1.23.2.
 - Run the repository's complete Rego unit/policy suite against the final image.
 - Run OPA allow, default-deny, remote JWT authentication, readiness, and API-to-OPA integration checks against that same image.
@@ -66,7 +66,7 @@ The report must identify the enforcement layer and reason code for each result. 
 
 ### Gate E — database migration integrity
 
-- Keep migration changes separate from the runtime hardening integration.
+- Keep PR #128 migration-preservation and migration-bundle-integrity changes separate from this runtime hardening integration until independently reviewed.
 - Preflight must bind evidence to the exact migration runner, manifest and SQL bundle bytes.
 - Apply only the exact immutable bundle whose digest was approved during preflight.
 - Preserve incompatible legacy relations and records; reject unknown consumers, ambiguous archive collisions, unexpected constraints, or signature drift.
@@ -80,7 +80,7 @@ The report must identify the enforcement layer and reason code for each result. 
 - Pin base images by immutable digest and validate the exact final runtime image.
 - Use a hash-locked Python dependency set for release builds.
 - Exclude secret, backup, local state and credential files in Docker build contexts via `.dockerignore`.
-- Add dependency and container vulnerability scanning, SBOM generation and release provenance appropriate to the prototype's deployment workflow.
+- Run CodeQL, pip-audit across production-service, agent-runtime, prototype and backup-runner dependencies, Trivy image inventory, SPDX SBOM generation and Dependabot updates. Trivy is initially report-only; its findings must be triaged before a blocking threshold is adopted.
 - Require review and CI checks on the exact commit before merging. CODEOWNERS text alone does not enforce branch protection.
 - The repository owner must enable and verify main-branch rules; a code change cannot configure remote repository protection automatically.
 
@@ -121,3 +121,11 @@ This hardening candidate does not:
 ## Completion criteria
 
 The integrated candidate is ready for independent review only when Gates A–H have exact-commit evidence or explicitly recorded external blockers. A green workflow is evidence of that workflow's tests, not proof of production deployment safety or enterprise-wide security.
+
+## Integrated implementation snapshot — 10 December 2026
+
+The current draft combines the prior LangGraph/S3 hardening candidate with OPA 1.23.2, enterprise policy-activation evidence enforcement, telemetry/metrics, build-context protections and the new supply-chain workflow. The combined code has not yet completed validation on its latest exact commit.
+
+The first pip-audit run found seven advisory records affecting cryptography 47.0.0 (three distinct CVEs plus a wheel/OpenSSL advisory). The candidate now requires cryptography 51.0.1 or later within the 51.x line in the production service and backup runner, and the backup runner has its own dependency manifest and audit matrix entry. The next exact-head pip-audit run must show zero known vulnerabilities for all four Python components before this gate is considered passed.
+
+The integration preserves PR #128's migration changes as a separate review and execution gate. The candidate does not authorize migration or deployment.
