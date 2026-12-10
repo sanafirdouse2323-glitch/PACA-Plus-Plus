@@ -648,6 +648,20 @@ def test_key_bootstrap_reads_material_from_environment_not_shell_interpolation()
     assert "decode('$PACA_TENANT_CONTEXT_HMAC_KEY'" not in key_bootstrap
 
 
+def test_backup_runner_base_image_is_pinned_by_digest() -> None:
+    dockerfile_path = (
+        pathlib.Path(__file__).resolve().parents[1] / "Dockerfile.backup-runner"
+    )
+    dockerfile = dockerfile_path.read_text(encoding="utf-8")
+    base_line = next(
+        line for line in dockerfile.splitlines() if line.startswith("FROM postgres:")
+    )
+    assert base_line.startswith("FROM postgres:18.7-bookworm@sha256:")
+    digest = base_line.split("@sha256:", 1)[1]
+    assert len(digest) == 64
+    assert all(character in "0123456789abcdef" for character in digest)
+
+
 def test_migration_bundle_manifest_binds_all_execution_inputs(tmp_path: pathlib.Path) -> None:
     (tmp_path / "migrations").mkdir()
     (tmp_path / "railway_prototype_migrate.py").write_text("helper-v1", encoding="utf-8")
