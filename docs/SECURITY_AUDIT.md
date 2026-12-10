@@ -212,3 +212,37 @@ Before sensitive production use or claims of comparative effectiveness:
 
 Until that evidence exists, describe PACA++ as a security-engineering prototype with tested properties and explicitly documented residual risks—not as a production-certified security platform.
 
+
+
+## 11. Live Railway readiness snapshot (10 December 2026)
+
+This section records a read-only inspection of the backend Railway project `paca-plus-plus-prototype` production environment. The separate `PACA-Plus-Plus-Demo` project is not part of this backend deployment.
+
+### API and OPA deployment state
+
+- The latest API deployment, `c60146c1-1f09-4f8f-9dc6-0b2707247d34`, reports Railway deployment status `SUCCESS`; its deployed source commit is `0c5405e1745d12f9d7f916a5624a2d5ea2d42686`. That commit is 15 commits behind the reviewed `main` baseline `7d802d6cc83712d238d4acf938b77fd4a33629dd`.
+- The API's configured start command is `python -m paca_service.maintenance`. This listener is deliberately fail-closed: only `GET` and `HEAD /readyz` return 200; other paths and methods return 503. The maintenance tests are in `production_service/tests/test_maintenance.py`. A Railway `SUCCESS`/online state therefore means the maintenance listener is running, not that the authorization gateway is serving protected actions.
+- Sampled API HTTP logs contain 503 responses consistent with that maintenance behavior. Do not interpret these as successful API authorization traffic.
+- A staged environment patch (`6367146b-1492-4438-bb30-4c919892c18d`) contains nine non-destructive changes across API and OPA. It is still staged, not deployed. Its API source candidate is `08b8c90f09586d1caa85c3720958cb5d7e54b4de`, which is 20 commits behind the reviewed `main` baseline. The staged changes do not replace the maintenance start command. Committing this patch alone would therefore neither bring the API to current `main` nor restore the normal gateway process.
+- The staged OPA source is the dedicated branch commit `6e0c07bb46f67d9b8a0b936d31d03687db4f3216`; keep that branch separate from `main`. The OPA candidate CI workflow passed. The dedicated branch's root `data.json` revision marker matches `production_service/opa/data.json`, and its root `policies/authz.rego` is byte-identical to the nested candidate policy. The staged `PACA_EXPECTED_POLICY_REVISION` value is redacted by Railway, so this inspection cannot independently prove that the staged API variable equals the bundle digest. A synthetic OPA decision and API readiness check are still required after a properly reviewed matched release.
+- The deployed OPA logs report version 1.21.3. Its Dockerfile pins that version by image digest. The log's newer-version notice is a maintenance item, not by itself proof of a vulnerability or justification for an untested version change.
+
+### Database and migration prerequisites
+
+- PostgreSQL is version 18.7, standalone (one node), with point-in-time recovery disabled. The database volume has no Railway backup schedule and the backup listing returned zero backups.
+- The `paca-prod-backups` bucket exists, but bucket existence is not proof of an encrypted database backup, authenticated recovery sidecar, successful isolated restore, retention configuration or independent key custody. This inspection did not enumerate bucket objects.
+- The database health audit returned no critical findings, no blocked queries, no deadlocks and no invalid indexes. It did report that `pg_stat_statements` is not installed and identified two equivalent indexes on `public.ai_applications_legacy`. No index was dropped and no database setting or extension was changed.
+- The migration runner's live start command remains `/opt/paca-venv/bin/python /app/railway_prototype_backup.py`. Its latest successful run produced a read-only privilege/catalogue inventory. It did not run `railway_prototype_migrate.py` in digest-bound `preflight` mode and did not apply DDL. The current runner variable-name inventory did not include `PACA_MIGRATION_PREFLIGHT_SHA256`; no current migration preflight digest is established by this inspection.
+- The inventory showed no active database sessions in the sampled query and no rows in the inspected legacy operational and AI-registry tables. That is a database snapshot, not proof that external clients, scheduled jobs or offline consumers do not exist.
+- The migration's required `PACA_MIGRATION_LEGACY_CONSUMERS_REVIEWED=true` value is a human attestation. It must not be inferred from an empty session list or a catalogue query. A fresh encrypted backup, authenticated recovery evidence, a successful isolated restore, a fresh digest-bound migration preflight, complete dependency review and explicit apply authorization remain prerequisites. No production DDL was run during this inspection.
+
+### Open pull requests and repository validation
+
+- `main` at `7d802d6cc83712d238d4acf938b77fd4a33629dd` has four successful push workflows: production service, prototype/hardening, LangGraph adapter and compiler regressions.
+- PR #112 remains open. Its head is 18 commits ahead of and 21 commits behind current `main`; GitHub reports it is not mergeable. Its retrieved PR-head workflow runs passed, but the branch must be reconciled with current `main` and revalidated before merge.
+- PR #113 remains open. Its head is 77 commits ahead of and 21 commits behind current `main`; GitHub reports it is mergeable, but its retrieved PR-head workflow runs target the older branch base. It changes 40 files and includes production-service telemetry/configuration, workflow and ingress-template changes. Reconcile it with current `main`, rerun the complete checks on the updated head, and review the production-service diff before merge.
+- Required branch-protection enforcement remains unverified. Green workflow runs are evidence that those jobs passed; they are not proof that GitHub blocks merges when checks fail.
+
+### Decision
+
+The backend is **not ready to resume protected API traffic or apply schema migrations** on the evidence above. Keep the API in maintenance mode and preserve the staged Railway patch unchanged until a current-main API/OPA pair, matching policy revision, backup/restore evidence, reviewed migration preflight and external-consumer attestation are all verified. This snapshot is an operational evidence record, not a production approval or independent security assessment.
