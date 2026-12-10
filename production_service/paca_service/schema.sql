@@ -1323,6 +1323,18 @@ BEGIN
                 IF v_unexpected_history_fks > 0 THEN
                     RAISE EXCEPTION 'legacy_ai_risk_history_external_foreign_key_review_required';
                 END IF;
+                IF NOT EXISTS (
+                    SELECT 1
+                    FROM pg_constraint
+                    WHERE contype = 'f'
+                      AND conrelid = v_history_oid
+                      AND confrelid = v_risk_oid
+                      AND convalidated
+                      AND pg_get_constraintdef(oid) LIKE
+                          'FOREIGN KEY (risk_id) REFERENCES ai_risks(risk_id)%'
+                ) THEN
+                    RAISE EXCEPTION 'legacy_ai_risk_history_risk_foreign_key_review_required';
+                END IF;
 
                 FOR v_index IN
                     SELECT index_relation.relname
