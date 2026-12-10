@@ -166,6 +166,9 @@ def test_postflight_checks_legacy_table_column_and_sequence_privileges() -> None
     assert "ai_risk_history_old_shape" in migration.LEGACY_REGISTRY_SHAPE_SQL
     assert "ai_risks_legacy_application_fk_valid" in migration.LEGACY_REGISTRY_SHAPE_SQL
     assert "risk_application_fk.conkey" in migration.LEGACY_REGISTRY_SHAPE_SQL
+    assert "ai_risks_legacy_shape_valid" in migration.LEGACY_REGISTRY_SHAPE_SQL
+    assert "ai_risk_history_legacy_shape_valid" in migration.LEGACY_REGISTRY_SHAPE_SQL
+    assert "'risk_registry_schema_valid'" in migration.POSTFLIGHT_SQL
     assert "application_id" in migration.LEGACY_REGISTRY_SHAPE_SQL
     assert "reviewer_id" in migration.LEGACY_REGISTRY_SHAPE_SQL
     assert "BEGIN READ ONLY" in migration.LEGACY_REGISTRY_SHAPE_SQL
@@ -183,11 +186,13 @@ def test_registry_row_count_sources_and_postflight_are_shape_gated() -> None:
         "ai_risks_exists": True,
         "ai_risks_old_shape": True,
         "ai_risks_legacy_exists": False,
+        "ai_risks_legacy_shape_valid": False,
         "ai_risks_current_shape": False,
         "ai_risks_legacy_application_fk_valid": True,
         "ai_risk_history_exists": True,
         "ai_risk_history_old_shape": True,
         "ai_risk_history_legacy_exists": False,
+        "ai_risk_history_legacy_shape_valid": False,
         "ai_risk_history_current_shape": False,
     }
     sources = migration._legacy_registry_count_sources(shape)
@@ -230,11 +235,13 @@ def test_registry_preflight_supports_absent_and_already_archived_tables() -> Non
         "ai_risks_exists": False,
         "ai_risks_old_shape": False,
         "ai_risks_legacy_exists": False,
+        "ai_risks_legacy_shape_valid": False,
         "ai_risks_current_shape": False,
         "ai_risks_legacy_application_fk_valid": True,
         "ai_risk_history_exists": False,
         "ai_risk_history_old_shape": False,
         "ai_risk_history_legacy_exists": False,
+        "ai_risk_history_legacy_shape_valid": False,
         "ai_risk_history_current_shape": False,
     }
     assert migration._legacy_registry_count_sources(absent) == {
@@ -265,11 +272,13 @@ def test_registry_preflight_supports_absent_and_already_archived_tables() -> Non
         "ai_risks_exists": False,
         "ai_risks_old_shape": False,
         "ai_risks_legacy_exists": True,
+        "ai_risks_legacy_shape_valid": True,
         "ai_risks_current_shape": False,
         "ai_risks_legacy_application_fk_valid": True,
         "ai_risk_history_exists": False,
         "ai_risk_history_old_shape": False,
         "ai_risk_history_legacy_exists": True,
+        "ai_risk_history_legacy_shape_valid": True,
         "ai_risk_history_current_shape": False,
     }
     sources = migration._legacy_registry_count_sources(archived)
@@ -284,6 +293,56 @@ def test_registry_preflight_supports_absent_and_already_archived_tables() -> Non
     assert "count(*) FROM public.ai_application_reviews_legacy" in counts_sql
 
 
+def test_registry_preflight_rejects_unverified_archived_risk_schema() -> None:
+    shape = {
+        "ai_applications_old_shape": False,
+        "ai_applications_legacy_exists": True,
+        "ai_application_reviews_old_shape": False,
+        "ai_application_reviews_legacy_exists": True,
+        "ai_risks_exists": False,
+        "ai_risks_old_shape": False,
+        "ai_risks_legacy_exists": True,
+        "ai_risks_legacy_shape_valid": False,
+        "ai_risks_current_shape": False,
+        "ai_risks_legacy_application_fk_valid": True,
+        "ai_risk_history_exists": False,
+        "ai_risk_history_old_shape": False,
+        "ai_risk_history_legacy_exists": False,
+        "ai_risk_history_legacy_shape_valid": False,
+        "ai_risk_history_current_shape": False,
+    }
+    with pytest.raises(
+        migration.MigrationError,
+        match="archived_ai_risks_schema_review_required",
+    ):
+        migration._legacy_registry_count_sources(shape)
+
+
+def test_registry_preflight_rejects_unverified_archived_risk_history_schema() -> None:
+    shape = {
+        "ai_applications_old_shape": False,
+        "ai_applications_legacy_exists": True,
+        "ai_application_reviews_old_shape": False,
+        "ai_application_reviews_legacy_exists": True,
+        "ai_risks_exists": False,
+        "ai_risks_old_shape": False,
+        "ai_risks_legacy_exists": True,
+        "ai_risks_legacy_shape_valid": True,
+        "ai_risks_current_shape": False,
+        "ai_risks_legacy_application_fk_valid": True,
+        "ai_risk_history_exists": False,
+        "ai_risk_history_old_shape": False,
+        "ai_risk_history_legacy_exists": True,
+        "ai_risk_history_legacy_shape_valid": False,
+        "ai_risk_history_current_shape": False,
+    }
+    with pytest.raises(
+        migration.MigrationError,
+        match="archived_ai_risk_history_schema_review_required",
+    ):
+        migration._legacy_registry_count_sources(shape)
+
+
 def test_registry_preflight_rejects_ambiguous_archive_name_collision() -> None:
     shape = {
         "ai_applications_old_shape": True,
@@ -293,11 +352,13 @@ def test_registry_preflight_rejects_ambiguous_archive_name_collision() -> None:
         "ai_risks_exists": False,
         "ai_risks_old_shape": False,
         "ai_risks_legacy_exists": False,
+        "ai_risks_legacy_shape_valid": False,
         "ai_risks_current_shape": False,
         "ai_risks_legacy_application_fk_valid": True,
         "ai_risk_history_exists": False,
         "ai_risk_history_old_shape": False,
         "ai_risk_history_legacy_exists": False,
+        "ai_risk_history_legacy_shape_valid": False,
         "ai_risk_history_current_shape": False,
     }
     with pytest.raises(
@@ -316,11 +377,13 @@ def test_registry_preflight_rejects_legacy_risk_without_application_fk() -> None
         "ai_risks_exists": True,
         "ai_risks_old_shape": True,
         "ai_risks_legacy_exists": False,
+        "ai_risks_legacy_shape_valid": False,
         "ai_risks_current_shape": False,
         "ai_risks_legacy_application_fk_valid": False,
         "ai_risk_history_exists": True,
         "ai_risk_history_old_shape": True,
         "ai_risk_history_legacy_exists": False,
+        "ai_risk_history_legacy_shape_valid": False,
         "ai_risk_history_current_shape": False,
     }
     with pytest.raises(
@@ -339,11 +402,13 @@ def test_registry_preflight_accepts_current_risk_pair() -> None:
         "ai_risks_exists": True,
         "ai_risks_old_shape": False,
         "ai_risks_legacy_exists": False,
+        "ai_risks_legacy_shape_valid": False,
         "ai_risks_current_shape": True,
         "ai_risks_legacy_application_fk_valid": True,
         "ai_risk_history_exists": True,
         "ai_risk_history_old_shape": False,
         "ai_risk_history_legacy_exists": False,
+        "ai_risk_history_legacy_shape_valid": False,
         "ai_risk_history_current_shape": True,
     }
     assert migration._legacy_registry_count_sources(shape) == {
@@ -363,11 +428,13 @@ def test_registry_preflight_rejects_unknown_existing_risk_shape() -> None:
         "ai_risks_exists": True,
         "ai_risks_old_shape": False,
         "ai_risks_legacy_exists": False,
+        "ai_risks_legacy_shape_valid": False,
         "ai_risks_current_shape": False,
         "ai_risks_legacy_application_fk_valid": True,
         "ai_risk_history_exists": False,
         "ai_risk_history_old_shape": False,
         "ai_risk_history_legacy_exists": False,
+        "ai_risk_history_legacy_shape_valid": False,
         "ai_risk_history_current_shape": False,
     }
     with pytest.raises(migration.MigrationError, match="ai_risks_unrecognized_schema_review_required"):
@@ -383,11 +450,13 @@ def test_registry_preflight_rejects_orphaned_legacy_risk_history_archive() -> No
         "ai_risks_exists": True,
         "ai_risks_old_shape": True,
         "ai_risks_legacy_exists": False,
+        "ai_risks_legacy_shape_valid": False,
         "ai_risks_current_shape": False,
         "ai_risks_legacy_application_fk_valid": True,
         "ai_risk_history_exists": False,
         "ai_risk_history_old_shape": False,
         "ai_risk_history_legacy_exists": True,
+        "ai_risk_history_legacy_shape_valid": True,
         "ai_risk_history_current_shape": False,
     }
     with pytest.raises(
@@ -406,11 +475,13 @@ def test_registry_preflight_rejects_inconsistent_legacy_risk_pair() -> None:
         "ai_risks_exists": True,
         "ai_risks_old_shape": True,
         "ai_risks_legacy_exists": False,
+        "ai_risks_legacy_shape_valid": False,
         "ai_risks_current_shape": False,
         "ai_risks_legacy_application_fk_valid": True,
         "ai_risk_history_exists": True,
         "ai_risk_history_old_shape": False,
         "ai_risk_history_legacy_exists": False,
+        "ai_risk_history_legacy_shape_valid": False,
         "ai_risk_history_current_shape": False,
     }
     with pytest.raises(
@@ -429,11 +500,13 @@ def test_registry_preflight_requires_boolean_catalogue_shape_flags() -> None:
         "ai_risks_exists": False,
         "ai_risks_old_shape": False,
         "ai_risks_legacy_exists": False,
+        "ai_risks_legacy_shape_valid": False,
         "ai_risks_current_shape": False,
         "ai_risks_legacy_application_fk_valid": True,
         "ai_risk_history_exists": False,
         "ai_risk_history_old_shape": False,
         "ai_risk_history_legacy_exists": False,
+        "ai_risk_history_legacy_shape_valid": False,
         "ai_risk_history_current_shape": False,
     }
     with pytest.raises(
@@ -603,11 +676,13 @@ def test_preflight_is_the_default_and_never_runs_migrations(
                 "ai_risks_exists": False,
                 "ai_risks_old_shape": False,
                 "ai_risks_legacy_exists": False,
+        "ai_risks_legacy_shape_valid": False,
                 "ai_risks_current_shape": False,
         "ai_risks_legacy_application_fk_valid": True,
                 "ai_risk_history_exists": False,
                 "ai_risk_history_old_shape": False,
                 "ai_risk_history_legacy_exists": False,
+        "ai_risk_history_legacy_shape_valid": False,
                 "ai_risk_history_current_shape": False,
             }) + "\n"
         if label == "legacy_registry_row_count_preflight":
