@@ -357,6 +357,8 @@ POLICY_ASSIGNMENTS_ROWS_BEFORE="$(admin_psql "$RESTORE_DB" --tuples-only --no-al
 POLICY_VERSIONS_ROWS_BEFORE="$(admin_psql "$RESTORE_DB" --tuples-only --no-align -c "SELECT count(*) FROM public.policy_versions")"
 AI_APPLICATIONS_ROWS_BEFORE="$(admin_psql "$RESTORE_DB" --tuples-only --no-align -c "SELECT count(*) FROM public.ai_applications")"
 AI_APPLICATION_REVIEWS_ROWS_BEFORE="$(admin_psql "$RESTORE_DB" --tuples-only --no-align -c "SELECT count(*) FROM public.ai_application_reviews")"
+AI_RISKS_ROWS_BEFORE="$(admin_psql "$RESTORE_DB" --tuples-only --no-align -c "SELECT count(*) FROM public.ai_risks")"
+AI_RISK_HISTORY_ROWS_BEFORE="$(admin_psql "$RESTORE_DB" --tuples-only --no-align -c "SELECT count(*) FROM public.ai_risk_history")"
 AI_APPLICATION_REVIEWS_SEQUENCE_OID_BEFORE="$(admin_psql "$RESTORE_DB" --tuples-only --no-align -c "SELECT 'public.ai_application_reviews_review_id_seq'::regclass::oid")"
 AI_APPLICATION_REVIEWS_SEQUENCE_STATE_BEFORE="$(admin_psql "$RESTORE_DB" --tuples-only --no-align -c "SELECT last_value::text || ':' || is_called::text FROM public.ai_application_reviews_review_id_seq")"
 printf 'Legacy review sequence raw capture: oid=<%s> state=<%s>\\n' \
@@ -377,6 +379,8 @@ echo "Legacy review sequence before migration: oid=$AI_APPLICATION_REVIEWS_SEQUE
 [[ "$POLICY_VERSIONS_ROWS_BEFORE" =~ ^[0-9]+$ ]]
 [[ "$AI_APPLICATIONS_ROWS_BEFORE" =~ ^[0-9]+$ ]]
 [[ "$AI_APPLICATION_REVIEWS_ROWS_BEFORE" =~ ^[0-9]+$ ]]
+[[ "$AI_RISKS_ROWS_BEFORE" =~ ^[0-9]+$ ]]
+[[ "$AI_RISK_HISTORY_ROWS_BEFORE" =~ ^[0-9]+$ ]]
 
 # A shared legacy review sequence must block schema migration before any DDL
 # commits. Verify transaction rollback, remove only the disposable external
