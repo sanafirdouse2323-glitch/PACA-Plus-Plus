@@ -1288,6 +1288,49 @@ BEGIN
                 RAISE EXCEPTION 'legacy_ai_risk_external_foreign_key_review_required';
             END IF;
 
+            -- The legacy risk table must retain its tenant/application FK to
+            -- the archived application registry. Do not silently quarantine
+            -- a detached or differently-bound risk register.
+            IF to_regclass('public.ai_applications_legacy') IS NULL
+               OR NOT EXISTS (
+                    SELECT 1
+                    FROM pg_constraint AS risk_application_fk
+                    WHERE risk_application_fk.contype = 'f'
+                      AND risk_application_fk.conrelid = v_risk_oid
+                      AND risk_application_fk.confrelid = to_regclass('public.ai_applications_legacy')
+                      AND risk_application_fk.convalidated
+                      AND risk_application_fk.conkey = ARRAY[
+                          (
+                              SELECT attnum FROM pg_attribute
+                              WHERE attrelid = v_risk_oid
+                                AND attname = 'tenant_id'
+                                AND NOT attisdropped
+                          ),
+                          (
+                              SELECT attnum FROM pg_attribute
+                              WHERE attrelid = v_risk_oid
+                                AND attname = 'application_id'
+                                AND NOT attisdropped
+                          )
+                      ]::smallint[]
+                      AND risk_application_fk.confkey = ARRAY[
+                          (
+                              SELECT attnum FROM pg_attribute
+                              WHERE attrelid = to_regclass('public.ai_applications_legacy')
+                                AND attname = 'tenant_id'
+                                AND NOT attisdropped
+                          ),
+                          (
+                              SELECT attnum FROM pg_attribute
+                              WHERE attrelid = to_regclass('public.ai_applications_legacy')
+                                AND attname = 'application_id'
+                                AND NOT attisdropped
+                          )
+                      ]::smallint[]
+                ) THEN
+                RAISE EXCEPTION 'legacy_ai_risk_application_foreign_key_review_required';
+            END IF;
+
             IF v_history_oid IS NOT NULL THEN
                 SELECT
                     EXISTS (
