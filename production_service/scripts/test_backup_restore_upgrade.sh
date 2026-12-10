@@ -131,6 +131,70 @@ VALUES
   ('legacy-tenant-ci', 'legacy-app:not-a-uuid', 'pending', 'approved',
    'legacy-reviewer-ci', 'Legacy reviewer history must survive dump and restore.',
    'legacy-condition');
+
+-- Reproduce the deployed pre-gateway risk register and its history FK. These
+-- legacy rows must remain intact under archive names after the UUID schema runs.
+CREATE TABLE public.ai_risks (
+  risk_id uuid PRIMARY KEY,
+  tenant_id text NOT NULL,
+  application_id text NOT NULL,
+  title text NOT NULL,
+  severity text NOT NULL,
+  likelihood text NOT NULL,
+  impact text NOT NULL,
+  mitigation text NOT NULL,
+  owner_id text NOT NULL,
+  residual_risk text NOT NULL,
+  status text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  FOREIGN KEY (tenant_id, application_id)
+    REFERENCES public.ai_applications (tenant_id, application_id)
+);
+CREATE INDEX ai_risks_tenant_status_legacy_idx
+  ON public.ai_risks (tenant_id, status);
+CREATE TABLE public.ai_risk_history (
+  history_id bigint PRIMARY KEY,
+  tenant_id text NOT NULL,
+  risk_id uuid NOT NULL,
+  severity text NOT NULL,
+  likelihood text NOT NULL,
+  impact text NOT NULL,
+  mitigation text NOT NULL,
+  residual_risk text NOT NULL,
+  status text NOT NULL,
+  reviewer_id text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  FOREIGN KEY (risk_id) REFERENCES public.ai_risks (risk_id)
+);
+CREATE INDEX ai_risk_history_risk_legacy_idx
+  ON public.ai_risk_history (risk_id, created_at DESC);
+ALTER TABLE public.ai_risks ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.ai_risks FORCE ROW LEVEL SECURITY;
+CREATE POLICY ai_risks_tenant_legacy_isolation ON public.ai_risks
+  USING (tenant_id = public.paca_current_tenant_id())
+  WITH CHECK (tenant_id = public.paca_current_tenant_id());
+ALTER TABLE public.ai_risk_history ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.ai_risk_history FORCE ROW LEVEL SECURITY;
+CREATE POLICY ai_risk_history_tenant_legacy_isolation ON public.ai_risk_history
+  USING (tenant_id = public.paca_current_tenant_id())
+  WITH CHECK (tenant_id = public.paca_current_tenant_id());
+INSERT INTO public.ai_risks (
+  risk_id, tenant_id, application_id, title, severity, likelihood,
+  impact, mitigation, owner_id, residual_risk, status
+) VALUES (
+  '00000000-0000-4000-8000-000000000101', 'legacy-tenant-ci',
+  'legacy-app:not-a-uuid', 'Legacy risk record', 'high', 'likely', 'high',
+  'Retain original mitigation text', 'legacy-risk-owner', 'medium', 'open'
+);
+INSERT INTO public.ai_risk_history (
+  history_id, tenant_id, risk_id, severity, likelihood, impact,
+  mitigation, residual_risk, status, reviewer_id
+) VALUES (
+  7001, 'legacy-tenant-ci', '00000000-0000-4000-8000-000000000101',
+  'high', 'likely', 'high', 'Retain original mitigation text',
+  'medium', 'open', 'legacy-risk-reviewer'
+);
 SQL
 
 # Recreate the three stale operational table ACLs visible in the production
