@@ -1145,6 +1145,16 @@ BEGIN
             EXISTS (
                 SELECT 1 FROM information_schema.columns
                 WHERE table_schema = 'public' AND table_name = 'ai_risks'
+                  AND column_name = 'tenant_id' AND udt_name = 'text'
+            )
+            AND EXISTS (
+                SELECT 1 FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'ai_risks'
+                  AND column_name = 'risk_id' AND udt_name = 'uuid'
+            )
+            AND EXISTS (
+                SELECT 1 FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'ai_risks'
                   AND column_name = 'application_id' AND udt_name = 'text'
             )
             AND EXISTS (
@@ -1171,6 +1181,11 @@ BEGIN
 
         IF NOT v_risk_is_legacy AND NOT (
             EXISTS (
+                SELECT 1 FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'ai_risks'
+                  AND column_name = 'tenant_id' AND udt_name = 'text'
+            )
+            AND EXISTS (
                 SELECT 1 FROM information_schema.columns
                 WHERE table_schema = 'public' AND table_name = 'ai_risks'
                   AND column_name = 'application_id' AND udt_name = 'uuid'
@@ -1222,6 +1237,11 @@ BEGIN
                 EXISTS (
                     SELECT 1 FROM information_schema.columns
                     WHERE table_schema = 'public' AND table_name = 'ai_risk_history'
+                      AND column_name = 'risk_id' AND udt_name = 'uuid'
+                )
+                AND EXISTS (
+                    SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public' AND table_name = 'ai_risk_history'
                       AND column_name = 'actor_subject'
                 )
                 AND EXISTS (
@@ -1267,6 +1287,11 @@ BEGIN
             IF v_history_oid IS NOT NULL THEN
                 SELECT
                     EXISTS (
+                        SELECT 1 FROM information_schema.columns
+                        WHERE table_schema = 'public' AND table_name = 'ai_risk_history'
+                          AND column_name = 'risk_id' AND udt_name = 'uuid'
+                    )
+                    AND EXISTS (
                         SELECT 1 FROM information_schema.columns
                         WHERE table_schema = 'public' AND table_name = 'ai_risk_history'
                           AND column_name = 'reviewer_id'
