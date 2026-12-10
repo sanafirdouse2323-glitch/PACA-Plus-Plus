@@ -299,6 +299,7 @@ AI_APPLICATION_REVIEWS_SEQUENCE_STATE_BEFORE="$(admin_psql "$RESTORE_DB" --tuple
 [[ "$AI_APPLICATION_REVIEWS_SEQUENCE_STATE_BEFORE" =~ ^([0-9]+):(t|f)$ ]]
 AI_APPLICATION_REVIEWS_SEQUENCE_LAST_VALUE_BEFORE="${BASH_REMATCH[1]}"
 AI_APPLICATION_REVIEWS_SEQUENCE_IS_CALLED_BEFORE="${BASH_REMATCH[2]}"
+echo "Legacy review sequence before migration: oid=$AI_APPLICATION_REVIEWS_SEQUENCE_OID_BEFORE state=$AI_APPLICATION_REVIEWS_SEQUENCE_STATE_BEFORE"
 [[ "$INCIDENTS_ROWS_BEFORE" =~ ^[0-9]+$ ]]
 [[ "$POLICY_ASSIGNMENTS_ROWS_BEFORE" =~ ^[0-9]+$ ]]
 [[ "$POLICY_VERSIONS_ROWS_BEFORE" =~ ^[0-9]+$ ]]
@@ -398,6 +399,11 @@ admin_psql "$RESTORE_DB" --set=context_key_id="$PACA_TENANT_CONTEXT_KEY_ID" \
   --set=review_sequence_is_called="$AI_APPLICATION_REVIEWS_SEQUENCE_IS_CALLED_BEFORE" \
   --tuples-only --no-align <<'SQL' | grep -qx t
 SELECT
+ (SELECT oid = :'review_sequence_oid'::oid
+  FROM pg_class WHERE oid='public.ai_application_reviews_legacy_review_id_seq'::regclass) AS legacy_sequence_oid_preserved,
+ (SELECT last_value = :'review_sequence_last_value'::bigint
+  AND is_called = :'review_sequence_is_called'::boolean
+  FROM public.ai_application_reviews_legacy_review_id_seq) AS legacy_sequence_state_preserved,
  (SELECT count(*)=1 FROM protected_resources WHERE tenant_id='upgrade-tenant-ci' AND resource_id='upgrade-file-ci')
  AND (SELECT count(*)=1 FROM authz_permits WHERE permit_id='00000000-0000-4000-8000-000000000010' AND status='succeeded')
  AND (SELECT count(*)=1 FROM authz_executions WHERE execution_id='00000000-0000-4000-8000-000000000020' AND status='succeeded' AND result_json='{"preserved":true}'::jsonb)
@@ -637,6 +643,7 @@ SQL
 LEGACY_REVIEW_SEQUENCE_NEXT="$(admin_psql "$RESTORE_DB" --tuples-only --no-align \
   -c "SELECT nextval('public.ai_application_reviews_legacy_review_id_seq'::regclass)")"
 [[ "$LEGACY_REVIEW_SEQUENCE_NEXT" =~ ^[0-9]+$ ]]
+echo "Legacy review sequence after migration: next=$LEGACY_REVIEW_SEQUENCE_NEXT expected=$((AI_APPLICATION_REVIEWS_SEQUENCE_LAST_VALUE_BEFORE + 1))"
 [[ "$LEGACY_REVIEW_SEQUENCE_NEXT" -eq $((AI_APPLICATION_REVIEWS_SEQUENCE_LAST_VALUE_BEFORE + 1)) ]]
 
 # Execute the exact SQL postflight statements shipped by the migration helper
