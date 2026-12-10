@@ -33,12 +33,16 @@ jobs:
         run: |
           mkdir -p generated-locks
           pip-compile --generate-hashes --output-file generated-locks/production-service-runtime-base.txt production_service/pyproject.toml
-          pip-compile --generate-hashes --output-file generated-locks/production-service-runtime.txt generated-locks/production-service-runtime-base.txt production_service/build-requirements.txt
+          printf '%s\n' '-r generated-locks/production-service-runtime-base.txt' '-r production_service/build-requirements.txt' > generated-locks/production-service-runtime.in
+          pip-compile --generate-hashes --output-file generated-locks/production-service-runtime.txt generated-locks/production-service-runtime.in
           pip-compile --generate-hashes --extra dev --extra audit-export --output-file generated-locks/production-service-test-base.txt production_service/pyproject.toml
-          pip-compile --generate-hashes --output-file generated-locks/production-service-test.txt generated-locks/production-service-test-base.txt production_service/build-requirements.txt
+          printf '%s\n' '-r generated-locks/production-service-test-base.txt' '-r production_service/build-requirements.txt' > generated-locks/production-service-test.in
+          pip-compile --generate-hashes --output-file generated-locks/production-service-test.txt generated-locks/production-service-test.in
+          pip-compile --generate-hashes --extra web --extra test --output-file generated-locks/prototype-base.txt prototype/pyproject.toml
+          printf '%s\n' '-r generated-locks/prototype-base.txt' '-r prototype/build-requirements.txt' > generated-locks/prototype.in
+          pip-compile --generate-hashes --output-file generated-locks/prototype.txt generated-locks/prototype.in
           pip-compile --generate-hashes --output-file generated-locks/backup-runner.txt production_service/requirements-backup-runner.txt
           pip-compile --generate-hashes --output-file generated-locks/agent-runtime.txt agent/requirements-langgraph.txt
-          pip-compile --generate-hashes --extra web --extra test --output-file generated-locks/prototype.txt prototype/pyproject.toml
       - name: Upload generated hash locks
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
