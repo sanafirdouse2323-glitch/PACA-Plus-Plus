@@ -748,6 +748,10 @@ admin_psql "$RESTORE_DB" --tuples-only --no-align \
 admin_psql "$RESTORE_DB" --tuples-only --no-align \
   -c "SELECT count(*)=1 FROM pg_constraint WHERE conrelid='public.ai_risk_history_legacy'::regclass AND confrelid='public.ai_risks_legacy'::regclass AND contype='f' AND convalidated" | grep -qx t
 admin_psql "$RESTORE_DB" --tuples-only --no-align \
+  -c "SELECT c.relrowsecurity AND c.relforcerowsecurity FROM pg_class c WHERE c.oid='public.ai_risk_history_legacy'::regclass" | grep -qx t
+admin_psql "$RESTORE_DB" --tuples-only --no-align \
+  -c "SELECT count(*)=1 FROM pg_policies WHERE schemaname='public' AND tablename='ai_risk_history_legacy' AND policyname='ai_risk_history_tenant_legacy_isolation'" | grep -qx t
+admin_psql "$RESTORE_DB" --tuples-only --no-align \
   -c "SELECT data_type='uuid' FROM information_schema.columns WHERE table_schema='public' AND table_name='ai_risks' AND column_name='application_id'" | grep -qx t
 admin_psql "$RESTORE_DB" --tuples-only --no-align \
   -c "SELECT to_regclass('public.ai_risks_pkey') IS NOT NULL AND to_regclass('public.ai_risk_history_pkey') IS NOT NULL AND (SELECT count(*)=4 FROM pg_class WHERE relname LIKE 'paca_legacy_ai_risks_%' OR relname LIKE 'paca_legacy_ai_risk_history_%')" | grep -qx t
