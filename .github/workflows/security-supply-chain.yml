@@ -32,8 +32,8 @@ jobs:
       - name: Compile runtime and test lockfiles with hashes
         run: |
           mkdir -p generated-locks
-          pip-compile --all-build-deps --generate-hashes --output-file generated-locks/production-service-runtime.txt production_service/pyproject.toml production_service/build-requirements.txt
-          pip-compile --all-build-deps --generate-hashes --extra dev --extra audit-export --output-file generated-locks/production-service-test.txt production_service/pyproject.toml production_service/build-requirements.txt
+          pip-compile --generate-hashes --output-file generated-locks/production-service-runtime.txt production_service/pyproject.toml production_service/build-requirements.txt
+          pip-compile --generate-hashes --extra dev --extra audit-export --output-file generated-locks/production-service-test.txt production_service/pyproject.toml production_service/build-requirements.txt
           pip-compile --generate-hashes --output-file generated-locks/backup-runner.txt production_service/requirements-backup-runner.txt
           pip-compile --generate-hashes --output-file generated-locks/agent-runtime.txt agent/requirements-langgraph.txt
           pip-compile --generate-hashes --extra web --extra test --output-file generated-locks/prototype.txt prototype/pyproject.toml
