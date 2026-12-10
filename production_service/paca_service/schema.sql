@@ -1330,8 +1330,24 @@ BEGIN
                       AND conrelid = v_history_oid
                       AND confrelid = v_risk_oid
                       AND convalidated
-                      AND pg_get_constraintdef(oid) LIKE
-                          'FOREIGN KEY (risk_id) REFERENCES ai_risks(risk_id)%'
+                      AND conkey = ARRAY[
+                          (
+                              SELECT attnum
+                              FROM pg_attribute
+                              WHERE attrelid = v_history_oid
+                                AND attname = 'risk_id'
+                                AND NOT attisdropped
+                          )
+                      ]::smallint[]
+                      AND confkey = ARRAY[
+                          (
+                              SELECT attnum
+                              FROM pg_attribute
+                              WHERE attrelid = v_risk_oid
+                                AND attname = 'risk_id'
+                                AND NOT attisdropped
+                          )
+                      ]::smallint[]
                 ) THEN
                     RAISE EXCEPTION 'legacy_ai_risk_history_risk_foreign_key_review_required';
                 END IF;
