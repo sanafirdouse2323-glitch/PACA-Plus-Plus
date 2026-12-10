@@ -63,6 +63,8 @@ class FakeS3:
         return {
             "Metadata": item["Metadata"],
             "ChecksumSHA256": item["ChecksumSHA256"],
+            "ServerSideEncryption": item["ServerSideEncryption"],
+            "SSEKMSKeyId": item["SSEKMSKeyId"],
             "LastModified": item["LastModified"],
             "ObjectLockMode": item["ObjectLockMode"],
             "ObjectLockRetainUntilDate": item["ObjectLockRetainUntilDate"],
@@ -111,7 +113,7 @@ def sink(client=None):
         bucket="independent-audit-bucket",
         prefix="paca/prod",
         retention_days=3650,
-        kms_key_id="arn:aws:kms:us-east-1:111122223333:key/example",
+        kms_key_id="arn:aws:kms:us-east-1:111122223333:key/12345678-1234-1234-1234-123456789abc",
         clock=lambda: datetime(2026, 11, 15, tzinfo=UTC),
     )
 
@@ -142,7 +144,7 @@ def test_s3_sink_uses_conditional_compliance_lock_kms_and_sha256_checksum():
     stored = client.objects[("independent-audit-bucket", key)]
     assert uploaded["ObjectLockRetainUntilDate"] >= stored["LastModified"] + timedelta(days=3650)
     assert uploaded["ServerSideEncryption"] == "aws:kms"
-    assert uploaded["SSEKMSKeyId"].endswith("key/example")
+    assert uploaded["SSEKMSKeyId"] == "arn:aws:kms:us-east-1:111122223333:key/12345678-1234-1234-1234-123456789abc"
     assert uploaded["Metadata"]["sha256"] == digest
     assert uploaded["ChecksumSHA256"] == base64.b64encode(bytes.fromhex(digest)).decode("ascii")
     assert uploaded["IfNoneMatch"] == "*"
@@ -179,6 +181,8 @@ def test_s3_sink_accepts_conditional_write_race_only_when_existing_digest_matche
         "Body": body,
         "Metadata": {"sha256": digest},
         "ChecksumSHA256": base64.b64encode(bytes.fromhex(digest)).decode("ascii"),
+        "ServerSideEncryption": "aws:kms",
+        "SSEKMSKeyId": object_sink.kms_key_id,
         "LastModified": client.now,
         "ObjectLockMode": "COMPLIANCE",
         "ObjectLockRetainUntilDate": retained_until,
@@ -240,6 +244,36 @@ def test_s3_sink_rejects_existing_object_with_insufficient_configured_retention(
     client.objects[("independent-audit-bucket", key)]["ObjectLockRetainUntilDate"] = datetime(2027, 11, 15, tzinfo=UTC)
     with pytest.raises(AuditExportError, match="retention_too_short"):
         object_sink.put_event(event, body, digest)
+
+
+def test_s3_sink_rejects_existing_object_with_wrong_encryption_or_kms_key():
+    client = FakeS3()
+    object_sink = sink(client)
+    event = canonical_event(sample_row())
+    body = canonical_bytes(event)
+    digest = hashlib.sha256(body).hexdigest()
+    key = object_sink.put_event(event, body, digest)
+    saved = client.objects[("independent-audit-bucket", key)]
+
+    saved["ServerSideEncryption"] = "AES256"
+    with pytest.raises(AuditExportError, match="sse_kms_required"):
+        object_sink.put_event(event, body, digest)
+
+    saved["ServerSideEncryption"] = "aws:kms"
+    saved["SSEKMSKeyId"] = "arn:aws:kms:us-east-1:111122223333:key/00000000-0000-0000-0000-000000000000"
+    with pytest.raises(AuditExportError, match="kms_key_mismatch"):
+        object_sink.put_event(event, body, digest)
+
+
+def test_s3_sink_requires_a_canonical_customer_managed_kms_key_arn():
+    with pytest.raises(ValueError, match="kms_key_arn_required"):
+        S3ObjectLockSink(
+            FakeS3(),
+            bucket="independent-audit-bucket",
+            prefix="paca/prod",
+            retention_days=3650,
+            kms_key_id="alias/paca-audit",
+        )
 
 
 def test_s3_sink_rejects_existing_object_when_server_checksum_differs_from_metadata():
