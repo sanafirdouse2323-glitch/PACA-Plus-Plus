@@ -736,7 +736,7 @@ echo "Legacy review sequence after migration: next=$LEGACY_REVIEW_SEQUENCE_NEXT 
 # Execute the exact SQL postflight statements shipped by the migration helper
 # against this restored PostgreSQL database. SET SESSION AUTHORIZATION exercises
 # the runtime view of the checks without requiring a second test credential.
-python3 - "$WORK_DIR" "$INCIDENTS_ROWS_BEFORE" "$POLICY_ASSIGNMENTS_ROWS_BEFORE" "$POLICY_VERSIONS_ROWS_BEFORE" "$AI_APPLICATIONS_ROWS_BEFORE" "$AI_APPLICATION_REVIEWS_ROWS_BEFORE" <<'PY'
+python3 - "$WORK_DIR" "$INCIDENTS_ROWS_BEFORE" "$POLICY_ASSIGNMENTS_ROWS_BEFORE" "$POLICY_VERSIONS_ROWS_BEFORE" "$AI_APPLICATIONS_ROWS_BEFORE" "$AI_APPLICATION_REVIEWS_ROWS_BEFORE" "$AI_RISKS_ROWS_BEFORE" "$AI_RISK_HISTORY_ROWS_BEFORE" <<'PY'
 import importlib.util
 import pathlib
 import sys
@@ -753,6 +753,8 @@ expected = {
     "policy_versions": int(sys.argv[4]),
     "ai_applications_legacy": int(sys.argv[5]),
     "ai_application_reviews_legacy": int(sys.argv[6]),
+    "ai_risks_legacy": int(sys.argv[7]),
+    "ai_risk_history_legacy": int(sys.argv[8]),
 }
 (work_dir / "admin-postflight.sql").write_text(
     module._postflight_sql(expected), encoding="utf-8"
@@ -766,7 +768,7 @@ admin_psql "$RESTORE_DB" --quiet --tuples-only --no-align \
   --file "$WORK_DIR/admin-postflight.sql" > "$WORK_DIR/admin-postflight.json"
 admin_psql "$RESTORE_DB" --quiet --tuples-only --no-align \
   --file "$WORK_DIR/runtime-postflight.sql" > "$WORK_DIR/runtime-postflight.json"
-python3 - "$WORK_DIR" "$INCIDENTS_ROWS_BEFORE" "$POLICY_ASSIGNMENTS_ROWS_BEFORE" "$POLICY_VERSIONS_ROWS_BEFORE" "$AI_APPLICATIONS_ROWS_BEFORE" "$AI_APPLICATION_REVIEWS_ROWS_BEFORE" <<'PY'
+python3 - "$WORK_DIR" "$INCIDENTS_ROWS_BEFORE" "$POLICY_ASSIGNMENTS_ROWS_BEFORE" "$POLICY_VERSIONS_ROWS_BEFORE" "$AI_APPLICATIONS_ROWS_BEFORE" "$AI_APPLICATION_REVIEWS_ROWS_BEFORE" "$AI_RISKS_ROWS_BEFORE" "$AI_RISK_HISTORY_ROWS_BEFORE" <<'PY'
 import json
 import pathlib
 import sys
@@ -778,6 +780,8 @@ expected = {
     "policy_versions": int(sys.argv[4]),
     "ai_applications_legacy": int(sys.argv[5]),
     "ai_application_reviews_legacy": int(sys.argv[6]),
+    "ai_risks_legacy": int(sys.argv[7]),
+    "ai_risk_history_legacy": int(sys.argv[8]),
 }
 admin = json.loads((work_dir / "admin-postflight.json").read_text(encoding="utf-8"))
 runtime = json.loads((work_dir / "runtime-postflight.json").read_text(encoding="utf-8"))
@@ -786,6 +790,8 @@ assert admin["legacy_operational_relations_missing"] == []
 assert admin["legacy_registry_relations_present"] == [
     "ai_application_reviews_legacy",
     "ai_applications_legacy",
+    "ai_risk_history_legacy",
+    "ai_risks_legacy",
 ]
 assert admin["legacy_runtime_table_privileges"] == []
 assert admin["legacy_runtime_column_privileges"] == []
