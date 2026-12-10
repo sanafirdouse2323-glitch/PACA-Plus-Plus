@@ -372,10 +372,18 @@ reset_negative_fixture
 admin_psql "$NEGATIVE_DB" -c "ALTER TABLE public.ai_risks ALTER COLUMN severity TYPE varchar(80) USING severity::varchar(80)"
 assert_legacy_schema_rejected "altered-risk-column-type" "ai_risks_unrecognized_schema_or_key_review_required"
 
-# Legacy risk primary key removed.
+# Legacy risk primary key removed after detaching its dependent history FK.
 reset_negative_fixture
-admin_psql "$NEGATIVE_DB" -c "ALTER TABLE public.ai_risks DROP CONSTRAINT ai_risks_pkey"
+admin_psql "$NEGATIVE_DB" <<'SQL'
+ALTER TABLE public.ai_risk_history DROP CONSTRAINT ai_risk_history_risk_id_fkey;
+ALTER TABLE public.ai_risks DROP CONSTRAINT ai_risks_pkey;
+SQL
 assert_legacy_schema_rejected "missing-risk-primary-key" "ai_risks_unrecognized_schema_or_key_review_required"
+
+# Legacy history primary key removed.
+reset_negative_fixture
+admin_psql "$NEGATIVE_DB" -c "ALTER TABLE public.ai_risk_history DROP CONSTRAINT ai_risk_history_pkey"
+assert_legacy_schema_rejected "missing-risk-history-primary-key" "legacy_ai_risk_history_schema_or_key_review_required"
 
 # Required tenant/application FK removed.
 reset_negative_fixture
@@ -551,8 +559,26 @@ assert_current_schema_rejected() {
 }
 
 # Current risk composite primary key must remain (tenant_id, risk_id).
+# Drop its dependent history FK first so the fixture mutation itself succeeds.
 reset_current_negative_fixture
-admin_psql "$NEGATIVE_DB" -c "ALTER TABLE public.ai_risks DROP CONSTRAINT ai_risks_pkey"
+admin_psql "$NEGATIVE_DB" <<'SQL'
+DO $paca_drop_current_history_fk_for_pk$
+DECLARE
+  constraint_name text;
+BEGIN
+  SELECT conname INTO constraint_name
+  FROM pg_constraint
+  WHERE conrelid='public.ai_risk_history'::regclass
+    AND confrelid='public.ai_risks'::regclass
+    AND contype='f' AND convalidated;
+  IF constraint_name IS NULL THEN
+    RAISE EXCEPTION 'current history/risk FK fixture was not found';
+  END IF;
+  EXECUTE format('ALTER TABLE public.ai_risk_history DROP CONSTRAINT %I', constraint_name);
+END
+$paca_drop_current_history_fk_for_pk$;
+ALTER TABLE public.ai_risks DROP CONSTRAINT ai_risks_pkey;
+SQL
 assert_current_schema_rejected "missing-current-risk-primary-key" "ai_risks_unrecognized_schema_or_key_review_required"
 
 # Current risk must retain its tenant/application composite FK.
