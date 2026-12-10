@@ -1273,6 +1273,10 @@ BEGIN
             IF to_regclass('public.ai_risks_legacy') IS NOT NULL THEN
                 RAISE EXCEPTION 'both legacy and archived ai_risks tables exist; manual migration review required';
             END IF;
+            IF v_history_oid IS NULL
+               AND to_regclass('public.ai_risk_history_legacy') IS NOT NULL THEN
+                RAISE EXCEPTION 'legacy_ai_risk_history_archive_without_source_review_required';
+            END IF;
 
             SELECT count(*)::integer
             INTO v_unexpected_risk_fks
