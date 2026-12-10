@@ -162,6 +162,8 @@ def test_postflight_checks_legacy_table_column_and_sequence_privileges() -> None
     assert "legacy_registry_relations_present" in migration.POSTFLIGHT_SQL
     assert "ai_applications_old_shape" in migration.LEGACY_REGISTRY_SHAPE_SQL
     assert "ai_application_reviews_old_shape" in migration.LEGACY_REGISTRY_SHAPE_SQL
+    assert "ai_risks_old_shape" in migration.LEGACY_REGISTRY_SHAPE_SQL
+    assert "ai_risk_history_old_shape" in migration.LEGACY_REGISTRY_SHAPE_SQL
     assert "application_id" in migration.LEGACY_REGISTRY_SHAPE_SQL
     assert "reviewer_id" in migration.LEGACY_REGISTRY_SHAPE_SQL
     assert "BEGIN READ ONLY" in migration.LEGACY_REGISTRY_SHAPE_SQL
@@ -176,8 +178,10 @@ def test_registry_row_count_sources_and_postflight_are_shape_gated() -> None:
         "ai_applications_legacy_exists": False,
         "ai_application_reviews_old_shape": True,
         "ai_application_reviews_legacy_exists": False,
+        "ai_risks_exists": True,
         "ai_risks_old_shape": True,
         "ai_risks_legacy_exists": False,
+        "ai_risk_history_exists": True,
         "ai_risk_history_old_shape": True,
         "ai_risk_history_legacy_exists": False,
     }
@@ -218,8 +222,10 @@ def test_registry_preflight_supports_absent_and_already_archived_tables() -> Non
         "ai_applications_legacy_exists": False,
         "ai_application_reviews_old_shape": False,
         "ai_application_reviews_legacy_exists": False,
+        "ai_risks_exists": False,
         "ai_risks_old_shape": False,
         "ai_risks_legacy_exists": False,
+        "ai_risk_history_exists": False,
         "ai_risk_history_old_shape": False,
         "ai_risk_history_legacy_exists": False,
     }
@@ -248,8 +254,10 @@ def test_registry_preflight_supports_absent_and_already_archived_tables() -> Non
         "ai_applications_legacy_exists": True,
         "ai_application_reviews_old_shape": False,
         "ai_application_reviews_legacy_exists": True,
+        "ai_risks_exists": False,
         "ai_risks_old_shape": False,
         "ai_risks_legacy_exists": True,
+        "ai_risk_history_exists": False,
         "ai_risk_history_old_shape": False,
         "ai_risk_history_legacy_exists": True,
     }
