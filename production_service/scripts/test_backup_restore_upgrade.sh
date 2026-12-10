@@ -748,6 +748,10 @@ admin_psql "$RESTORE_DB" --tuples-only --no-align \
 admin_psql "$RESTORE_DB" --tuples-only --no-align \
   -c "SELECT count(*)=1 FROM pg_constraint WHERE conrelid='public.ai_risk_history_legacy'::regclass AND confrelid='public.ai_risks_legacy'::regclass AND contype='f' AND convalidated" | grep -qx t
 admin_psql "$RESTORE_DB" --tuples-only --no-align \
+  -c "SELECT count(*)=1 FROM pg_constraint WHERE conrelid='public.ai_risks_legacy'::regclass AND confrelid='public.ai_applications_legacy'::regclass AND contype='f' AND convalidated" | grep -qx t
+admin_psql "$RESTORE_DB" --tuples-only --no-align \
+  -c "SELECT count(*)=1 FROM pg_constraint WHERE conrelid='public.ai_risks'::regclass AND confrelid='public.ai_applications'::regclass AND contype='f' AND convalidated" | grep -qx t
+admin_psql "$RESTORE_DB" --tuples-only --no-align \
   -c "SELECT c.relrowsecurity AND c.relforcerowsecurity FROM pg_class c WHERE c.oid='public.ai_risk_history_legacy'::regclass" | grep -qx t
 admin_psql "$RESTORE_DB" --tuples-only --no-align \
   -c "SELECT count(*)=1 FROM pg_policies WHERE schemaname='public' AND tablename='ai_risk_history_legacy' AND policyname='ai_risk_history_tenant_legacy_isolation'" | grep -qx t
