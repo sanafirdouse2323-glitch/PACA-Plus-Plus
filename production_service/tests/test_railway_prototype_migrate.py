@@ -130,6 +130,8 @@ def test_postflight_checks_legacy_table_column_and_sequence_privileges() -> None
     legacy_objects = (
         "ai_applications_legacy",
         "ai_application_reviews_legacy",
+        "ai_risks_legacy",
+        "ai_risk_history_legacy",
         "incidents",
         "policy_assignments",
         "policy_versions",
@@ -174,15 +176,23 @@ def test_registry_row_count_sources_and_postflight_are_shape_gated() -> None:
         "ai_applications_legacy_exists": False,
         "ai_application_reviews_old_shape": True,
         "ai_application_reviews_legacy_exists": False,
+        "ai_risks_old_shape": True,
+        "ai_risks_legacy_exists": False,
+        "ai_risk_history_old_shape": True,
+        "ai_risk_history_legacy_exists": False,
     }
     sources = migration._legacy_registry_count_sources(shape)
     assert sources == {
         "ai_applications_legacy": "public.ai_applications",
         "ai_application_reviews_legacy": "public.ai_application_reviews",
+        "ai_risks_legacy": "public.ai_risks",
+        "ai_risk_history_legacy": "public.ai_risk_history",
     }
     counts_sql = migration._legacy_registry_counts_sql(sources)
     assert "count(*) FROM public.ai_applications" in counts_sql
     assert "count(*) FROM public.ai_application_reviews" in counts_sql
+    assert "count(*) FROM public.ai_risks" in counts_sql
+    assert "count(*) FROM public.ai_risk_history" in counts_sql
     assert "BEGIN READ ONLY" in counts_sql
 
     postflight_sql = migration._postflight_sql({
@@ -191,9 +201,13 @@ def test_registry_row_count_sources_and_postflight_are_shape_gated() -> None:
         "policy_versions": 7,
         "ai_applications_legacy": 1,
         "ai_application_reviews_legacy": None,
+        "ai_risks_legacy": 2,
+        "ai_risk_history_legacy": 5,
     })
     assert "count(*) FROM public.ai_applications_legacy" in postflight_sql
     assert "'ai_application_reviews_legacy', NULL" in postflight_sql
+    assert "count(*) FROM public.ai_risks_legacy" in postflight_sql
+    assert "count(*) FROM public.ai_risk_history_legacy" in postflight_sql
     assert "__OPTIONAL_LEGACY_REGISTRY_ROW_COUNTS__" not in postflight_sql
     assert "legacy_registry_relations_present" in postflight_sql
 
@@ -204,10 +218,16 @@ def test_registry_preflight_supports_absent_and_already_archived_tables() -> Non
         "ai_applications_legacy_exists": False,
         "ai_application_reviews_old_shape": False,
         "ai_application_reviews_legacy_exists": False,
+        "ai_risks_old_shape": False,
+        "ai_risks_legacy_exists": False,
+        "ai_risk_history_old_shape": False,
+        "ai_risk_history_legacy_exists": False,
     }
     assert migration._legacy_registry_count_sources(absent) == {
         "ai_applications_legacy": None,
         "ai_application_reviews_legacy": None,
+        "ai_risks_legacy": None,
+        "ai_risk_history_legacy": None,
     }
     absent_postflight = migration._postflight_sql({
         "incidents": 0,
@@ -215,20 +235,30 @@ def test_registry_preflight_supports_absent_and_already_archived_tables() -> Non
         "policy_versions": 0,
         "ai_applications_legacy": None,
         "ai_application_reviews_legacy": None,
+        "ai_risks_legacy": None,
+        "ai_risk_history_legacy": None,
     })
     assert "'ai_applications_legacy', NULL" in absent_postflight
     assert "'ai_application_reviews_legacy', NULL" in absent_postflight
+    assert "'ai_risks_legacy', NULL" in absent_postflight
+    assert "'ai_risk_history_legacy', NULL" in absent_postflight
 
     archived = {
         "ai_applications_old_shape": False,
         "ai_applications_legacy_exists": True,
         "ai_application_reviews_old_shape": False,
         "ai_application_reviews_legacy_exists": True,
+        "ai_risks_old_shape": False,
+        "ai_risks_legacy_exists": True,
+        "ai_risk_history_old_shape": False,
+        "ai_risk_history_legacy_exists": True,
     }
     sources = migration._legacy_registry_count_sources(archived)
     assert sources == {
         "ai_applications_legacy": "public.ai_applications_legacy",
         "ai_application_reviews_legacy": "public.ai_application_reviews_legacy",
+        "ai_risks_legacy": "public.ai_risks_legacy",
+        "ai_risk_history_legacy": "public.ai_risk_history_legacy",
     }
     counts_sql = migration._legacy_registry_counts_sql(sources)
     assert "count(*) FROM public.ai_applications_legacy" in counts_sql
@@ -241,6 +271,10 @@ def test_registry_preflight_rejects_ambiguous_archive_name_collision() -> None:
         "ai_applications_legacy_exists": True,
         "ai_application_reviews_old_shape": False,
         "ai_application_reviews_legacy_exists": False,
+        "ai_risks_old_shape": False,
+        "ai_risks_legacy_exists": False,
+        "ai_risk_history_old_shape": False,
+        "ai_risk_history_legacy_exists": False,
     }
     with pytest.raises(
         migration.MigrationError,
@@ -255,6 +289,10 @@ def test_registry_preflight_requires_boolean_catalogue_shape_flags() -> None:
         "ai_applications_legacy_exists": False,
         "ai_application_reviews_old_shape": False,
         "ai_application_reviews_legacy_exists": False,
+        "ai_risks_old_shape": False,
+        "ai_risks_legacy_exists": False,
+        "ai_risk_history_old_shape": False,
+        "ai_risk_history_legacy_exists": False,
     }
     with pytest.raises(
         migration.MigrationError,
@@ -276,6 +314,8 @@ def test_preupgrade_inventory_captures_legacy_column_and_consumer_dependencies()
     assert "attribute.attacl" in inventory
     assert "Inbound and outbound catalog dependency edges for legacy PACA relations" in inventory
     assert "Sequence dependencies in legacy PACA column defaults" in inventory
+    assert "ai_risks_legacy" in inventory
+    assert "ai_risk_history_legacy" in inventory
     assert "Stored routines with source-text references" in inventory
     assert "Stored routines with source-text references to sequences used by legacy PACA tables" in inventory
 
