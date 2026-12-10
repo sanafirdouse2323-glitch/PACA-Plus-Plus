@@ -452,6 +452,9 @@ DO $paca_preserve_legacy_ai_registry$
 DECLARE
     v_application_id_type text;
     v_review_application_id_type text;
+    v_review_sequence_oid oid;
+    v_review_sequence_other_defaults integer;
+    v_review_sequence_other_owners integer;
 BEGIN
     IF to_regclass('public.ai_applications') IS NOT NULL THEN
         SELECT udt_name INTO v_application_id_type
@@ -523,6 +526,83 @@ BEGIN
             IF to_regclass('public.ai_application_reviews_tenant_time_idx') IS NOT NULL THEN
                 ALTER INDEX public.ai_application_reviews_tenant_time_idx
                     RENAME TO ai_application_reviews_legacy_tenant_time_idx;
+            END IF;
+
+            -- The old review table can have a standalone sequence referenced by
+            -- its review_id DEFAULT. Renaming a table does not rename that
+            -- sequence. Move the colliding canonical name aside before the new
+            -- BIGSERIAL table is created, while preserving the sequence OID and
+            -- its legacy DEFAULT dependency. Refuse shared dependencies because
+            -- renaming a sequence used by another table requires explicit review.
+            SELECT sequence_relation.oid
+            INTO v_review_sequence_oid
+            FROM pg_class AS sequence_relation
+            JOIN pg_namespace AS sequence_ns
+              ON sequence_ns.oid = sequence_relation.relnamespace
+            JOIN pg_depend AS default_dependency
+              ON default_dependency.refclassid = 'pg_class'::regclass
+             AND default_dependency.refobjid = sequence_relation.oid
+            JOIN pg_attrdef AS column_default
+              ON default_dependency.classid = 'pg_attrdef'::regclass
+             AND default_dependency.objid = column_default.oid
+            JOIN pg_attribute AS review_column
+              ON review_column.attrelid = column_default.adrelid
+             AND review_column.attnum = column_default.adnum
+            WHERE sequence_ns.nspname = 'public'
+              AND sequence_relation.relname = 'ai_application_reviews_review_id_seq'
+              AND sequence_relation.relkind = 'S'
+              AND column_default.adrelid = 'public.ai_application_reviews_legacy'::regclass
+              AND review_column.attname = 'review_id'
+              AND NOT review_column.attisdropped
+            ORDER BY sequence_relation.oid
+            LIMIT 1;
+
+            IF v_review_sequence_oid IS NOT NULL THEN
+                SELECT count(*)::integer
+                INTO v_review_sequence_other_defaults
+                FROM pg_depend AS default_dependency
+                JOIN pg_attrdef AS column_default
+                  ON default_dependency.classid = 'pg_attrdef'::regclass
+                 AND default_dependency.objid = column_default.oid
+                WHERE default_dependency.refclassid = 'pg_class'::regclass
+                  AND default_dependency.refobjid = v_review_sequence_oid
+                  AND NOT (
+                      column_default.adrelid = 'public.ai_application_reviews_legacy'::regclass
+                      AND column_default.adnum = (
+                          SELECT attnum
+                          FROM pg_attribute
+                          WHERE attrelid = 'public.ai_application_reviews_legacy'::regclass
+                            AND attname = 'review_id'
+                            AND NOT attisdropped
+                      )
+                  );
+
+                SELECT count(*)::integer
+                INTO v_review_sequence_other_owners
+                FROM pg_depend AS ownership_dependency
+                WHERE ownership_dependency.classid = 'pg_class'::regclass
+                  AND ownership_dependency.objid = v_review_sequence_oid
+                  AND ownership_dependency.refclassid = 'pg_class'::regclass
+                  AND ownership_dependency.deptype IN ('a', 'i')
+                  AND ownership_dependency.refobjid <>
+                      'public.ai_application_reviews_legacy'::regclass;
+
+                IF v_review_sequence_other_defaults > 0
+                   OR v_review_sequence_other_owners > 0 THEN
+                    RAISE EXCEPTION
+                        'legacy_registry_review_sequence_shared_dependency_review_required';
+                END IF;
+
+                IF to_regclass('public.ai_application_reviews_legacy_review_id_seq') IS NOT NULL THEN
+                    RAISE EXCEPTION
+                        'legacy_registry_review_sequence_archive_name_collision_review_required';
+                END IF;
+
+                ALTER SEQUENCE public.ai_application_reviews_review_id_seq
+                    RENAME TO ai_application_reviews_legacy_review_id_seq;
+            ELSIF to_regclass('public.ai_application_reviews_review_id_seq') IS NOT NULL THEN
+                RAISE EXCEPTION
+                    'legacy_registry_review_sequence_name_collision_review_required';
             END IF;
         END IF;
     END IF;
