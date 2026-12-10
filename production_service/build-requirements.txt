@@ -1,1 +1,1 @@
-setuptools>=70,<82
+setuptools>=84.1.0,<85
