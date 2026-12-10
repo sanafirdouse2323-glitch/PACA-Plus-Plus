@@ -342,6 +342,10 @@ admin_psql "$RESTORE_DB" --tuples-only --no-align \
   -c "SELECT count(*)=1 FROM public.authz_executions WHERE execution_id='00000000-0000-4000-8000-000000000020' AND result_json='{\"preserved\":true}'::jsonb" | grep -qx t
 admin_psql "$RESTORE_DB" --tuples-only --no-align \
   -c "SELECT count(*)=1 FROM public.ai_application_reviews WHERE application_id='legacy-app:not-a-uuid' AND reviewer_id='legacy-reviewer-ci'" | grep -qx t
+admin_psql "$RESTORE_DB" --tuples-only --no-align \
+  -c "SELECT count(*)=1 FROM public.ai_risks WHERE tenant_id='legacy-tenant-ci' AND application_id='legacy-app:not-a-uuid' AND owner_id='legacy-risk-owner'" | grep -qx t
+admin_psql "$RESTORE_DB" --tuples-only --no-align \
+  -c "SELECT count(*)=1 FROM public.ai_risk_history WHERE history_id=7001 AND reviewer_id='legacy-risk-reviewer'" | grep -qx t
 
 # Confirm the legacy table and attached-sequence grants exist before migration.
 admin_psql "$RESTORE_DB" --tuples-only --no-align \
