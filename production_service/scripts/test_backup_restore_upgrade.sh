@@ -392,6 +392,17 @@ admin_psql "$RESTORE_DB" --tuples-only --no-align \
 # Verify the old state survived, its FK is still validated, ownership/ACLs were
 # repaired, the signing key remains, the new registry is UUID-backed, and the
 # mitigation/evidence tables, RLS policies, guards and least-privilege grants exist.
+admin_psql "$RESTORE_DB" \
+  --set=review_sequence_oid="$AI_APPLICATION_REVIEWS_SEQUENCE_OID_BEFORE" \
+  --set=review_sequence_last_value="$AI_APPLICATION_REVIEWS_SEQUENCE_LAST_VALUE_BEFORE" \
+  --set=review_sequence_is_called="$AI_APPLICATION_REVIEWS_SEQUENCE_IS_CALLED_BEFORE" \
+  --tuples-only --no-align \
+  -c "SELECT
+        (SELECT oid = :'review_sequence_oid'::oid
+         FROM pg_class WHERE oid='public.ai_application_reviews_legacy_review_id_seq'::regclass),
+        (SELECT last_value = :'review_sequence_last_value'::bigint
+         AND is_called = :'review_sequence_is_called'::boolean
+         FROM public.ai_application_reviews_legacy_review_id_seq)"
 admin_psql "$RESTORE_DB" --set=context_key_id="$PACA_TENANT_CONTEXT_KEY_ID" \
   --set=context_key="$PACA_TENANT_CONTEXT_HMAC_KEY" \
   --set=review_sequence_oid="$AI_APPLICATION_REVIEWS_SEQUENCE_OID_BEFORE" \
@@ -399,11 +410,6 @@ admin_psql "$RESTORE_DB" --set=context_key_id="$PACA_TENANT_CONTEXT_KEY_ID" \
   --set=review_sequence_is_called="$AI_APPLICATION_REVIEWS_SEQUENCE_IS_CALLED_BEFORE" \
   --tuples-only --no-align <<'SQL' | grep -qx t
 SELECT
- (SELECT oid = :'review_sequence_oid'::oid
-  FROM pg_class WHERE oid='public.ai_application_reviews_legacy_review_id_seq'::regclass) AS legacy_sequence_oid_preserved,
- (SELECT last_value = :'review_sequence_last_value'::bigint
-  AND is_called = :'review_sequence_is_called'::boolean
-  FROM public.ai_application_reviews_legacy_review_id_seq) AS legacy_sequence_state_preserved,
  (SELECT count(*)=1 FROM protected_resources WHERE tenant_id='upgrade-tenant-ci' AND resource_id='upgrade-file-ci')
  AND (SELECT count(*)=1 FROM authz_permits WHERE permit_id='00000000-0000-4000-8000-000000000010' AND status='succeeded')
  AND (SELECT count(*)=1 FROM authz_executions WHERE execution_id='00000000-0000-4000-8000-000000000020' AND status='succeeded' AND result_json='{"preserved":true}'::jsonb)
