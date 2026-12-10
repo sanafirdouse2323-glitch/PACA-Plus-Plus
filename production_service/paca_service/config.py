@@ -506,6 +506,15 @@ class Settings:
                     raise ConfigurationError(
                         "PACA_METRICS_BEARER_TOKEN must not reuse another PACA credential."
                     )
+            if re.fullmatch(r"[0-9a-fA-F]{64}", metrics_token):
+                normalized_token = metrics_token.lower().encode("ascii")
+                for hex_credential in (raw_context_key, raw_evidence_key):
+                    if hex_credential and hmac.compare_digest(
+                        normalized_token, hex_credential.lower().encode("ascii")
+                    ):
+                        raise ConfigurationError(
+                            "PACA_METRICS_BEARER_TOKEN must not reuse another PACA credential."
+                        )
 
         evidence_key_id = env.get("PACA_EVIDENCE_ENCRYPTION_KEY_ID", "v1").strip()
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", evidence_key_id):
