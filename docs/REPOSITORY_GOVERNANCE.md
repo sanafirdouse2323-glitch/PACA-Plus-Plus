@@ -52,3 +52,25 @@ The path-filtered interactive demo workflow has a separate generic `test` check 
 Before a tagged prototype release, confirm: all required checks passed on the release commit; the exact Docker image built; the policy revision matches the API configuration; database migration/backup/restore procedure is current; the threat model and known limitations match the implementation; and the release notes identify unverified live integrations.
 
 The GitHub ruleset is a remote repository setting. It cannot be activated by adding this file to Git.
+
+## Additional controls added to the integrated candidate — 10 December 2026
+
+The current draft hardening candidate adds:
+- Full-commit-SHA pins for the checked-in GitHub Actions used by the core test workflows.
+- A pinned Python 3.12 slim multi-platform base image for the root and production API Dockerfiles.
+- A pinned PostgreSQL 18.7 base digest for the one-shot backup runner.
+- A root Docker build-context exclusion policy for environment files, private keys/certificates, credentials, local state and backup archives.
+- CodeQL Python security analysis.
+- Trivy image vulnerability inventory for the API, OPA and backup-runner images.
+- SPDX JSON SBOM generation for those three images.
+- A pinned pip-audit scan of the production-service, agent-runtime and prototype Python dependency graphs.
+- Weekly Dependabot updates for Python, Docker and GitHub Actions dependencies.
+
+These checks are new candidate controls and must complete successfully on the final PR head. Trivy is initially configured to report and upload findings without failing the build (exit-code 0); findings must be reviewed and triaged before a severity-based blocking threshold is introduced. The pip-audit job is blocking for known vulnerable Python dependencies.
+
+## Remaining governance and legal blockers
+
+- The current GitHub connection can read the repository rulesets collection, which returned an empty list, but branch-protection reads return 403 because the integration lacks repository-administration permission. A repository owner/admin must verify and configure the main ruleset in GitHub Settings. No branch-protection configuration was changed by this candidate.
+- No LICENSE file or declared repository license is present on main. The repository owner must choose and approve a license before inviting external reuse, redistribution or commercial adoption. Do not infer permission from public visibility.
+- Python project dependencies still use version ranges in their manifests; pip-audit detects known vulnerabilities in the resolved dependency graph, but this is not a hash-locked, reproducible dependency installation. A reviewed lockfile and hash-enforced release install remain a separate release gate.
+- A successful scan is not a substitute for independent security review, threat-model validation, live cloud configuration review or penetration testing.
