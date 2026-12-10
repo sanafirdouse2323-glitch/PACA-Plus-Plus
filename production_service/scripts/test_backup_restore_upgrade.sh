@@ -923,6 +923,7 @@ expected = {
 admin = json.loads((work_dir / "admin-postflight.json").read_text(encoding="utf-8"))
 runtime = json.loads((work_dir / "runtime-postflight.json").read_text(encoding="utf-8"))
 assert admin["legacy_row_counts"] == expected
+assert admin["risk_registry_schema_valid"] is True
 assert admin["legacy_operational_relations_missing"] == []
 assert admin["legacy_registry_relations_present"] == [
     "ai_application_reviews_legacy",
