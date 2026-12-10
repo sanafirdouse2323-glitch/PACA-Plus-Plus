@@ -97,7 +97,7 @@ The `production_service/` package contains:
 - The database append-only audit trigger constrains the runtime role; it is not immutable against a privileged database administrator. Independent retention requires operating and verifying the separate export destination.
 - OAuth token audience/resource acceptance, client registration, key/secret custody and server-side token validation remain deployment responsibilities.
 - The current FastAPI request path does **not** invoke `DPoPValidator`. The DPoP module is a standalone utility with unit tests, not an active sender-constrained-token control in the gateway.
-- The current FastAPI request path does **not** wire `TraceparentParser` into middleware or propagate W3C trace context across OPA, PostgreSQL and downstream adapters. The telemetry module is a standalone utility with unit tests, not an end-to-end tracing implementation.
+- `app.py` installs `RequestObservabilityMiddleware`. It accepts one valid W3C version-00 `traceparent` (or starts a new local trace when the header is absent, malformed or duplicated), assigns a server-generated request ID, and returns `X-Request-ID` and `traceparent` response headers. The OPA client and configured HTTP API adapter send distinct child `traceparent` values and the request ID on outbound requests. This is request correlation, not a full OpenTelemetry implementation: there is no SDK/exporter, database-span instrumentation, trace sampling policy or distributed tracing backend in this service.
 - The former `production_service/compose.sandbox.yaml` profile was stale: it referenced a missing `agent/Dockerfile` and old gateway environment-variable names. It is removed from the supported path. The separate `agent/security_harness/` is a test harness using a mock gateway and synthetic services, not a production gateway deployment.
 
 ## 4. Prototype review
@@ -159,7 +159,7 @@ The baseline review found the following inconsistencies:
 |---|---|---|
 | `production_service/compose.sandbox.yaml` | Broken/stale Compose profile: missing `agent/Dockerfile`, old OIDC variable names and no current CI validation | Remove; point readers to the separate, explicitly scoped test harness |
 | Duplicate remote OPA paragraph in `production_service/README.md` | Same operational instruction repeated twice | Keep one copy |
-| `production_service/paca_service/dpop.py` and `telemetry.py` | Not imported by the current gateway request path, but each has its own unit tests and a discrete utility API | Retain as standalone utilities; do not advertise as active controls |
+| `production_service/paca_service/dpop.py` | Standalone partial DPoP proof checker; `app.py` does not invoke it, and it lacks a replay cache and server-nonce handling | Retain as a utility; do not advertise sender-constrained-token enforcement as active gateway protection |\n| `production_service/paca_service/telemetry.py` | `RequestObservabilityMiddleware` is installed by `app.py`; OPA and configured HTTP API clients propagate child trace context and request IDs | Document as active request correlation/structured logging and optional metrics, not full OpenTelemetry or database tracing |
 | `archive/paca-plus-plus-new/snapshot/` | Text-only recovery archive, not live Python source | Retain as an explicitly scoped archive |
 | `compiler/` and `legacy_policy_engine/` | Different experimental parser/emitter and legacy policy-engine scopes; the legacy package is separately named and has independent CI tests | Retain as separate packages; neither is a duplicate or runtime dependency of the production gateway |
 | `prototype/THREAT_MODEL.md` | Intentionally covers only the legacy in-memory engine | Retain; its scope is correctly explicit |
@@ -395,3 +395,27 @@ The copied regression suite includes negative cases for a wrong encryption algor
 ### Decision
 
 The encrypted backup and isolated restore gate has direct runner-log evidence for the identified object and three audited pairs. Preserve the orphan object pending investigation. Keep the production migration blocked on external legacy-consumer attestation, final-bundle preflight and operational approval. Keep PR #133 open pending exact-head CI completion and independent security review. Do not merge or deploy based only on CI.
+
+## 16. Exact-head CI and implementation-boundary correction (10 December 2026)
+
+### PR #133 exact-head validation
+
+The combined reconciliation candidate is PR #133, branch `reconcile/pr-113-enterprise-ops-2026-12-10`, head `a2d33658aff7a21929eaab62845134db14291575`, based on `main` at `f44899cc98048f009d94a948423d2062e17d0349`. All five pull-request workflows completed successfully on that exact head:
+
+- Compiler regression checks — run `48580424708`.
+- Interactive demo checks — run `48580424761`.
+- LangGraph adapter checks — run `48580424637`.
+- Prototype and hardening checks — run `48580424659`.
+- Production-service checks — run `48580424862`.
+
+The production-service workflow's four jobs all succeeded: containerized agent-host demo, OPA policy checks, local end-to-end demo, and Python/PostgreSQL integration. The Python/PostgreSQL job completed its backup/restore and upgrade rehearsal, authenticated remote OPA checks, real Keycloak OIDC integration, full Compose-stack validation and non-destructive teardown. These are CI results against synthetic/isolated test resources; they do not validate live Railway configuration, customer data, production AWS KMS/IAM settings or an external security assessment.
+
+PR #133 remains open and unmerged. The current GitHub review list contains no submitted reviews and no inline review threads. The exact-head CI result therefore does not satisfy the independent human-review gate. The prior section 15 statement that CI was still pending is superseded by these exact-head run results.
+
+### Telemetry implementation correction
+
+The earlier statement that the telemetry module was not wired into the FastAPI request path was inaccurate. The current `production_service/paca_service/app.py` imports and installs `RequestObservabilityMiddleware`. The OPA and configured HTTP API clients call `child_traceparent_header()` and attach request IDs to outbound requests. The implementation provides request correlation, response correlation headers, allow-listed structured request logging and optional authenticated low-cardinality metrics. It does not provide a full OpenTelemetry SDK/exporter, database spans, distributed trace storage or tenant-level rate/quota enforcement. The DPoP utility remains standalone and is not invoked by the FastAPI request path.
+
+### Current decision
+
+Keep PR #133 open for independent review. Do not treat CI success as production approval. No merge, Railway deployment, migration DDL, live protected-action smoke test, backup deletion or Railway plan change is authorized by this validation record.
