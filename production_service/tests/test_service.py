@@ -3794,6 +3794,9 @@ def test_policy_activation_invalidates_existing_permit_and_rollback_restores_app
                     {"action": "file.read", "channel": "input",
                      "payload": {"message": "4111 1111 1111 1111"},
                      "expected_outcome": "block"},
+                    {"action": "file.export", "channel": "input",
+                     "payload": {"message": "ordinary synthetic text"},
+                     "expected_outcome": "block"},
                 ]
             },
         )
@@ -3899,6 +3902,9 @@ def test_policy_activated_during_adapter_call_controls_output_release():
                      "expected_outcome": "redact"},
                     {"action": "file.read", "channel": "output",
                      "payload": {"message": "mail latest-output@example.test"},
+                     "expected_outcome": "block"},
+                    {"action": "file.export", "channel": "input",
+                     "payload": {"message": "ordinary synthetic text"},
                      "expected_outcome": "block"},
                 ]
             },
