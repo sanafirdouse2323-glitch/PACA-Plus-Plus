@@ -473,6 +473,70 @@ def test_async_checkpoint_state_history_and_update_apis_are_identity_scoped():
     )
 
 
+def test_sync_and_async_stream_entry_points_are_identity_scoped():
+    import asyncio
+
+    checkpointer = InMemorySaver()
+    store = InMemoryStore()
+    config = {"configurable": {
+        "thread_id": "caller-visible-shared-thread",
+        "checkpoint_id": "attacker-selected-history",
+        "checkpoint_ns": "untrusted-namespace",
+        "_paca_verified_tenant_id": "caller-forged-tenant",
+        "_paca_verified_principal_id": "caller-forged-principal",
+    }}
+    graph_a = build_graph(
+        FakeModel([AIMessage(content="Tenant A stream-only secret.")]),
+        FakePACAClient(tenant_id="tenant-a", principal_id="alice"),
+        checkpointer=checkpointer,
+        store=store,
+        thread_identity_resolver=lambda _cfg: ("tenant-a", "alice", "server-thread-17"),
+    )
+    graph_a.invoke(
+        {"messages": [HumanMessage(content="Tenant A request")]},
+        config,
+    )
+
+    sync_model = FakeModel([AIMessage(content="Tenant B stream response.")])
+    graph_b = build_graph(
+        sync_model,
+        FakePACAClient(tenant_id="tenant-b", principal_id="bob"),
+        checkpointer=checkpointer,
+        store=store,
+        thread_identity_resolver=lambda _cfg: ("tenant-b", "bob", "server-thread-17"),
+    )
+    list(graph_b.stream(
+        {"messages": [HumanMessage(content="Tenant B stream request")]},
+        config,
+    ))
+    assert all(
+        getattr(message, "content", None) != "Tenant A stream-only secret."
+        for message in sync_model.messages_seen[0]
+    )
+
+    async_model = FakeModel([AIMessage(content="Tenant C async stream response.")])
+    graph_c = build_graph(
+        async_model,
+        FakePACAClient(tenant_id="tenant-c", principal_id="carol"),
+        checkpointer=checkpointer,
+        store=store,
+        thread_identity_resolver=lambda _cfg: ("tenant-c", "carol", "server-thread-17"),
+    )
+
+    async def consume_async_stream():
+        async for _event in graph_c.astream(
+            {"messages": [HumanMessage(content="Tenant C async stream request")]},
+            config,
+        ):
+            pass
+
+    asyncio.run(consume_async_stream())
+    assert all(
+        getattr(message, "content", None) != "Tenant A stream-only secret."
+        for message in async_model.messages_seen[0]
+    )
+
+
 def test_gateway_identity_must_match_resolved_checkpoint_owner_before_journal_write():
     client = FakePACAClient(tenant_id="tenant-b", principal_id="bob")
     model = FakeModel([tool_call()])
