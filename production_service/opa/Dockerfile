@@ -1,8 +1,6 @@
 # syntax=docker/dockerfile:1.7
-# TARGETARCH is provided by BuildKit. Declare it globally so it can select
-# the matching architecture-specific OPA binary stage in the FROM below.
-ARG TARGETARCH
-
+# BuildKit exposes TARGETARCH as an automatic global argument for FROM
+# stage selection. Do not redeclare it here, or its automatic value is shadowed.
 # Official OPA v1.23.2 static release assets. BuildKit verifies each
 # architecture-specific binary against the immutable GitHub release SHA-256.
 FROM scratch AS opa-amd64
