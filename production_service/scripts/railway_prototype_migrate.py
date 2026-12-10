@@ -143,6 +143,33 @@ SELECT jsonb_build_object(
         )
     ),
     'ai_risks_legacy_exists', to_regclass('public.ai_risks_legacy') IS NOT NULL,
+    'ai_risks_current_shape', (
+        EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'ai_risks'
+              AND column_name = 'application_id' AND udt_name = 'uuid'
+        )
+        AND EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'ai_risks'
+              AND column_name = 'risk_id' AND udt_name = 'uuid'
+        )
+        AND EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'ai_risks'
+              AND column_name = 'owner_subject'
+        )
+        AND EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'ai_risks'
+              AND column_name = 'mitigation_plan'
+        )
+        AND EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'ai_risks'
+              AND column_name = 'version'
+        )
+    ),
     'ai_risk_history_exists', to_regclass('public.ai_risk_history') IS NOT NULL,
     'ai_risk_history_old_shape', (
         EXISTS (
@@ -161,7 +188,29 @@ SELECT jsonb_build_object(
               AND column_name = 'residual_risk'
         )
     ),
-    'ai_risk_history_legacy_exists', to_regclass('public.ai_risk_history_legacy') IS NOT NULL
+    'ai_risk_history_legacy_exists', to_regclass('public.ai_risk_history_legacy') IS NOT NULL,
+    'ai_risk_history_current_shape', (
+        EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'ai_risk_history'
+              AND column_name = 'actor_subject'
+        )
+        AND EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'ai_risk_history'
+              AND column_name = 'event_type'
+        )
+        AND EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'ai_risk_history'
+              AND column_name = 'rationale'
+        )
+        AND EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'ai_risk_history'
+              AND column_name = 'new_state'
+        )
+    )
 )::text;
 COMMIT;
 """
@@ -942,19 +991,34 @@ def _legacy_registry_count_sources(shape: dict) -> dict[str, str | None]:
         "ai_risks_exists",
         "ai_risks_old_shape",
         "ai_risks_legacy_exists",
+        "ai_risks_current_shape",
         "ai_risk_history_exists",
         "ai_risk_history_old_shape",
         "ai_risk_history_legacy_exists",
+        "ai_risk_history_current_shape",
     }
     if set(shape) != expected_keys or any(type(value) is not bool for value in shape.values()):
         raise MigrationError("legacy_registry_shape_preflight_invalid")
 
+    if shape["ai_risks_exists"] and not (
+        shape["ai_risks_old_shape"] or shape["ai_risks_current_shape"]
+    ):
+        raise MigrationError("ai_risks_unrecognized_schema_review_required")
+    if shape["ai_risk_history_exists"] and not (
+        shape["ai_risk_history_old_shape"] or shape["ai_risk_history_current_shape"]
+    ):
+        raise MigrationError("ai_risk_history_unrecognized_schema_review_required")
     if (
         shape["ai_risks_old_shape"]
         and shape["ai_risk_history_exists"]
         and not shape["ai_risk_history_old_shape"]
     ):
         raise MigrationError("legacy_ai_risk_history_shape_review_required")
+    if (
+        shape["ai_risks_current_shape"]
+        and shape["ai_risk_history_old_shape"]
+    ):
+        raise MigrationError("legacy_ai_risk_history_without_legacy_ai_risks_review_required")
     if (
         shape["ai_risk_history_old_shape"]
         and not shape["ai_risks_old_shape"]
@@ -965,6 +1029,17 @@ def _legacy_registry_count_sources(shape: dict) -> dict[str, str | None]:
         and not shape["ai_risks_exists"]
     ):
         raise MigrationError("ai_risk_history_without_ai_risks_review_required")
+    if (
+        shape["ai_risks_current_shape"]
+        and shape["ai_risk_history_exists"]
+        and not shape["ai_risk_history_current_shape"]
+    ):
+        raise MigrationError("ai_risk_history_unrecognized_schema_review_required")
+    if (
+        shape["ai_risk_history_current_shape"]
+        and not shape["ai_risks_current_shape"]
+    ):
+        raise MigrationError("ai_risks_current_shape_required_for_current_history")
 
     if (
         shape["ai_applications_old_shape"]
