@@ -1032,6 +1032,14 @@ def _legacy_registry_count_sources(shape: dict) -> dict[str, str | None]:
     ):
         raise MigrationError("legacy_ai_risk_history_shape_review_required")
     if (
+        shape["ai_risks_old_shape"]
+        and shape["ai_risk_history_legacy_exists"]
+        and not shape["ai_risk_history_exists"]
+    ):
+        raise MigrationError(
+            "legacy_ai_risk_history_archive_without_source_review_required"
+        )
+    if (
         shape["ai_risks_current_shape"]
         and shape["ai_risk_history_old_shape"]
     ):
