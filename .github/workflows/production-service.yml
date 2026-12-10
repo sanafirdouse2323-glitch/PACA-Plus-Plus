@@ -265,7 +265,7 @@ jobs:
             -c "SELECT count(*) = 1 FROM pg_constraint WHERE conrelid='public.ai_risk_history_legacy'::regclass AND confrelid='public.ai_risks_legacy'::regclass AND contype='f' AND convalidated" \
             | grep -qx t
           psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
-            -c "SELECT count(*) = 1 FROM pg_constraint WHERE conrelid='public.ai_risks_legacy'::regclass AND confrelid='public.ai_applications_legacy'::regclass AND contype='f' AND convalidated" \
+            -c "SELECT count(*) = 1 FROM pg_constraint WHERE conrelid='public.ai_risks_legacy'::regclass AND confrelid='public.ai_applications_legacy'::regclass AND contype='f' AND convalidated AND conkey = ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid='public.ai_risks_legacy'::regclass AND attname='tenant_id' AND NOT attisdropped),(SELECT attnum FROM pg_attribute WHERE attrelid='public.ai_risks_legacy'::regclass AND attname='application_id' AND NOT attisdropped)]::smallint[] AND confkey = ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid='public.ai_applications_legacy'::regclass AND attname='tenant_id' AND NOT attisdropped),(SELECT attnum FROM pg_attribute WHERE attrelid='public.ai_applications_legacy'::regclass AND attname='application_id' AND NOT attisdropped)]::smallint[]" \
             | grep -qx t
           psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
             -c "SELECT count(*) = 1 FROM pg_constraint WHERE conrelid='public.ai_risks'::regclass AND confrelid='public.ai_applications'::regclass AND contype='f' AND convalidated" \
