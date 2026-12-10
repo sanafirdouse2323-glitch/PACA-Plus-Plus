@@ -547,11 +547,11 @@ def test_preflight_is_the_default_and_never_runs_migrations(
                 "ai_risks_exists": False,
                 "ai_risks_old_shape": False,
                 "ai_risks_legacy_exists": False,
-        "ai_risks_current_shape": False,
+                "ai_risks_current_shape": False,
                 "ai_risk_history_exists": False,
                 "ai_risk_history_old_shape": False,
                 "ai_risk_history_legacy_exists": False,
-        "ai_risk_history_current_shape": False,
+                "ai_risk_history_current_shape": False,
             }) + "\n"
         if label == "legacy_registry_row_count_preflight":
             return json.dumps({
