@@ -63,8 +63,6 @@ jobs:
         run: python -m py_compile production_service/scripts/railway_prototype_backup.py
       - name: Build PostgreSQL 18 backup runner image with pinned base digest
         run: docker build --file production_service/Dockerfile.backup-runner --tag paca-backup-runner:ci .
-      - name: Test encrypted Railway backup key and CA handling
-        run: python -m pytest production_service/tests/test_railway_prototype_backup.py -q
       - name: Test the host-side PACA++ client
         run: python -m pytest agent/tests -q
       - name: Validate the self-contained local demo runner
@@ -426,6 +424,8 @@ jobs:
           ON CONFLICT (key_id) DO UPDATE
           SET key_material = EXCLUDED.key_material, enabled = TRUE;
           SQL
+      - name: Test encrypted Railway backup key and CA handling against initialized least-privilege PostgreSQL
+        run: python -m pytest production_service/tests/test_railway_prototype_backup.py -q
       - name: Rehearse backup, restore and upgrade from the PR-base database schema
         env:
           PGPASSWORD: postgres
