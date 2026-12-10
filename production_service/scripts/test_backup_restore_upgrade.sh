@@ -14,11 +14,13 @@ export PGUSER=postgres
 
 SOURCE_DB=paca_upgrade_backup_source
 RESTORE_DB=paca_upgrade_backup_restore
+NEGATIVE_DB=paca_upgrade_bad_risk_fk
 WORK_DIR="$(mktemp -d)"
 
 cleanup() {
   local status=$?
   set +e
+  dropdb --if-exists --host "$PGHOST" --port "$PGPORT" --username "$PGUSER" "$NEGATIVE_DB"
   dropdb --if-exists --host "$PGHOST" --port "$PGPORT" --username "$PGUSER" "$RESTORE_DB"
   dropdb --if-exists --host "$PGHOST" --port "$PGPORT" --username "$PGUSER" "$SOURCE_DB"
   rm -rf "$WORK_DIR"
@@ -327,6 +329,41 @@ ALTER FUNCTION public.paca_constant_time_equal(bytea, bytea) OWNER TO paca_runti
 ALTER FUNCTION public.paca_reject_audit_mutation() OWNER TO paca_runtime;
 REVOKE CREATE ON DATABASE paca_upgrade_backup_source FROM paca_runtime;
 SQL
+
+# Clone the pre-upgrade fixture and remove only the legacy risk-to-application
+# FK. The schema migration must reject this unsafe shape and roll back every
+# earlier DDL operation in its transaction.
+createdb --host "$PGHOST" --port "$PGPORT" --username "$PGUSER" \
+  --template "$SOURCE_DB" "$NEGATIVE_DB"
+admin_psql "$NEGATIVE_DB" <<'SQL'
+DO $paca_drop_legacy_risk_application_fk$
+DECLARE
+  constraint_name text;
+BEGIN
+  SELECT conname INTO constraint_name
+  FROM pg_constraint
+  WHERE conrelid = 'public.ai_risks'::regclass
+    AND confrelid = 'public.ai_applications'::regclass
+    AND contype = 'f'
+    AND convalidated;
+  IF constraint_name IS NULL THEN
+    RAISE EXCEPTION 'legacy risk/application FK fixture was not found';
+  END IF;
+  EXECUTE format('ALTER TABLE public.ai_risks DROP CONSTRAINT %I', constraint_name);
+END
+$paca_drop_legacy_risk_application_fk$;
+SQL
+if admin_psql "$NEGATIVE_DB" --file production_service/paca_service/schema.sql \
+  > "$WORK_DIR/missing-risk-application-fk-rejection.txt" 2>&1; then
+  echo "missing legacy risk-to-application FK was not rejected" >&2
+  exit 1
+fi
+grep -q "legacy_ai_risk_application_foreign_key_review_required" \
+  "$WORK_DIR/missing-risk-application-fk-rejection.txt"
+admin_psql "$NEGATIVE_DB" --tuples-only --no-align \
+  -c "SELECT to_regclass('public.ai_applications') IS NOT NULL AND to_regclass('public.ai_applications_legacy') IS NULL AND to_regclass('public.ai_risks') IS NOT NULL AND to_regclass('public.ai_risks_legacy') IS NULL AND to_regclass('public.ai_risk_history') IS NOT NULL AND to_regclass('public.ai_risk_history_legacy') IS NULL AND (SELECT count(*)=1 FROM public.ai_risks) AND (SELECT count(*)=1 FROM public.ai_risk_history) AND NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='public.ai_risks'::regclass AND confrelid='public.ai_applications'::regclass AND contype='f')" \
+  | grep -qx t
+dropdb --host "$PGHOST" --port "$PGPORT" --username "$PGUSER" "$NEGATIVE_DB"
 
 # Exercise the read-only pre-upgrade ACL inventory against the populated,
 # intentionally legacy-shaped fixture. This tests the query without mutating it.
