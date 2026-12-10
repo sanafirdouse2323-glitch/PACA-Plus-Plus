@@ -45,6 +45,42 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  commit-generated-locks:
+    name: Commit generated hash-locked manifests
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    needs: dependency-lock-generation
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Check out PR head
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.pull_request.head.ref }}
+      - name: Download generated locks from this workflow run
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh run download "$GITHUB_RUN_ID" --name paca-hash-locked-dependencies --dir generated-locks
+      - name: Commit locks only when the dependency graph changed
+        env:
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+        run: |
+          cp generated-locks/production-service-runtime.txt production_service/requirements.lock
+          cp generated-locks/production-service-test.txt production_service/requirements-test.lock
+          cp generated-locks/backup-runner.txt production_service/requirements-backup-runner.lock
+          cp generated-locks/agent-runtime.txt agent/requirements-langgraph.lock
+          cp generated-locks/prototype.txt prototype/requirements.lock
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add production_service/requirements.lock production_service/requirements-test.lock production_service/requirements-backup-runner.lock agent/requirements-langgraph.lock prototype/requirements.lock
+          if git diff --cached --quiet; then
+            echo "Hash-locked manifests are already current."
+            exit 0
+          fi
+          git commit -m "build(deps): add hash-locked dependency manifests"
+          git push origin "HEAD:$BRANCH"
+
   python-dependency-audit:
     name: Python dependency audit (${{ matrix.component }})
     runs-on: ubuntu-latest
