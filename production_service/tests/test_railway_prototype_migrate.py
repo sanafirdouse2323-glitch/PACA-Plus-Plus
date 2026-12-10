@@ -279,8 +279,10 @@ def test_registry_preflight_rejects_ambiguous_archive_name_collision() -> None:
         "ai_applications_legacy_exists": True,
         "ai_application_reviews_old_shape": False,
         "ai_application_reviews_legacy_exists": False,
+        "ai_risks_exists": False,
         "ai_risks_old_shape": False,
         "ai_risks_legacy_exists": False,
+        "ai_risk_history_exists": False,
         "ai_risk_history_old_shape": False,
         "ai_risk_history_legacy_exists": False,
     }
@@ -297,8 +299,10 @@ def test_registry_preflight_requires_boolean_catalogue_shape_flags() -> None:
         "ai_applications_legacy_exists": False,
         "ai_application_reviews_old_shape": False,
         "ai_application_reviews_legacy_exists": False,
+        "ai_risks_exists": False,
         "ai_risks_old_shape": False,
         "ai_risks_legacy_exists": False,
+        "ai_risk_history_exists": False,
         "ai_risk_history_old_shape": False,
         "ai_risk_history_legacy_exists": False,
     }
