@@ -10,8 +10,11 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends python3 python3-venv ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
+COPY production_service/requirements-backup-runner.txt /tmp/requirements-backup-runner.txt
+
 RUN python3 -m venv /opt/paca-venv \
-    && /opt/paca-venv/bin/pip install --no-cache-dir "boto3>=1.35,<2" "cryptography>=44,<47"
+    && /opt/paca-venv/bin/pip install --no-cache-dir -r /tmp/requirements-backup-runner.txt \
+    && rm -f /tmp/requirements-backup-runner.txt
 
 WORKDIR /app
 COPY production_service/scripts/railway_prototype_backup.py /app/railway_prototype_backup.py
