@@ -691,3 +691,15 @@ def test_metrics_token_must_not_reuse_evidence_encryption_key():
                 PACA_EVIDENCE_ENCRYPTION_KEY_HEX=token,
             )
         )
+
+
+def test_metrics_token_must_not_reuse_hmac_key_case_insensitively():
+    token = "AB" * 32
+    with pytest.raises(ConfigurationError, match="must not reuse another PACA credential"):
+        Settings.from_env(
+            base_env(
+                PACA_METRICS_ENABLED="true",
+                PACA_METRICS_BEARER_TOKEN=token,
+                PACA_TENANT_CONTEXT_HMAC_KEY=("ab" * 32),
+            )
+        )
