@@ -180,7 +180,9 @@ class S3ObjectLockSink:
 
     def _head(self, key: str) -> dict[str, Any] | None:
         try:
-            return self.client.head_object(Bucket=self.bucket, Key=key)
+            return self.client.head_object(
+                Bucket=self.bucket, Key=key, ChecksumMode="ENABLED"
+            )
         except Exception as exc:
             if _not_found(exc):
                 return None
@@ -190,13 +192,25 @@ class S3ObjectLockSink:
         metadata = head.get("Metadata") or {}
         if metadata.get("sha256") != digest:
             raise AuditExportError("audit_s3_existing_object_digest_mismatch")
+        expected_checksum = base64.b64encode(bytes.fromhex(digest)).decode("ascii")
+        if head.get("ChecksumSHA256") != expected_checksum:
+            raise AuditExportError("audit_s3_existing_object_checksum_mismatch")
         if head.get("ObjectLockMode") != "COMPLIANCE":
             raise AuditExportError("audit_s3_existing_object_not_compliance_locked")
         retained_until = head.get("ObjectLockRetainUntilDate")
-        if not isinstance(retained_until, datetime) or retained_until.tzinfo is None:
-            raise AuditExportError("audit_s3_existing_object_retention_missing")
-        if retained_until <= self.clock():
+        last_modified = head.get("LastModified")
+        if (not isinstance(retained_until, datetime) or retained_until.tzinfo is None
+                or not isinstance(last_modified, datetime) or last_modified.tzinfo is None):
+            raise AuditExportError("audit_s3_existing_object_retention_metadata_missing")
+        now = self.clock()
+        if not isinstance(now, datetime) or now.tzinfo is None:
+            raise AuditExportError("audit_s3_clock_must_be_timezone_aware")
+        retained_until = retained_until.astimezone(UTC)
+        if retained_until <= now.astimezone(UTC):
             raise AuditExportError("audit_s3_existing_object_retention_expired")
+        required_until = last_modified.astimezone(UTC) + timedelta(days=self.retention_days)
+        if retained_until < required_until:
+            raise AuditExportError("audit_s3_existing_object_retention_too_short")
 
     def put_event(self, event: dict[str, Any], body: bytes, digest: str) -> str:
         event_id = event.get("event_id")
@@ -218,7 +232,7 @@ class S3ObjectLockSink:
             self._verify_existing(existing, digest)
             return key
 
-        retained_until = self.clock() + timedelta(days=self.retention_days)
+        retained_until = self.clock() + timedelta(days=self.retention_days, hours=1)
         checksum = base64.b64encode(bytes.fromhex(digest)).decode("ascii")
         try:
             self.client.put_object(
