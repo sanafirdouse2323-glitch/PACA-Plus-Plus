@@ -427,6 +427,16 @@ jobs:
           version="$(docker run --rm --entrypoint /opa paca-opa:ci version)"
           printf '%s\n' "$version"
           grep -Fq "Version: 1.23.2" <<< "$version"
+          # Build the other supported architecture as well. This does not run
+          # the ARM binary; the immutable upstream SHA-256 is verified by
+          # BuildKit and the resulting image metadata must report linux/arm64.
+          docker buildx build \
+            --platform linux/arm64 \
+            --file production_service/opa/Dockerfile \
+            --tag paca-opa:arm64-ci \
+            --load .
+          platform="$(docker image inspect paca-opa:arm64-ci --format '{{.Os}}/{{.Architecture}}')"
+          test "$platform" = "linux/arm64"
           docker run --rm \
             --volume "$GITHUB_WORKSPACE/production_service/opa/tests:/tests:ro" \
             --entrypoint /opa paca-opa:ci test /bundle/data.json /bundle/policies /tests -v
