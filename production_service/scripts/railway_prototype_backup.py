@@ -165,6 +165,8 @@ SELECT jsonb_build_object(
             'ai_application_reviews',
             'ai_risks',
             'ai_risk_history',
+            'ai_risks_legacy',
+            'ai_risk_history_legacy',
             'ai_risk_mitigations',
             'ai_risk_mitigation_history',
             'ai_risk_mitigation_evidence',
