@@ -8,7 +8,7 @@ The available GitHub connection can inspect branch protection but does not have 
 
 ## Latest verification limitation — 10 December 2026
 
-The connected GitHub integration could not retrieve the current `main` branch-protection or repository-ruleset configuration during the 10 December review (GitHub API returned 403, Resource not accessible by integration). The 9 December statement above is therefore a dated historical observation, not a verified statement of the current setting. A repository owner/admin must inspect **Settings → Rules → Rulesets** and the branch protection UI, then record the active rule and exact required check contexts. Until that verification is available, do not assume that CI checks or CODEOWNERS approvals are enforced for merges.
+The connected GitHub integration could not retrieve the current `main` branch-protection or repository-ruleset configuration during the 10 December review (GitHub API returned 403, Resource not accessible by integration). The 9 December statement above is therefore a dated historical observation, not a verified statement of the current setting. A repository owner/admin must inspect **Settings → Rules → Rulesets** and the branch protection UI, then record the active rule and exact required check contexts. Until that verification is available, do not assume that CI checks or CODEOWNERS approvals are enforced for merges. Record the verified ruleset identifier, required check contexts, bypass actors and effective date in the release/governance record.
 
 ## Recommended `main` ruleset
 
