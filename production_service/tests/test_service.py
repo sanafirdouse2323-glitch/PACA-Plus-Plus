@@ -3530,6 +3530,9 @@ def activate_test_policy(client: TestClient, application_id: str,
                 {"action": "file.read", "channel": "input",
                  "payload": {"message": "4111 1111 1111 1111"},
                  "expected_outcome": "block"},
+                {"action": "file.export", "channel": "input",
+                 "payload": {"message": "ordinary synthetic text"},
+                 "expected_outcome": "block"},
             ]
         },
     )
