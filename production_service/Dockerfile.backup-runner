@@ -1,5 +1,6 @@
 # One-shot encrypted backup runner. This image preserves PostgreSQL 18 client/server
 # utilities and installs only the Python libraries used by the backup helper.
+# Pin the multi-platform index digest; update only through a reviewed dependency change.
 FROM postgres:18.7-bookworm@sha256:e742a2668255221388004f3a42b6150a2103f5054ab3a4a93ae9e4f01e551c35
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
