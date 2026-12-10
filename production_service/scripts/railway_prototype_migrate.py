@@ -96,34 +96,70 @@ BEGIN READ ONLY;
 SET LOCAL statement_timeout = '10s';
 SELECT jsonb_build_object(
     'ai_applications_old_shape', EXISTS (
-        SELECT 1
-        FROM information_schema.columns
-        WHERE table_schema = 'public'
-          AND table_name = 'ai_applications'
-          AND column_name = 'application_id'
-          AND udt_name = 'text'
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'ai_applications'
+          AND column_name = 'application_id' AND udt_name = 'text'
     ),
-    'ai_applications_legacy_exists',
-        to_regclass('public.ai_applications_legacy') IS NOT NULL,
+    'ai_applications_legacy_exists', to_regclass('public.ai_applications_legacy') IS NOT NULL,
     'ai_application_reviews_old_shape', (
         EXISTS (
-            SELECT 1
-            FROM information_schema.columns
-            WHERE table_schema = 'public'
-              AND table_name = 'ai_application_reviews'
-              AND column_name = 'application_id'
-              AND udt_name = 'text'
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'ai_application_reviews'
+              AND column_name = 'application_id' AND udt_name = 'text'
         )
         OR EXISTS (
-            SELECT 1
-            FROM information_schema.columns
-            WHERE table_schema = 'public'
-              AND table_name = 'ai_application_reviews'
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'ai_application_reviews'
               AND column_name = 'reviewer_id'
         )
     ),
-    'ai_application_reviews_legacy_exists',
-        to_regclass('public.ai_application_reviews_legacy') IS NOT NULL
+    'ai_application_reviews_legacy_exists', to_regclass('public.ai_application_reviews_legacy') IS NOT NULL,
+    'ai_risks_old_shape', (
+        EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'ai_risks'
+              AND column_name = 'application_id' AND udt_name = 'text'
+        )
+        AND EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'ai_risks'
+              AND column_name = 'owner_id'
+        )
+        AND EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'ai_risks'
+              AND column_name = 'mitigation'
+        )
+        AND EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'ai_risks'
+              AND column_name = 'severity'
+        )
+        AND EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'ai_risks'
+              AND column_name = 'residual_risk'
+        )
+    ),
+    'ai_risks_legacy_exists', to_regclass('public.ai_risks_legacy') IS NOT NULL,
+    'ai_risk_history_old_shape', (
+        EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'ai_risk_history'
+              AND column_name = 'reviewer_id'
+        )
+        AND EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'ai_risk_history'
+              AND column_name = 'severity'
+        )
+        AND EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'ai_risk_history'
+              AND column_name = 'residual_risk'
+        )
+    ),
+    'ai_risk_history_legacy_exists', to_regclass('public.ai_risk_history_legacy') IS NOT NULL
 )::text;
 COMMIT;
 """
@@ -175,6 +211,8 @@ SELECT jsonb_build_object(
           AND relation.relname IN (
               'ai_applications_legacy',
               'ai_application_reviews_legacy',
+              'ai_risks_legacy',
+              'ai_risk_history_legacy',
               'incidents',
               'policy_assignments',
               'policy_versions'
@@ -198,6 +236,8 @@ SELECT jsonb_build_object(
           AND relation.relname IN (
               'ai_applications_legacy',
               'ai_application_reviews_legacy',
+              'ai_risks_legacy',
+              'ai_risk_history_legacy',
               'incidents',
               'policy_assignments',
               'policy_versions'
@@ -219,6 +259,8 @@ SELECT jsonb_build_object(
           AND relation.relname IN (
               'ai_applications_legacy',
               'ai_application_reviews_legacy',
+              'ai_risks_legacy',
+              'ai_risk_history_legacy',
               'incidents',
               'policy_assignments',
               'policy_versions'
@@ -253,6 +295,8 @@ SELECT jsonb_build_object(
               AND owning_ns.nspname = 'public'
               AND owning_relation.relname IN ('ai_applications_legacy',
             'ai_application_reviews_legacy',
+              'ai_risks_legacy',
+              'ai_risk_history_legacy',
             'incidents',
             'policy_assignments',
             'policy_versions')
@@ -280,6 +324,8 @@ SELECT jsonb_build_object(
               AND default_ns.nspname = 'public'
               AND default_relation.relname IN ('ai_applications_legacy',
             'ai_application_reviews_legacy',
+              'ai_risks_legacy',
+              'ai_risk_history_legacy',
             'incidents',
             'policy_assignments',
             'policy_versions')
@@ -319,6 +365,8 @@ SELECT jsonb_build_object(
               AND owning_ns.nspname = 'public'
               AND owning_relation.relname IN ('ai_applications_legacy',
             'ai_application_reviews_legacy',
+              'ai_risks_legacy',
+              'ai_risk_history_legacy',
             'incidents',
             'policy_assignments',
             'policy_versions')
@@ -346,6 +394,8 @@ SELECT jsonb_build_object(
               AND default_ns.nspname = 'public'
               AND default_relation.relname IN ('ai_applications_legacy',
             'ai_application_reviews_legacy',
+              'ai_risks_legacy',
+              'ai_risk_history_legacy',
             'incidents',
             'policy_assignments',
             'policy_versions')
@@ -490,6 +540,8 @@ SELECT jsonb_build_object(
           AND relation.relname IN (
               'ai_applications_legacy',
               'ai_application_reviews_legacy',
+              'ai_risks_legacy',
+              'ai_risk_history_legacy',
               'incidents',
               'policy_assignments',
               'policy_versions'
@@ -513,6 +565,8 @@ SELECT jsonb_build_object(
           AND relation.relname IN (
               'ai_applications_legacy',
               'ai_application_reviews_legacy',
+              'ai_risks_legacy',
+              'ai_risk_history_legacy',
               'incidents',
               'policy_assignments',
               'policy_versions'
@@ -534,6 +588,8 @@ SELECT jsonb_build_object(
           AND relation.relname IN (
               'ai_applications_legacy',
               'ai_application_reviews_legacy',
+              'ai_risks_legacy',
+              'ai_risk_history_legacy',
               'incidents',
               'policy_assignments',
               'policy_versions'
@@ -568,6 +624,8 @@ SELECT jsonb_build_object(
               AND owning_ns.nspname = 'public'
               AND owning_relation.relname IN ('ai_applications_legacy',
             'ai_application_reviews_legacy',
+              'ai_risks_legacy',
+              'ai_risk_history_legacy',
             'incidents',
             'policy_assignments',
             'policy_versions')
@@ -595,6 +653,8 @@ SELECT jsonb_build_object(
               AND default_ns.nspname = 'public'
               AND default_relation.relname IN ('ai_applications_legacy',
             'ai_application_reviews_legacy',
+              'ai_risks_legacy',
+              'ai_risk_history_legacy',
             'incidents',
             'policy_assignments',
             'policy_versions')
@@ -634,6 +694,8 @@ SELECT jsonb_build_object(
               AND owning_ns.nspname = 'public'
               AND owning_relation.relname IN ('ai_applications_legacy',
             'ai_application_reviews_legacy',
+              'ai_risks_legacy',
+              'ai_risk_history_legacy',
             'incidents',
             'policy_assignments',
             'policy_versions')
@@ -661,6 +723,8 @@ SELECT jsonb_build_object(
               AND default_ns.nspname = 'public'
               AND default_relation.relname IN ('ai_applications_legacy',
             'ai_application_reviews_legacy',
+              'ai_risks_legacy',
+              'ai_risk_history_legacy',
             'incidents',
             'policy_assignments',
             'policy_versions')
@@ -871,6 +935,10 @@ def _legacy_registry_count_sources(shape: dict) -> dict[str, str | None]:
         "ai_applications_legacy_exists",
         "ai_application_reviews_old_shape",
         "ai_application_reviews_legacy_exists",
+        "ai_risks_old_shape",
+        "ai_risks_legacy_exists",
+        "ai_risk_history_old_shape",
+        "ai_risk_history_legacy_exists",
     }
     if set(shape) != expected_keys or any(type(value) is not bool for value in shape.values()):
         raise MigrationError("legacy_registry_shape_preflight_invalid")
@@ -881,6 +949,12 @@ def _legacy_registry_count_sources(shape: dict) -> dict[str, str | None]:
     ) or (
         shape["ai_application_reviews_old_shape"]
         and shape["ai_application_reviews_legacy_exists"]
+    ) or (
+        shape["ai_risks_old_shape"]
+        and shape["ai_risks_legacy_exists"]
+    ) or (
+        shape["ai_risk_history_old_shape"]
+        and shape["ai_risk_history_legacy_exists"]
     ):
         # schema.sql deliberately refuses this ambiguous name collision.
         # Stop before DDL so the operator can reconcile both tables first.
@@ -899,6 +973,20 @@ def _legacy_registry_count_sources(shape: dict) -> dict[str, str | None]:
             if shape["ai_application_reviews_old_shape"]
             else "public.ai_application_reviews_legacy"
             if shape["ai_application_reviews_legacy_exists"]
+            else None
+        ),
+        "ai_risks_legacy": (
+            "public.ai_risks"
+            if shape["ai_risks_old_shape"]
+            else "public.ai_risks_legacy"
+            if shape["ai_risks_legacy_exists"]
+            else None
+        ),
+        "ai_risk_history_legacy": (
+            "public.ai_risk_history"
+            if shape["ai_risk_history_old_shape"]
+            else "public.ai_risk_history_legacy"
+            if shape["ai_risk_history_legacy_exists"]
             else None
         ),
     }
@@ -926,7 +1014,7 @@ def _legacy_registry_counts_sql(
 def _postflight_sql(expected_legacy_row_counts: dict[str, int | None]) -> str:
     marker = "        /* __OPTIONAL_LEGACY_REGISTRY_ROW_COUNTS__ */"
     optional_fields = []
-    for name in ("ai_applications_legacy", "ai_application_reviews_legacy"):
+    for name in ("ai_applications_legacy", "ai_application_reviews_legacy", "ai_risks_legacy", "ai_risk_history_legacy"):
         row_count = expected_legacy_row_counts.get(name)
         expression = (
             f"(SELECT count(*) FROM public.{name})"
@@ -1021,6 +1109,8 @@ def _preflight(
         for name in (
             "ai_applications_legacy",
             "ai_application_reviews_legacy",
+            "ai_risks_legacy",
+            "ai_risk_history_legacy",
         )
     }
     legacy_row_counts = {**operational_row_counts, **registry_row_counts}
@@ -1084,6 +1174,8 @@ def _verify_postflight(
             for name in (
                 "ai_applications_legacy",
                 "ai_application_reviews_legacy",
+            "ai_risks_legacy",
+            "ai_risk_history_legacy",
             )
             if expected_legacy_row_counts.get(name) is not None
         )
@@ -1147,6 +1239,8 @@ def _verify_postflight(
             for name in (
                 "ai_applications_legacy",
                 "ai_application_reviews_legacy",
+            "ai_risks_legacy",
+            "ai_risk_history_legacy",
             )
             if expected_legacy_row_counts.get(name) is not None
         ),
