@@ -1164,7 +1164,61 @@ def fingerprint_database_url(database_url: str) -> dict[str, object]:
         return result
 
 
+def validate_restore_manifest(bundle_dir: Path, manifest: dict) -> list[dict]:
+    """Reject incomplete or ambiguous restore instructions before starting PostgreSQL."""
+    if not isinstance(manifest, dict):
+        raise RuntimeError("backup manifest must be an object")
+    manifest_format = manifest.get("format")
+    if manifest_format not in {
+        "paca-postgresql-prototype-backup-v1",
+        "paca-postgresql-prototype-backup-v2",
+    }:
+        raise RuntimeError("backup manifest format is unsupported")
+    databases = manifest.get("databases")
+    if not isinstance(databases, list) or not databases:
+        raise RuntimeError("backup manifest must contain at least one database")
+    globals_path = bundle_dir / "globals.sql"
+    if not globals_path.is_file() or not globals_path.stat().st_size:
+        raise RuntimeError("cluster role/grant export is missing or empty")
+
+    seen_names: set[str] = set()
+    seen_archives: set[str] = set()
+    for entry in databases:
+        if not isinstance(entry, dict):
+            raise RuntimeError("backup manifest contains an invalid database entry")
+        name = entry.get("name")
+        archive_name = entry.get("archive")
+        object_count = entry.get("user_object_count")
+        if not isinstance(name, str) or not name or name in seen_names:
+            raise RuntimeError("backup manifest contains an invalid or duplicate database name")
+        if (
+            not isinstance(archive_name, str)
+            or Path(archive_name).name != archive_name
+            or not archive_name.endswith(".dump")
+            or archive_name in seen_archives
+        ):
+            raise RuntimeError("backup manifest contains an invalid or duplicate database archive reference")
+        if (
+            not isinstance(object_count, int)
+            or isinstance(object_count, bool)
+            or object_count < 0
+        ):
+            raise RuntimeError("backup manifest contains an invalid object inventory count")
+        archive_path = bundle_dir / archive_name
+        if not archive_path.is_file() or not archive_path.stat().st_size:
+            raise RuntimeError("backup manifest references a missing or empty database archive")
+        if (
+            manifest_format == "paca-postgresql-prototype-backup-v2"
+            and not isinstance(entry.get("data_fingerprint"), dict)
+        ):
+            raise RuntimeError("version 2 backup is missing its source data fingerprint")
+        seen_names.add(name)
+        seen_archives.add(archive_name)
+    return databases
+
+
 def restore_test(bundle_dir: Path, manifest: dict) -> dict:
+    databases = validate_restore_manifest(bundle_dir, manifest)
     # The temporary restore runs over a private Unix socket, not the remote
     # Railway endpoint. Do not inherit the source database's TLS requirements.
     restore_env = isolated_restore_environment()
@@ -1191,7 +1245,7 @@ def restore_test(bundle_dir: Path, manifest: dict) -> dict:
              "--username", "paca_restore_admin", "--dbname", "postgres",
              "--file", str(bundle_dir / "globals.sql")], env=restore_env)
         restored = []
-        for index, entry in enumerate(manifest["databases"]):
+        for index, entry in enumerate(databases):
             target = f"paca_restore_{index:03d}"
             run(["createdb", "--host", str(socket_dir), "--port", str(port),
                  "--username", "paca_restore_admin", target], env=restore_env)
@@ -1213,8 +1267,6 @@ def restore_test(bundle_dir: Path, manifest: dict) -> dict:
             }
             expected_fingerprint = entry.get("data_fingerprint")
             if manifest.get("format") == "paca-postgresql-prototype-backup-v2":
-                if not isinstance(expected_fingerprint, dict):
-                    raise RuntimeError("version 2 backup is missing its source data fingerprint")
                 actual_fingerprint = fingerprint_database_url(target_url)
                 if actual_fingerprint != expected_fingerprint:
                     raise RuntimeError("restored database data fingerprint differs from source")
@@ -1225,8 +1277,6 @@ def restore_test(bundle_dir: Path, manifest: dict) -> dict:
                     "row_count": actual_fingerprint["row_count"],
                 })
             restored.append(result_entry)
-        if not (bundle_dir / "globals.sql").is_file() or not (bundle_dir / "globals.sql").stat().st_size:
-            raise RuntimeError("cluster role/grant export is missing or empty")
         return {"restored_databases": restored, "globals_export_present": True}
     finally:
         if data_dir.exists():
