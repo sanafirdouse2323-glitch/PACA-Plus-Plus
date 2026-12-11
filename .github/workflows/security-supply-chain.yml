@@ -310,31 +310,31 @@ jobs:
           sarif_file: trivy-agent.sarif
           category: trivy-agent-image
       - name: Generate Compose API SBOM
-        uses: anchore/sbom-action@3ad7283483fc7af8ff2b4ea19663c2d5ca935e26 # v0.24.2
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           image: paca-api:ci
           format: spdx-json
           output-file: sbom-api.spdx.json
       - name: Generate Railway API SBOM
-        uses: anchore/sbom-action@3ad7283483fc7af8ff2b4ea19663c2d5ca935e26 # v0.24.2
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           image: paca-api-railway:ci
           format: spdx-json
           output-file: sbom-api-railway.spdx.json
       - name: Generate OPA SBOM
-        uses: anchore/sbom-action@3ad7283483fc7af8ff2b4ea19663c2d5ca935e26 # v0.24.2
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           image: paca-opa:ci
           format: spdx-json
           output-file: sbom-opa.spdx.json
       - name: Generate backup runner SBOM
-        uses: anchore/sbom-action@3ad7283483fc7af8ff2b4ea19663c2d5ca935e26 # v0.24.2
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           image: paca-backup-runner:ci
           format: spdx-json
           output-file: sbom-backup-runner.spdx.json
       - name: Generate production LangGraph agent SBOM
-        uses: anchore/sbom-action@3ad7283483fc7af8ff2b4ea19663c2d5ca935e26 # v0.24.2
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           image: paca-agent:ci
           format: spdx-json
