@@ -15,7 +15,7 @@
 
 The production-service workflow's four jobs passed. The security workflow's eight jobs passed, including CodeQL, lock generation, image inventory/SBOM, and five dependency-audit jobs. Trivy remains report-only and excludes unfixed findings; successful workflow status is not a claim that every image finding was cleared or that an independent penetration test was completed.
 
-PR #134 merged as `d480b138b0f16192858ced4027453ba359130413`; PR #158 merged as `a803372dadf563c6b2e1a26e9d29d6c31f5a0eed`; PR #165 merged as `f7278e916134e541fb2ec89ff209fa4c9e7bbcab`. The current open-PR inventory is zero.
+PR #134 merged as `d480b138b0f16192858ced4027453ba359130413`; PR #158 merged as `a803372dadf563c6b2e1a26e9d29d6c31f5a0eed`; PR #165 merged as `f7278e916134e541fb2ec89ff209fa4c9e7bbcab`. PR #166 is the only open PR created for this reconciliation; the initial inventory before PR #166 was zero.
 
 **Railway scope:** project `paca-plus-plus-prototype`, production environment only. The separate public `PACA-Plus-Plus-Demo` project is excluded.
 
@@ -32,7 +32,7 @@ PR #134 merged as `d480b138b0f16192858ced4027453ba359130413`; PR #158 merged as 
 
 **GitHub governance:** the readable branch metadata reports `main.protected=false`, protection disabled, and required-check enforcement off; the repository rulesets collection is empty. The connected integration does not expose a ruleset/branch-protection write operation. No merge gate is currently enforced remotely. The interactive-demo workflow was path-filtered and therefore was not a reliable unconditional required check; the reconciliation branch removes those path filters so the check can run on every PR and main push. The exact check contexts must be selected from the successful PR run after this change.
 
-**Branch hygiene:** 173 branches were observed, with zero open PRs. Prefix counts are recorded in `docs/BRANCH_HYGIENE.md`. The connected GitHub tools expose no branch-ref deletion operation. No branch has been deleted; deployed rollback sources and branches with unreviewed unique commits must be preserved until individually classified.
+**Branch hygiene:** the current inventory is 174 branches and one open PR (#166, this reconciliation). Before creating the reconciliation branch/PR, the inventory was 173 branches and zero open PRs. Prefix counts are recorded in `docs/BRANCH_HYGIENE.md`. The connected GitHub tools expose no branch-ref deletion operation. No branch has been deleted; deployed rollback sources and branches with unreviewed unique commits must be preserved until individually classified.
 
 **Legal and assurance boundary:** no root LICENSE file exists. The repository owner must choose the license; none is inferred. This connected-tool review is not an independent security assessment, penetration test, certification, formal verification or production approval.
 
