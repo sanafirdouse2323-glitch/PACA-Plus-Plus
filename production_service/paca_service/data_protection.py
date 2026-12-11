@@ -42,13 +42,30 @@ _EMAIL = re.compile(
 _PHONE = re.compile(r"(?<!\w)(?:\+?\d[\d\s().-]{7,}\d)(?!\w)")
 _CARD = re.compile(r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)")
 _CREDENTIAL = re.compile(
-    r"(?i)\b(?:password|passwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|authorization)"
-    r"\b\s*[:=]\s*([^\s,;]{8,})"
+    r"(?i)\b(?:password|passwd|secret(?:[_-]?(?:access[_-]?key|key))?|"
+    r"(?:aws[_-]?)?secret[_-]?access[_-]?key|api[_-]?key|access[_-]?token|"
+    r"refresh[_-]?token|client[_-]?secret|private[_-]?key|account[_-]?key|"
+    r"shared[_-]?access[_-]?signature|authorization)\b\s*[:=]\s*([^\s,;]{8,})"
 )
 _PAN = re.compile(r"(?<![A-Z0-9])[A-Z]{5}[0-9]{4}[A-Z](?![A-Z0-9])", re.IGNORECASE)
 _IBAN = re.compile(r"(?<![A-Z0-9])[A-Z]{2}[0-9]{2}(?:[ ]?[A-Z0-9]){11,30}(?![A-Z0-9])", re.IGNORECASE)
 _SSN = re.compile(r"(?<![0-9])(?:[0-9]{3})[- ]?(?:[0-9]{2})[- ]?(?:[0-9]{4})(?![0-9])")
 _CLOUD_KEY = re.compile(r"(?<![A-Z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Z0-9])")
+_CREDENTIAL_FORMATS = (
+    re.compile(r"(?<![A-Za-z0-9_])(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})(?![A-Za-z0-9_])"),
+    re.compile(r"(?<![A-Za-z0-9_])xox[baprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9_])"),
+    re.compile(r"(?<![A-Za-z0-9_])AIza[0-9A-Za-z_-]{30,}(?![A-Za-z0-9_])"),
+    re.compile(r"(?<![A-Za-z0-9_])sk-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_])"),
+    re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]{8,}={0,2}"),
+    re.compile(
+        r"(?i)\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis)://"
+        r"[^/\s:@]+:[^@\s/]+@[^/\s]+"
+    ),
+    re.compile(
+        r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\."
+        r"[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_-])"
+    ),
+)
 _PRIVATE_KEY = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]{1,65536}?-----END [A-Z ]*PRIVATE KEY-----"
 )
@@ -60,8 +77,27 @@ _MAX_FINDINGS = 500
 _CREDENTIAL_FIELD_NAMES = frozenset({
     "password", "passwd", "secret", "clientsecret", "privatekey",
     "apikey", "accesstoken", "refreshtoken", "bearertoken",
-    "authorization", "credential", "credentials",
+    "authorization", "authheader", "credential", "credentials",
+    "secretkey", "accesskey", "awssecretaccesskey", "secretaccesskey",
+    "databasepassword", "dbpassword", "postgrespassword", "mysqlpassword",
+    "githubtoken", "slacktoken", "openaiapikey", "signingkey",
+    "encryptionkey", "sharedaccesssignature", "accountkey",
+    "oauthaccesstoken", "oauthrefreshtoken", "privatekeypem", "sshprivatekey",
 })
+_CREDENTIAL_FIELD_SUFFIXES = (
+    "password", "passwd", "secret", "secretkey", "accesskey", "token",
+    "apikey", "credential", "credentials", "signingkey", "encryptionkey",
+    "privatekey",
+)
+
+
+def _is_credential_field(name: str) -> bool:
+    normalized = re.sub(r"[^a-z0-9]", "", name.lower())
+    return (
+        normalized in _CREDENTIAL_FIELD_NAMES
+        or normalized.endswith(_CREDENTIAL_FIELD_SUFFIXES)
+        or normalized.startswith(("privatekey", "sshprivatekey", "credential"))
+    )
 
 
 class DataProtectionRule(BaseModel):
@@ -201,6 +237,9 @@ def _matches(text: str) -> list[_Match]:
         # Keep the credential name visible for operator context, but never expose
         # the matched value in audit data or an enforcement response.
         found.append(_Match(match.start(), match.end(), "credential", match.start(1), match.end(1)))
+    for pattern in _CREDENTIAL_FORMATS:
+        for match in pattern.finditer(text):
+            found.append(_Match(match.start(), match.end(), "credential", match.start(), match.end()))
 
     iban_candidates = list(_IBAN.finditer(text))
 
@@ -361,8 +400,7 @@ def _walk(
             changed += key_changed
             blocked = blocked or key_blocked
 
-            normalized_key = re.sub(r"[^a-z0-9]", "", key.lower())
-            if normalized_key in _CREDENTIAL_FIELD_NAMES and item not in ("", None):
+            if _is_credential_field(key) and item not in ("", None):
                 credential_rule = rules["credential"]
                 credential_action = (
                     credential_rule.input_action
