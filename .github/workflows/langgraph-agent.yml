@@ -70,7 +70,7 @@ jobs:
           SQL
       - name: Verify meteorjson compatibility and absence of upstream orjson
         run: |
-          uv run --project agent --locked python - <<'PY'
+          uv run --project agent --locked --extra test --no-sync python - <<'PY'
           from importlib.metadata import PackageNotFoundError, version
           import langsmith
           import meteorjson
@@ -84,10 +84,10 @@ jobs:
               raise SystemExit("upstream orjson unexpectedly installed")
           PY
       - name: Compile the agent package
-        run: uv run --project agent --locked python -m compileall -q agent
+        run: uv run --project agent --locked --extra test --no-sync python -m compileall -q agent
       - name: Lint the adapter, ledger and tests
-        run: uv run --project agent --locked ruff check agent/langgraph_adapter.py agent/operation_ledger.py agent/langgraph_tests agent/security_harness
+        run: uv run --project agent --locked --extra test --no-sync ruff check agent/langgraph_adapter.py agent/operation_ledger.py agent/langgraph_tests agent/security_harness
       - name: Run LangGraph and PostgreSQL persistence integration tests
-        run: uv run --project agent --locked pytest agent/langgraph_tests -q
+        run: uv run --project agent --locked --extra test --no-sync pytest agent/langgraph_tests -q
       - name: Run containerized filesystem, database and API bypass isolation checks
         run: bash agent/security_harness/run.sh
