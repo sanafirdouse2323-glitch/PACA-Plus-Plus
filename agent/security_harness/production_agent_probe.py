@@ -11,6 +11,9 @@ from pathlib import Path
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+# Install the temporary orjson compatibility hook before LangChain imports.
+import meteorjson as _meteorjson_compat  # noqa: F401
+
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from pydantic import Field
 
