@@ -231,7 +231,7 @@ def test_sensitive_identifiers_in_json_object_keys_are_redacted_or_blocked():
     assert "person@example.test" not in repr(redacted.audit_summary(channel="input"))
 
     blocked = inspect_and_transform(
-        policy(payment_card="allow", pan="block"),
+        policy(payment_card="redact", pan="block"),
         {"ABCDE1234F": "ordinary value"},
         channel="input", action="file.read"
     )
