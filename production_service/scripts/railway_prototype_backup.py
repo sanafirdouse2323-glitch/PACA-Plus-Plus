@@ -1318,7 +1318,7 @@ def main() -> None:
                     "data_fingerprint": data_fingerprint,
                 })
             finally:
-                source_connection.rollback()
+                source_connection.execute("ROLLBACK")
                 source_connection.close()
 
         globals_path = work / "globals.sql"
