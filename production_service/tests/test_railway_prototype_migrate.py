@@ -751,14 +751,21 @@ def test_preflight_is_the_default_and_never_runs_migrations(
                 "ai_risks_exists": False,
                 "ai_risks_old_shape": False,
                 "ai_risks_legacy_exists": False,
-        "ai_risks_legacy_shape_valid": False,
+                "ai_risks_legacy_shape_valid": False,
                 "ai_risks_current_shape": False,
-        "ai_risks_legacy_application_fk_valid": True,
+                "ai_risks_legacy_application_fk_valid": True,
                 "ai_risk_history_exists": False,
                 "ai_risk_history_old_shape": False,
                 "ai_risk_history_legacy_exists": False,
-        "ai_risk_history_legacy_shape_valid": False,
+                "ai_risk_history_legacy_shape_valid": False,
                 "ai_risk_history_current_shape": False,
+            }) + "\n"
+        if label == "legacy_risk_history_schema_diagnostic":
+            return json.dumps({
+                "ai_risks_columns": [],
+                "ai_risk_history_columns": [],
+                "ai_risks_constraints": [],
+                "ai_risk_history_constraints": [],
             }) + "\n"
         if label == "legacy_registry_row_count_preflight":
             return json.dumps({
@@ -798,6 +805,7 @@ def test_preflight_is_the_default_and_never_runs_migrations(
         "ai_risk_history_legacy": None,
     }
     assert "PACA_MIGRATION_PREFLIGHT_PASS" in captured
+    assert "PACA_MIGRATION_RISK_HISTORY_SCHEMA_DIAGNOSTIC" in captured
     assert "Legacy operational relation row counts" in captured
     assert "Legacy AI registry/risk table shape" in captured
     assert "Legacy AI registry/risk archive count sources" in captured
@@ -810,6 +818,7 @@ def test_preflight_is_the_default_and_never_runs_migrations(
         "read_only_privilege_inventory",
         "legacy_row_count_preflight",
         "legacy_registry_shape_preflight",
+        "legacy_risk_history_schema_diagnostic",
         "legacy_registry_row_count_preflight",
     ]
     assert not any(label.startswith("migration_") for label in calls)
