@@ -444,3 +444,32 @@ A read-only backup audit recorded on 10 December 2026 reported one encrypted bac
 `paca-prototype/postgres-20261208T064518Z.pacaenc`
 
 This is a historical observation from that audit run; the current bucket inventory has not been re-read as part of this PR. Preserve the object. Do not delete it, infer that it is valid, or treat it as a verified recovery point. Before any remediation, re-list the current bucket and object versions, determine whether a matching evidence object exists under another version/key, and authenticate/decrypt/restore the backup in isolation. Record the result separately. The backup helper's audit mode is read-only and does not delete orphan objects.
+
+
+## Operational revalidation — 11 December 2026 (follow-up)
+
+This follow-up rechecks the exact repository and Railway production environment after the snapshot above. It does not change the production environment.
+
+### GitHub validation and governance
+
+- Current `main` remains `c241201052261eb0edbe173286173f2b9bd09417`. All five push workflows on that exact SHA completed successfully: production-service, prototype/hardening, LangGraph adapter, compiler regression, and security/supply-chain.
+- Documentation PR #158 head `7d9b47df506ef5d300baa2dd3e68203afb38b10a` also has all five PR workflows completed successfully, including all eight security/supply-chain jobs and all four production-service jobs.
+- PR #158 remains open and unmerged, with no submitted reviews. Green CI is not a substitute for independent review; this follow-up does not merge it.
+- The `main` branch object still reports `protected: false`; its protection metadata reports `enabled: false`, required-status-check enforcement `off`, and no required contexts/checks. Thus successful workflows are not currently enforced as merge requirements. Configure a repository ruleset or branch protection requiring the named workflows and independent review before relying on GitHub as a merge gate.
+
+### Railway production revalidation
+
+- The exact `paca-plus-plus-prototype` production environment reports four services online, zero recent deployment failures, and zero warning/critical alerts: API, OPA, PostgreSQL and the one-shot runner. Service-online status is not proof that protected API traffic is enabled or that authorization works end to end.
+- The live API remains on `python -m paca_service.maintenance`. It is intentionally not serving normal protected API operations. Do not interpret its successful Railway health status as gateway readiness.
+- The live OPA remains on the separate `railway-opa` deployment, commit `4565c8b62e745703076cd2dee8b7ae6f98c3b1fa`, with private endpoint `opa` and no public domain. The candidate OPA 1.23.2 image and the API policy-revision setting remain staged, not live.
+- The staged patch `6367146b-1492-4438-bb30-4c919892c18d` remains `STAGED`, with 16 non-destructive field changes across API, OPA and runner. Its runner command is deliberately `/bin/true`; accepting this patch would not execute the backup/migration helper. Do not treat the patch as a completed deployment or alter the runner command as part of an API/OPA cutover.
+- The staged OPA command listens on port 8080 to match the existing API private URL. The Dockerfile's default port 8181 is overridden by the staged command; this is an intentional port override, not evidence of a port mismatch. The image still lacks OPA server-side authentication/authorization and the separate remote-auth policy.
+- A fresh Railway native PostgreSQL backup listing returned zero backups and zero schedules. This does not enumerate the application-managed object-storage bucket and does not invalidate historical encrypted backup evidence; it means no Railway-native volume recovery point is currently evidenced by that listing.
+
+### OPA trust-boundary requirement
+
+The OPA official security guidance states that API authentication and authorization are off by default and recommends TLS, client authentication and a default-deny `system.authz` policy when OPA is used as a service: [OPA Security documentation](https://www.openpolicyagent.org/docs/security). The current candidate remains restricted to the trusted same-project/same-environment private network. Before connecting untrusted workloads, exposing OPA beyond that boundary, or claiming a hardened remote OPA service, implement and test server-side authentication, TLS identity validation and default-deny API authorization. A client-supplied bearer header alone does not authenticate the OPA server or protect OPA's management endpoints.
+
+### Decision
+
+CI is green on the current `main` SHA and the latest documentation PR head, but GitHub merge enforcement is disabled, PR #158 has no independent review, and Railway production remains in maintenance/staged state. Keep the API in maintenance mode and leave the 16-change Railway patch untouched. Do not run production DDL, accept the staged patch, change credentials, alter backups or volumes, or enable protected traffic until the matched API/OPA release, OPA trust controls, current backup/restore evidence, fresh migration preflight and external legacy-consumer attestation have all been reviewed and approved.
