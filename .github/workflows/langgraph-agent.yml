@@ -41,10 +41,14 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: agent/requirements-langgraph.lock
-      - name: Install pinned LangGraph integration dependencies
-        run: |
-          python -m pip install --require-hashes -r agent/requirements-langgraph.lock
+          cache-dependency-path: agent/uv.lock
+      - name: Set up pinned uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.13.6"
+          enable-cache: false
+      - name: Install hash-locked LangGraph dependencies without upstream orjson
+        run: uv sync --project agent --locked --extra test
       - name: Create isolated LangGraph persistence database
         env:
           PGPASSWORD: postgres
@@ -64,11 +68,26 @@ jobs:
           GRANT USAGE ON SCHEMA paca_langgraph TO paca_agent_ledger_runtime;
           GRANT SELECT, INSERT, UPDATE ON TABLE paca_langgraph.execution_journal TO paca_agent_ledger_runtime;
           SQL
+      - name: Verify meteorjson compatibility and absence of upstream orjson
+        run: |
+          uv run --project agent --locked python - <<'PY'
+          from importlib.metadata import PackageNotFoundError, version
+          import langsmith
+          import meteorjson
+          import orjson
+          assert orjson.dumps({"paca": "ok"}) == meteorjson.dumps({"paca": "ok"})
+          try:
+              version("orjson")
+          except PackageNotFoundError:
+              pass
+          else:
+              raise SystemExit("upstream orjson unexpectedly installed")
+          PY
       - name: Compile the agent package
-        run: python -m compileall -q agent
+        run: uv run --project agent --locked python -m compileall -q agent
       - name: Lint the adapter, ledger and tests
-        run: python -m ruff check agent/langgraph_adapter.py agent/operation_ledger.py agent/langgraph_tests agent/security_harness
+        run: uv run --project agent --locked ruff check agent/langgraph_adapter.py agent/operation_ledger.py agent/langgraph_tests agent/security_harness
       - name: Run LangGraph and PostgreSQL persistence integration tests
-        run: python -m pytest agent/langgraph_tests -q
+        run: uv run --project agent --locked pytest agent/langgraph_tests -q
       - name: Run containerized filesystem, database and API bypass isolation checks
         run: bash agent/security_harness/run.sh
