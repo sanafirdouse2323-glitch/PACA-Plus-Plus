@@ -1366,6 +1366,8 @@ def create_app(
             outcomes = {"allow": 0, "redact": 0, "block": 0}
             detector_counts: dict[str, int] = {}
             failures = 0
+            allowed_actions = set(version["definition"]["allowed_actions"])
+            action_denial_cases = 0
             for case in payload.cases:
                 result = inspect_and_transform(
                     version["definition"],
@@ -1374,15 +1376,32 @@ def create_app(
                     action=case.action,
                 )
                 outcomes[result.outcome] += 1
+                action_denied = (
+                    case.action not in allowed_actions
+                    and result.outcome == "block"
+                    and result.reason == "enterprise_policy_action_denied"
+                    and any(
+                        finding.get("detector") == "action_policy"
+                        for finding in result.findings
+                    )
+                )
+                if action_denied:
+                    action_denial_cases += 1
                 for finding in result.findings:
                     detector = finding["detector"]
                     detector_counts[detector] = detector_counts.get(detector, 0) + int(finding["count"])
                 if result.outcome != case.expected_outcome:
                     failures += 1
+            if action_denial_cases < 1:
+                raise HTTPException(
+                    status_code=422,
+                    detail={"code": "policy_test_action_denial_case_required"},
+                )
             summary = {
                 "case_count": len(payload.cases),
                 "outcomes": outcomes,
                 "detector_counts": detector_counts,
+                "action_denial_cases": action_denial_cases,
                 "failed_cases": failures,
             }
             test_digest = canonical_digest({

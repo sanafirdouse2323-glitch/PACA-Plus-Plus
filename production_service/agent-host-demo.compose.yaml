@@ -62,13 +62,13 @@ services:
       - /var/run:uid=101,gid=101,mode=0755
 
   agent-state-db:
-    image: postgres:17-alpine
+    image: postgres:18.7-alpine3.25@sha256:4eb13de708a64eaf62abcffd1e3a79a3da2b997c19e3ed4bbb418b928f925733
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: ${PACA_DEMO_AGENT_STATE_ADMIN_PASSWORD:?set by run script}
       POSTGRES_DB: postgres
     volumes:
-      - agent-state-db:/var/lib/postgresql/data
+      - agent-state-db:/var/lib/postgresql
       - ../agent/migrations/0001-operation-ledger.sql:/ledger/0001-operation-ledger.sql:ro
     networks: [agent_state]
     healthcheck:

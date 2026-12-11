@@ -1,6 +1,6 @@
 services:
   database:
-    image: postgres:17-alpine
+    image: postgres:18.7-alpine3.25@sha256:4eb13de708a64eaf62abcffd1e3a79a3da2b997c19e3ed4bbb418b928f925733
     environment:
       POSTGRES_DB: paca
       POSTGRES_USER: paca
@@ -9,7 +9,7 @@ services:
       PACA_TENANT_CONTEXT_HMAC_KEY: ${PACA_TENANT_CONTEXT_HMAC_KEY:?Set PACA_TENANT_CONTEXT_HMAC_KEY in .env}
       PACA_TENANT_CONTEXT_KEY_ID: ${PACA_TENANT_CONTEXT_KEY_ID:-v1}
     volumes:
-      - paca-db:/var/lib/postgresql/data
+      - paca-db:/var/lib/postgresql
       - ./db-init/000-runtime-role.sh:/docker-entrypoint-initdb.d/000-runtime-role.sh:ro
       - ./paca_service/schema.sql:/docker-entrypoint-initdb.d/001-schema.sql:ro
       - ./paca_service/security_monitoring.sql:/docker-entrypoint-initdb.d/0015-security-monitoring.sql:ro
@@ -31,10 +31,10 @@ services:
     security_opt: ["no-new-privileges:true"]
 
   opa:
-    image: openpolicyagent/opa:1.21.3@sha256:22a9db16423b94d2acbd4a94da3bebeb79583ed6a52ac15cad459d3de2dbbc4d
-    command: ["run", "--server", "--addr=0.0.0.0:8181", "--log-format=json", "/bundle"]
-    volumes:
-      - ./opa:/bundle:ro
+    image: paca-opa:1.23.2
+    build:
+      context: ..
+      dockerfile: production_service/opa/Dockerfile
     restart: unless-stopped
     networks: [control-plane]
     security_opt: ["no-new-privileges:true"]
@@ -81,6 +81,9 @@ services:
       PACA_API_OAUTH_CLIENT_ID: ${PACA_API_OAUTH_CLIENT_ID:-}
       PACA_API_OAUTH_CLIENT_SECRET: ${PACA_API_OAUTH_CLIENT_SECRET:-}
       PACA_API_OAUTH_SCOPE: ${PACA_API_OAUTH_SCOPE:-}
+      PACA_METRICS_ENABLED: ${PACA_METRICS_ENABLED:-false}
+      PACA_METRICS_BEARER_TOKEN: ${PACA_METRICS_BEARER_TOKEN:-}
+      PROMETHEUS_MULTIPROC_DIR: /tmp/paca-prometheus
       PACA_API_OAUTH_RESOURCE: ${PACA_API_OAUTH_RESOURCE:-}
       PACA_ENFORCE_AI_APPLICATION_REGISTRY: ${PACA_ENFORCE_AI_APPLICATION_REGISTRY:-false}
       PACA_ENFORCE_ENTERPRISE_POLICY: ${PACA_ENFORCE_ENTERPRISE_POLICY:-false}
