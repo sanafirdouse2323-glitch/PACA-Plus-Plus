@@ -1052,6 +1052,8 @@ def test_preupgrade_privilege_audit_requires_trusted_superuser_and_reports_read_
         "ai_application_reviews",
         "ai_applications_legacy",
         "ai_application_reviews_legacy",
+        "ai_risks_legacy",
+        "ai_risk_history_legacy",
         "incidents",
         "policy_assignments",
         "policy_versions",

@@ -299,6 +299,14 @@ BEGIN
         ALTER TABLE public.ai_application_reviews_legacy OWNER TO CURRENT_USER;
         EXECUTE 'REVOKE ALL ON TABLE public.ai_application_reviews_legacy FROM PUBLIC, paca_runtime';
     END IF;
+    IF to_regclass('public.ai_risks_legacy') IS NOT NULL THEN
+        ALTER TABLE public.ai_risks_legacy OWNER TO CURRENT_USER;
+        EXECUTE 'REVOKE ALL ON TABLE public.ai_risks_legacy FROM PUBLIC, paca_runtime';
+    END IF;
+    IF to_regclass('public.ai_risk_history_legacy') IS NOT NULL THEN
+        ALTER TABLE public.ai_risk_history_legacy OWNER TO CURRENT_USER;
+        EXECUTE 'REVOKE ALL ON TABLE public.ai_risk_history_legacy FROM PUBLIC, paca_runtime';
+    END IF;
 END
 $paca_secure_legacy_registry$;
 
@@ -313,6 +321,8 @@ BEGIN
     FOREACH target_relation IN ARRAY ARRAY[
         'ai_applications_legacy',
         'ai_application_reviews_legacy',
+                        'ai_risks_legacy',
+                        'ai_risk_history_legacy',
         'incidents',
         'policy_assignments',
         'policy_versions'
@@ -391,6 +401,8 @@ BEGIN
                     AND owning_relation.relname IN (
                         'ai_applications_legacy',
                         'ai_application_reviews_legacy',
+                        'ai_risks_legacy',
+                        'ai_risk_history_legacy',
                         'incidents',
                         'policy_assignments',
                         'policy_versions'
@@ -412,6 +424,8 @@ BEGIN
                     AND default_relation.relname IN (
                         'ai_applications_legacy',
                         'ai_application_reviews_legacy',
+                        'ai_risks_legacy',
+                        'ai_risk_history_legacy',
                         'incidents',
                         'policy_assignments',
                         'policy_versions'
@@ -438,6 +452,8 @@ BEGIN
                   AND dependent_relation.relname IN (
                       'ai_applications_legacy',
                       'ai_application_reviews_legacy',
+                        'ai_risks_legacy',
+                        'ai_risk_history_legacy',
                       'incidents',
                       'policy_assignments',
                       'policy_versions'
@@ -467,6 +483,8 @@ BEGIN
                   AND owning_relation.relname IN (
                       'ai_applications_legacy',
                       'ai_application_reviews_legacy',
+                        'ai_risks_legacy',
+                        'ai_risk_history_legacy',
                       'incidents',
                       'policy_assignments',
                       'policy_versions'

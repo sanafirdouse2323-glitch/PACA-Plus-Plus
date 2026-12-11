@@ -305,6 +305,7 @@ WHERE sequence_relation.relkind = 'S'
   AND owning_relation.relname IN (
       'ai_applications', 'ai_application_reviews',
       'ai_applications_legacy', 'ai_application_reviews_legacy',
+      'ai_risks', 'ai_risk_history', 'ai_risks_legacy', 'ai_risk_history_legacy',
       'incidents', 'policy_assignments', 'policy_versions'
   )
 ORDER BY owning_ns.nspname, owning_relation.relname,
@@ -323,6 +324,7 @@ WHERE dependency.refclassid = 'pg_class'::regclass
   AND target_ns.nspname = 'public'
   AND target.relname IN ('ai_applications', 'ai_application_reviews',
       'ai_applications_legacy', 'ai_application_reviews_legacy',
+      'ai_risks', 'ai_risk_history', 'ai_risks_legacy', 'ai_risk_history_legacy',
       'incidents', 'policy_assignments', 'policy_versions')
 UNION ALL
 SELECT target.relname AS legacy_relation,
@@ -337,6 +339,7 @@ WHERE dependency.classid = 'pg_class'::regclass
   AND target_ns.nspname = 'public'
   AND target.relname IN ('ai_applications', 'ai_application_reviews',
       'ai_applications_legacy', 'ai_application_reviews_legacy',
+      'ai_risks', 'ai_risk_history', 'ai_risks_legacy', 'ai_risk_history_legacy',
       'incidents', 'policy_assignments', 'policy_versions')
 ORDER BY legacy_relation, dependency_direction, dependent_object;
 
@@ -364,6 +367,7 @@ JOIN pg_namespace AS sequence_ns ON sequence_ns.oid = sequence_relation.relnames
 WHERE target_ns.nspname = 'public'
   AND target.relname IN ('ai_applications', 'ai_application_reviews',
       'ai_applications_legacy', 'ai_application_reviews_legacy',
+      'ai_risks', 'ai_risk_history', 'ai_risks_legacy', 'ai_risk_history_legacy',
       'incidents', 'policy_assignments', 'policy_versions')
 ORDER BY target.relname, attribute.attnum, sequence_ns.nspname, sequence_relation.relname;
 
@@ -378,6 +382,10 @@ SELECT ns.nspname AS routine_schema,
            CASE WHEN lower(COALESCE(proc.prosrc, '')) ~ '(^|[^a-z0-9_])ai_application_reviews([^a-z0-9_]|$)' THEN 'ai_application_reviews' END,
            CASE WHEN lower(COALESCE(proc.prosrc, '')) ~ '(^|[^a-z0-9_])ai_applications_legacy([^a-z0-9_]|$)' THEN 'ai_applications_legacy' END,
            CASE WHEN lower(COALESCE(proc.prosrc, '')) ~ '(^|[^a-z0-9_])ai_application_reviews_legacy([^a-z0-9_]|$)' THEN 'ai_application_reviews_legacy' END,
+           CASE WHEN lower(COALESCE(proc.prosrc, '')) ~ '(^|[^a-z0-9_])ai_risks([^a-z0-9_]|$)' THEN 'ai_risks' END,
+           CASE WHEN lower(COALESCE(proc.prosrc, '')) ~ '(^|[^a-z0-9_])ai_risk_history([^a-z0-9_]|$)' THEN 'ai_risk_history' END,
+           CASE WHEN lower(COALESCE(proc.prosrc, '')) ~ '(^|[^a-z0-9_])ai_risks_legacy([^a-z0-9_]|$)' THEN 'ai_risks_legacy' END,
+           CASE WHEN lower(COALESCE(proc.prosrc, '')) ~ '(^|[^a-z0-9_])ai_risk_history_legacy([^a-z0-9_]|$)' THEN 'ai_risk_history_legacy' END,
            CASE WHEN lower(COALESCE(proc.prosrc, '')) ~ '(^|[^a-z0-9_])incidents([^a-z0-9_]|$)' THEN 'incidents' END,
            CASE WHEN lower(COALESCE(proc.prosrc, '')) ~ '(^|[^a-z0-9_])policy_assignments([^a-z0-9_]|$)' THEN 'policy_assignments' END,
            CASE WHEN lower(COALESCE(proc.prosrc, '')) ~ '(^|[^a-z0-9_])policy_versions([^a-z0-9_]|$)' THEN 'policy_versions' END
@@ -391,6 +399,10 @@ WHERE ns.nspname NOT LIKE 'pg_%'
       OR lower(COALESCE(proc.prosrc, '')) ~ '(^|[^a-z0-9_])ai_application_reviews([^a-z0-9_]|$)'
       OR lower(COALESCE(proc.prosrc, '')) ~ '(^|[^a-z0-9_])ai_applications_legacy([^a-z0-9_]|$)'
       OR lower(COALESCE(proc.prosrc, '')) ~ '(^|[^a-z0-9_])ai_application_reviews_legacy([^a-z0-9_]|$)'
+      OR lower(COALESCE(proc.prosrc, '')) ~ '(^|[^a-z0-9_])ai_risks([^a-z0-9_]|$)'
+      OR lower(COALESCE(proc.prosrc, '')) ~ '(^|[^a-z0-9_])ai_risk_history([^a-z0-9_]|$)'
+      OR lower(COALESCE(proc.prosrc, '')) ~ '(^|[^a-z0-9_])ai_risks_legacy([^a-z0-9_]|$)'
+      OR lower(COALESCE(proc.prosrc, '')) ~ '(^|[^a-z0-9_])ai_risk_history_legacy([^a-z0-9_]|$)'
       OR lower(COALESCE(proc.prosrc, '')) ~ '(^|[^a-z0-9_])incidents([^a-z0-9_]|$)'
       OR lower(COALESCE(proc.prosrc, '')) ~ '(^|[^a-z0-9_])policy_assignments([^a-z0-9_]|$)'
       OR lower(COALESCE(proc.prosrc, '')) ~ '(^|[^a-z0-9_])policy_versions([^a-z0-9_]|$)'
@@ -420,6 +432,7 @@ WITH legacy_sequences AS (
       AND owning_relation.relname IN (
           'ai_applications', 'ai_application_reviews',
           'ai_applications_legacy', 'ai_application_reviews_legacy',
+      'ai_risks', 'ai_risk_history', 'ai_risks_legacy', 'ai_risk_history_legacy',
           'incidents', 'policy_assignments', 'policy_versions'
       )
     UNION
@@ -445,6 +458,7 @@ WITH legacy_sequences AS (
       AND default_relation.relname IN (
           'ai_applications', 'ai_application_reviews',
           'ai_applications_legacy', 'ai_application_reviews_legacy',
+      'ai_risks', 'ai_risk_history', 'ai_risks_legacy', 'ai_risk_history_legacy',
           'incidents', 'policy_assignments', 'policy_versions'
       )
 )

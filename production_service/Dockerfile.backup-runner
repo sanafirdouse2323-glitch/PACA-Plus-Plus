@@ -1,6 +1,7 @@
 # One-shot encrypted backup runner. This image preserves PostgreSQL 18 client/server
 # utilities and installs only the Python libraries used by the backup helper.
-FROM postgres:18-bookworm
+# Pin the multi-platform index digest; update only through a reviewed dependency change.
+FROM postgres:18.7-bookworm@sha256:e742a2668255221388004f3a42b6150a2103f5054ab3a4a93ae9e4f01e551c35
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -17,6 +18,7 @@ WORKDIR /app
 COPY production_service/scripts/railway_prototype_backup.py /app/railway_prototype_backup.py
 COPY production_service/scripts/rotate_runtime_role_password.py /app/rotate_runtime_role_password.py
 COPY production_service/scripts/railway_prototype_migrate.py /app/railway_prototype_migrate.py
+COPY production_service/Dockerfile.backup-runner /app/Dockerfile.backup-runner
 COPY production_service/scripts/audit_pre_upgrade_privileges.sql /app/audit_pre_upgrade_privileges.sql
 COPY production_service/db-init/000-runtime-role.sh /app/000-runtime-role.sh
 COPY production_service/db-init/003-tenant-context-key.sh /app/003-tenant-context-key.sh

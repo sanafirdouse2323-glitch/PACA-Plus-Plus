@@ -14,11 +14,13 @@ export PGUSER=postgres
 
 SOURCE_DB=paca_upgrade_backup_source
 RESTORE_DB=paca_upgrade_backup_restore
+NEGATIVE_DB=paca_upgrade_bad_risk_fk
 WORK_DIR="$(mktemp -d)"
 
 cleanup() {
   local status=$?
   set +e
+  dropdb --if-exists --host "$PGHOST" --port "$PGPORT" --username "$PGUSER" "$NEGATIVE_DB"
   dropdb --if-exists --host "$PGHOST" --port "$PGPORT" --username "$PGUSER" "$RESTORE_DB"
   dropdb --if-exists --host "$PGHOST" --port "$PGPORT" --username "$PGUSER" "$SOURCE_DB"
   rm -rf "$WORK_DIR"
@@ -131,6 +133,76 @@ VALUES
   ('legacy-tenant-ci', 'legacy-app:not-a-uuid', 'pending', 'approved',
    'legacy-reviewer-ci', 'Legacy reviewer history must survive dump and restore.',
    'legacy-condition');
+
+-- Reproduce the deployed pre-gateway risk register and its history FK. These
+-- legacy rows must remain intact under archive names after the UUID schema runs.
+CREATE TABLE public.ai_risks (
+  risk_id uuid PRIMARY KEY,
+  tenant_id text NOT NULL,
+  application_id text NOT NULL,
+  title text NOT NULL,
+  severity text NOT NULL,
+  likelihood text NOT NULL,
+  impact text NOT NULL,
+  mitigation text NOT NULL,
+  owner_id text NOT NULL,
+  residual_risk text NOT NULL,
+  status text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  FOREIGN KEY (tenant_id, application_id)
+    REFERENCES public.ai_applications (tenant_id, application_id)
+);
+CREATE INDEX ai_risks_tenant_status_legacy_idx
+  ON public.ai_risks (tenant_id, status);
+CREATE TABLE public.ai_risk_history (
+  history_id bigint PRIMARY KEY,
+  tenant_id text NOT NULL,
+  risk_id uuid NOT NULL,
+  severity text NOT NULL,
+  likelihood text NOT NULL,
+  impact text NOT NULL,
+  mitigation text NOT NULL,
+  residual_risk text NOT NULL,
+  status text NOT NULL,
+  reviewer_id text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  FOREIGN KEY (risk_id) REFERENCES public.ai_risks (risk_id)
+);
+CREATE INDEX ai_risk_history_risk_legacy_idx
+  ON public.ai_risk_history (risk_id, created_at DESC);
+ALTER TABLE public.ai_risks ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.ai_risks FORCE ROW LEVEL SECURITY;
+CREATE POLICY ai_risks_tenant_legacy_isolation ON public.ai_risks
+  USING (tenant_id = public.paca_current_tenant_id())
+  WITH CHECK (tenant_id = public.paca_current_tenant_id());
+ALTER TABLE public.ai_risk_history ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.ai_risk_history FORCE ROW LEVEL SECURITY;
+CREATE POLICY ai_risk_history_tenant_legacy_isolation ON public.ai_risk_history
+  USING (tenant_id = public.paca_current_tenant_id())
+  WITH CHECK (tenant_id = public.paca_current_tenant_id());
+-- Simulate stale legacy ownership and explicit table/column grants.
+ALTER TABLE public.ai_risks OWNER TO paca_runtime;
+ALTER TABLE public.ai_risk_history OWNER TO paca_runtime;
+GRANT SELECT, INSERT, UPDATE ON public.ai_risks, public.ai_risk_history TO paca_runtime;
+GRANT SELECT (owner_id), UPDATE (owner_id) ON public.ai_risks TO paca_runtime;
+GRANT SELECT (reviewer_id) ON public.ai_risk_history TO PUBLIC;
+INSERT INTO public.ai_risks (
+  risk_id, tenant_id, application_id, title, severity, likelihood,
+  impact, mitigation, owner_id, residual_risk, status
+) VALUES (
+  '00000000-0000-4000-8000-000000000101', 'legacy-tenant-ci',
+  'legacy-app:not-a-uuid', 'Legacy risk record', 'high', 'likely', 'high',
+  'Retain original mitigation text', 'legacy-risk-owner', 'medium', 'open'
+);
+INSERT INTO public.ai_risk_history (
+  history_id, tenant_id, risk_id, severity, likelihood, impact,
+  mitigation, residual_risk, status, reviewer_id
+) VALUES (
+  7001, 'legacy-tenant-ci', '00000000-0000-4000-8000-000000000101',
+  'high', 'likely', 'high', 'Retain original mitigation text',
+  'medium', 'open', 'legacy-risk-reviewer'
+);
 SQL
 
 # Recreate the three stale operational table ACLs visible in the production
@@ -258,6 +330,119 @@ ALTER FUNCTION public.paca_reject_audit_mutation() OWNER TO paca_runtime;
 REVOKE CREATE ON DATABASE paca_upgrade_backup_source FROM paca_runtime;
 SQL
 
+# Each malformed-schema case starts from a clean clone of the same seeded
+# PostgreSQL 18 pre-upgrade fixture. The migration must fail transactionally:
+# original relation names and seeded rows must remain present after rejection.
+reset_negative_fixture() {
+  dropdb --if-exists --host "$PGHOST" --port "$PGPORT" --username "$PGUSER" "$NEGATIVE_DB"
+  createdb --host "$PGHOST" --port "$PGPORT" --username "$PGUSER" \
+    --template "$SOURCE_DB" "$NEGATIVE_DB"
+}
+
+assert_legacy_schema_rejected() {
+  local case_name="$1"
+  local expected_error="$2"
+  local output_file="$WORK_DIR/$case_name-rejection.txt"
+
+  if admin_psql "$NEGATIVE_DB" --file production_service/paca_service/schema.sql \
+    > "$output_file" 2>&1; then
+    echo "$case_name malformed legacy schema was not rejected" >&2
+    exit 1
+  fi
+  grep -q "$expected_error" "$output_file"
+  admin_psql "$NEGATIVE_DB" --tuples-only --no-align \
+    -c "SELECT to_regclass('public.ai_applications') IS NOT NULL
+        AND to_regclass('public.ai_applications_legacy') IS NULL
+        AND to_regclass('public.ai_risks') IS NOT NULL
+        AND to_regclass('public.ai_risks_legacy') IS NULL
+        AND to_regclass('public.ai_risk_history') IS NOT NULL
+        AND to_regclass('public.ai_risk_history_legacy') IS NULL
+        AND (SELECT count(*)=1 FROM public.ai_applications)
+        AND (SELECT count(*)=1 FROM public.ai_risks)
+        AND (SELECT count(*)=1 FROM public.ai_risk_history)" | grep -qx t
+}
+
+# Required legacy risk column removed.
+reset_negative_fixture
+admin_psql "$NEGATIVE_DB" -c "ALTER TABLE public.ai_risks DROP COLUMN owner_id"
+assert_legacy_schema_rejected "missing-risk-column" "ai_risks_unrecognized_schema_or_key_review_required"
+
+# Required legacy risk column type changed from text to varchar.
+reset_negative_fixture
+admin_psql "$NEGATIVE_DB" -c "ALTER TABLE public.ai_risks ALTER COLUMN severity TYPE varchar(80) USING severity::varchar(80)"
+assert_legacy_schema_rejected "altered-risk-column-type" "ai_risks_unrecognized_schema_or_key_review_required"
+
+# Legacy risk primary key removed after detaching its dependent history FK.
+reset_negative_fixture
+admin_psql "$NEGATIVE_DB" <<'SQL'
+ALTER TABLE public.ai_risk_history DROP CONSTRAINT ai_risk_history_risk_id_fkey;
+ALTER TABLE public.ai_risks DROP CONSTRAINT ai_risks_pkey;
+SQL
+assert_legacy_schema_rejected "missing-risk-primary-key" "ai_risks_unrecognized_schema_or_key_review_required"
+
+# Legacy history primary key removed.
+reset_negative_fixture
+admin_psql "$NEGATIVE_DB" -c "ALTER TABLE public.ai_risk_history DROP CONSTRAINT ai_risk_history_pkey"
+assert_legacy_schema_rejected "missing-risk-history-primary-key" "legacy_ai_risk_history_schema_or_key_review_required"
+
+# Required tenant/application FK removed.
+reset_negative_fixture
+admin_psql "$NEGATIVE_DB" <<'SQL'
+DO $paca_drop_legacy_risk_application_fk$
+DECLARE
+  constraint_name text;
+BEGIN
+  SELECT conname INTO constraint_name
+  FROM pg_constraint
+  WHERE conrelid='public.ai_risks'::regclass
+    AND confrelid='public.ai_applications'::regclass
+    AND contype='f' AND convalidated;
+  IF constraint_name IS NULL THEN
+    RAISE EXCEPTION 'legacy risk/application FK fixture was not found';
+  END IF;
+  EXECUTE format('ALTER TABLE public.ai_risks DROP CONSTRAINT %I', constraint_name);
+END
+$paca_drop_legacy_risk_application_fk$;
+SQL
+assert_legacy_schema_rejected "missing-risk-application-fk" "legacy_ai_risk_application_foreign_key_review_required"
+
+# Required history-to-risk FK removed.
+reset_negative_fixture
+admin_psql "$NEGATIVE_DB" <<'SQL'
+DO $paca_drop_legacy_history_fk$
+DECLARE
+  constraint_name text;
+BEGIN
+  SELECT conname INTO constraint_name
+  FROM pg_constraint
+  WHERE conrelid='public.ai_risk_history'::regclass
+    AND confrelid='public.ai_risks'::regclass
+    AND contype='f' AND convalidated;
+  IF constraint_name IS NULL THEN
+    RAISE EXCEPTION 'legacy risk-history FK fixture was not found';
+  END IF;
+  EXECUTE format('ALTER TABLE public.ai_risk_history DROP CONSTRAINT %I', constraint_name);
+END
+$paca_drop_legacy_history_fk$;
+SQL
+assert_legacy_schema_rejected "missing-risk-history-fk" "legacy_ai_risk_history_schema_or_key_review_required"
+
+# A valid FK to the wrong table is not an acceptable substitute for the
+# required history-to-risk relationship.
+reset_negative_fixture
+admin_psql "$NEGATIVE_DB" <<'SQL'
+CREATE TABLE public.paca_wrong_risk_target (risk_id uuid PRIMARY KEY);
+INSERT INTO public.paca_wrong_risk_target
+VALUES ('00000000-0000-4000-8000-000000000101');
+ALTER TABLE public.ai_risk_history DROP CONSTRAINT ai_risk_history_risk_id_fkey;
+ALTER TABLE public.ai_risk_history
+  ADD CONSTRAINT ai_risk_history_wrong_target_fkey
+  FOREIGN KEY (risk_id) REFERENCES public.paca_wrong_risk_target(risk_id);
+SQL
+assert_legacy_schema_rejected "misbound-risk-history-fk" "legacy_ai_risk_history_schema_or_key_review_required"
+
+dropdb --host "$PGHOST" --port "$PGPORT" --username "$PGUSER" "$NEGATIVE_DB"
+
 # Exercise the read-only pre-upgrade ACL inventory against the populated,
 # intentionally legacy-shaped fixture. This tests the query without mutating it.
 admin_psql "$SOURCE_DB" --file production_service/scripts/audit_pre_upgrade_privileges.sql \
@@ -278,6 +463,10 @@ admin_psql "$RESTORE_DB" --tuples-only --no-align \
   -c "SELECT count(*)=1 FROM public.authz_executions WHERE execution_id='00000000-0000-4000-8000-000000000020' AND result_json='{\"preserved\":true}'::jsonb" | grep -qx t
 admin_psql "$RESTORE_DB" --tuples-only --no-align \
   -c "SELECT count(*)=1 FROM public.ai_application_reviews WHERE application_id='legacy-app:not-a-uuid' AND reviewer_id='legacy-reviewer-ci'" | grep -qx t
+admin_psql "$RESTORE_DB" --tuples-only --no-align \
+  -c "SELECT count(*)=1 FROM public.ai_risks WHERE tenant_id='legacy-tenant-ci' AND application_id='legacy-app:not-a-uuid' AND owner_id='legacy-risk-owner'" | grep -qx t
+admin_psql "$RESTORE_DB" --tuples-only --no-align \
+  -c "SELECT count(*)=1 FROM public.ai_risk_history WHERE history_id=7001 AND reviewer_id='legacy-risk-reviewer'" | grep -qx t
 
 # Confirm the legacy table and attached-sequence grants exist before migration.
 admin_psql "$RESTORE_DB" --tuples-only --no-align \
@@ -293,6 +482,8 @@ POLICY_ASSIGNMENTS_ROWS_BEFORE="$(admin_psql "$RESTORE_DB" --tuples-only --no-al
 POLICY_VERSIONS_ROWS_BEFORE="$(admin_psql "$RESTORE_DB" --tuples-only --no-align -c "SELECT count(*) FROM public.policy_versions")"
 AI_APPLICATIONS_ROWS_BEFORE="$(admin_psql "$RESTORE_DB" --tuples-only --no-align -c "SELECT count(*) FROM public.ai_applications")"
 AI_APPLICATION_REVIEWS_ROWS_BEFORE="$(admin_psql "$RESTORE_DB" --tuples-only --no-align -c "SELECT count(*) FROM public.ai_application_reviews")"
+AI_RISKS_ROWS_BEFORE="$(admin_psql "$RESTORE_DB" --tuples-only --no-align -c "SELECT count(*) FROM public.ai_risks")"
+AI_RISK_HISTORY_ROWS_BEFORE="$(admin_psql "$RESTORE_DB" --tuples-only --no-align -c "SELECT count(*) FROM public.ai_risk_history")"
 AI_APPLICATION_REVIEWS_SEQUENCE_OID_BEFORE="$(admin_psql "$RESTORE_DB" --tuples-only --no-align -c "SELECT 'public.ai_application_reviews_review_id_seq'::regclass::oid")"
 AI_APPLICATION_REVIEWS_SEQUENCE_STATE_BEFORE="$(admin_psql "$RESTORE_DB" --tuples-only --no-align -c "SELECT last_value::text || ':' || is_called::text FROM public.ai_application_reviews_review_id_seq")"
 printf 'Legacy review sequence raw capture: oid=<%s> state=<%s>\\n' \
@@ -313,6 +504,8 @@ echo "Legacy review sequence before migration: oid=$AI_APPLICATION_REVIEWS_SEQUE
 [[ "$POLICY_VERSIONS_ROWS_BEFORE" =~ ^[0-9]+$ ]]
 [[ "$AI_APPLICATIONS_ROWS_BEFORE" =~ ^[0-9]+$ ]]
 [[ "$AI_APPLICATION_REVIEWS_ROWS_BEFORE" =~ ^[0-9]+$ ]]
+[[ "$AI_RISKS_ROWS_BEFORE" =~ ^[0-9]+$ ]]
+[[ "$AI_RISK_HISTORY_ROWS_BEFORE" =~ ^[0-9]+$ ]]
 
 # A shared legacy review sequence must block schema migration before any DDL
 # commits. Verify transaction rollback, remove only the disposable external
@@ -335,6 +528,108 @@ admin_psql "$RESTORE_DB" -c "DROP TABLE public.paca_legacy_review_sequence_consu
 
 # Apply the candidate migrations to the restored copy as the trusted administrator.
 admin_psql "$RESTORE_DB" --file production_service/paca_service/schema.sql
+
+# Validate the already-current risk schema as well as the legacy upgrade path.
+# These disposable clones prove that a broken current primary/foreign key is
+# rejected without changing the archived source records or relation names.
+reset_current_negative_fixture() {
+  dropdb --if-exists --host "$PGHOST" --port "$PGPORT" --username "$PGUSER" "$NEGATIVE_DB"
+  createdb --host "$PGHOST" --port "$PGPORT" --username "$PGUSER" \
+    --template "$RESTORE_DB" "$NEGATIVE_DB"
+}
+
+assert_current_schema_rejected() {
+  local case_name="$1"
+  local expected_error="$2"
+  local output_file="$WORK_DIR/$case_name-rejection.txt"
+
+  if admin_psql "$NEGATIVE_DB" --file production_service/paca_service/schema.sql \
+    > "$output_file" 2>&1; then
+    echo "$case_name malformed current schema was not rejected" >&2
+    exit 1
+  fi
+  grep -q "$expected_error" "$output_file"
+  admin_psql "$NEGATIVE_DB" --tuples-only --no-align \
+    -c "SELECT to_regclass('public.ai_risks') IS NOT NULL
+        AND to_regclass('public.ai_risks_legacy') IS NOT NULL
+        AND to_regclass('public.ai_risk_history') IS NOT NULL
+        AND to_regclass('public.ai_risk_history_legacy') IS NOT NULL
+        AND (SELECT count(*)=1 FROM public.ai_risks_legacy)
+        AND (SELECT count(*)=1 FROM public.ai_risk_history_legacy)" | grep -qx t
+}
+
+# Current risk composite primary key must remain (tenant_id, risk_id).
+# Drop its dependent history FK first so the fixture mutation itself succeeds.
+reset_current_negative_fixture
+admin_psql "$NEGATIVE_DB" <<'SQL'
+DO $paca_drop_current_history_fk_for_pk$
+DECLARE
+  constraint_name text;
+BEGIN
+  SELECT conname INTO constraint_name
+  FROM pg_constraint
+  WHERE conrelid='public.ai_risk_history'::regclass
+    AND confrelid='public.ai_risks'::regclass
+    AND contype='f' AND convalidated;
+  IF constraint_name IS NULL THEN
+    RAISE EXCEPTION 'current history/risk FK fixture was not found';
+  END IF;
+  EXECUTE format('ALTER TABLE public.ai_risk_history DROP CONSTRAINT %I', constraint_name);
+END
+$paca_drop_current_history_fk_for_pk$;
+ALTER TABLE public.ai_risks DROP CONSTRAINT ai_risks_pkey;
+SQL
+assert_current_schema_rejected "missing-current-risk-primary-key" "ai_risks_unrecognized_schema_or_key_review_required"
+
+# Current risk must retain its tenant/application composite FK.
+reset_current_negative_fixture
+admin_psql "$NEGATIVE_DB" <<'SQL'
+DO $paca_drop_current_risk_application_fk$
+DECLARE
+  constraint_name text;
+BEGIN
+  SELECT conname INTO constraint_name
+  FROM pg_constraint
+  WHERE conrelid='public.ai_risks'::regclass
+    AND confrelid='public.ai_applications'::regclass
+    AND contype='f' AND convalidated;
+  IF constraint_name IS NULL THEN
+    RAISE EXCEPTION 'current risk/application FK fixture was not found';
+  END IF;
+  EXECUTE format('ALTER TABLE public.ai_risks DROP CONSTRAINT %I', constraint_name);
+END
+$paca_drop_current_risk_application_fk$;
+SQL
+assert_current_schema_rejected "missing-current-risk-application-fk" "ai_risks_unrecognized_schema_or_key_review_required"
+
+# Current history must retain its composite tenant/risk FK.
+reset_current_negative_fixture
+admin_psql "$NEGATIVE_DB" <<'SQL'
+DO $paca_drop_current_history_fk$
+DECLARE
+  constraint_name text;
+BEGIN
+  SELECT conname INTO constraint_name
+  FROM pg_constraint
+  WHERE conrelid='public.ai_risk_history'::regclass
+    AND confrelid='public.ai_risks'::regclass
+    AND contype='f' AND convalidated;
+  IF constraint_name IS NULL THEN
+    RAISE EXCEPTION 'current history/risk FK fixture was not found';
+  END IF;
+  EXECUTE format('ALTER TABLE public.ai_risk_history DROP CONSTRAINT %I', constraint_name);
+END
+$paca_drop_current_history_fk$;
+SQL
+assert_current_schema_rejected "missing-current-risk-history-fk" "ai_risk_history_unrecognized_schema_or_key_review_required"
+
+# Current history primary key is the single history_id key.
+reset_current_negative_fixture
+admin_psql "$NEGATIVE_DB" -c "ALTER TABLE public.ai_risk_history DROP CONSTRAINT ai_risk_history_pkey"
+assert_current_schema_rejected "missing-current-history-primary-key" "ai_risk_history_unrecognized_schema_or_key_review_required"
+
+dropdb --host "$PGHOST" --port "$PGPORT" --username "$PGUSER" "$NEGATIVE_DB"
+
 admin_psql "$RESTORE_DB" --file production_service/paca_service/security_monitoring.sql
 admin_psql "$RESTORE_DB" --file production_service/paca_service/incident_management.sql
 admin_psql "$RESTORE_DB" --file production_service/paca_service/enterprise_policy.sql
@@ -349,7 +644,7 @@ admin_psql "$RESTORE_DB" --file production_service/paca_service/evidence_vault.s
 admin_psql "$RESTORE_DB" --tuples-only --no-align \
   -c "SELECT pg_get_userbyid(nspowner)<>'paca_runtime' FROM pg_namespace WHERE nspname='public'" | grep -qx t
 admin_psql "$RESTORE_DB" --tuples-only --no-align \
-  -c "SELECT count(*)=0 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_roles r ON r.oid=c.relowner WHERE n.nspname='public' AND c.relname IN ('protected_resources','authz_permits','authz_executions','audit_events','audit_events_event_id_seq','ai_applications','ai_application_reviews','ai_application_reviews_review_id_seq','ai_applications_legacy','ai_application_reviews_legacy') AND r.rolname='paca_runtime'" | grep -qx t
+  -c "SELECT count(*)=0 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_roles r ON r.oid=c.relowner WHERE n.nspname='public' AND c.relname IN ('protected_resources','authz_permits','authz_executions','audit_events','audit_events_event_id_seq','ai_applications','ai_application_reviews','ai_application_reviews_review_id_seq','ai_applications_legacy','ai_application_reviews_legacy','ai_risks_legacy','ai_risk_history_legacy') AND r.rolname='paca_runtime'" | grep -qx t
 admin_psql "$RESTORE_DB" --tuples-only --no-align \
   -c "SELECT NOT has_schema_privilege('paca_runtime','public','CREATE') AND NOT has_schema_privilege('paca_runtime','paca_private','USAGE') AND NOT has_table_privilege('paca_runtime','paca_private.tenant_context_keys','SELECT') AND NOT has_function_privilege('paca_runtime','public.paca_context_is_valid()','EXECUTE') AND NOT has_function_privilege('paca_runtime','public.paca_current_tenant_id()','EXECUTE') AND NOT has_function_privilege('paca_runtime','public.paca_set_tenant_context(text,text,integer,text,bigint,bigint,text,text)','EXECUTE') AND NOT has_function_privilege('paca_runtime','public.paca_lock_resource_for_execution(text,text)','EXECUTE') AND NOT has_function_privilege('paca_runtime','public.paca_mark_stale_executions_unknown(integer)','EXECUTE') AND NOT has_table_privilege('paca_runtime','public.protected_resources','SELECT') AND NOT has_table_privilege('paca_runtime','public.authz_permits','SELECT') AND NOT has_table_privilege('paca_runtime','public.authz_executions','SELECT') AND NOT has_table_privilege('paca_runtime','public.audit_events','SELECT') AND NOT has_table_privilege('paca_runtime','public.ai_applications_legacy','SELECT') AND NOT has_table_privilege('paca_runtime','public.ai_application_reviews_legacy','SELECT')" | grep -qx t
 admin_psql "$RESTORE_DB" --tuples-only --no-align \
@@ -661,10 +956,34 @@ LEGACY_REVIEW_SEQUENCE_NEXT="$(admin_psql "$RESTORE_DB" --tuples-only --no-align
 echo "Legacy review sequence after migration: next=$LEGACY_REVIEW_SEQUENCE_NEXT expected=$((AI_APPLICATION_REVIEWS_SEQUENCE_LAST_VALUE_BEFORE + 1))"
 [[ "$LEGACY_REVIEW_SEQUENCE_NEXT" -eq $((AI_APPLICATION_REVIEWS_SEQUENCE_LAST_VALUE_BEFORE + 1)) ]]
 
+# Legacy risk data, history FK, tenant RLS and every legacy index must survive
+# the schema transition. The new active register must have its current UUID shape.
+admin_psql "$RESTORE_DB" --tuples-only --no-align \
+  -c "SELECT count(*)=1 FROM public.ai_risks_legacy WHERE tenant_id='legacy-tenant-ci' AND application_id='legacy-app:not-a-uuid' AND owner_id='legacy-risk-owner'" | grep -qx t
+admin_psql "$RESTORE_DB" --tuples-only --no-align \
+  -c "SELECT count(*)=1 FROM public.ai_risk_history_legacy WHERE history_id=7001 AND reviewer_id='legacy-risk-reviewer'" | grep -qx t
+admin_psql "$RESTORE_DB" --tuples-only --no-align \
+  -c "SELECT count(*)=1 FROM pg_constraint WHERE conrelid='public.ai_risk_history_legacy'::regclass AND confrelid='public.ai_risks_legacy'::regclass AND contype='f' AND convalidated" | grep -qx t
+admin_psql "$RESTORE_DB" --tuples-only --no-align \
+  -c "SELECT count(*)=1 FROM pg_constraint WHERE conrelid='public.ai_risks_legacy'::regclass AND confrelid='public.ai_applications_legacy'::regclass AND contype='f' AND convalidated" | grep -qx t
+admin_psql "$RESTORE_DB" --tuples-only --no-align \
+  -c "SELECT count(*)=1 FROM pg_constraint WHERE conrelid='public.ai_risks'::regclass AND confrelid='public.ai_applications'::regclass AND contype='f' AND convalidated" | grep -qx t
+admin_psql "$RESTORE_DB" --tuples-only --no-align \
+  -c "SELECT c.relrowsecurity AND c.relforcerowsecurity FROM pg_class c WHERE c.oid='public.ai_risk_history_legacy'::regclass" | grep -qx t
+admin_psql "$RESTORE_DB" --tuples-only --no-align \
+  -c "SELECT count(*)=1 FROM pg_policies WHERE schemaname='public' AND tablename='ai_risk_history_legacy' AND policyname='ai_risk_history_tenant_legacy_isolation'" | grep -qx t
+admin_psql "$RESTORE_DB" --tuples-only --no-align \
+  -c "SELECT data_type='uuid' FROM information_schema.columns WHERE table_schema='public' AND table_name='ai_risks' AND column_name='application_id'" | grep -qx t
+admin_psql "$RESTORE_DB" --tuples-only --no-align \
+  -c "SELECT to_regclass('public.ai_risks_pkey') IS NOT NULL AND to_regclass('public.ai_risk_history_pkey') IS NOT NULL AND (SELECT count(*)=4 FROM pg_class WHERE relname LIKE 'paca_legacy_ai_risks_%' OR relname LIKE 'paca_legacy_ai_risk_history_%')" | grep -qx t
+admin_psql "$RESTORE_DB" --tuples-only --no-align \
+  -c "SELECT NOT has_table_privilege('paca_runtime','public.ai_risks_legacy','SELECT') AND NOT has_table_privilege('paca_runtime','public.ai_risk_history_legacy','SELECT') AND NOT has_any_column_privilege('paca_runtime','public.ai_risks_legacy','SELECT') AND NOT has_any_column_privilege('paca_runtime','public.ai_risk_history_legacy','SELECT') AND (SELECT pg_get_userbyid(relowner)<>'paca_runtime' FROM pg_class WHERE oid='public.ai_risks_legacy'::regclass) AND (SELECT pg_get_userbyid(relowner)<>'paca_runtime' FROM pg_class WHERE oid='public.ai_risk_history_legacy'::regclass)" | grep -qx t
+
+
 # Execute the exact SQL postflight statements shipped by the migration helper
 # against this restored PostgreSQL database. SET SESSION AUTHORIZATION exercises
 # the runtime view of the checks without requiring a second test credential.
-python3 - "$WORK_DIR" "$INCIDENTS_ROWS_BEFORE" "$POLICY_ASSIGNMENTS_ROWS_BEFORE" "$POLICY_VERSIONS_ROWS_BEFORE" "$AI_APPLICATIONS_ROWS_BEFORE" "$AI_APPLICATION_REVIEWS_ROWS_BEFORE" <<'PY'
+python3 - "$WORK_DIR" "$INCIDENTS_ROWS_BEFORE" "$POLICY_ASSIGNMENTS_ROWS_BEFORE" "$POLICY_VERSIONS_ROWS_BEFORE" "$AI_APPLICATIONS_ROWS_BEFORE" "$AI_APPLICATION_REVIEWS_ROWS_BEFORE" "$AI_RISKS_ROWS_BEFORE" "$AI_RISK_HISTORY_ROWS_BEFORE" <<'PY'
 import importlib.util
 import pathlib
 import sys
@@ -681,6 +1000,8 @@ expected = {
     "policy_versions": int(sys.argv[4]),
     "ai_applications_legacy": int(sys.argv[5]),
     "ai_application_reviews_legacy": int(sys.argv[6]),
+    "ai_risks_legacy": int(sys.argv[7]),
+    "ai_risk_history_legacy": int(sys.argv[8]),
 }
 (work_dir / "admin-postflight.sql").write_text(
     module._postflight_sql(expected), encoding="utf-8"
@@ -694,7 +1015,7 @@ admin_psql "$RESTORE_DB" --quiet --tuples-only --no-align \
   --file "$WORK_DIR/admin-postflight.sql" > "$WORK_DIR/admin-postflight.json"
 admin_psql "$RESTORE_DB" --quiet --tuples-only --no-align \
   --file "$WORK_DIR/runtime-postflight.sql" > "$WORK_DIR/runtime-postflight.json"
-python3 - "$WORK_DIR" "$INCIDENTS_ROWS_BEFORE" "$POLICY_ASSIGNMENTS_ROWS_BEFORE" "$POLICY_VERSIONS_ROWS_BEFORE" "$AI_APPLICATIONS_ROWS_BEFORE" "$AI_APPLICATION_REVIEWS_ROWS_BEFORE" <<'PY'
+python3 - "$WORK_DIR" "$INCIDENTS_ROWS_BEFORE" "$POLICY_ASSIGNMENTS_ROWS_BEFORE" "$POLICY_VERSIONS_ROWS_BEFORE" "$AI_APPLICATIONS_ROWS_BEFORE" "$AI_APPLICATION_REVIEWS_ROWS_BEFORE" "$AI_RISKS_ROWS_BEFORE" "$AI_RISK_HISTORY_ROWS_BEFORE" <<'PY'
 import json
 import pathlib
 import sys
@@ -706,14 +1027,19 @@ expected = {
     "policy_versions": int(sys.argv[4]),
     "ai_applications_legacy": int(sys.argv[5]),
     "ai_application_reviews_legacy": int(sys.argv[6]),
+    "ai_risks_legacy": int(sys.argv[7]),
+    "ai_risk_history_legacy": int(sys.argv[8]),
 }
 admin = json.loads((work_dir / "admin-postflight.json").read_text(encoding="utf-8"))
 runtime = json.loads((work_dir / "runtime-postflight.json").read_text(encoding="utf-8"))
 assert admin["legacy_row_counts"] == expected
+assert admin["risk_registry_schema_valid"] is True
 assert admin["legacy_operational_relations_missing"] == []
 assert admin["legacy_registry_relations_present"] == [
     "ai_application_reviews_legacy",
     "ai_applications_legacy",
+    "ai_risk_history_legacy",
+    "ai_risks_legacy",
 ]
 assert admin["legacy_runtime_table_privileges"] == []
 assert admin["legacy_runtime_column_privileges"] == []

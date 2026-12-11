@@ -313,3 +313,55 @@ These responses are consistent with the configured maintenance listener: only `G
 ### Decision
 
 The API is behaving consistently with its deliberate maintenance lockout, not serving the normal gateway. The runner deployment statuses alone did not yield backup or audit evidence. Keep the API in maintenance mode, do not accept the staged API/OPA patch, and do not execute migration preflight as the final approved digest or apply DDL until a verifiable encrypted backup/restore and the external legacy-consumer attestation are obtained.
+
+
+## 14. Legacy risk-register migration correction (10 December 2026)
+
+This section supersedes the earlier backup and migration status statements where they conflict with the newer evidence below. Sections 11–13 remain historical snapshots of the earlier inspection points.
+
+### Confirmed live legacy risk schema
+
+The read-only PostgreSQL catalogue inventory used for the migration review confirmed:
+
+- `public.ai_risks` is the older risk-register shape: `application_id` is text, and the table has legacy `severity`, `mitigation`, `owner_id` and `residual_risk` columns. Its validated foreign key targets `public.ai_applications_legacy(tenant_id, application_id)`.
+- `public.ai_risk_history` is the corresponding older history shape, including `reviewer_id`, `severity` and `residual_risk`. Its validated foreign key targets `public.ai_risks(risk_id)`.
+- Both relations have forced row-level security and tenant-isolation policies. The inventory found no non-internal triggers or sequence dependencies on these two relations. The only observed inbound foreign key to `ai_risks` is the legacy history relation; no inbound foreign key to `ai_risk_history` was listed.
+- The current application schema expects a different UUID-backed, tenant-scoped risk register. `CREATE TABLE IF NOT EXISTS` alone cannot upgrade the existing legacy table shape.
+
+This is a concrete migration compatibility issue, not evidence that the legacy rows are corrupt. The safe response is to preserve both existing relations, their FK relationship, indexes, policies and rows under archive names, then create the current schema separately.
+
+### Corrective change under validation
+
+PR #128 — [Preserve legacy AI risk register during schema migration](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/pull/128) — adds:
+
+- Read-only preflight recognition of both legacy risk table shapes and their row counts, with those counts included in the preflight digest and postflight equality checks.
+- Fail-closed handling for ambiguous archive-name collisions, mismatched risk/history shapes, unexpected foreign-key dependents, and a missing or incorrectly mapped validated legacy risk-to-application foreign key. The migration checks catalog column identities, not rendered constraint text.
+- Transactional renaming to `ai_risks_legacy` and `ai_risk_history_legacy`; the history FK remains attached to the archived risk relation. Legacy indexes are renamed deterministically to avoid collisions with the new tables' index names.
+- Ownership reassignment and revocation of table-level and explicit column-level PUBLIC/runtime grants. Existing RLS policies remain attached to the archived relations.
+- Expanded pre-upgrade dependency/privilege and backup inventories.
+- PostgreSQL 18 workflow and backup/restore fixtures covering seeded legacy rows, both RLS policies, FK preservation, all legacy indexes, ownership and ACL cleanup.
+
+Use the current PR #128 head shown by GitHub for validation. All four workflow runs must complete successfully on that exact head before the PR is marked validated or merged.
+
+### Backup, restore and migration status
+
+The application-managed encrypted backup runner subsequently produced verifiable evidence:
+
+- Backup object: `paca-prototype/postgres-20261210T072055Z-011aabfec0484eec9658287ee705b4b0.pacaenc`.
+- Encrypted object SHA-256: `e9f9aafcf918f733a8ca7558f1ffc5e37f6f9b0ffdd1679464591474d3e0a30d`.
+- The runner reported a successful encrypted-object audit and isolated temporary PostgreSQL restore, including decryption and restoration. Three backup/evidence pairs were authenticated by the runner.
+
+These are application-managed encrypted backup/restore results, not Railway-native volume snapshots. Railway's native volume-backup listing remained empty. Preserve the object and evidence pairs; do not infer that this replaces independent retention/key-custody review.
+
+The earlier preflight digest `9b26c36c354c458acd674f74d7102ddfea4f0183ecf41fbfddc01aabc59e0178` predates the risk-archive correction and is **not** the final migration digest. Generate a fresh read-only preflight after PR #128 is merged and the migration runner is pinned to that exact current-main commit. Review the expanded dependency inventory and row counts before any apply-mode authorization.
+
+### Outstanding production gates
+
+- External legacy-consumer attestation is still outstanding. The catalogue/source inventory does not prove that no dormant external integration, operator script, scheduled job or client uses the legacy relations. Do not set the attestation variable on inference.
+- PR #112 and PR #113 remain based on the older merge base `8b92f94a07c4b7ea6ca4161e290a4a542f53c07c`, 25 commits behind the inspected current main. Their historical green workflows are not current-base validation. PR #112 is not mergeable; PR #113 currently reports mergeable but remains behind and needs a deliberate current-main reconciliation and full revalidation.
+- The live API remains on the maintenance listener, pinned to `08b8c90f09586d1caa85c3720958cb5d7e54b4de`; OPA remains on its separate branch. No matched current-main API/OPA release has been activated.
+- No production schema DDL, data conversion, migration apply, or live protected authorization/execution smoke test has been performed.
+
+### Decision
+
+The backup and isolated-restore gate is evidenced. The legacy risk migration correction is under CI validation. External-consumer attestation, PR reconciliation, a matched current-main API/OPA release, a fresh post-correction migration digest and production approval remain outstanding. Keep the API in maintenance mode and do not run production DDL or protected execution tests until those gates are closed.

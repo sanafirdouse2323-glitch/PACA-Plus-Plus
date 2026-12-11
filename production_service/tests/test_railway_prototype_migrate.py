@@ -130,6 +130,8 @@ def test_postflight_checks_legacy_table_column_and_sequence_privileges() -> None
     legacy_objects = (
         "ai_applications_legacy",
         "ai_application_reviews_legacy",
+        "ai_risks_legacy",
+        "ai_risk_history_legacy",
         "incidents",
         "policy_assignments",
         "policy_versions",
@@ -160,6 +162,13 @@ def test_postflight_checks_legacy_table_column_and_sequence_privileges() -> None
     assert "legacy_registry_relations_present" in migration.POSTFLIGHT_SQL
     assert "ai_applications_old_shape" in migration.LEGACY_REGISTRY_SHAPE_SQL
     assert "ai_application_reviews_old_shape" in migration.LEGACY_REGISTRY_SHAPE_SQL
+    assert "ai_risks_old_shape" in migration.LEGACY_REGISTRY_SHAPE_SQL
+    assert "ai_risk_history_old_shape" in migration.LEGACY_REGISTRY_SHAPE_SQL
+    assert "ai_risks_legacy_application_fk_valid" in migration.LEGACY_REGISTRY_SHAPE_SQL
+    assert "risk_application_fk.conkey" in migration.LEGACY_REGISTRY_SHAPE_SQL
+    assert "ai_risks_legacy_shape_valid" in migration.LEGACY_REGISTRY_SHAPE_SQL
+    assert "ai_risk_history_legacy_shape_valid" in migration.LEGACY_REGISTRY_SHAPE_SQL
+    assert "'risk_registry_schema_valid'" in migration.POSTFLIGHT_SQL
     assert "application_id" in migration.LEGACY_REGISTRY_SHAPE_SQL
     assert "reviewer_id" in migration.LEGACY_REGISTRY_SHAPE_SQL
     assert "BEGIN READ ONLY" in migration.LEGACY_REGISTRY_SHAPE_SQL
@@ -174,15 +183,30 @@ def test_registry_row_count_sources_and_postflight_are_shape_gated() -> None:
         "ai_applications_legacy_exists": False,
         "ai_application_reviews_old_shape": True,
         "ai_application_reviews_legacy_exists": False,
+        "ai_risks_exists": True,
+        "ai_risks_old_shape": True,
+        "ai_risks_legacy_exists": False,
+        "ai_risks_legacy_shape_valid": False,
+        "ai_risks_current_shape": False,
+        "ai_risks_legacy_application_fk_valid": True,
+        "ai_risk_history_exists": True,
+        "ai_risk_history_old_shape": True,
+        "ai_risk_history_legacy_exists": False,
+        "ai_risk_history_legacy_shape_valid": False,
+        "ai_risk_history_current_shape": False,
     }
     sources = migration._legacy_registry_count_sources(shape)
     assert sources == {
         "ai_applications_legacy": "public.ai_applications",
         "ai_application_reviews_legacy": "public.ai_application_reviews",
+        "ai_risks_legacy": "public.ai_risks",
+        "ai_risk_history_legacy": "public.ai_risk_history",
     }
     counts_sql = migration._legacy_registry_counts_sql(sources)
     assert "count(*) FROM public.ai_applications" in counts_sql
     assert "count(*) FROM public.ai_application_reviews" in counts_sql
+    assert "count(*) FROM public.ai_risks" in counts_sql
+    assert "count(*) FROM public.ai_risk_history" in counts_sql
     assert "BEGIN READ ONLY" in counts_sql
 
     postflight_sql = migration._postflight_sql({
@@ -191,9 +215,13 @@ def test_registry_row_count_sources_and_postflight_are_shape_gated() -> None:
         "policy_versions": 7,
         "ai_applications_legacy": 1,
         "ai_application_reviews_legacy": None,
+        "ai_risks_legacy": 2,
+        "ai_risk_history_legacy": 5,
     })
     assert "count(*) FROM public.ai_applications_legacy" in postflight_sql
     assert "'ai_application_reviews_legacy', NULL" in postflight_sql
+    assert "count(*) FROM public.ai_risks_legacy" in postflight_sql
+    assert "count(*) FROM public.ai_risk_history_legacy" in postflight_sql
     assert "__OPTIONAL_LEGACY_REGISTRY_ROW_COUNTS__" not in postflight_sql
     assert "legacy_registry_relations_present" in postflight_sql
 
@@ -204,10 +232,23 @@ def test_registry_preflight_supports_absent_and_already_archived_tables() -> Non
         "ai_applications_legacy_exists": False,
         "ai_application_reviews_old_shape": False,
         "ai_application_reviews_legacy_exists": False,
+        "ai_risks_exists": False,
+        "ai_risks_old_shape": False,
+        "ai_risks_legacy_exists": False,
+        "ai_risks_legacy_shape_valid": False,
+        "ai_risks_current_shape": False,
+        "ai_risks_legacy_application_fk_valid": True,
+        "ai_risk_history_exists": False,
+        "ai_risk_history_old_shape": False,
+        "ai_risk_history_legacy_exists": False,
+        "ai_risk_history_legacy_shape_valid": False,
+        "ai_risk_history_current_shape": False,
     }
     assert migration._legacy_registry_count_sources(absent) == {
         "ai_applications_legacy": None,
         "ai_application_reviews_legacy": None,
+        "ai_risks_legacy": None,
+        "ai_risk_history_legacy": None,
     }
     absent_postflight = migration._postflight_sql({
         "incidents": 0,
@@ -215,24 +256,91 @@ def test_registry_preflight_supports_absent_and_already_archived_tables() -> Non
         "policy_versions": 0,
         "ai_applications_legacy": None,
         "ai_application_reviews_legacy": None,
+        "ai_risks_legacy": None,
+        "ai_risk_history_legacy": None,
     })
     assert "'ai_applications_legacy', NULL" in absent_postflight
     assert "'ai_application_reviews_legacy', NULL" in absent_postflight
+    assert "'ai_risks_legacy', NULL" in absent_postflight
+    assert "'ai_risk_history_legacy', NULL" in absent_postflight
 
     archived = {
         "ai_applications_old_shape": False,
         "ai_applications_legacy_exists": True,
         "ai_application_reviews_old_shape": False,
         "ai_application_reviews_legacy_exists": True,
+        "ai_risks_exists": False,
+        "ai_risks_old_shape": False,
+        "ai_risks_legacy_exists": True,
+        "ai_risks_legacy_shape_valid": True,
+        "ai_risks_current_shape": False,
+        "ai_risks_legacy_application_fk_valid": True,
+        "ai_risk_history_exists": False,
+        "ai_risk_history_old_shape": False,
+        "ai_risk_history_legacy_exists": True,
+        "ai_risk_history_legacy_shape_valid": True,
+        "ai_risk_history_current_shape": False,
     }
     sources = migration._legacy_registry_count_sources(archived)
     assert sources == {
         "ai_applications_legacy": "public.ai_applications_legacy",
         "ai_application_reviews_legacy": "public.ai_application_reviews_legacy",
+        "ai_risks_legacy": "public.ai_risks_legacy",
+        "ai_risk_history_legacy": "public.ai_risk_history_legacy",
     }
     counts_sql = migration._legacy_registry_counts_sql(sources)
     assert "count(*) FROM public.ai_applications_legacy" in counts_sql
     assert "count(*) FROM public.ai_application_reviews_legacy" in counts_sql
+
+
+def test_registry_preflight_rejects_unverified_archived_risk_schema() -> None:
+    shape = {
+        "ai_applications_old_shape": False,
+        "ai_applications_legacy_exists": True,
+        "ai_application_reviews_old_shape": False,
+        "ai_application_reviews_legacy_exists": True,
+        "ai_risks_exists": False,
+        "ai_risks_old_shape": False,
+        "ai_risks_legacy_exists": True,
+        "ai_risks_legacy_shape_valid": False,
+        "ai_risks_current_shape": False,
+        "ai_risks_legacy_application_fk_valid": True,
+        "ai_risk_history_exists": False,
+        "ai_risk_history_old_shape": False,
+        "ai_risk_history_legacy_exists": False,
+        "ai_risk_history_legacy_shape_valid": False,
+        "ai_risk_history_current_shape": False,
+    }
+    with pytest.raises(
+        migration.MigrationError,
+        match="archived_ai_risks_schema_review_required",
+    ):
+        migration._legacy_registry_count_sources(shape)
+
+
+def test_registry_preflight_rejects_unverified_archived_risk_history_schema() -> None:
+    shape = {
+        "ai_applications_old_shape": False,
+        "ai_applications_legacy_exists": True,
+        "ai_application_reviews_old_shape": False,
+        "ai_application_reviews_legacy_exists": True,
+        "ai_risks_exists": False,
+        "ai_risks_old_shape": False,
+        "ai_risks_legacy_exists": True,
+        "ai_risks_legacy_shape_valid": True,
+        "ai_risks_current_shape": False,
+        "ai_risks_legacy_application_fk_valid": True,
+        "ai_risk_history_exists": False,
+        "ai_risk_history_old_shape": False,
+        "ai_risk_history_legacy_exists": True,
+        "ai_risk_history_legacy_shape_valid": False,
+        "ai_risk_history_current_shape": False,
+    }
+    with pytest.raises(
+        migration.MigrationError,
+        match="archived_ai_risk_history_schema_review_required",
+    ):
+        migration._legacy_registry_count_sources(shape)
 
 
 def test_registry_preflight_rejects_ambiguous_archive_name_collision() -> None:
@@ -241,10 +349,144 @@ def test_registry_preflight_rejects_ambiguous_archive_name_collision() -> None:
         "ai_applications_legacy_exists": True,
         "ai_application_reviews_old_shape": False,
         "ai_application_reviews_legacy_exists": False,
+        "ai_risks_exists": False,
+        "ai_risks_old_shape": False,
+        "ai_risks_legacy_exists": False,
+        "ai_risks_legacy_shape_valid": False,
+        "ai_risks_current_shape": False,
+        "ai_risks_legacy_application_fk_valid": True,
+        "ai_risk_history_exists": False,
+        "ai_risk_history_old_shape": False,
+        "ai_risk_history_legacy_exists": False,
+        "ai_risk_history_legacy_shape_valid": False,
+        "ai_risk_history_current_shape": False,
     }
     with pytest.raises(
         migration.MigrationError,
         match="legacy_registry_name_collision_review_required",
+    ):
+        migration._legacy_registry_count_sources(shape)
+
+
+def test_registry_preflight_rejects_legacy_risk_without_application_fk() -> None:
+    shape = {
+        "ai_applications_old_shape": True,
+        "ai_applications_legacy_exists": False,
+        "ai_application_reviews_old_shape": True,
+        "ai_application_reviews_legacy_exists": False,
+        "ai_risks_exists": True,
+        "ai_risks_old_shape": True,
+        "ai_risks_legacy_exists": False,
+        "ai_risks_legacy_shape_valid": False,
+        "ai_risks_current_shape": False,
+        "ai_risks_legacy_application_fk_valid": False,
+        "ai_risk_history_exists": True,
+        "ai_risk_history_old_shape": True,
+        "ai_risk_history_legacy_exists": False,
+        "ai_risk_history_legacy_shape_valid": False,
+        "ai_risk_history_current_shape": False,
+    }
+    with pytest.raises(
+        migration.MigrationError,
+        match="legacy_ai_risk_application_foreign_key_review_required",
+    ):
+        migration._legacy_registry_count_sources(shape)
+
+
+def test_registry_preflight_accepts_current_risk_pair() -> None:
+    shape = {
+        "ai_applications_old_shape": False,
+        "ai_applications_legacy_exists": False,
+        "ai_application_reviews_old_shape": False,
+        "ai_application_reviews_legacy_exists": False,
+        "ai_risks_exists": True,
+        "ai_risks_old_shape": False,
+        "ai_risks_legacy_exists": False,
+        "ai_risks_legacy_shape_valid": False,
+        "ai_risks_current_shape": True,
+        "ai_risks_legacy_application_fk_valid": True,
+        "ai_risk_history_exists": True,
+        "ai_risk_history_old_shape": False,
+        "ai_risk_history_legacy_exists": False,
+        "ai_risk_history_legacy_shape_valid": False,
+        "ai_risk_history_current_shape": True,
+    }
+    assert migration._legacy_registry_count_sources(shape) == {
+        "ai_applications_legacy": None,
+        "ai_application_reviews_legacy": None,
+        "ai_risks_legacy": None,
+        "ai_risk_history_legacy": None,
+    }
+
+
+def test_registry_preflight_rejects_unknown_existing_risk_shape() -> None:
+    shape = {
+        "ai_applications_old_shape": False,
+        "ai_applications_legacy_exists": False,
+        "ai_application_reviews_old_shape": False,
+        "ai_application_reviews_legacy_exists": False,
+        "ai_risks_exists": True,
+        "ai_risks_old_shape": False,
+        "ai_risks_legacy_exists": False,
+        "ai_risks_legacy_shape_valid": False,
+        "ai_risks_current_shape": False,
+        "ai_risks_legacy_application_fk_valid": True,
+        "ai_risk_history_exists": False,
+        "ai_risk_history_old_shape": False,
+        "ai_risk_history_legacy_exists": False,
+        "ai_risk_history_legacy_shape_valid": False,
+        "ai_risk_history_current_shape": False,
+    }
+    with pytest.raises(migration.MigrationError, match="ai_risks_unrecognized_schema_review_required"):
+        migration._legacy_registry_count_sources(shape)
+
+
+def test_registry_preflight_rejects_orphaned_legacy_risk_history_archive() -> None:
+    shape = {
+        "ai_applications_old_shape": False,
+        "ai_applications_legacy_exists": False,
+        "ai_application_reviews_old_shape": False,
+        "ai_application_reviews_legacy_exists": False,
+        "ai_risks_exists": True,
+        "ai_risks_old_shape": True,
+        "ai_risks_legacy_exists": False,
+        "ai_risks_legacy_shape_valid": False,
+        "ai_risks_current_shape": False,
+        "ai_risks_legacy_application_fk_valid": True,
+        "ai_risk_history_exists": False,
+        "ai_risk_history_old_shape": False,
+        "ai_risk_history_legacy_exists": True,
+        "ai_risk_history_legacy_shape_valid": True,
+        "ai_risk_history_current_shape": False,
+    }
+    with pytest.raises(
+        migration.MigrationError,
+        match="legacy_ai_risk_history_archive_without_source_review_required",
+    ):
+        migration._legacy_registry_count_sources(shape)
+
+
+def test_registry_preflight_rejects_inconsistent_legacy_risk_pair() -> None:
+    shape = {
+        "ai_applications_old_shape": False,
+        "ai_applications_legacy_exists": False,
+        "ai_application_reviews_old_shape": False,
+        "ai_application_reviews_legacy_exists": False,
+        "ai_risks_exists": True,
+        "ai_risks_old_shape": True,
+        "ai_risks_legacy_exists": False,
+        "ai_risks_legacy_shape_valid": False,
+        "ai_risks_current_shape": False,
+        "ai_risks_legacy_application_fk_valid": True,
+        "ai_risk_history_exists": True,
+        "ai_risk_history_old_shape": False,
+        "ai_risk_history_legacy_exists": False,
+        "ai_risk_history_legacy_shape_valid": False,
+        "ai_risk_history_current_shape": False,
+    }
+    with pytest.raises(
+        migration.MigrationError,
+        match="legacy_ai_risk_history_shape_review_required",
     ):
         migration._legacy_registry_count_sources(shape)
 
@@ -255,6 +497,17 @@ def test_registry_preflight_requires_boolean_catalogue_shape_flags() -> None:
         "ai_applications_legacy_exists": False,
         "ai_application_reviews_old_shape": False,
         "ai_application_reviews_legacy_exists": False,
+        "ai_risks_exists": False,
+        "ai_risks_old_shape": False,
+        "ai_risks_legacy_exists": False,
+        "ai_risks_legacy_shape_valid": False,
+        "ai_risks_current_shape": False,
+        "ai_risks_legacy_application_fk_valid": True,
+        "ai_risk_history_exists": False,
+        "ai_risk_history_old_shape": False,
+        "ai_risk_history_legacy_exists": False,
+        "ai_risk_history_legacy_shape_valid": False,
+        "ai_risk_history_current_shape": False,
     }
     with pytest.raises(
         migration.MigrationError,
@@ -276,6 +529,8 @@ def test_preupgrade_inventory_captures_legacy_column_and_consumer_dependencies()
     assert "attribute.attacl" in inventory
     assert "Inbound and outbound catalog dependency edges for legacy PACA relations" in inventory
     assert "Sequence dependencies in legacy PACA column defaults" in inventory
+    assert "ai_risks_legacy" in inventory
+    assert "ai_risk_history_legacy" in inventory
     assert "Stored routines with source-text references" in inventory
     assert "Stored routines with source-text references to sequences used by legacy PACA tables" in inventory
 
@@ -366,7 +621,7 @@ def test_apply_mode_requires_exact_confirmation_and_digest() -> None:
 
     env["PACA_MIGRATION_APPLY_CONFIRMATION"] = migration.APPLY_CONFIRMATION
     env["PACA_MIGRATION_PREFLIGHT_SHA256"] = "not-a-digest"
-    with pytest.raises(migration.MigrationError, match="preflight_inventory_sha256_required"):
+    with pytest.raises(migration.MigrationError, match="preflight_sha256_required"):
         migration._require_apply_acknowledgements(env)
 
 
@@ -391,6 +646,75 @@ def test_key_bootstrap_reads_material_from_environment_not_shell_interpolation()
 
     assert "\\getenv paca_hmac_key PACA_TENANT_CONTEXT_HMAC_KEY" in key_bootstrap
     assert "decode('$PACA_TENANT_CONTEXT_HMAC_KEY'" not in key_bootstrap
+
+
+def test_backup_runner_base_image_is_pinned_by_digest() -> None:
+    dockerfile_path = (
+        pathlib.Path(__file__).resolve().parents[1] / "Dockerfile.backup-runner"
+    )
+    dockerfile = dockerfile_path.read_text(encoding="utf-8")
+    base_line = next(
+        line for line in dockerfile.splitlines() if line.startswith("FROM postgres:")
+    )
+    assert base_line.startswith("FROM postgres:18.7-bookworm@sha256:")
+    digest = base_line.split("@sha256:", 1)[1]
+    assert len(digest) == 64
+    assert all(character in "0123456789abcdef" for character in digest)
+
+
+def test_migration_bundle_manifest_binds_all_execution_inputs(tmp_path: pathlib.Path) -> None:
+    (tmp_path / "migrations").mkdir()
+    (tmp_path / "railway_prototype_migrate.py").write_text("helper-v1", encoding="utf-8")
+    (tmp_path / "Dockerfile.backup-runner").write_text("docker-v1", encoding="utf-8")
+    (tmp_path / "audit_pre_upgrade_privileges.sql").write_text("inventory-v1", encoding="utf-8")
+    (tmp_path / "000-runtime-role.sh").write_text("role-v1", encoding="utf-8")
+    (tmp_path / "003-tenant-context-key.sh").write_text("key-v1", encoding="utf-8")
+    for name, _path in migration.MIGRATIONS:
+        filename = pathlib.Path(_path).name
+        (tmp_path / "migrations" / filename).write_text(f"{name}-v1", encoding="utf-8")
+
+    helper_path = tmp_path / "railway_prototype_migrate.py"
+    manifest, digest, contents = migration._migration_bundle_manifest(tmp_path, helper_path)
+    assert contents["migrations/schema.sql"] == b"schema-v1"
+    assert len(manifest) == 14
+    assert len(digest) == 64
+    assert manifest[0]["path"] == "helper/railway_prototype_migrate.py"
+    assert manifest[1]["path"] == "image/Dockerfile.backup-runner"
+    assert manifest[-1]["path"] == f"migrations/{pathlib.Path(migration.MIGRATIONS[-1][1]).name}"
+
+    for relative_path in (
+        "railway_prototype_migrate.py",
+        "Dockerfile.backup-runner",
+        "audit_pre_upgrade_privileges.sql",
+        "000-runtime-role.sh",
+        "003-tenant-context-key.sh",
+        f"migrations/{pathlib.Path(migration.MIGRATIONS[0][1]).name}",
+        f"migrations/{pathlib.Path(migration.MIGRATIONS[-1][1]).name}",
+    ):
+        target = tmp_path / relative_path
+        before = digest
+        target.write_text(target.read_text(encoding="utf-8") + "-changed", encoding="utf-8")
+        _changed_manifest, digest, _changed_contents = migration._migration_bundle_manifest(tmp_path, helper_path)
+        assert digest != before, relative_path
+
+
+def test_migration_bundle_manifest_fails_closed_on_missing_file(tmp_path: pathlib.Path) -> None:
+    (tmp_path / "migrations").mkdir()
+    for filename in (
+        "railway_prototype_migrate.py",
+        "Dockerfile.backup-runner",
+        "audit_pre_upgrade_privileges.sql",
+        "000-runtime-role.sh",
+        "003-tenant-context-key.sh",
+    ):
+        (tmp_path / filename).write_text("fixture", encoding="utf-8")
+    for _name, path in migration.MIGRATIONS:
+        (tmp_path / "migrations" / pathlib.Path(path).name).write_text("fixture", encoding="utf-8")
+    (tmp_path / "migrations" / pathlib.Path(migration.MIGRATIONS[-1][1]).name).unlink()
+    with pytest.raises(migration.MigrationError, match="migration_bundle_file_missing"):
+        migration._migration_bundle_manifest(
+            tmp_path, tmp_path / "railway_prototype_migrate.py"
+        )
 
 
 def test_preflight_is_the_default_and_never_runs_migrations(
@@ -418,6 +742,17 @@ def test_preflight_is_the_default_and_never_runs_migrations(
                 "ai_applications_legacy_exists": False,
                 "ai_application_reviews_old_shape": True,
                 "ai_application_reviews_legacy_exists": False,
+                "ai_risks_exists": False,
+                "ai_risks_old_shape": False,
+                "ai_risks_legacy_exists": False,
+        "ai_risks_legacy_shape_valid": False,
+                "ai_risks_current_shape": False,
+        "ai_risks_legacy_application_fk_valid": True,
+                "ai_risk_history_exists": False,
+                "ai_risk_history_old_shape": False,
+                "ai_risk_history_legacy_exists": False,
+        "ai_risk_history_legacy_shape_valid": False,
+                "ai_risk_history_current_shape": False,
             }) + "\n"
         if label == "legacy_registry_row_count_preflight":
             return json.dumps({
@@ -440,6 +775,7 @@ def test_preflight_is_the_default_and_never_runs_migrations(
         lambda **_kwargs: FakeTemporaryDirectory(),
     )
     monkeypatch.setattr(migration.pathlib.Path, "write_text", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(migration.pathlib.Path, "write_bytes", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(migration.os, "chmod", lambda *_args, **_kwargs: None)
 
     result = migration.migrate(_env())
@@ -452,12 +788,17 @@ def test_preflight_is_the_default_and_never_runs_migrations(
         "policy_versions": 7,
         "ai_applications_legacy": 1,
         "ai_application_reviews_legacy": 1,
+        "ai_risks_legacy": None,
+        "ai_risk_history_legacy": None,
     }
     assert "PACA_MIGRATION_PREFLIGHT_PASS" in captured
     assert "Legacy operational relation row counts" in captured
-    assert "Legacy AI registry table shape" in captured
-    assert "Legacy AI registry archive count sources" in captured
-    assert "Legacy AI registry archive row counts" in captured
+    assert "Legacy AI registry/risk table shape" in captured
+    assert "Legacy AI registry/risk archive count sources" in captured
+    assert "Legacy AI registry/risk archive row counts" in captured
+    assert "Migration bundle SHA-256 manifest" in captured
+    assert len(result["preflight_sha256"]) == 64
+    assert len(result["migration_bundle_sha256"]) == 64
     assert calls == [
         "database_identity_preflight",
         "read_only_privilege_inventory",

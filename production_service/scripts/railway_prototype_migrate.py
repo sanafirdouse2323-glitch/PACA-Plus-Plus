@@ -94,36 +94,92 @@ COMMIT;
 LEGACY_REGISTRY_SHAPE_SQL = r"""
 BEGIN READ ONLY;
 SET LOCAL statement_timeout = '10s';
+WITH column_shapes AS (
+    SELECT table_name,
+           jsonb_object_agg(column_name, jsonb_build_object(
+               'type', udt_name, 'nullable', is_nullable = 'YES'
+           )) AS columns
+    FROM information_schema.columns
+    WHERE table_schema = 'public'
+      AND table_name IN ('ai_applications', 'ai_application_reviews', 'ai_risks',
+                         'ai_risks_legacy', 'ai_risk_history', 'ai_risk_history_legacy')
+    GROUP BY table_name
+)
 SELECT jsonb_build_object(
     'ai_applications_old_shape', EXISTS (
-        SELECT 1
-        FROM information_schema.columns
-        WHERE table_schema = 'public'
-          AND table_name = 'ai_applications'
-          AND column_name = 'application_id'
-          AND udt_name = 'text'
+        SELECT 1 FROM information_schema.columns WHERE table_schema='public'
+          AND table_name='ai_applications' AND column_name='application_id' AND udt_name='text'
     ),
-    'ai_applications_legacy_exists',
-        to_regclass('public.ai_applications_legacy') IS NOT NULL,
+    'ai_applications_legacy_exists', to_regclass('public.ai_applications_legacy') IS NOT NULL,
     'ai_application_reviews_old_shape', (
-        EXISTS (
-            SELECT 1
-            FROM information_schema.columns
-            WHERE table_schema = 'public'
-              AND table_name = 'ai_application_reviews'
-              AND column_name = 'application_id'
-              AND udt_name = 'text'
+        EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public'
+                AND table_name='ai_application_reviews' AND column_name='application_id' AND udt_name='text')
+        OR EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public'
+                   AND table_name='ai_application_reviews' AND column_name='reviewer_id')
+    ),
+    'ai_application_reviews_legacy_exists', to_regclass('public.ai_application_reviews_legacy') IS NOT NULL,
+    'ai_risks_exists', to_regclass('public.ai_risks') IS NOT NULL,
+    'ai_risks_old_shape', (
+        COALESCE((SELECT columns = '{"risk_id":{"type":"uuid","nullable":false},"tenant_id":{"type":"text","nullable":false},"application_id":{"type":"text","nullable":false},"title":{"type":"text","nullable":false},"severity":{"type":"text","nullable":false},"likelihood":{"type":"text","nullable":false},"impact":{"type":"text","nullable":false},"mitigation":{"type":"text","nullable":false},"owner_id":{"type":"text","nullable":false},"residual_risk":{"type":"text","nullable":false},"status":{"type":"text","nullable":false},"created_at":{"type":"timestamptz","nullable":false},"updated_at":{"type":"timestamptz","nullable":false}}'::jsonb FROM column_shapes WHERE table_name='ai_risks'), FALSE)
+        AND EXISTS (SELECT 1 FROM pg_constraint AS pk WHERE pk.contype='p' AND pk.conrelid=to_regclass('public.ai_risks') AND pk.conkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=pk.conrelid AND attname='risk_id' AND NOT attisdropped)]::smallint[])
+    ),
+    'ai_risks_legacy_exists', to_regclass('public.ai_risks_legacy') IS NOT NULL,
+    'ai_risks_legacy_shape_valid', (
+        COALESCE((SELECT columns = '{"risk_id":{"type":"uuid","nullable":false},"tenant_id":{"type":"text","nullable":false},"application_id":{"type":"text","nullable":false},"title":{"type":"text","nullable":false},"severity":{"type":"text","nullable":false},"likelihood":{"type":"text","nullable":false},"impact":{"type":"text","nullable":false},"mitigation":{"type":"text","nullable":false},"owner_id":{"type":"text","nullable":false},"residual_risk":{"type":"text","nullable":false},"status":{"type":"text","nullable":false},"created_at":{"type":"timestamptz","nullable":false},"updated_at":{"type":"timestamptz","nullable":false}}'::jsonb FROM column_shapes WHERE table_name='ai_risks_legacy'), FALSE)
+        AND EXISTS (SELECT 1 FROM pg_constraint AS pk WHERE pk.contype='p' AND pk.conrelid=to_regclass('public.ai_risks_legacy') AND pk.conkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=pk.conrelid AND attname='risk_id' AND NOT attisdropped)]::smallint[])
+    ),
+    'ai_risks_current_shape', (
+        COALESCE((SELECT columns = '{"tenant_id":{"type":"text","nullable":false},"risk_id":{"type":"uuid","nullable":false},"application_id":{"type":"uuid","nullable":false},"category":{"type":"text","nullable":false},"title":{"type":"text","nullable":false},"description":{"type":"text","nullable":false},"likelihood":{"type":"int2","nullable":false},"impact":{"type":"int2","nullable":false},"mitigation_plan":{"type":"text","nullable":false},"owner_subject":{"type":"text","nullable":false},"review_due_at":{"type":"timestamptz","nullable":true},"status":{"type":"text","nullable":false},"residual_likelihood":{"type":"int2","nullable":true},"residual_impact":{"type":"int2","nullable":true},"version":{"type":"int4","nullable":false},"created_by":{"type":"text","nullable":false},"created_at":{"type":"timestamptz","nullable":false},"updated_at":{"type":"timestamptz","nullable":false}}'::jsonb FROM column_shapes WHERE table_name='ai_risks'), FALSE)
+        AND EXISTS (SELECT 1 FROM pg_constraint AS pk WHERE pk.contype='p' AND pk.conrelid=to_regclass('public.ai_risks') AND pk.conkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=pk.conrelid AND attname='tenant_id' AND NOT attisdropped), (SELECT attnum FROM pg_attribute WHERE attrelid=pk.conrelid AND attname='risk_id' AND NOT attisdropped)]::smallint[])
+        AND EXISTS (SELECT 1 FROM pg_constraint AS fk WHERE fk.contype='f' AND fk.conrelid=to_regclass('public.ai_risks') AND fk.confrelid=to_regclass('public.ai_applications') AND fk.convalidated AND fk.conkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=fk.conrelid AND attname='tenant_id' AND NOT attisdropped), (SELECT attnum FROM pg_attribute WHERE attrelid=fk.conrelid AND attname='application_id' AND NOT attisdropped)]::smallint[] AND fk.confkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=fk.confrelid AND attname='tenant_id' AND NOT attisdropped), (SELECT attnum FROM pg_attribute WHERE attrelid=fk.confrelid AND attname='application_id' AND NOT attisdropped)]::smallint[])
+    ),
+    'ai_risks_legacy_application_fk_valid', (
+        (
+            NOT (EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public'
+                         AND table_name='ai_risks' AND column_name='application_id' AND udt_name='text'))
+            OR EXISTS (
+                SELECT 1 FROM pg_constraint AS risk_application_fk
+                WHERE risk_application_fk.contype='f'
+                  AND risk_application_fk.conrelid=to_regclass('public.ai_risks')
+                  AND risk_application_fk.confrelid=CASE
+                      WHEN EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public'
+                                   AND table_name='ai_applications' AND column_name='application_id' AND udt_name='text')
+                      THEN to_regclass('public.ai_applications')
+                      ELSE to_regclass('public.ai_applications_legacy')
+                  END
+                  AND risk_application_fk.convalidated
+                  AND risk_application_fk.conkey=ARRAY[
+                      (SELECT attnum FROM pg_attribute WHERE attrelid=risk_application_fk.conrelid AND attname='tenant_id' AND NOT attisdropped),
+                      (SELECT attnum FROM pg_attribute WHERE attrelid=risk_application_fk.conrelid AND attname='application_id' AND NOT attisdropped)
+                  ]::smallint[]
+                  AND risk_application_fk.confkey=ARRAY[
+                      (SELECT attnum FROM pg_attribute WHERE attrelid=risk_application_fk.confrelid AND attname='tenant_id' AND NOT attisdropped),
+                      (SELECT attnum FROM pg_attribute WHERE attrelid=risk_application_fk.confrelid AND attname='application_id' AND NOT attisdropped)
+                  ]::smallint[]
+            )
         )
-        OR EXISTS (
-            SELECT 1
-            FROM information_schema.columns
-            WHERE table_schema = 'public'
-              AND table_name = 'ai_application_reviews'
-              AND column_name = 'reviewer_id'
+        AND (
+            to_regclass('public.ai_risks_legacy') IS NULL
+            OR EXISTS (SELECT 1 FROM pg_constraint AS fk WHERE fk.contype='f' AND fk.conrelid=to_regclass('public.ai_risks_legacy') AND fk.confrelid=to_regclass('public.ai_applications_legacy') AND fk.convalidated AND fk.conkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=fk.conrelid AND attname='tenant_id' AND NOT attisdropped), (SELECT attnum FROM pg_attribute WHERE attrelid=fk.conrelid AND attname='application_id' AND NOT attisdropped)]::smallint[] AND fk.confkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=fk.confrelid AND attname='tenant_id' AND NOT attisdropped), (SELECT attnum FROM pg_attribute WHERE attrelid=fk.confrelid AND attname='application_id' AND NOT attisdropped)]::smallint[])
         )
     ),
-    'ai_application_reviews_legacy_exists',
-        to_regclass('public.ai_application_reviews_legacy') IS NOT NULL
+    'ai_risk_history_exists', to_regclass('public.ai_risk_history') IS NOT NULL,
+    'ai_risk_history_old_shape', (
+        COALESCE((SELECT columns = '{"history_id":{"type":"int8","nullable":false},"tenant_id":{"type":"text","nullable":false},"risk_id":{"type":"uuid","nullable":false},"severity":{"type":"text","nullable":false},"likelihood":{"type":"text","nullable":false},"impact":{"type":"text","nullable":false},"mitigation":{"type":"text","nullable":false},"residual_risk":{"type":"text","nullable":false},"status":{"type":"text","nullable":false},"reviewer_id":{"type":"text","nullable":false},"created_at":{"type":"timestamptz","nullable":false}}'::jsonb FROM column_shapes WHERE table_name='ai_risk_history'), FALSE)
+        AND EXISTS (SELECT 1 FROM pg_constraint AS pk WHERE pk.contype='p' AND pk.conrelid=to_regclass('public.ai_risk_history') AND pk.conkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=pk.conrelid AND attname='history_id' AND NOT attisdropped)]::smallint[])
+        AND EXISTS (SELECT 1 FROM pg_constraint AS fk WHERE fk.contype='f' AND fk.conrelid=to_regclass('public.ai_risk_history') AND fk.confrelid=to_regclass('public.ai_risks') AND fk.convalidated AND fk.conkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=fk.conrelid AND attname='risk_id' AND NOT attisdropped)]::smallint[] AND fk.confkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=fk.confrelid AND attname='risk_id' AND NOT attisdropped)]::smallint[])
+    ),
+    'ai_risk_history_legacy_exists', to_regclass('public.ai_risk_history_legacy') IS NOT NULL,
+    'ai_risk_history_legacy_shape_valid', (
+        COALESCE((SELECT columns = '{"history_id":{"type":"int8","nullable":false},"tenant_id":{"type":"text","nullable":false},"risk_id":{"type":"uuid","nullable":false},"severity":{"type":"text","nullable":false},"likelihood":{"type":"text","nullable":false},"impact":{"type":"text","nullable":false},"mitigation":{"type":"text","nullable":false},"residual_risk":{"type":"text","nullable":false},"status":{"type":"text","nullable":false},"reviewer_id":{"type":"text","nullable":false},"created_at":{"type":"timestamptz","nullable":false}}'::jsonb FROM column_shapes WHERE table_name='ai_risk_history_legacy'), FALSE)
+        AND EXISTS (SELECT 1 FROM pg_constraint AS pk WHERE pk.contype='p' AND pk.conrelid=to_regclass('public.ai_risk_history_legacy') AND pk.conkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=pk.conrelid AND attname='history_id' AND NOT attisdropped)]::smallint[])
+        AND EXISTS (SELECT 1 FROM pg_constraint AS fk WHERE fk.contype='f' AND fk.conrelid=to_regclass('public.ai_risk_history_legacy') AND fk.confrelid=to_regclass('public.ai_risks_legacy') AND fk.convalidated AND fk.conkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=fk.conrelid AND attname='risk_id' AND NOT attisdropped)]::smallint[] AND fk.confkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=fk.confrelid AND attname='risk_id' AND NOT attisdropped)]::smallint[])
+    ),
+    'ai_risk_history_current_shape', (
+        COALESCE((SELECT columns = '{"history_id":{"type":"int8","nullable":false},"tenant_id":{"type":"text","nullable":false},"risk_id":{"type":"uuid","nullable":false},"actor_subject":{"type":"text","nullable":false},"event_type":{"type":"text","nullable":false},"rationale":{"type":"text","nullable":false},"previous_state":{"type":"jsonb","nullable":true},"new_state":{"type":"jsonb","nullable":false},"occurred_at":{"type":"timestamptz","nullable":false}}'::jsonb FROM column_shapes WHERE table_name='ai_risk_history'), FALSE)
+        AND EXISTS (SELECT 1 FROM pg_constraint AS pk WHERE pk.contype='p' AND pk.conrelid=to_regclass('public.ai_risk_history') AND pk.conkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=pk.conrelid AND attname='history_id' AND NOT attisdropped)]::smallint[])
+        AND EXISTS (SELECT 1 FROM pg_constraint AS fk WHERE fk.contype='f' AND fk.conrelid=to_regclass('public.ai_risk_history') AND fk.confrelid=to_regclass('public.ai_risks') AND fk.convalidated AND fk.conkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=fk.conrelid AND attname='tenant_id' AND NOT attisdropped), (SELECT attnum FROM pg_attribute WHERE attrelid=fk.conrelid AND attname='risk_id' AND NOT attisdropped)]::smallint[] AND fk.confkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=fk.confrelid AND attname='tenant_id' AND NOT attisdropped), (SELECT attnum FROM pg_attribute WHERE attrelid=fk.confrelid AND attname='risk_id' AND NOT attisdropped)]::smallint[])
+    )
 )::text;
 COMMIT;
 """
@@ -133,6 +189,16 @@ POSTFLIGHT_SQL = r"""
 \getenv paca_key_id PACA_TENANT_CONTEXT_KEY_ID
 BEGIN READ ONLY;
 SET LOCAL statement_timeout = '120s';
+WITH risk_column_shapes AS (
+    SELECT table_name,
+           jsonb_object_agg(column_name, jsonb_build_object(
+               'type', udt_name, 'nullable', is_nullable = 'YES'
+           )) AS columns
+    FROM information_schema.columns
+    WHERE table_schema='public'
+      AND table_name IN ('ai_risks','ai_risks_legacy','ai_risk_history','ai_risk_history_legacy')
+    GROUP BY table_name
+)
 SELECT jsonb_build_object(
     'database', current_database(),
     'admin_user', current_user,
@@ -163,9 +229,35 @@ SELECT jsonb_build_object(
         WHERE ns.nspname = 'public'
           AND relation.relname IN (
               'ai_applications_legacy',
-              'ai_application_reviews_legacy'
+              'ai_application_reviews_legacy',
+              'ai_risks_legacy',
+              'ai_risk_history_legacy'
           )
           AND relation.relkind IN ('r', 'p', 'v', 'm', 'f')
+    ),
+    'risk_registry_schema_valid', (
+        COALESCE((SELECT columns='{"tenant_id":{"type":"text","nullable":false},"risk_id":{"type":"uuid","nullable":false},"application_id":{"type":"uuid","nullable":false},"category":{"type":"text","nullable":false},"title":{"type":"text","nullable":false},"description":{"type":"text","nullable":false},"likelihood":{"type":"int2","nullable":false},"impact":{"type":"int2","nullable":false},"mitigation_plan":{"type":"text","nullable":false},"owner_subject":{"type":"text","nullable":false},"review_due_at":{"type":"timestamptz","nullable":true},"status":{"type":"text","nullable":false},"residual_likelihood":{"type":"int2","nullable":true},"residual_impact":{"type":"int2","nullable":true},"version":{"type":"int4","nullable":false},"created_by":{"type":"text","nullable":false},"created_at":{"type":"timestamptz","nullable":false},"updated_at":{"type":"timestamptz","nullable":false}}'::jsonb FROM risk_column_shapes WHERE table_name='ai_risks'),FALSE)
+        AND EXISTS (SELECT 1 FROM pg_constraint AS pk WHERE pk.contype='p' AND pk.conrelid=to_regclass('public.ai_risks') AND pk.conkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=pk.conrelid AND attname='tenant_id' AND NOT attisdropped), (SELECT attnum FROM pg_attribute WHERE attrelid=pk.conrelid AND attname='risk_id' AND NOT attisdropped)]::smallint[])
+        AND EXISTS (SELECT 1 FROM pg_constraint AS fk WHERE fk.contype='f' AND fk.conrelid=to_regclass('public.ai_risks') AND fk.confrelid=to_regclass('public.ai_applications') AND fk.convalidated AND fk.conkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=fk.conrelid AND attname='tenant_id' AND NOT attisdropped), (SELECT attnum FROM pg_attribute WHERE attrelid=fk.conrelid AND attname='application_id' AND NOT attisdropped)]::smallint[] AND fk.confkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=fk.confrelid AND attname='tenant_id' AND NOT attisdropped), (SELECT attnum FROM pg_attribute WHERE attrelid=fk.confrelid AND attname='application_id' AND NOT attisdropped)]::smallint[])
+        AND COALESCE((SELECT columns='{"history_id":{"type":"int8","nullable":false},"tenant_id":{"type":"text","nullable":false},"risk_id":{"type":"uuid","nullable":false},"actor_subject":{"type":"text","nullable":false},"event_type":{"type":"text","nullable":false},"rationale":{"type":"text","nullable":false},"previous_state":{"type":"jsonb","nullable":true},"new_state":{"type":"jsonb","nullable":false},"occurred_at":{"type":"timestamptz","nullable":false}}'::jsonb FROM risk_column_shapes WHERE table_name='ai_risk_history'),FALSE)
+        AND EXISTS (SELECT 1 FROM pg_constraint AS pk WHERE pk.contype='p' AND pk.conrelid=to_regclass('public.ai_risk_history') AND pk.conkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=pk.conrelid AND attname='history_id' AND NOT attisdropped)]::smallint[])
+        AND EXISTS (SELECT 1 FROM pg_constraint AS fk WHERE fk.contype='f' AND fk.conrelid=to_regclass('public.ai_risk_history') AND fk.confrelid=to_regclass('public.ai_risks') AND fk.convalidated AND fk.conkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=fk.conrelid AND attname='tenant_id' AND NOT attisdropped), (SELECT attnum FROM pg_attribute WHERE attrelid=fk.conrelid AND attname='risk_id' AND NOT attisdropped)]::smallint[] AND fk.confkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=fk.confrelid AND attname='tenant_id' AND NOT attisdropped), (SELECT attnum FROM pg_attribute WHERE attrelid=fk.confrelid AND attname='risk_id' AND NOT attisdropped)]::smallint[])
+        AND (
+            to_regclass('public.ai_risks_legacy') IS NULL
+            OR (
+                COALESCE((SELECT columns='{"risk_id":{"type":"uuid","nullable":false},"tenant_id":{"type":"text","nullable":false},"application_id":{"type":"text","nullable":false},"title":{"type":"text","nullable":false},"severity":{"type":"text","nullable":false},"likelihood":{"type":"text","nullable":false},"impact":{"type":"text","nullable":false},"mitigation":{"type":"text","nullable":false},"owner_id":{"type":"text","nullable":false},"residual_risk":{"type":"text","nullable":false},"status":{"type":"text","nullable":false},"created_at":{"type":"timestamptz","nullable":false},"updated_at":{"type":"timestamptz","nullable":false}}'::jsonb FROM risk_column_shapes WHERE table_name='ai_risks_legacy'),FALSE)
+                AND EXISTS (SELECT 1 FROM pg_constraint AS pk WHERE pk.contype='p' AND pk.conrelid=to_regclass('public.ai_risks_legacy') AND pk.conkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=pk.conrelid AND attname='risk_id' AND NOT attisdropped)]::smallint[])
+                AND EXISTS (SELECT 1 FROM pg_constraint AS fk WHERE fk.contype='f' AND fk.conrelid=to_regclass('public.ai_risks_legacy') AND fk.confrelid=to_regclass('public.ai_applications_legacy') AND fk.convalidated AND fk.conkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=fk.conrelid AND attname='tenant_id' AND NOT attisdropped), (SELECT attnum FROM pg_attribute WHERE attrelid=fk.conrelid AND attname='application_id' AND NOT attisdropped)]::smallint[] AND fk.confkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=fk.confrelid AND attname='tenant_id' AND NOT attisdropped), (SELECT attnum FROM pg_attribute WHERE attrelid=fk.confrelid AND attname='application_id' AND NOT attisdropped)]::smallint[])
+            )
+        )
+        AND (
+            to_regclass('public.ai_risk_history_legacy') IS NULL
+            OR (
+                COALESCE((SELECT columns='{"history_id":{"type":"int8","nullable":false},"tenant_id":{"type":"text","nullable":false},"risk_id":{"type":"uuid","nullable":false},"severity":{"type":"text","nullable":false},"likelihood":{"type":"text","nullable":false},"impact":{"type":"text","nullable":false},"mitigation":{"type":"text","nullable":false},"residual_risk":{"type":"text","nullable":false},"status":{"type":"text","nullable":false},"reviewer_id":{"type":"text","nullable":false},"created_at":{"type":"timestamptz","nullable":false}}'::jsonb FROM risk_column_shapes WHERE table_name='ai_risk_history_legacy'),FALSE)
+                AND EXISTS (SELECT 1 FROM pg_constraint AS pk WHERE pk.contype='p' AND pk.conrelid=to_regclass('public.ai_risk_history_legacy') AND pk.conkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=pk.conrelid AND attname='history_id' AND NOT attisdropped)]::smallint[])
+                AND EXISTS (SELECT 1 FROM pg_constraint AS fk WHERE fk.contype='f' AND fk.conrelid=to_regclass('public.ai_risk_history_legacy') AND fk.confrelid=to_regclass('public.ai_risks_legacy') AND fk.convalidated AND fk.conkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=fk.conrelid AND attname='risk_id' AND NOT attisdropped)]::smallint[] AND fk.confkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=fk.confrelid AND attname='risk_id' AND NOT attisdropped)]::smallint[])
+            )
+        )
     ),
     'legacy_runtime_table_privileges', (
         SELECT COALESCE(jsonb_agg(relation.relname ORDER BY relation.relname), '[]'::jsonb)
@@ -175,6 +267,8 @@ SELECT jsonb_build_object(
           AND relation.relname IN (
               'ai_applications_legacy',
               'ai_application_reviews_legacy',
+              'ai_risks_legacy',
+              'ai_risk_history_legacy',
               'incidents',
               'policy_assignments',
               'policy_versions'
@@ -198,6 +292,8 @@ SELECT jsonb_build_object(
           AND relation.relname IN (
               'ai_applications_legacy',
               'ai_application_reviews_legacy',
+              'ai_risks_legacy',
+              'ai_risk_history_legacy',
               'incidents',
               'policy_assignments',
               'policy_versions'
@@ -219,6 +315,8 @@ SELECT jsonb_build_object(
           AND relation.relname IN (
               'ai_applications_legacy',
               'ai_application_reviews_legacy',
+              'ai_risks_legacy',
+              'ai_risk_history_legacy',
               'incidents',
               'policy_assignments',
               'policy_versions'
@@ -253,6 +351,8 @@ SELECT jsonb_build_object(
               AND owning_ns.nspname = 'public'
               AND owning_relation.relname IN ('ai_applications_legacy',
             'ai_application_reviews_legacy',
+              'ai_risks_legacy',
+              'ai_risk_history_legacy',
             'incidents',
             'policy_assignments',
             'policy_versions')
@@ -280,6 +380,8 @@ SELECT jsonb_build_object(
               AND default_ns.nspname = 'public'
               AND default_relation.relname IN ('ai_applications_legacy',
             'ai_application_reviews_legacy',
+              'ai_risks_legacy',
+              'ai_risk_history_legacy',
             'incidents',
             'policy_assignments',
             'policy_versions')
@@ -319,6 +421,8 @@ SELECT jsonb_build_object(
               AND owning_ns.nspname = 'public'
               AND owning_relation.relname IN ('ai_applications_legacy',
             'ai_application_reviews_legacy',
+              'ai_risks_legacy',
+              'ai_risk_history_legacy',
             'incidents',
             'policy_assignments',
             'policy_versions')
@@ -346,6 +450,8 @@ SELECT jsonb_build_object(
               AND default_ns.nspname = 'public'
               AND default_relation.relname IN ('ai_applications_legacy',
             'ai_application_reviews_legacy',
+              'ai_risks_legacy',
+              'ai_risk_history_legacy',
             'incidents',
             'policy_assignments',
             'policy_versions')
@@ -490,6 +596,8 @@ SELECT jsonb_build_object(
           AND relation.relname IN (
               'ai_applications_legacy',
               'ai_application_reviews_legacy',
+              'ai_risks_legacy',
+              'ai_risk_history_legacy',
               'incidents',
               'policy_assignments',
               'policy_versions'
@@ -513,6 +621,8 @@ SELECT jsonb_build_object(
           AND relation.relname IN (
               'ai_applications_legacy',
               'ai_application_reviews_legacy',
+              'ai_risks_legacy',
+              'ai_risk_history_legacy',
               'incidents',
               'policy_assignments',
               'policy_versions'
@@ -534,6 +644,8 @@ SELECT jsonb_build_object(
           AND relation.relname IN (
               'ai_applications_legacy',
               'ai_application_reviews_legacy',
+              'ai_risks_legacy',
+              'ai_risk_history_legacy',
               'incidents',
               'policy_assignments',
               'policy_versions'
@@ -568,6 +680,8 @@ SELECT jsonb_build_object(
               AND owning_ns.nspname = 'public'
               AND owning_relation.relname IN ('ai_applications_legacy',
             'ai_application_reviews_legacy',
+              'ai_risks_legacy',
+              'ai_risk_history_legacy',
             'incidents',
             'policy_assignments',
             'policy_versions')
@@ -595,6 +709,8 @@ SELECT jsonb_build_object(
               AND default_ns.nspname = 'public'
               AND default_relation.relname IN ('ai_applications_legacy',
             'ai_application_reviews_legacy',
+              'ai_risks_legacy',
+              'ai_risk_history_legacy',
             'incidents',
             'policy_assignments',
             'policy_versions')
@@ -634,6 +750,8 @@ SELECT jsonb_build_object(
               AND owning_ns.nspname = 'public'
               AND owning_relation.relname IN ('ai_applications_legacy',
             'ai_application_reviews_legacy',
+              'ai_risks_legacy',
+              'ai_risk_history_legacy',
             'incidents',
             'policy_assignments',
             'policy_versions')
@@ -661,6 +779,8 @@ SELECT jsonb_build_object(
               AND default_ns.nspname = 'public'
               AND default_relation.relname IN ('ai_applications_legacy',
             'ai_application_reviews_legacy',
+              'ai_risks_legacy',
+              'ai_risk_history_legacy',
             'incidents',
             'policy_assignments',
             'policy_versions')
@@ -871,9 +991,83 @@ def _legacy_registry_count_sources(shape: dict) -> dict[str, str | None]:
         "ai_applications_legacy_exists",
         "ai_application_reviews_old_shape",
         "ai_application_reviews_legacy_exists",
+        "ai_risks_exists",
+        "ai_risks_old_shape",
+        "ai_risks_legacy_exists",
+        "ai_risks_legacy_shape_valid",
+        "ai_risks_current_shape",
+        "ai_risks_legacy_application_fk_valid",
+        "ai_risk_history_exists",
+        "ai_risk_history_old_shape",
+        "ai_risk_history_legacy_exists",
+        "ai_risk_history_legacy_shape_valid",
+        "ai_risk_history_current_shape",
     }
     if set(shape) != expected_keys or any(type(value) is not bool for value in shape.values()):
         raise MigrationError("legacy_registry_shape_preflight_invalid")
+
+    if shape["ai_risks_legacy_exists"] and not shape["ai_risks_legacy_shape_valid"]:
+        raise MigrationError("archived_ai_risks_schema_review_required")
+    if (
+        shape["ai_risk_history_legacy_exists"]
+        and not shape["ai_risk_history_legacy_shape_valid"]
+    ):
+        raise MigrationError("archived_ai_risk_history_schema_review_required")
+
+    if (
+        (shape["ai_risks_old_shape"] or shape["ai_risks_legacy_exists"])
+        and not shape["ai_risks_legacy_application_fk_valid"]
+    ):
+        raise MigrationError(
+            "legacy_ai_risk_application_foreign_key_review_required"
+        )
+
+    if (
+        shape["ai_risks_old_shape"]
+        and shape["ai_risk_history_exists"]
+        and not shape["ai_risk_history_old_shape"]
+    ):
+        raise MigrationError("legacy_ai_risk_history_shape_review_required")
+    if (
+        shape["ai_risks_old_shape"]
+        and shape["ai_risk_history_legacy_exists"]
+        and not shape["ai_risk_history_exists"]
+    ):
+        raise MigrationError(
+            "legacy_ai_risk_history_archive_without_source_review_required"
+        )
+    if (
+        shape["ai_risks_current_shape"]
+        and shape["ai_risk_history_old_shape"]
+    ):
+        raise MigrationError(
+            "legacy_ai_risk_history_without_legacy_ai_risks_review_required"
+        )
+    if shape["ai_risks_exists"] and not (
+        shape["ai_risks_old_shape"] or shape["ai_risks_current_shape"]
+    ):
+        raise MigrationError("ai_risks_unrecognized_schema_review_required")
+    if shape["ai_risk_history_exists"] and not (
+        shape["ai_risk_history_old_shape"] or shape["ai_risk_history_current_shape"]
+    ):
+        raise MigrationError(
+            "ai_risk_history_unrecognized_schema_review_required"
+        )
+    if (
+        shape["ai_risk_history_old_shape"]
+        and not shape["ai_risks_old_shape"]
+    ):
+        raise MigrationError("legacy_ai_risks_missing_for_history_review_required")
+    if (
+        shape["ai_risk_history_exists"]
+        and not shape["ai_risks_exists"]
+    ):
+        raise MigrationError("ai_risk_history_without_ai_risks_review_required")
+    if (
+        shape["ai_risk_history_current_shape"]
+        and not shape["ai_risks_current_shape"]
+    ):
+        raise MigrationError("ai_risks_current_shape_required_for_current_history")
 
     if (
         shape["ai_applications_old_shape"]
@@ -881,6 +1075,12 @@ def _legacy_registry_count_sources(shape: dict) -> dict[str, str | None]:
     ) or (
         shape["ai_application_reviews_old_shape"]
         and shape["ai_application_reviews_legacy_exists"]
+    ) or (
+        shape["ai_risks_old_shape"]
+        and shape["ai_risks_legacy_exists"]
+    ) or (
+        shape["ai_risk_history_old_shape"]
+        and shape["ai_risk_history_legacy_exists"]
     ):
         # schema.sql deliberately refuses this ambiguous name collision.
         # Stop before DDL so the operator can reconcile both tables first.
@@ -899,6 +1099,20 @@ def _legacy_registry_count_sources(shape: dict) -> dict[str, str | None]:
             if shape["ai_application_reviews_old_shape"]
             else "public.ai_application_reviews_legacy"
             if shape["ai_application_reviews_legacy_exists"]
+            else None
+        ),
+        "ai_risks_legacy": (
+            "public.ai_risks"
+            if shape["ai_risks_old_shape"]
+            else "public.ai_risks_legacy"
+            if shape["ai_risks_legacy_exists"]
+            else None
+        ),
+        "ai_risk_history_legacy": (
+            "public.ai_risk_history"
+            if shape["ai_risk_history_old_shape"]
+            else "public.ai_risk_history_legacy"
+            if shape["ai_risk_history_legacy_exists"]
             else None
         ),
     }
@@ -926,7 +1140,12 @@ def _legacy_registry_counts_sql(
 def _postflight_sql(expected_legacy_row_counts: dict[str, int | None]) -> str:
     marker = "        /* __OPTIONAL_LEGACY_REGISTRY_ROW_COUNTS__ */"
     optional_fields = []
-    for name in ("ai_applications_legacy", "ai_application_reviews_legacy"):
+    for name in (
+        "ai_applications_legacy",
+        "ai_application_reviews_legacy",
+        "ai_risks_legacy",
+        "ai_risk_history_legacy",
+    ):
         row_count = expected_legacy_row_counts.get(name)
         expression = (
             f"(SELECT count(*) FROM public.{name})"
@@ -939,12 +1158,81 @@ def _postflight_sql(expected_legacy_row_counts: dict[str, int | None]) -> str:
     return POSTFLIGHT_SQL.replace(marker, ",\n".join(optional_fields))
 
 
+def _migration_bundle_manifest(
+    bundle_root: pathlib.Path | None = None,
+    helper_path: pathlib.Path | None = None,
+) -> tuple[list[dict[str, str | int]], str, dict[str, bytes]]:
+    """Hash and snapshot every file that defines the reviewed migration execution bundle."""
+    module_path = pathlib.Path(__file__).resolve()
+    if bundle_root is None:
+        image_root = module_path.parent
+        root = image_root if (image_root / "migrations").is_dir() else image_root.parent
+    else:
+        root = pathlib.Path(bundle_root).resolve()
+
+    helper = (
+        module_path
+        if helper_path is None and bundle_root is None
+        else root / "railway_prototype_migrate.py"
+        if helper_path is None
+        else pathlib.Path(helper_path).resolve()
+    )
+    if (root / "migrations").is_dir():
+        migration_dir = root / "migrations"
+        inventory_path = root / "audit_pre_upgrade_privileges.sql"
+        role_bootstrap = root / "000-runtime-role.sh"
+        key_bootstrap = root / "003-tenant-context-key.sh"
+    else:
+        migration_dir = root / "paca_service"
+        inventory_path = root / "scripts" / "audit_pre_upgrade_privileges.sql"
+        role_bootstrap = root / "db-init" / "000-runtime-role.sh"
+        key_bootstrap = root / "db-init" / "003-tenant-context-key.sh"
+
+    files: list[tuple[str, pathlib.Path]] = [
+        ("helper/railway_prototype_migrate.py", helper),
+        ("image/Dockerfile.backup-runner", root / "Dockerfile.backup-runner"),
+        ("preflight/audit_pre_upgrade_privileges.sql", inventory_path),
+        ("bootstrap/000-runtime-role.sh", role_bootstrap),
+        ("bootstrap/003-tenant-context-key.sh", key_bootstrap),
+    ]
+    files.extend(
+        (f"migrations/{pathlib.Path(path).name}", migration_dir / pathlib.Path(path).name)
+        for _name, path in MIGRATIONS
+    )
+
+    root_resolved = root.resolve()
+    manifest: list[dict[str, str | int]] = []
+    contents_by_label: dict[str, bytes] = {}
+    for label, path in files:
+        if path.is_symlink() or not path.is_file():
+            raise MigrationError("migration_bundle_file_missing")
+        resolved_path = path.resolve()
+        if not resolved_path.is_relative_to(root_resolved):
+            raise MigrationError("migration_bundle_file_outside_root")
+        try:
+            content = path.read_bytes()
+        except OSError as exc:
+            raise MigrationError("migration_bundle_file_unreadable") from exc
+        contents_by_label[label] = content
+        manifest.append({
+            "path": label,
+            "size_bytes": len(content),
+            "sha256": hashlib.sha256(content).hexdigest(),
+        })
+
+    canonical_manifest = json.dumps(
+        manifest, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+    return manifest, hashlib.sha256(canonical_manifest).hexdigest(), contents_by_label
+
+
 def _preflight(
     admin_database: dict[str, str | int],
     ca_path: str,
     child_env: dict[str, str],
     expected_database: str,
-) -> tuple[str, str, dict[str, int | None]]:
+) -> tuple[str, str, dict[str, int | None], str, dict[str, bytes]]:
+    bundle_manifest, bundle_digest, bundle_contents = _migration_bundle_manifest()
     identity_output = _run(
         _psql_args(admin_database, sql=ADMIN_IDENTITY_SQL, tuples_only=True),
         child_env,
@@ -954,13 +1242,19 @@ def _preflight(
     identity = _json_report(identity_output, "database_identity_preflight")
     _check_identity_report(identity, expected_database)
 
-    inventory_output = _execute_sql_file(
-        admin_database,
-        ca_path,
-        child_env,
-        "/app/audit_pre_upgrade_privileges.sql",
-        "read_only_privilege_inventory",
-    )
+    with tempfile.TemporaryDirectory(prefix="paca-migration-inventory-") as inventory_temp:
+        inventory_file = pathlib.Path(inventory_temp) / "audit_pre_upgrade_privileges.sql"
+        inventory_file.write_bytes(
+            bundle_contents["preflight/audit_pre_upgrade_privileges.sql"]
+        )
+        os.chmod(inventory_file, 0o600)
+        inventory_output = _execute_sql_file(
+            admin_database,
+            ca_path,
+            child_env,
+            str(inventory_file),
+            "read_only_privilege_inventory",
+        )
     counts_output = _run(
         _psql_args(admin_database, sql=LEGACY_ROW_COUNTS_SQL, tuples_only=True),
         child_env,
@@ -1021,6 +1315,8 @@ def _preflight(
         for name in (
             "ai_applications_legacy",
             "ai_application_reviews_legacy",
+            "ai_risks_legacy",
+            "ai_risk_history_legacy",
         )
     }
     legacy_row_counts = {**operational_row_counts, **registry_row_counts}
@@ -1028,11 +1324,11 @@ def _preflight(
     inventory_output = (
         inventory_output.rstrip()
         + chr(10)
-        + "=== Legacy AI registry table shape ==="
+        + "=== Legacy AI registry/risk table shape ==="
         + chr(10)
         + json.dumps(registry_shape, sort_keys=True, separators=(",", ":"))
         + chr(10)
-        + "=== Legacy AI registry archive count sources ==="
+        + "=== Legacy AI registry/risk archive count sources ==="
         + chr(10)
         + json.dumps(registry_count_sources, sort_keys=True, separators=(",", ":"))
         + chr(10)
@@ -1040,13 +1336,31 @@ def _preflight(
         + chr(10)
         + json.dumps(operational_row_counts, sort_keys=True, separators=(",", ":"))
         + chr(10)
-        + "=== Legacy AI registry archive row counts ==="
+        + "=== Legacy AI registry/risk archive row counts ==="
         + chr(10)
         + json.dumps(registry_row_counts, sort_keys=True, separators=(",", ":"))
         + chr(10)
     )
-    inventory_digest = hashlib.sha256(inventory_output.encode("utf-8")).hexdigest()
-    return inventory_output, inventory_digest, legacy_row_counts
+    inventory_output = (
+        inventory_output.rstrip()
+        + chr(10)
+        + "=== Migration bundle SHA-256 manifest ==="
+        + chr(10)
+        + json.dumps(
+            {"bundle_sha256": bundle_digest, "files": bundle_manifest},
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        + chr(10)
+    )
+    preflight_digest = hashlib.sha256(inventory_output.encode("utf-8")).hexdigest()
+    return (
+        inventory_output,
+        preflight_digest,
+        legacy_row_counts,
+        bundle_digest,
+        bundle_contents,
+    )
 
 
 def _verify_postflight(
@@ -1084,9 +1398,12 @@ def _verify_postflight(
             for name in (
                 "ai_applications_legacy",
                 "ai_application_reviews_legacy",
+            "ai_risks_legacy",
+            "ai_risk_history_legacy",
             )
             if expected_legacy_row_counts.get(name) is not None
         )
+        or admin_report.get("risk_registry_schema_valid") is not True
         or admin_report.get("legacy_row_counts") != expected_legacy_row_counts
         or admin_report.get("legacy_runtime_table_privileges") != []
         or admin_report.get("legacy_runtime_column_privileges") != []
@@ -1142,11 +1459,14 @@ def _verify_postflight(
         "required_tables_missing": [],
         "tables_without_rls": [],
         "legacy_operational_relations_missing": [],
+        "risk_registry_schema_valid": True,
         "legacy_registry_relations_present": sorted(
             name
             for name in (
                 "ai_applications_legacy",
                 "ai_application_reviews_legacy",
+            "ai_risks_legacy",
+            "ai_risk_history_legacy",
             )
             if expected_legacy_row_counts.get(name) is not None
         ),
@@ -1175,7 +1495,7 @@ def _require_apply_acknowledgements(env: dict[str, str]) -> str:
         raise MigrationError("explicit_migration_confirmation_required")
     expected_digest = env.get("PACA_MIGRATION_PREFLIGHT_SHA256", "").strip().lower()
     if not re.fullmatch(r"[0-9a-f]{64}", expected_digest):
-        raise MigrationError("preflight_inventory_sha256_required")
+        raise MigrationError("preflight_sha256_required")
     return expected_digest
 
 
@@ -1205,7 +1525,7 @@ def migrate(env: dict[str, str]) -> dict:
         os.chmod(ca_path, 0o600)
 
         admin_env = _child_environment(admin_database, str(ca_path))
-        inventory, digest, legacy_row_counts = _preflight(
+        inventory, digest, legacy_row_counts, bundle_digest, bundle_contents = _preflight(
             admin_database,
             str(ca_path),
             admin_env,
@@ -1221,7 +1541,8 @@ def migrate(env: dict[str, str]) -> dict:
                         "admin_user": "postgres",
                         "runtime_role_least_privilege": True,
                         "runtime_memberships": 0,
-                        "inventory_sha256": digest,
+                        "preflight_sha256": digest,
+                        "migration_bundle_sha256": bundle_digest,
                         "legacy_row_counts": legacy_row_counts,
                         "apply_mode": False,
                     },
@@ -1235,7 +1556,8 @@ def migrate(env: dict[str, str]) -> dict:
             print("--- END READ-ONLY PRE-UPGRADE PRIVILEGE INVENTORY ---", flush=True)
             return {
                 "event": "PACA_MIGRATION_PREFLIGHT_PASS",
-                "inventory_sha256": digest,
+                "preflight_sha256": digest,
+                "migration_bundle_sha256": bundle_digest,
                 "legacy_row_counts": legacy_row_counts,
             }
 
@@ -1278,26 +1600,36 @@ def migrate(env: dict[str, str]) -> dict:
         # These exact bootstrap scripts are copied from db-init. They must run
         # as the trusted administrator; the paca_runtime account is never used
         # for schema DDL or key provisioning.
+        runtime_role_script = root / "000-runtime-role.sh"
+        runtime_role_script.write_bytes(bundle_contents["bootstrap/000-runtime-role.sh"])
+        os.chmod(runtime_role_script, 0o600)
         _run(
-            ["bash", "/app/000-runtime-role.sh"],
+            ["bash", str(runtime_role_script)],
             admin_env,
             label="runtime_role_bootstrap",
             timeout=60,
         )
 
         completed = []
-        for name, path in MIGRATIONS:
+        for name, source_path in MIGRATIONS:
+            migration_file = root / f"{name}.sql"
+            migration_label = f"migrations/{pathlib.Path(source_path).name}"
+            migration_file.write_bytes(bundle_contents[migration_label])
+            os.chmod(migration_file, 0o600)
             _execute_sql_file(
                 admin_database,
                 str(ca_path),
                 admin_env,
-                path,
+                str(migration_file),
                 f"migration_{name}",
             )
             completed.append(name)
 
+        key_bootstrap_script = root / "003-tenant-context-key.sh"
+        key_bootstrap_script.write_bytes(bundle_contents["bootstrap/003-tenant-context-key.sh"])
+        os.chmod(key_bootstrap_script, 0o600)
         _run(
-            ["bash", "/app/003-tenant-context-key.sh"],
+            ["bash", str(key_bootstrap_script)],
             admin_env,
             label="tenant_context_key_provisioning",
             timeout=60,
@@ -1318,7 +1650,8 @@ def migrate(env: dict[str, str]) -> dict:
             "migrations": completed,
             "migration_count": len(completed),
             "postflight": verification,
-            "preflight_inventory_sha256": digest,
+            "preflight_sha256": digest,
+            "migration_bundle_sha256": bundle_digest,
         }
         print(json.dumps(report, separators=(",", ":"), sort_keys=True), flush=True)
         return report

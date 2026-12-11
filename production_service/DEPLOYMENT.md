@@ -203,14 +203,18 @@ migration or key provisioning fails, leave runtime services stopped until the
 migration is repaired. Take and verify a backup first, follow the existing
 volume-upgrade procedure, and never run these SQL files as `paca_runtime`. The schema migration detects the older text-ID enterprise registry
 layout and preserves it by renaming the existing tables to
-`ai_applications_legacy` and `ai_application_reviews_legacy`. It does not
-cast legacy text IDs to UUIDs or discard legacy review records. Existing
-constraints, indexes, inbound foreign keys and tenant RLS policies remain with
-the renamed archive tables. The new gateway uses fresh UUID-backed
-`ai_applications` and `ai_application_reviews` tables. The runtime grants
-migration reclaims ownership of the legacy tables and removes all
-`paca_runtime` access to them; they remain available to trusted database
-administrators for historical review or a separately planned data migration.
+`ai_applications_legacy` and `ai_application_reviews_legacy`. It also detects
+the older text-ID risk register/history shape and preserves those relations as
+`ai_risks_legacy` and `ai_risk_history_legacy`. It does not cast legacy text
+IDs to UUIDs or discard legacy application, review, risk or risk-history rows.
+Existing constraints, indexes, foreign keys and tenant RLS policies remain
+attached to the renamed archive tables; the legacy risk-history FK continues
+to reference `ai_risks_legacy`. The new gateway uses fresh UUID-backed
+`ai_applications`, `ai_application_reviews`, `ai_risks` and
+`ai_risk_history` tables. The runtime grants migration reclaims ownership of
+the legacy tables and removes all table- and column-level `paca_runtime`
+access to them; they remain available to trusted database administrators for
+historical review or a separately planned data migration.
 
 The schema migration resets the canonical policies/triggers for the existing
 authorization tables; do not add operator policies or triggers to those tables.
