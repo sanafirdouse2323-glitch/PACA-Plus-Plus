@@ -1,15 +1,9 @@
 name: Interactive demo checks
 on:
   pull_request:
-    paths:
-      - "demo_site/**"
-      - ".github/workflows/interactive-demo.yml"
+    branches: [main]
   push:
     branches: [main]
-    paths:
-      - "demo_site/**"
-      - ".github/workflows/interactive-demo.yml"
-      - ".github/workflows/publish-interactive-demo.yml"
 permissions:
   contents: read
 jobs:
