@@ -341,6 +341,7 @@ The read-only PostgreSQL catalogue inventory used for the migration review confi
 
 - `public.ai_risks` is the older risk-register shape: `application_id` is text, and the table has legacy `severity`, `mitigation`, `owner_id` and `residual_risk` columns. Its validated foreign key targets `public.ai_applications_legacy(tenant_id, application_id)`.
 - `public.ai_risk_history` is the corresponding older history shape, including `reviewer_id`, `severity` and `residual_risk`. Its validated foreign key targets `public.ai_risks(risk_id)`.
+- The live catalogue diagnostic further confirmed that this legacy `ai_risk_history.history_id` primary key is `uuid`, not `bigint`. The earlier synthetic migration fixture covered only the `bigint` variant, which explains why its shape gate did not recognize the production relation.
 - Both relations have forced row-level security and tenant-isolation policies. The inventory found no non-internal triggers or sequence dependencies on these two relations. The only observed inbound foreign key to `ai_risks` is the legacy history relation; no inbound foreign key to `ai_risk_history` was listed.
 - The current application schema expects a different UUID-backed, tenant-scoped risk register. `CREATE TABLE IF NOT EXISTS` alone cannot upgrade the existing legacy table shape.
 
@@ -351,6 +352,7 @@ This is a concrete migration compatibility issue, not evidence that the legacy r
 PR #128 — [Preserve legacy AI risk register during schema migration](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/pull/128) — adds:
 
 - Read-only preflight recognition of both legacy risk table shapes and their row counts, with those counts included in the preflight digest and postflight equality checks.
+- Follow-up compatibility coverage recognizes the exact legacy risk-history layout with either the previously tested `bigint` history key or the production-discovered `uuid` history key. Both variants still require the same exact column set, a primary key on `history_id`, and a validated FK from `risk_id` to the legacy risk relation; unknown key types remain fail-closed.
 - Fail-closed handling for ambiguous archive-name collisions, mismatched risk/history shapes, unexpected foreign-key dependents, and a missing or incorrectly mapped validated legacy risk-to-application foreign key. The migration checks catalog column identities, not rendered constraint text.
 - Transactional renaming to `ai_risks_legacy` and `ai_risk_history_legacy`; the history FK remains attached to the archived risk relation. Legacy indexes are renamed deterministically to avoid collisions with the new tables' index names.
 - Ownership reassignment and revocation of table-level and explicit column-level PUBLIC/runtime grants. Existing RLS policies remain attached to the archived relations.
