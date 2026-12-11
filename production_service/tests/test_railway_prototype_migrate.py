@@ -157,12 +157,35 @@ def test_postflight_checks_legacy_table_column_and_sequence_privileges() -> None
         assert field in migration.RUNTIME_POSTFLIGHT_SQL
     assert "legacy_operational_relations_missing" in migration.POSTFLIGHT_SQL
     active_registry_objects = (
+        "protected_resources",
         "ai_applications",
         "ai_application_reviews",
         "ai_risks",
         "ai_risk_history",
+        "ai_risk_mitigations",
+        "ai_risk_mitigation_history",
+        "ai_risk_mitigation_evidence",
+        "ai_risk_mitigation_evidence_history",
+        "security_alerts",
+        "security_alert_history",
+        "security_incidents",
+        "security_incident_history",
+        "ai_application_policies",
+        "ai_application_policy_versions",
+        "ai_application_policy_history",
+        "ai_policy_scope_assignments",
+        "ai_tenant_directory_members",
+        "ai_tenant_directory_settings",
+        "ai_tenant_directory_history",
+        "ai_risk_mitigation_evidence_blobs",
         "ai_application_reviews_review_id_seq",
         "ai_risk_history_history_id_seq",
+        "ai_risk_mitigation_history_history_id_seq",
+        "ai_risk_mitigation_evidence_history_history_id_seq",
+        "security_alert_history_history_id_seq",
+        "ai_application_policy_history_history_id_seq",
+        "security_incident_history_history_id_seq",
+        "ai_tenant_directory_history_history_id_seq",
     )
     for object_name in active_registry_objects:
         assert object_name in migration.POSTFLIGHT_SQL
