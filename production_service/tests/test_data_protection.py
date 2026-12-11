@@ -130,6 +130,59 @@ def test_no_sensitive_values_are_returned_in_findings():
 
 
 
+@pytest.mark.parametrize(
+    "field_name",
+    [
+        "aws_secret_access_key",
+        "db_password",
+        "github_token",
+        "openai_api_key",
+        "private_key_pem",
+        "oauth_refresh_token",
+    ],
+)
+def test_common_credential_field_aliases_are_blocked(field_name: str):
+    secret = "synthetic-secret-value-that-must-not-leak"
+    result = inspect_and_transform(
+        policy(), {field_name: secret}, channel="input", action="file.read"
+    )
+    assert result.outcome == "block"
+    assert result.value is None
+    assert any(item["detector"] == "credential" for item in result.findings)
+    assert secret not in repr(result.audit_summary(channel="input"))
+
+
+@pytest.mark.parametrize(
+    "secret",
+    [
+        "ghp_" + "A" * 36,
+        "github_pat_" + "A" * 30,
+        "xoxb-1234567890-1234567890-abcdef123456",
+        "AIza" + "A" * 35,
+        "sk-" + "a" * 32,
+        "Bearer " + "b" * 40,
+        "postgresql://demo:synthetic-password-123@db.example.test:5432/app",
+        "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJkZW1vIn0.c2lnbmF0dXJlMTIzNDU2Nzg5",
+    ],
+)
+def test_common_credential_formats_are_blocked_without_logging_values(secret: str):
+    result = inspect_and_transform(
+        policy(), {"payload": secret}, channel="output", action="file.read"
+    )
+    assert result.outcome == "block"
+    assert result.value is None
+    assert any(item["detector"] == "credential" for item in result.findings)
+    assert secret not in repr(result.audit_summary(channel="output"))
+
+
+def test_non_secret_token_metadata_fields_are_not_classified_as_credentials():
+    result = inspect_and_transform(
+        policy(), {"token_count": 3, "secret_rotation_enabled": True},
+        channel="input", action="file.read"
+    )
+    assert result.outcome == "allow"
+
+
 def test_sensitive_values_in_credential_named_json_fields_are_blocked_or_redacted():
     blocked_secret = "very-private-access-token-value"
     blocked = inspect_and_transform(
