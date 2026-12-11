@@ -24,7 +24,8 @@ jobs:
           python-version: "3.12"
       - name: Install hash-locked legacy policy and compiler test dependencies
         run: |
-          python -m pip install --require-hashes -r legacy_policy_engine/requirements.lock
+          python -m pip install --require-hashes -r legacy_policy_engine/build-requirements.lock
+          python -m pip install --require-hashes --no-build-isolation -r legacy_policy_engine/requirements.lock
           python -m pip install --no-build-isolation --no-deps -e legacy_policy_engine
           python -c "from importlib.metadata import version; assert version('paca-legacy-policy-engine') == '0.2.0'"
       - name: Run compiler regression tests
