@@ -28,6 +28,14 @@ class FakeS3NotFound(Exception):
         }
 
 
+class FakeS3DeleteMarker(FakeS3NotFound):
+    def __init__(self):
+        super().__init__()
+        self.response["ResponseMetadata"]["HTTPHeaders"] = {
+            "x-amz-delete-marker": "true"
+        }
+
+
 class FakeS3PreconditionFailed(Exception):
     def __init__(self):
         super().__init__("precondition_failed")
@@ -164,6 +172,24 @@ def test_s3_sink_retries_are_idempotent_and_do_not_create_a_new_version():
     changed_body = canonical_bytes(changed)
     with pytest.raises(AuditExportError, match="digest_mismatch"):
         object_sink.put_event(changed, changed_body, hashlib.sha256(changed_body).hexdigest())
+
+
+
+def test_s3_sink_refuses_to_recreate_key_when_current_version_is_delete_marker():
+    client = FakeS3()
+    object_sink = sink(client)
+    event = canonical_event(sample_row())
+    body = canonical_bytes(event)
+    digest = hashlib.sha256(body).hexdigest()
+
+    def head_delete_marker(**_kwargs):
+        raise FakeS3DeleteMarker()
+
+    client.head_object = head_delete_marker
+    with pytest.raises(AuditExportError, match="current_version_is_delete_marker"):
+        object_sink.put_event(event, body, digest)
+
+    assert client.put_calls == []
 
 
 def test_s3_sink_accepts_conditional_write_race_only_when_existing_digest_matches():

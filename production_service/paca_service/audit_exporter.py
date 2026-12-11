@@ -59,6 +59,21 @@ def _not_found(exc: Exception) -> bool:
     return isinstance(exc, KeyError)
 
 
+def _is_current_delete_marker(exc: Exception) -> bool:
+    """Recognize S3's 404 response for a current delete marker, not a missing key."""
+    response = getattr(exc, "response", None)
+    if not isinstance(response, dict):
+        return False
+    metadata = response.get("ResponseMetadata", {})
+    headers = metadata.get("HTTPHeaders", {})
+    if not isinstance(headers, dict):
+        return False
+    return any(
+        str(name).lower() == "x-amz-delete-marker" and str(value).lower() == "true"
+        for name, value in headers.items()
+    )
+
+
 def _as_iso(value: Any) -> str | None:
     if value is None:
         return None
@@ -130,8 +145,16 @@ class S3ObjectLockSink:
 
     The bucket must be created with Object Lock enabled, versioning enabled, and
     owned by a separate AWS account/control plane. The caller's IAM role must not
-    have DeleteObject, DeleteObjectVersion, retention-bypass, or bucket-policy
-    administration permissions.
+    have DeleteObject, DeleteObjectVersion, retention-bypass, lifecycle-policy,
+    or bucket-policy administration permissions.
+
+    A simple DeleteObject can add an unprotected delete marker above a COMPLIANCE-
+    locked version. The bucket owner's policy must deny s3:DeleteObject and
+    s3:PutLifecycleConfiguration to routine principals and tightly restrict
+    policy/lifecycle administration. This client detects a current delete marker
+    returned by HEAD and fails closed rather than creating a new version under
+    the same event key. Bucket/IAM policy correctness is not verified by this
+    class.
     """
 
     def __init__(
@@ -164,6 +187,7 @@ class S3ObjectLockSink:
         self.clock = clock
 
     def verify_bucket_configuration(self) -> None:
+        """Check Object Lock and versioning; IAM/bucket/lifecycle policies need external review."""
         try:
             lock = self.client.get_object_lock_configuration(Bucket=self.bucket)
             versioning = self.client.get_bucket_versioning(Bucket=self.bucket)
@@ -185,6 +209,10 @@ class S3ObjectLockSink:
             )
         except Exception as exc:
             if _not_found(exc):
+                if _is_current_delete_marker(exc):
+                    raise AuditExportError(
+                        "audit_s3_current_version_is_delete_marker"
+                    ) from exc
                 return None
             raise AuditExportError("audit_s3_head_object_failed") from exc
 
