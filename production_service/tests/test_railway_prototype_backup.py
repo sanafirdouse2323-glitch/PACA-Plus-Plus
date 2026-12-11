@@ -536,7 +536,7 @@ def test_restore_test_bounds_postgres_startup_and_redirects_server_log(
 
 
 
-def test_exported_snapshot_fingerprint_is_stable_across_concurrent_commits() -> None:
+def test_exported_snapshot_fingerprint_is_stable_across_concurrent_commits(tmp_path: Path) -> None:
     """Use PostgreSQL CI to prove the fingerprint stays on its exported MVCC snapshot."""
     database_url = os.environ.get("PACA_TEST_ADMIN_DATABASE_URL", "").strip()
     if not database_url:
@@ -582,6 +582,17 @@ def test_exported_snapshot_fingerprint_is_stable_across_concurrent_commits() -> 
         assert snapshot_id
         before = backup.fingerprint_database(snapshot_connection)
         assert before["row_count"] >= 2
+        # The early unit-test invocation may precede client installation. The
+        # complete PostgreSQL integration suite runs again after pg_dump is installed.
+        if backup.shutil.which("pg_dump") is not None:
+            dump_path = tmp_path / "exported-snapshot.dump"
+            backup.run([
+                "pg_dump", "--format=custom", "--compress=0",
+                "--snapshot", snapshot_id, "--file", str(dump_path),
+                "--dbname", database_url,
+            ])
+            assert dump_path.is_file()
+            assert dump_path.stat().st_size > 0
         assert before["algorithm"] == "sha256-paca-postgres-logical-dataset-v1"
         assert before["sequence_count"] >= 1
         assert before["large_object_count"] >= 1
