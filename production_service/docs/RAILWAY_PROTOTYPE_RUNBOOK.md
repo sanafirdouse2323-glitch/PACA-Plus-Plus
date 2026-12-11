@@ -6,15 +6,28 @@ database administrator, identity-provider, or incident-response controls.
 
 ## Current services
 
-The backend Railway project has three core runtime services:
+The backend Railway project `paca-plus-plus-prototype` has four services:
 
-- `paca-api`: PACA FastAPI authorization and protected-action gateway, rooted at `production_service/`.
-- `paca-opa`: the live deployment remains branch `railway-opa`, commit `4565c8b62e745703076cd2dee8b7ae6f98c3b1fa`, running OPA 1.21.3. The current staged patch `6367146b-1492-4438-bb30-4c919892c18d` is pinned to candidate source commit `91984d558ec544867232aef251bed18e3ba26c2b`, not current main `1bd935d8e7f50175035b3a6e271d29bf467b8f97`; it points to `production_service/opa/Dockerfile` and explicitly starts `/opa run --server --addr=0.0.0.0:8080 --log-format=json /bundle`, preserving the private `opa` endpoint and API port. The OPA image is the checksum-verified static OPA 1.23.2 build. The API's staged `PACA_EXPECTED_POLICY_REVISION` is `sha256:2c2a091a5826671d36938e7c800d1aa84bd3491316fe23e0103cb328d763062d`, which the exact-main CI policy job verified. The staged candidate is not deployed. It deliberately keeps OPA on the private same-environment trust boundary; the image does not enable OPA server-side token authentication or package the remote-auth policy. Do not expose it publicly or admit untrusted services to this Railway environment. The image's default entrypoint is `/opa` and its default port is 8181; the staged 8080 override is intentional to match the existing API URL. Validate the command, private endpoint, policy revision and API maintenance/readiness behavior as one matched cutover.
-- `Postgres`: Railway PostgreSQL with the persistent application data volume.
+| Service | Live state | Current boundary |
+|---|---|---|
+| `paca-api` | Online, maintenance mode | `python -m paca_service.maintenance`; normal protected-action routes return 503. |
+| `paca-opa` | Online, OPA 1.21.3 | Private endpoint `opa`, no public domain; deployed from `railway-opa`. |
+| `Postgres` | Online, PostgreSQL 18.7 | Standalone 500 MB volume; no Railway volume backups/schedules; PITR disabled. |
+| `paca-migration-runner` | One-shot utility | Backup/audit helper; restart policy `NEVER`; not a continuous worker or scheduled job. |
 
-The Railway project also has a separate one-shot utility service currently named `paca-migration-runner`. Its normal entrypoint runs `production_service/scripts/railway_prototype_backup.py` for database/backup audits, encrypted backups and isolated restore verification. A separate, preflight-gated entrypoint, `production_service/scripts/railway_prototype_migrate.py`, applies the nine SQL schema migrations only after a read-only privilege inventory has been reviewed and explicit backup/maintenance/apply acknowledgements have been supplied. **The service is a manually invoked one-shot utility, not a continuously running API service or a scheduled worker.** Its historical name does not describe its default backup/audit mode. It has no scheduled execution unless a schedule is explicitly configured.
+The separate public `PACA-Plus-Plus-Demo` website belongs to another Railway project and is not part of this backend request path.
 
-The public `PACA-Plus-Plus-Demo` website is in a different Railway project. It is intentionally isolated and is not part of this backend project or its live request path.
+### Current staged candidate — 11 December 2026
+
+Patch `6367146b-1492-4438-bb30-4c919892c18d` is still `STAGED`, 16 field changes, non-destructive according to Railway's patch metadata. The source pins for API, OPA and runner have been corrected to exact current repository `main` commit `f7278e916134e541fb2ec89ff209fa4c9e7bbcab`. This updates source references only; it does not deploy.
+
+- API remains explicitly in maintenance mode. The staged expected policy revision is intended to match `production_service/opa/data.json`: `sha256:2c2a091a5826671d36938e7c800d1aa84bd3491316fe23e0103cb328d763062d`.
+- OPA's staged Dockerfile is `production_service/opa/Dockerfile`, which copies the nested `data.json` and policy bundle, pins the static OPA 1.23.2 binary by SHA-256, and uses `/opa` as ENTRYPOINT. The staged Railway start command explicitly invokes `/opa run --server --addr=0.0.0.0:8080 --log-format=json /bundle`; Railway documents that a Dockerfile/image start command overrides the image ENTRYPOINT in exec form. Port 8080 is intended to match the API's private OPA URL. This command/config still requires a deployed smoke test before cutover.
+- OPA has no server-side token authentication or `system.authz` API authorization in this candidate. Keep it private and restricted to trusted services in this same project/environment. Do not expose it publicly or connect untrusted services.
+- Runner keeps `/opt/paca-venv/bin/python /app/railway_prototype_backup.py` and restart policy `NEVER`. It is not scheduled. The current variable values/mode flags are withheld by the connected OAuth integration; do not assume a mode from variable names alone.
+- The live services remain on different revisions: API `0c5405e1745d12f9d7f916a5624a2d5ea2d42686`, OPA `4565c8b62e745703076cd2dee8b7ae6f98c3b1fa`, runner `1bd935d8e7f50175035b3a6e271d29bf467b8f97`. This is not a matched release.
+
+The staged candidate is not accepted. Do not deploy it as a cutover until recovery evidence, migration prerequisites, OPA trust-boundary review, exact policy-revision smoke tests, and the matched API/OPA release/rollback plan are complete.
 
 ### Historical dedicated-branch OPA layout
 
@@ -22,14 +35,18 @@ The former `railway-opa` and `codex/paca-plus-plus-opa-ai-security` branches use
 
 ## Observed Railway state and staged candidate — 11 December 2026
 
-This is a read-only operational snapshot plus a **staged, not deployed** configuration candidate. It supersedes older staged-patch details elsewhere in this runbook.
+This is the current read-only operational snapshot. It supersedes earlier dated state claims in this runbook.
 
-- The live API deployment is the currently observed successful deployment `c60146c1-1f09-4f8f-9dc6-0b2707247d34`. Its configured start command remains `python -m paca_service.maintenance`; only `GET/HEAD /readyz` is designed to return 200. Other routes and methods return 503 by design. Railway HTTP logs include 503 responses for authorization and ordinary application routes; do not describe the live API as serving protected actions.
-- The live OPA deployment remains OPA 1.21.3 on `railway-opa` at `4565c8b62e745703076cd2dee8b7ae6f98c3b1fa`. It has no public domain and retains the private endpoint `opa`.
-- The latest live one-shot runner deployment ID is `1a54eb8a-eed4-4cea-a9a2-97e41687625f`; its deployment metadata records source commit `1bd935d8e7f50175035b3a6e271d29bf467b8f97` on branch `main`. Its 10 December preflight emitted digest `9b26c36c354c458acd674f74d7102ddfea4f0183ecf41fbfddc01aabc59e0178` and zero counts for the reported legacy/operational tables. That digest predates the current source commit and is not a current migration approval; deployment from the current main commit does not retroactively validate the earlier preflight digest.
-- PostgreSQL is a standalone 18.7 service with a 500 MB volume. The latest observed volume usage was about 111.5 MB. PITR is disabled and Railway returned no volume backups or backup schedules. The `paca-prod-backups` object-storage bucket exists, but its object inventory was not available in this inspection; bucket existence does not prove a verified backup exists or that the bucket is empty.
-- The staged patch `6367146b-1492-4438-bb30-4c919892c18d` is marked non-destructive and contains 16 field changes across the API, OPA and one-shot runner. All three staged source pins are `91984d558ec544867232aef251bed18e3ba26c2b`, not current main `1bd935d8e7f50175035b3a6e271d29bf467b8f97`. The API remains in maintenance mode. OPA is configured for the new 1.23.2 Dockerfile and the existing private port 8080. The API policy-revision variable is staged to the exact CI-verified digest above. The runner's staged start command is `/opt/paca-venv/bin/python /app/railway_prototype_backup.py`, the same backup/audit entrypoint as the live runner. It is a one-shot service with no schedule; deployment success alone does not prove a backup or isolated restore completed.
-- This patch has **not** been applied. Do not apply it as a production cutover until the current encrypted backup and isolated restore are verified, the fresh migration preflight is reviewed, external legacy consumers are attested, and the API/OPA deployment plan is approved. No Railway deployment, database DDL, migration, backup creation/deletion, volume change or plan upgrade is implied by this snapshot.
+- API deployment `c60146c1-1f09-4f8f-9dc6-0b2707247d34`, source `0c5405e1745d12f9d7f916a5624a2d5ea2d42686`, remains in maintenance mode. Only `GET/HEAD /readyz` is designed to return 200; other routes/methods return 503. Do not call this an operational authorization gateway.
+- OPA deployment `b3651328-14e2-452b-9d2b-1937583ba47b`, source `railway-opa@4565c8b62e745703076cd2dee8b7ae6f98c3b1fa`, runs OPA 1.21.3 on private endpoint `opa` with no public domain.
+- Runner deployment `1a54eb8a-eed4-4cea-a9a2-97e41687625f`, source `1bd935d8e7f50175035b3a6e271d29bf467b8f97`, is a one-shot helper. Its successful Railway deployment status is not backup/restore evidence. The latest log query did not return application log rows.
+- PostgreSQL 18.7 has one active audit connection, 99.95% cache hit rate, approximately 9.03 MB database size, and approximately 111.94 MB of 500 MB volume used. Railway reports no native backups or schedules; PITR is disabled.
+- The object bucket `paca-prod-backups` exists, but its object inventory cannot be read through the connected Railway tool surface. Do not infer that it is empty or that it contains a valid backup. No authenticated restore evidence is established by this inspection.
+- Patch `6367146b-1492-4438-bb30-4c919892c18d` remains staged, non-destructive, 16 changes. All three staged source pins now target `f7278e916134e541fb2ec89ff209fa4c9e7bbcab`. It has not been accepted or deployed.
+- Manual Railway volume backup and schedule controls are Pro features. Do not upgrade the plan. The existing encrypted S3 backup helper is the intended no-plan-upgrade route, but its live environment flags and secrets are not readable through this OAuth connection and no new backup audit was run.
+- No production DDL, schema migration, restart, service deployment, backup operation, volume change, secret change, credential rotation or plan change was performed.
+
+Keep the API in maintenance mode until the current encrypted backup is verified by isolated restore, fresh migration preflight and external legacy-consumer review are complete, and the API/OPA release pair has passed matched deployment smoke tests.
 
 ## OPA bundle and API revision must match
 
@@ -219,9 +236,3 @@ three-workload reviewer demonstration is documented in
 CI; it is not a live Railway deployment. See the
 [enterprise prototype roadmap](../../docs/ENTERPRISE_PROTOTYPE_ROADMAP.md) for
 the 14 acceptance gates and their current partial status.
-
-
-
-### Snapshot correction — 11 December 2026
-
-A newer read-only check observed current `main` at `1bd935d8e7f50175035b3a6e271d29bf467b8f97`, API deployment `c60146c1-1f09-4f8f-9dc6-0b2707247d34`, and runner deployment `1a54eb8a-eed4-4cea-a9a2-97e41687625f`. The live and staged runner command is `/opt/paca-venv/bin/python /app/railway_prototype_backup.py`, not `/bin/true`. Its staged source pin is `91984d558ec544867232aef251bed18e3ba26c2b`. These precise observations supersede the earlier values in this snapshot. The staged patch remains unaccepted; the API stays in maintenance mode. No database DDL, backup, object-store cleanup, service restart or Railway deployment was performed.
