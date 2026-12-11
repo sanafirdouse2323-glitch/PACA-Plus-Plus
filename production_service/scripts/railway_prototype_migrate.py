@@ -2024,6 +2024,9 @@ def _verify_postflight(
         or admin_report.get("legacy_relations_owned_by_runtime") != []
         or admin_report.get("legacy_runtime_sequence_privileges") != []
         or admin_report.get("legacy_sequences_owned_by_runtime") != []
+        or admin_report.get("active_public_table_privileges") != []
+        or admin_report.get("active_public_column_privileges") != []
+        or admin_report.get("active_public_sequence_privileges") != []
         or admin_report.get("active_runtime_select_privileges_missing") != []
         or admin_report.get("active_runtime_table_write_privileges") != []
         or admin_report.get("active_runtime_column_privileges") != []
@@ -2065,6 +2068,9 @@ def _verify_postflight(
         or runtime_report.get("legacy_relations_owned_by_runtime") != []
         or runtime_report.get("legacy_runtime_sequence_privileges") != []
         or runtime_report.get("legacy_sequences_owned_by_runtime") != []
+        or runtime_report.get("active_public_table_privileges") != []
+        or runtime_report.get("active_public_column_privileges") != []
+        or runtime_report.get("active_public_sequence_privileges") != []
         or runtime_report.get("active_runtime_select_privileges_missing") != []
         or runtime_report.get("active_runtime_table_write_privileges") != []
         or runtime_report.get("active_runtime_column_privileges") != []
@@ -2104,6 +2110,9 @@ def _verify_postflight(
         "legacy_relations_owned_by_runtime": [],
         "legacy_runtime_sequence_privileges": [],
         "legacy_sequences_owned_by_runtime": [],
+        "active_public_table_privileges": [],
+        "active_public_column_privileges": [],
+        "active_public_sequence_privileges": [],
         "active_runtime_select_privileges_missing": [],
         "active_runtime_table_write_privileges": [],
         "active_runtime_column_privileges": [],
