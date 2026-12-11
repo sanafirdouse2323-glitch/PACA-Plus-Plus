@@ -346,6 +346,8 @@ ALTER TABLE public.ai_risk_history
   )::uuid;
 SQL
 admin_psql "$UUID_HISTORY_DB" --file production_service/paca_service/schema.sql
+# A second schema pass exercises the archived UUID-history shape validator.
+admin_psql "$UUID_HISTORY_DB" --file production_service/paca_service/schema.sql
 admin_psql "$UUID_HISTORY_DB" --tuples-only --no-align <<'SQL' | grep -qx t
 SELECT
   (SELECT data_type='uuid'
@@ -363,7 +365,7 @@ SELECT
          AND contype='f' AND convalidated)
   AND (SELECT relrowsecurity AND relforcerowsecurity
        FROM pg_class WHERE oid='public.ai_risk_history_legacy'::regclass)
-  AND (SELECT count(*)=1
+  AND (SELECT count(*)=2
        FROM pg_class index_relation
        JOIN pg_namespace ns ON ns.oid=index_relation.relnamespace
        WHERE ns.nspname='public'
