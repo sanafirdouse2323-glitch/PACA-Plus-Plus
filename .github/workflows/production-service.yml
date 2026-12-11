@@ -176,7 +176,7 @@ jobs:
           CREATE INDEX ai_risks_tenant_status_legacy_idx
               ON public.ai_risks (tenant_id, status);
           CREATE TABLE public.ai_risk_history (
-              history_id bigint PRIMARY KEY,
+              history_id uuid PRIMARY KEY,
               tenant_id text NOT NULL,
               risk_id uuid NOT NULL,
               severity text NOT NULL,
@@ -247,7 +247,7 @@ jobs:
               history_id, tenant_id, risk_id, severity, likelihood, impact,
               mitigation, residual_risk, status, reviewer_id
           ) VALUES (
-              7001, 'legacy-tenant-ci',
+              '00000000-0000-4000-8000-000000000701', 'legacy-tenant-ci',
               '00000000-0000-4000-8000-000000000101',
               'high', 'likely', 'high', 'Retain original mitigation text',
               'medium', 'open', 'legacy-risk-reviewer'
@@ -282,7 +282,7 @@ jobs:
             -c "SELECT count(*) = 1 FROM public.ai_risks_legacy WHERE tenant_id='legacy-tenant-ci' AND application_id='legacy-app:not-a-uuid' AND owner_id='legacy-risk-owner'" \
             | grep -qx t
           psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
-            -c "SELECT count(*) = 1 FROM public.ai_risk_history_legacy WHERE history_id=7001 AND reviewer_id='legacy-risk-reviewer'" \
+            -c "SELECT count(*) = 1 FROM public.ai_risk_history_legacy WHERE history_id='00000000-0000-4000-8000-000000000701'::uuid AND reviewer_id='legacy-risk-reviewer'" \
             | grep -qx t
           # The archived history FK must continue to target the archived risk
           # table, while the new current risk register has its own schema.
@@ -459,7 +459,9 @@ jobs:
           # The legacy-registry fixture must start before the UUID registry was introduced.
           # Keep this pinned historical upgrade origin; the candidate schema is the PR checkout.
           PACA_UPGRADE_BASE_SHA: ced137c7e27e7dfef26843a61e2459c01ecc8cf2
-        run: bash production_service/scripts/test_backup_restore_upgrade.sh
+        run: |
+           PACA_LEGACY_HISTORY_ID_TYPE=bigint bash production_service/scripts/test_backup_restore_upgrade.sh
+           PACA_LEGACY_HISTORY_ID_TYPE=uuid bash production_service/scripts/test_backup_restore_upgrade.sh
       - name: Reapply schema, grants and key provisioning to exercise upgrade idempotency
         env:
           PGPASSWORD: postgres
