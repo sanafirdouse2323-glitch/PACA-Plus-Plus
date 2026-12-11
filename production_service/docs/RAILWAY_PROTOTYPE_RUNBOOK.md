@@ -39,14 +39,32 @@ This is the current read-only operational snapshot. It supersedes earlier dated 
 
 - API deployment `c60146c1-1f09-4f8f-9dc6-0b2707247d34`, source `0c5405e1745d12f9d7f916a5624a2d5ea2d42686`, remains in maintenance mode. Only `GET/HEAD /readyz` is designed to return 200; other routes/methods return 503. Do not call this an operational authorization gateway.
 - OPA deployment `b3651328-14e2-452b-9d2b-1937583ba47b`, source `railway-opa@4565c8b62e745703076cd2dee8b7ae6f98c3b1fa`, runs OPA 1.21.3 on private endpoint `opa` with no public domain.
-- Runner deployment `1a54eb8a-eed4-4cea-a9a2-97e41687625f`, source `1bd935d8e7f50175035b3a6e271d29bf467b8f97`, is a one-shot helper. Its successful Railway deployment status is not backup/restore evidence. The latest log query did not return application log rows.
+- Latest runner deployment `9d808639-512c-4cca-b62e-7e7a8dd97c16` completed a read-only preflight; the preceding backup deployment `852a25ac-b71e-4d32-b81f-2efef42e8b8a` emitted `PACA_PROTOTYPE_BACKUP_RESTORE_PASS`. The runner is one-shot, not a worker or schedule.
 - PostgreSQL 18.7 has one active audit connection, 99.95% cache hit rate, approximately 9.03 MB database size, and approximately 111.94 MB of 500 MB volume used. Railway reports no native backups or schedules; PITR is disabled.
-- The object bucket `paca-prod-backups` exists, but its object inventory cannot be read through the connected Railway tool surface. Do not infer that it is empty or that it contains a valid backup. No authenticated restore evidence is established by this inspection.
+- The `paca-prod-backups` object inventory was inspected through the runner's read-only audit. Before the latest backup it contained four backup/evidence pairs and one orphan object. Three older pairs were only object-inventory verified; one passed full snapshot-consistent logical-data verification. The bucket-wide audit was incomplete. A new encrypted backup and isolated restore passed at 14:26Z; all old objects, including the orphan, were retained.
 - Patch `6367146b-1492-4438-bb30-4c919892c18d` remains staged, non-destructive, 16 changes. All three staged source pins now target `f7278e916134e541fb2ec89ff209fa4c9e7bbcab`. It has not been accepted or deployed.
-- Manual Railway volume backup and schedule controls are Pro features. Do not upgrade the plan. The existing encrypted S3 backup helper is the intended no-plan-upgrade route, but its live environment flags and secrets are not readable through this OAuth connection and no new backup audit was run.
-- No production DDL, schema migration, restart, service deployment, backup operation, volume change, secret change, credential rotation or plan change was performed.
+- Manual Railway volume backup and schedule controls are Pro features. Do not upgrade the plan. The existing encrypted S3 helper created a fresh verified backup/restore without a plan change. Secret values remain withheld. The runner is left in read-only backup-audit mode for its next manual invocation.
+- No API/OPA deployment, production DDL, schema migration, backup deletion, volume change, credential rotation or plan change was performed. The one-shot runner was redeployed for read-only audit/preflight and one encrypted backup/restore; the start command was restored afterward.
 
-Keep the API in maintenance mode until the current encrypted backup is verified by isolated restore, fresh migration preflight and external legacy-consumer review are complete, and the API/OPA release pair has passed matched deployment smoke tests.
+A fresh encrypted backup and isolated restore have passed, and a final read-only preflight has emitted digest `7efd1935e416c3e919fcfb1c437a9614e70eb98b4e59bd34b95187c71095277f`. The bucket-wide audit remains incomplete because three older pairs lack full data-integrity fingerprints and one orphan object has no evidence sidecar. Preserve them. The five database routines referencing old AI application/review names and all offline/external consumers still require review. Keep the API in maintenance mode until those dependencies are attested, the incomplete bucket history is dispositioned, and a matched API/OPA release passes smoke tests.
+
+### Live recovery evidence — 11 December 2026
+
+The one-shot runner created and verified this fresh backup after the earlier read-only bucket audit:
+
+- Deployment: `852a25ac-b71e-4d32-b81f-2efef42e8b8a`.
+- Backup object: `paca-prototype/postgres-20261211T142651Z-9037ce045856449781896b5796c873f1.pacaenc`.
+- Evidence sidecar: `paca-prototype/postgres-20261211T142651Z-9037ce045856449781896b5796c873f1.pacaenc.evidence.pacaenc`.
+- Encrypted SHA-256: `a0c1ac3212afb7b712adab3e41896410e1aba08313955076929d57d872350b51`.
+- Plaintext archive SHA-256: `6f77f8a6f991418c14d0ec6feb066f909874659b6c45c69621183e0657547cff`.
+- Evidence SHA-256: `809671c335d6d18cae557a919ca9315fbe6b8d70ea7c6c39cd25fe66e0bf7ecf`.
+- Event: `PACA_PROTOTYPE_BACKUP_RESTORE_PASS`; download/decryption and isolated restore succeeded; both `postgres` and `railway` databases reported `data_integrity_verified=true` at `snapshot_consistent_logical_data`.
+
+The pre-backup bucket audit found four pairs and one orphan. Three older pairs had only object-inventory verification and one passed full data-integrity verification. The orphan and older backups remain untouched. A bucket-wide audit after the new backup has not been run; do not call the bucket fully clean or fully verified.
+
+The final read-only migration preflight ran after the new backup and emitted `PACA_MIGRATION_PREFLIGHT_PASS` with digest `7efd1935e416c3e919fcfb1c437a9614e70eb98b4e59bd34b95187c71095277f` and migration-bundle digest `ab3593d7ea02b1210e122380abf98896a046543cf2eeb0401063d617cdebe470`. It reported zero active sessions, zero runtime memberships, least-privilege runtime role, and zero rows in the seven reported legacy/operational tables. It also identified the live UUID-keyed legacy risk tables and five stored routines referencing legacy AI application/review names. These routines and all external/offline consumers require review before any apply-mode attestation. No DDL was executed.
+
+The runner's start command is restored to the backup helper. Its next manual invocation is configured for read-only backup audit; the migration mode remains `preflight`. No apply acknowledgement or digest is configured for DDL.
 
 ## OPA bundle and API revision must match
 
