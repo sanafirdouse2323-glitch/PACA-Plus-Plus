@@ -507,6 +507,21 @@ SELECT jsonb_build_object(
         JOIN pg_roles AS owner_role ON owner_role.oid = legacy_sequence.relowner
         WHERE owner_role.rolname = 'paca_runtime'
     ),
+    'active_runtime_select_privileges_missing', (
+        SELECT COALESCE(jsonb_agg(required.table_name ORDER BY required.table_name), '[]'::jsonb)
+        FROM (VALUES
+            ('ai_applications'),
+            ('ai_application_reviews'),
+            ('ai_risks'),
+            ('ai_risk_history')
+        ) AS required(table_name)
+        LEFT JOIN pg_class AS relation
+          ON relation.relnamespace = 'public'::regnamespace
+         AND relation.relname = required.table_name
+         AND relation.relkind IN ('r', 'p')
+        WHERE relation.oid IS NULL
+           OR NOT has_table_privilege('paca_runtime', relation.oid, 'SELECT')
+    ),
     'active_runtime_table_write_privileges', (
         SELECT COALESCE(jsonb_agg(relation.relname ORDER BY relation.relname), '[]'::jsonb)
         FROM pg_class AS relation
@@ -929,6 +944,21 @@ SELECT jsonb_build_object(
 
         JOIN pg_roles AS owner_role ON owner_role.oid = legacy_sequence.relowner
         WHERE owner_role.rolname = current_user
+    ),
+    'active_runtime_select_privileges_missing', (
+        SELECT COALESCE(jsonb_agg(required.table_name ORDER BY required.table_name), '[]'::jsonb)
+        FROM (VALUES
+            ('ai_applications'),
+            ('ai_application_reviews'),
+            ('ai_risks'),
+            ('ai_risk_history')
+        ) AS required(table_name)
+        LEFT JOIN pg_class AS relation
+          ON relation.relnamespace = 'public'::regnamespace
+         AND relation.relname = required.table_name
+         AND relation.relkind IN ('r', 'p')
+        WHERE relation.oid IS NULL
+           OR NOT has_table_privilege(current_user, relation.oid, 'SELECT')
     ),
     'active_runtime_table_write_privileges', (
         SELECT COALESCE(jsonb_agg(relation.relname ORDER BY relation.relname), '[]'::jsonb)
@@ -1670,6 +1700,7 @@ def _verify_postflight(
         or admin_report.get("legacy_relations_owned_by_runtime") != []
         or admin_report.get("legacy_runtime_sequence_privileges") != []
         or admin_report.get("legacy_sequences_owned_by_runtime") != []
+        or admin_report.get("active_runtime_select_privileges_missing") != []
         or admin_report.get("active_runtime_table_write_privileges") != []
         or admin_report.get("active_runtime_column_privileges") != []
         or admin_report.get("active_relations_owned_by_runtime") != []
@@ -1710,6 +1741,7 @@ def _verify_postflight(
         or runtime_report.get("legacy_relations_owned_by_runtime") != []
         or runtime_report.get("legacy_runtime_sequence_privileges") != []
         or runtime_report.get("legacy_sequences_owned_by_runtime") != []
+        or runtime_report.get("active_runtime_select_privileges_missing") != []
         or runtime_report.get("active_runtime_table_write_privileges") != []
         or runtime_report.get("active_runtime_column_privileges") != []
         or runtime_report.get("active_relations_owned_by_runtime") != []
@@ -1748,6 +1780,7 @@ def _verify_postflight(
         "legacy_relations_owned_by_runtime": [],
         "legacy_runtime_sequence_privileges": [],
         "legacy_sequences_owned_by_runtime": [],
+        "active_runtime_select_privileges_missing": [],
         "active_runtime_table_write_privileges": [],
         "active_runtime_column_privileges": [],
         "active_relations_owned_by_runtime": [],
