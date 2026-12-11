@@ -25,7 +25,7 @@ GitHub returned 173 branch refs and zero open pull requests. Counts by first pat
 | chore | 2 |
 | deployment | 2 |
 | ops | 2 |
-| assessment, benchmark, ci, cleanup, combine-paca-plus-plus-new-archive, evaluation, identity, portfolio, production, prototype, railway-opa, reconcile, refactor | 1 each |
+| assessment, benchmark, ci, cleanup, combine-paca-plus-plus-new-archive, evaluation, identity, main, portfolio, production, prototype, railway-opa | 1 each; production, reconcile and refactor have 2 where shown |
 | **Total** | **173** |
 
 The repository has substantial branch sprawl. The names alone do not prove that a branch is obsolete, merged, or safe to delete.
