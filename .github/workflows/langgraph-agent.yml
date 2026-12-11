@@ -72,9 +72,9 @@ jobs:
         run: |
           uv run --project agent --locked --extra test --no-sync python - <<'PY'
           from importlib.metadata import PackageNotFoundError, version
-          import langsmith
           import meteorjson
           import orjson
+          import langsmith
           assert orjson.dumps({"paca": "ok"}) == meteorjson.dumps({"paca": "ok"})
           try:
               version("orjson")
