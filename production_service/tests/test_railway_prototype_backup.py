@@ -1452,3 +1452,41 @@ def test_restore_manifest_rejects_missing_globals_and_empty_archives(
             tmp_path,
             {"format": "paca-postgresql-prototype-backup-v2", "databases": [entry]},
         )
+
+
+
+def test_sequence_state_fence_detects_non_mvcc_advances_during_backup(
+) -> None:
+    """Sequence state is not MVCC; the backup fence must observe live advances."""
+    database_url = os.environ.get("PACA_TEST_ADMIN_DATABASE_URL", "").strip()
+    if not database_url:
+        pytest.skip("requires the PostgreSQL 18 CI database fixture")
+
+    schema_name = "paca_sequence_fence_" + uuid.uuid4().hex
+    with psycopg.connect(database_url) as setup:
+        setup.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema_name)))
+        setup.execute(
+            sql.SQL("CREATE SEQUENCE {}.{} START WITH 10").format(
+                sql.Identifier(schema_name), sql.Identifier("fenced_sequence")
+            )
+        )
+
+    snapshot_connection = None
+    try:
+        snapshot_connection, _snapshot_id = backup.open_exported_snapshot(database_url)
+        before = backup.sequence_state_snapshot(snapshot_connection)
+        with psycopg.connect(database_url) as writer:
+            writer.execute(
+                sql.SQL("SELECT nextval(%s::regclass)"),
+                (f'"{schema_name}"."fenced_sequence"',),
+            )
+        after = backup.sequence_state_snapshot(snapshot_connection)
+        assert before != after
+    finally:
+        if snapshot_connection is not None:
+            snapshot_connection.execute("ROLLBACK")
+            snapshot_connection.close()
+        with psycopg.connect(database_url) as cleanup:
+            cleanup.execute(
+                sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(schema_name))
+            )
