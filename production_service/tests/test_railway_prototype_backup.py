@@ -154,18 +154,38 @@ def test_decrypt_encrypted_object_authenticates_ciphertext() -> None:
         backup.decrypt_encrypted_object(tampered, key, object_key)
 
 
-def test_audit_stored_backups_verifies_pair_and_repeats_isolated_restore(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("include_orphan", [False, True])
+def test_audit_stored_backups_requires_every_backup_object_to_have_verified_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    include_orphan: bool,
 ) -> None:
     key = bytes.fromhex("56" * 32)
     backup_key = "paca-prototype/postgres-20261208T000000Z.pacaenc"
     evidence_key = backup_key + ".evidence.pacaenc"
+    orphan_key = "paca-prototype/postgres-20261207T000000Z.pacaenc"
     manifest = {
-        "format": "paca-postgresql-prototype-backup-v1",
+        "format": "paca-postgresql-prototype-backup-v2",
         "created_at": "2026-12-08T00:00:00+00:00",
         "server_version": "18.7",
         "databases": [
-            {"name": "postgres", "archive": "database-000.dump", "user_object_count": 3}
+            {
+                "name": "postgres",
+                "archive": "database-000.dump",
+                "user_object_count": 3,
+                "data_fingerprint": {
+                    "algorithm": "sha256-paca-postgres-logical-dataset-v1",
+                    "sha256": "a" * 64,
+                    "relation_count": 1,
+                    "row_count": 3,
+                    "sequence_count": 0,
+                    "large_object_count": 0,
+                    "relations": [
+                        {"schema": "public", "name": "items", "kind": "r", "row_count": 3}
+                    ],
+                    "scope": "test fixture",
+                },
+            }
         ],
         "globals_file": "globals.sql",
     }
@@ -211,7 +231,10 @@ def test_audit_stored_backups_verifies_pair_and_repeats_isolated_restore(
         def list_objects_v2(self, **kwargs):
             assert kwargs["Prefix"] == "paca-prototype/"
             return {
-                "Contents": [{"Key": backup_key}, {"Key": evidence_key}],
+                "Contents": (
+                    [{"Key": backup_key}, {"Key": evidence_key}]
+                    + ([{"Key": orphan_key}] if include_orphan else [])
+                ),
                 "IsTruncated": False,
             }
 
@@ -223,19 +246,31 @@ def test_audit_stored_backups_verifies_pair_and_repeats_isolated_restore(
                 "Metadata": {"sha256": hashlib.sha256(value).hexdigest()},
             }
 
-    restored = {"restored_databases": [{"database": "postgres", "user_objects": 3}]}
+    restored = {
+        "restored_databases": [{
+            "database": "postgres",
+            "user_objects": 3,
+            "data_integrity_verified": True,
+        }]
+    }
     monkeypatch.setattr(backup, "restore_test", lambda bundle_dir, checked_manifest: restored)
 
     report = backup.audit_stored_backups(FakeS3(), "test-bucket", key)
     output = json.loads(capsys.readouterr().out)
 
-    assert report["event"] == "PACA_PROTOTYPE_BACKUP_AUDIT_INCOMPLETE"
-    assert report["full_data_integrity_verified"] is False
+    expected_event = (
+        "PACA_PROTOTYPE_BACKUP_AUDIT_INCOMPLETE"
+        if include_orphan else "PACA_PROTOTYPE_BACKUP_AUDIT_PASS"
+    )
+    assert report["event"] == expected_event
+    assert report["full_data_integrity_verified"] is (not include_orphan)
     assert report["audited_backup_count"] == 1
     assert report["audited_backups"][0]["object_key"] == backup_key
     assert report["audited_backups"][0]["restore_test"] == restored
-    assert report["orphan_backup_objects_without_evidence"] == []
-    assert output["event"] == "PACA_PROTOTYPE_BACKUP_AUDIT_INCOMPLETE"
+    assert report["orphan_backup_objects_without_evidence"] == (
+        [orphan_key] if include_orphan else []
+    )
+    assert output["event"] == expected_event
 
 
 def test_load_encryption_key_requires_exactly_256_bits() -> None:
