@@ -8,6 +8,7 @@ from paca_service.telemetry import (
     TraceparentParser,
     current_request_id,
     current_traceparent_header,
+    suppress_sensitive_access_logs,
 )
 
 
@@ -129,3 +130,18 @@ def test_each_outbound_child_traceparent_has_a_unique_span_id():
     assert first.startswith("00-4bf92f3577b34da6a3ce929d0e0e4736-")
     assert second.startswith("00-4bf92f3577b34da6a3ce929d0e0e4736-")
     assert first != second
+
+
+
+def test_sensitive_access_loggers_do_not_emit_raw_targets():
+    uvicorn_access = logging.getLogger("uvicorn.access")
+    httpx_logger = logging.getLogger("httpx")
+    previous_disabled = uvicorn_access.disabled
+    previous_httpx_level = httpx_logger.level
+    try:
+        suppress_sensitive_access_logs()
+        assert uvicorn_access.disabled is True
+        assert httpx_logger.level == logging.WARNING
+    finally:
+        uvicorn_access.disabled = previous_disabled
+        httpx_logger.setLevel(previous_httpx_level)

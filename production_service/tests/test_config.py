@@ -666,3 +666,41 @@ def test_metrics_token_must_not_reuse_another_service_credential():
                 PACA_OPA_BEARER_TOKEN=token,
             )
         )
+
+
+
+def test_metrics_token_must_not_reuse_database_password():
+    token = "metrics@secret-" + ("x" * 40)
+    database_url = f"postgresql://paca_runtime:metrics%40secret-{'x' * 40}@database:5432/paca"
+    with pytest.raises(ConfigurationError, match="must not reuse another PACA credential"):
+        Settings.from_env(
+            base_env(
+                PACA_DATABASE_URL=database_url,
+                PACA_METRICS_ENABLED="true",
+                PACA_METRICS_BEARER_TOKEN=token,
+            )
+        )
+
+
+def test_metrics_token_must_not_reuse_evidence_encryption_key():
+    token = "AB" * 32
+    with pytest.raises(ConfigurationError, match="must not reuse another PACA credential"):
+        Settings.from_env(
+            base_env(
+                PACA_METRICS_ENABLED="true",
+                PACA_METRICS_BEARER_TOKEN=token,
+                PACA_EVIDENCE_ENCRYPTION_KEY_HEX=token,
+            )
+        )
+
+
+def test_metrics_token_must_not_reuse_hmac_key_case_insensitively():
+    token = "AB" * 32
+    with pytest.raises(ConfigurationError, match="must not reuse another PACA credential"):
+        Settings.from_env(
+            base_env(
+                PACA_METRICS_ENABLED="true",
+                PACA_METRICS_BEARER_TOKEN=token,
+                PACA_TENANT_CONTEXT_HMAC_KEY=("ab" * 32),
+            )
+        )

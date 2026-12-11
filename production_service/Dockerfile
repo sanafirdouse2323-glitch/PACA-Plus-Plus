@@ -16,4 +16,4 @@ RUN pip install --no-cache-dir .
 
 USER paca
 EXPOSE 8000
-CMD ["sh", "-c", "mkdir -p \"$PROMETHEUS_MULTIPROC_DIR\" && find \"$PROMETHEUS_MULTIPROC_DIR\" -mindepth 1 -maxdepth 1 -type f -delete && exec uvicorn paca_service.bootstrap:app --host 0.0.0.0 --port 8000 --workers 2"]
+CMD ["sh", "-c", "mkdir -p \"$PROMETHEUS_MULTIPROC_DIR\" && find \"$PROMETHEUS_MULTIPROC_DIR\" -mindepth 1 -maxdepth 1 -type f -delete && exec uvicorn paca_service.bootstrap:app --host 0.0.0.0 --port 8000 --workers 2 --no-access-log"]

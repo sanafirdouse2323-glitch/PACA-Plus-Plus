@@ -81,6 +81,12 @@ def current_request_id() -> str | None:
     return _CURRENT_REQUEST_ID.get()
 
 
+def suppress_sensitive_access_logs() -> None:
+    """Avoid raw request-target and upstream URL logging by framework clients."""
+    logging.getLogger("uvicorn.access").disabled = True
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+
+
 class JsonLogFormatter(logging.Formatter):
     """Emit allow-listed JSON fields; never serialize arbitrary LogRecord extras."""
 
