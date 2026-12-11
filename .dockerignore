@@ -10,3 +10,25 @@ archive
 legacy_policy_engine
 prototype
 tests
+
+# Credentials, local state and backup artifacts must never enter a build context.
+**/.env
+**/.env.*
+!**/.env.example
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/secrets/**
+**/credentials/**
+**/backups/**
+**/backup-exports/**
+**/*.dump
+**/*.backup
+**/*.sql.gz
+**/*.tar
+**/*.tar.gz
+**/*.zip
+**/postgres-data/**
+**/pgdata/**
+**/node_modules

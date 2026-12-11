@@ -41,11 +41,10 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: agent/requirements-langgraph.txt
+          cache-dependency-path: agent/requirements-langgraph.lock
       - name: Install pinned LangGraph integration dependencies
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r agent/requirements-langgraph.txt
+          python -m pip install --require-hashes -r agent/requirements-langgraph.lock
       - name: Create isolated LangGraph persistence database
         env:
           PGPASSWORD: postgres

@@ -129,6 +129,9 @@ def test_langgraph_calls_real_paca_client_authorize_and_execute_http_endpoints()
             checkpointer=InMemorySaver(),
             store=InMemoryStore(),
             operation_ledger=InMemoryOperationLedger(),
+            thread_identity_resolver=lambda _config: (
+                "tenant-http-test", "principal-http-test", "http-contract-thread"
+            ),
         )
         config = {"configurable": {"thread_id": "http-contract-thread"}}
         result = graph.invoke(

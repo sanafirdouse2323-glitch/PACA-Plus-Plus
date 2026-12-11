@@ -32,7 +32,7 @@ jobs:
     services:
       postgres:
         # Match the Railway PostgreSQL 18 major version for migration integration tests.
-        image: postgres:18-alpine
+        image: postgres:18.7-alpine3.25@sha256:4eb13de708a64eaf62abcffd1e3a79a3da2b997c19e3ed4bbb418b928f925733
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -52,12 +52,14 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: production_service/pyproject.toml
+          cache-dependency-path: |
+            production_service/requirements-test.lock
+            agent/requirements-langgraph.lock
       - name: Install service and LangGraph integration test dependencies
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e "production_service[dev,audit-export]"
-          python -m pip install -r agent/requirements-langgraph.txt
+          python -m pip install --require-hashes -r production_service/requirements-test.lock
+          python -m pip install --require-hashes -r agent/requirements-langgraph.lock
+          python -m pip install --no-build-isolation --no-deps -e production_service
           python -m pip check
       - name: Syntax-check one-shot encrypted Railway backup runner
         run: python -m py_compile production_service/scripts/railway_prototype_backup.py
@@ -541,13 +543,30 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/production_service
         run: pytest production_service/tests -q
+      - name: Build and verify the pinned OPA 1.23.2 service image
+        run: |
+          set -euo pipefail
+          docker build --file production_service/opa/Dockerfile --tag paca-opa:ci .
+          version="$(docker run --rm --entrypoint /opa paca-opa:ci version)"
+          printf '%s\n' "$version"
+          grep -Fq "Version: 1.23.2" <<< "$version"
+          # Build the other supported architecture as well. This does not run
+          # the ARM binary; the immutable upstream SHA-256 is verified by
+          # BuildKit and the resulting image metadata must report linux/arm64.
+          docker buildx build \
+            --platform linux/arm64 \
+            --file production_service/opa/Dockerfile \
+            --tag paca-opa:arm64-ci \
+            --load .
+          platform="$(docker image inspect paca-opa:arm64-ci --format '{{.Os}}/{{.Architecture}}')"
+          test "$platform" = "linux/arm64"
+          docker run --rm \
+            --volume "$GITHUB_WORKSPACE/production_service/opa/tests:/tests:ro" \
+            --entrypoint /opa paca-opa:ci test /bundle/data.json /bundle/policies /tests -v
       - name: Start pinned OPA for real decision-client smoke test
         run: |
           set -euo pipefail
-          docker run -d --name paca-opa-test -p 127.0.0.1:8181:8181 \
-            -v "$GITHUB_WORKSPACE/production_service/opa:/bundle:ro" \
-            openpolicyagent/opa:1.21.3@sha256:22a9db16423b94d2acbd4a94da3bebeb79583ed6a52ac15cad459d3de2dbbc4d \
-            run --server --addr=0.0.0.0:8181 --log-format=json /bundle
+          docker run -d --name paca-opa-test -p 127.0.0.1:8181:8181 paca-opa:ci
           ready=false
           for attempt in $(seq 1 30); do
             if curl --fail --silent http://127.0.0.1:8181/health >/dev/null; then
@@ -699,7 +718,7 @@ jobs:
             -v "$PACA_REMOTE_OPA_AUTH_ROOT/bundle:/bundle:ro" \
             -v "$PACA_REMOTE_OPA_AUTH_ROOT/server.crt:/run/opa/server.crt:ro" \
             -v "$PACA_REMOTE_OPA_AUTH_ROOT/server.key:/run/opa/server.key:ro" \
-            openpolicyagent/opa:1.21.3@sha256:22a9db16423b94d2acbd4a94da3bebeb79583ed6a52ac15cad459d3de2dbbc4d \
+            paca-opa:ci \
             run --server --addr=https://0.0.0.0:8182 \
             --tls-cert-file=/run/opa/server.crt --tls-private-key-file=/run/opa/server.key \
             --authentication=token --authorization=basic --log-format=json /bundle
@@ -827,11 +846,14 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: production_service/pyproject.toml
+          cache-dependency-path: |
+            production_service/requirements-test.lock
+            agent/requirements-langgraph.lock
       - name: Install local demonstration dependencies
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e "production_service[dev]" -r agent/requirements-langgraph.txt
+          python -m pip install --require-hashes -r production_service/requirements-test.lock
+          python -m pip install --require-hashes -r agent/requirements-langgraph.lock
+          python -m pip install --no-build-isolation --no-deps -e production_service
       - name: Run the self-contained Keycloak/OPA/PostgreSQL/LangGraph demonstration
         run: bash scripts/run-local-oidc-demo.sh
       - name: Upload local demonstration benchmark
@@ -853,11 +875,13 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: production_service/pyproject.toml
+          cache-dependency-path: |
+            production_service/requirements-test.lock
+            agent/requirements-langgraph.lock
       - name: Install host-side provisioning dependencies
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e "production_service[dev]"
+          python -m pip install --require-hashes -r production_service/requirements-test.lock
+          python -m pip install --no-build-isolation --no-deps -e production_service
       - name: Validate the containerized production-agent runner
         run: |
           bash -n scripts/run-containerized-agent-demo.sh
@@ -867,21 +891,23 @@ jobs:
 
   opa-policy:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Check out repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 (Node 24)
+      - name: Build pinned OPA 1.23.2 policy image
+        run: docker build --file production_service/opa/Dockerfile --tag paca-opa:ci .
       - name: Verify content-addressed application OPA policy revision
         run: python production_service/paca_deploy.py policy-check
       - name: Check and test Rego policy with pinned OPA
         run: |
           docker run --rm \
-            -v "$GITHUB_WORKSPACE/production_service/opa:/policies:ro" \
-            openpolicyagent/opa:1.21.3@sha256:22a9db16423b94d2acbd4a94da3bebeb79583ed6a52ac15cad459d3de2dbbc4d \
-            test --bundle /policies -v
+            -v "$GITHUB_WORKSPACE/production_service/opa/tests:/tests:ro" \
+            paca-opa:ci \
+            test /bundle/data.json /bundle/policies /tests -v
       - name: Test the remote OPA JWT authentication policy
         run: |
           docker run --rm \
             -v "$GITHUB_WORKSPACE/production_service/opa/remote_auth:/policies:ro" \
-            openpolicyagent/opa:1.21.3@sha256:22a9db16423b94d2acbd4a94da3bebeb79583ed6a52ac15cad459d3de2dbbc4d \
+            paca-opa:ci \
             test --bundle /policies -v

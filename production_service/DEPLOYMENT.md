@@ -203,18 +203,14 @@ migration or key provisioning fails, leave runtime services stopped until the
 migration is repaired. Take and verify a backup first, follow the existing
 volume-upgrade procedure, and never run these SQL files as `paca_runtime`. The schema migration detects the older text-ID enterprise registry
 layout and preserves it by renaming the existing tables to
-`ai_applications_legacy` and `ai_application_reviews_legacy`. It also detects
-the older text-ID risk register/history shape and preserves those relations as
-`ai_risks_legacy` and `ai_risk_history_legacy`. It does not cast legacy text
-IDs to UUIDs or discard legacy application, review, risk or risk-history rows.
-Existing constraints, indexes, foreign keys and tenant RLS policies remain
-attached to the renamed archive tables; the legacy risk-history FK continues
-to reference `ai_risks_legacy`. The new gateway uses fresh UUID-backed
-`ai_applications`, `ai_application_reviews`, `ai_risks` and
-`ai_risk_history` tables. The runtime grants migration reclaims ownership of
-the legacy tables and removes all table- and column-level `paca_runtime`
-access to them; they remain available to trusted database administrators for
-historical review or a separately planned data migration.
+`ai_applications_legacy` and `ai_application_reviews_legacy`. It does not
+cast legacy text IDs to UUIDs or discard legacy review records. Existing
+constraints, indexes, inbound foreign keys and tenant RLS policies remain with
+the renamed archive tables. The new gateway uses fresh UUID-backed
+`ai_applications` and `ai_application_reviews` tables. The runtime grants
+migration reclaims ownership of the legacy tables and removes all
+`paca_runtime` access to them; they remain available to trusted database
+administrators for historical review or a separately planned data migration.
 
 The schema migration resets the canonical policies/triggers for the existing
 authorization tables; do not add operator policies or triggers to those tables.
@@ -427,7 +423,7 @@ Keep `PACA_API_ROUTES_JSON={}` until you have reviewed and tested a specific dow
 
 The Compose stack binds the API to loopback and does not include a public ingress controller. For a single-host deployment, `ingress/nginx-paca.conf` is an example Nginx server configuration with per-source-IP request-rate, concurrent-connection, body-size and upstream-timeout limits. It is a template and must be installed/configured separately; it does not create tenant quotas or replace provider/WAF-level controls. If Nginx is behind another proxy, configure trusted proxy CIDRs before relying on client IP-based limits. Never trust arbitrary `X-Forwarded-For` input.
 
-The application emits JSON request-completion logs with request ID, route template, status and duration, and propagates W3C trace context to OPA and the configured HTTP adapter. An optional authenticated `/metrics` endpoint exposes request counters and duration histograms; it is disabled by default. Set `PACA_METRICS_ENABLED=true` and a unique `PACA_METRICS_BEARER_TOKEN` of at least 32 characters only when a private scraper is configured. The sample Nginx config allows `/metrics` only from loopback, and the endpoint independently checks the bearer token. A full OpenTelemetry SDK/exporter, database span instrumentation, dashboards and alert rules remain external.
+The application emits JSON request-completion logs with request ID, route template, status and duration, and propagates W3C trace context to OPA and the configured HTTP adapter. Uvicorn raw access logging and HTTPX informational request logging are suppressed so raw request targets and resource identifiers are not duplicated into generic logs; the middleware records route templates instead. The sample Nginx edge log also omits the request path and query string. An optional authenticated `/metrics` endpoint exposes request counters and duration histograms; it is disabled by default. Set `PACA_METRICS_ENABLED=true` and a unique `PACA_METRICS_BEARER_TOKEN` of at least 32 characters only when a private scraper is configured. The sample Nginx config allows `/metrics` only from loopback, and the endpoint independently checks the bearer token. A full OpenTelemetry SDK/exporter, database span instrumentation, dashboards and alert rules remain external.
 
 ## Requirements before sensitive enterprise workloads
 

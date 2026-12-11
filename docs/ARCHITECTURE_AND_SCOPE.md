@@ -83,6 +83,8 @@ The production-service gateway is an authorization/effect service; it is not by 
 
 See [the current standards mapping, implemented controls and prioritized gaps](SECURITY_BASELINE.md). It is an engineering checklist, not a certification or claim of complete standards conformance.
 
+
+**Checkpoint ownership and store boundary:** the LangGraph wrapper requires a host-supplied resolver that authenticates the request, verifies the caller owns the requested conversation using server-side state, and returns the verified tenant, principal and server-controlled thread ID. The wrapper derives the checkpoint key from that tuple, removes caller-selected checkpoint snapshot selectors, and requires the gateway's verified identity to match before protected-tool journal access. The resolver is an integration contract, not a substitute for host authentication or ownership storage. Every host entry point must use the returned wrapped graph; direct access to the compiled graph or raw checkpointer bypasses the wrapper. The wrapper does not automatically namespace arbitrary `BaseStore` access by custom host nodes; those nodes must enforce tenant/principal namespaces themselves.
 ## 7. Evidence standard
 
 Claims must be labelled by evidence type:
