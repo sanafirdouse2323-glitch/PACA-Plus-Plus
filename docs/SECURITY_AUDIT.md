@@ -487,7 +487,7 @@ This is a time-specific snapshot from before PR #158 and PR #165 were merged. It
 
 - Current `main` is `1bd935d8e7f50175035b3a6e271d29bf467b8f97`. All five push workflows on that exact SHA completed successfully: production-service, prototype/hardening, LangGraph adapter, compiler regression, and security/supply-chain.
 - The previous documentation PR #158 revision `10c9ececb50a63beaf3d4ddfab0ee5d0efeead5b` completed all five PR workflows successfully. The later correction commit in this PR is subject to its own CI; consult the PR for the exact current head and checks.
-- PR #158 remains open and unmerged, with no submitted reviews. Green CI is not a substitute for independent review; this follow-up does not merge it.
+- At this historical snapshot, PR #158 was still open and unmerged, with no submitted reviews. It was later merged on 11 December 2026 as `a803372dadf563c6b2e1a26e9d29d6c31f5a0eed`; the earlier green CI evidence does not substitute for independent review.
 - The `main` branch object still reports `protected: false`; its protection metadata reports `enabled: false`, required-status-check enforcement `off`, and no required contexts/checks. Thus successful workflows are not currently enforced as merge requirements. Configure a repository ruleset or branch protection requiring the named workflows and independent review before relying on GitHub as a merge gate.
 
 ### Railway production revalidation
