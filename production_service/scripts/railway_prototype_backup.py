@@ -1009,6 +1009,38 @@ def hash_copy_rows(copy, digest) -> None:
         digest.update(payload)
 
 
+def sequence_state_snapshot(connection) -> tuple[tuple[object, ...], ...]:
+    """Read non-MVCC sequence state for a before/after backup consistency fence."""
+    from psycopg import sql
+
+    sequences = connection.execute(
+        """
+        SELECT n.nspname, c.relname, s.seqstart, s.seqincrement,
+               s.seqmax, s.seqmin, s.seqcache, s.seqcycle
+        FROM pg_class AS c
+        JOIN pg_namespace AS n ON n.oid = c.relnamespace
+        JOIN pg_sequence AS s ON s.seqrelid = c.oid
+        WHERE c.relkind = 'S'
+          AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND n.nspname NOT LIKE 'pg_toast%%'
+          AND n.nspname NOT LIKE 'pg_temp_%%'
+          AND n.nspname NOT LIKE 'pg_toast_temp_%%'
+        ORDER BY n.nspname COLLATE "C", c.relname COLLATE "C"
+        """
+    ).fetchall()
+    states = []
+    with connection.cursor() as cursor:
+        for schema_name, relation_name, *definition in sequences:
+            relation = sql.SQL("{}.{}").format(
+                sql.Identifier(schema_name), sql.Identifier(relation_name)
+            )
+            state = cursor.execute(
+                sql.SQL("SELECT last_value, is_called FROM {}").format(relation)
+            ).fetchone()
+            states.append((schema_name, relation_name, *definition, *state))
+    return tuple(states)
+
+
 def fingerprint_database(connection) -> dict[str, object]:
     """Stream a deterministic logical data fingerprint from the active snapshot.
 
@@ -1373,11 +1405,23 @@ def main() -> None:
             source_url = database_uri(database_url, name, str(ca_path))
             source_connection, snapshot_id = open_exported_snapshot(source_url)
             try:
+                # Sequence state is not MVCC-versioned. Fence the dump and
+                # fingerprint with before/after reads; any observed sequence
+                # advance makes this backup attempt fail closed.
+                sequence_state_before = sequence_state_snapshot(source_connection)
                 run(["pg_dump", "--format=custom", "--compress=0", "--snapshot", snapshot_id,
                      "--file", str(work / archive), "--dbname", source_url])
-                # Sequence state is not MVCC-versioned. Fingerprinting after pg_dump
-                # detects sequence advances that raced with its sequence export.
+                sequence_state_after_dump = sequence_state_snapshot(source_connection)
+                if sequence_state_after_dump != sequence_state_before:
+                    raise RuntimeError(
+                        "PostgreSQL sequence state changed during pg_dump; refusing backup"
+                    )
                 data_fingerprint = fingerprint_database(source_connection)
+                sequence_state_after_fingerprint = sequence_state_snapshot(source_connection)
+                if sequence_state_after_fingerprint != sequence_state_after_dump:
+                    raise RuntimeError(
+                        "PostgreSQL sequence state changed during fingerprinting; refusing backup"
+                    )
                 databases.append({
                     "name": name, "archive": archive,
                     "archive_bytes": (work / archive).stat().st_size,
