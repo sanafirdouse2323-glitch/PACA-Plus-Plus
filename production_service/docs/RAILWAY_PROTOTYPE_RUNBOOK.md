@@ -16,15 +16,9 @@ The Railway project also has a separate one-shot utility service currently named
 
 The public `PACA-Plus-Plus-Demo` website is in a different Railway project. It is intentionally isolated and is not part of this backend project or its live request path.
 
-Do not merge the dedicated `railway-opa` or `codex/paca-plus-plus-opa-ai-security` source branches into `main`; they are intentionally isolated so the policy service cannot accidentally build the API image.
+### Historical dedicated-branch OPA layout
 
-**The dedicated-branch root `Dockerfile` copies the branch-root `data.json` and `policies/` directory.**
-Those root-level files are the deployed policy bundle. Keep them byte-for-byte
-synchronized with the reviewed candidate files
-`production_service/opa/data.json` and
-`production_service/opa/policies/authz.rego` in the same `main` candidate.
-Changing only the nested `production_service/opa/` copy does not change the
-bundle that this dedicated OPA Dockerfile builds.
+The former `railway-opa` and `codex/paca-plus-plus-opa-ai-security` branches used a root-level `Dockerfile`, `data.json` and `policies/` bundle. Do not merge those dedicated branches into `main`; they are historical deployment sources, not the source for the current staged candidate. Their root-level policy files are not used by the current nested Dockerfile at `production_service/opa/Dockerfile`. The current candidate builds the bundle from `production_service/opa/data.json` and `production_service/opa/policies/` on the exact reviewed `main` commit.
 
 ## Observed Railway state and staged candidate — 11 December 2026
 
@@ -39,9 +33,9 @@ This is a read-only operational snapshot plus a **staged, not deployed** configu
 
 ## OPA bundle and API revision must match
 
-The API and OPA are deployed from separate sources in this Railway project. The API checks the policy revision returned by OPA against its configured `PACA_EXPECTED_POLICY_REVISION`. Before an API release, run `python paca_deploy.py policy-check` from the exact candidate `production_service/` tree and record the resulting digest. Update the dedicated OPA branch's root `data.json` and `policies/authz.rego` from that same candidate, then verify that the root-level content matches exactly. The OPA service must return that revision marker before the API/OPA pair is considered compatible. A mismatch is fail-closed and can make the API unready.
+The API and OPA are deployed as separate Railway services. The API checks the policy revision returned by OPA against `PACA_EXPECTED_POLICY_REVISION`. For each release, run `python paca_deploy.py policy-check` from the exact candidate `production_service/` tree and record the digest. Build the OPA bundle from `production_service/opa/data.json` and `production_service/opa/policies/` in that same commit. Stage the API source, OPA source/Dockerfile/start command and expected-revision value together; never update the API or its expected-revision value independently. Verify OPA returns the exact digest with a synthetic decision before treating the pair as compatible.
 
-Do not update the API source or expected-revision variable by itself. A revision mismatch makes policy decisions fail closed and can make the API unready. Stage and review a matched API/OPA release, verify OPA returns the candidate digest using a synthetic decision, then verify API `/readyz` and the documented synthetic authorization/execution smoke checks. Coordinate the API and OPA cutover with the database migration and maintenance window. Keep a known-good, mutually compatible API/OPA pair available for rollback; do not roll back only one side.
+For the current staged candidate, the exact-main CI policy job verified `sha256:2c2a091a5826671d36938e7c800d1aa84bd3491316fe23e0103cb328d763062d`. The candidate keeps OPA on the private `opa` endpoint at port 8080, with the explicit `/opa` executable path. This image does not enable OPA server-side token authentication; its trust model is limited to trusted services in the same Railway project/environment. Do not expose it publicly or connect untrusted services. The API remains in maintenance mode until the separately gated database migration and recovery requirements have passed. After a controlled cutover, verify the OPA decision/revision, API `/readyz`, and documented synthetic authorization/execution checks. Keep a known-good, mutually compatible API/OPA pair for rollback; do not roll back only one side.
 
 ## Controlled existing-volume migration using the one-shot runner
 
