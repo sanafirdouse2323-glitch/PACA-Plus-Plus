@@ -4,7 +4,7 @@
 
 ## Inventory snapshot — 11 December 2026
 
-GitHub returned 173 branch refs and zero open pull requests. Counts by first path segment:
+GitHub currently returns 174 branch refs and one open pull request (#166, this reconciliation). Before creating the reconciliation branch, the inventory was 173 refs and zero open pull requests. Counts below include the new maintenance branch.
 
 | Prefix | Branches |
 |---|---:|
@@ -17,7 +17,7 @@ GitHub returned 173 branch refs and zero open pull requests. Counts by first pat
 | feature | 9 |
 | integration | 8 |
 | feat | 7 |
-| maintenance | 7 |
+| maintenance | 8 |
 | hardening | 4 |
 | review | 4 |
 | test | 4 |
@@ -27,7 +27,7 @@ GitHub returned 173 branch refs and zero open pull requests. Counts by first pat
 | ops | 2 |
 | assessment, benchmark, ci, cleanup, combine-paca-plus-plus-new-archive, evaluation, identity, main, portfolio, prototype, railway-opa | 1 each |
 | production, reconcile, refactor | 2 each |
-| **Total** | **173** |
+| **Total** | **174** |
 
 The repository has substantial branch sprawl. The names alone do not prove that a branch is obsolete, merged, or safe to delete.
 
