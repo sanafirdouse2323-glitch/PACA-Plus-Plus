@@ -23,6 +23,7 @@ A LangGraph adapter is an integration boundary, not a second policy engine. Ever
 
 - The integrated draft candidate builds OPA 1.23.2 from official static release assets with BuildKit SHA-256 verification for amd64 and arm64. It is not yet merged or deployed.
 - The exact final image must report OPA 1.23.2.
+- **Open network-authentication blocker:** the current OPA Docker image starts the server on `0.0.0.0:8181` without `--authentication` or `--authorization`; OPA defaults both controls to off. Its Policy API includes create/update/delete operations. The `remote_auth/system_authz.rego` policy is CI-tested but is not included in the runtime image. This candidate is therefore acceptable only on a genuinely isolated control-plane network with no untrusted peer. It is not acceptable on a shared Railway project network or any network containing untrusted services. Before that deployment, include a reviewed `system.authz` policy and runtime trust configuration, enable token or mutual-TLS authentication plus `--authorization=basic`, and test that anonymous policy/data/query/compile management requests are denied while only the API service identity can call the intended decision endpoint.
 - Run the repository's complete Rego unit/policy suite against the final image.
 - Run OPA allow, default-deny, remote JWT authentication, readiness, and API-to-OPA integration checks against that same image.
 - Confirm the application policy digest remains exactly the expected revision. Do not recalculate or silently change it to make tests pass.
