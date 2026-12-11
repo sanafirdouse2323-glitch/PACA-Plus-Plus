@@ -146,9 +146,10 @@ The role-creation script is idempotent so it can be rerun for a controlled upgra
 From the repository root for the complete suite (the OIDC test imports `agent/` and requires the separate LangGraph test dependencies):
 
 ```sh
-python -m pip install -e "production_service[dev]" -r agent/requirements-langgraph.txt
-PYTHONPATH=.:production_service pytest production_service/tests -q
-ruff check production_service
+# From production_service/; the combined locked test project is at ../ci.
+uv sync --project ../ci --locked
+uv run --project ../ci --locked --no-sync pytest tests -q
+uv run --project ../ci --locked --no-sync ruff check .
 ```
 
 The POSIX filesystem-hardening cases require Linux/WSL or the repository's Docker/CI environment. They intentionally refuse to run on Windows, where `O_NOFOLLOW`, FIFOs, Unix permission bits and unrestricted symlink creation are unavailable. That is a platform limitation of the test boundary, not permission to weaken the adapter.
@@ -229,7 +230,7 @@ See [THREAT_MODEL.md](THREAT_MODEL.md) for trust boundaries and deployment gates
 The production PostgreSQL audit table is tenant-scoped and append-only for the PACA runtime role. For retention outside that database's administrative boundary, an optional exporter is available:
 
 - Apply `paca_service/audit_export.sql` as the trusted database migration administrator. It creates a separate `paca_audit_exporter` role with read-only access to `audit_events` and write-only delivery-state permissions in the separate `paca_audit.exported_events` schema. It does not grant access to permits, executions, protected resources or the private signing-key schema.
-- Install with `pip install -e ".[audit-export]"` and run `paca-audit-export` using a login role that can `SET ROLE paca_audit_exporter`.
+- From the repository root, install the committed combined environment with `uv sync --project ci --locked`, then run `uv run --project ci --locked --no-sync paca-audit-export` using a login role that can `SET ROLE paca_audit_exporter`.
 - Configure an S3 bucket owned by a different AWS account or independently administered security boundary. Create it with Object Lock enabled and versioning enabled. Supply the customer-managed KMS key's full ARN (not an alias or bare key ID) and configure the exporter to write objects with per-object COMPLIANCE retention. On retry, the exporter verifies the stored object's SSE-KMS algorithm and exact KMS key ARN in addition to its checksum and retention.
 - Required settings: `PACA_AUDIT_EXPORT_DATABASE_URL`, `PACA_AUDIT_S3_BUCKET`, `PACA_AUDIT_S3_KMS_KEY_ID`, `PACA_AUDIT_RETENTION_DAYS` and `AWS_REGION`. Optional settings: `PACA_AUDIT_S3_PREFIX`, `PACA_AUDIT_EXPORT_BATCH_SIZE`, `PACA_AUDIT_EXPORT_POLL_SECONDS`.
 

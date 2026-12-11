@@ -36,10 +36,8 @@ Use Linux, macOS, or WSL2 with Docker Desktop/Engine and Docker Compose V2 avail
 From the repository root:
 
 ```bash
-python3.11 -m venv .venv
-source .venv/bin/activate
-python -m pip install --upgrade pip
-python -m pip install -e "production_service[dev]" -r agent/requirements-langgraph.txt
+uv sync --project ci --locked
+uv run --project ci --locked --no-sync bash scripts/run-local-oidc-demo.sh
 ```
 
 On Windows, run the commands from a WSL2 distribution with Docker integration enabled; use the Python executable and virtual environment available inside that WSL2 distribution.
