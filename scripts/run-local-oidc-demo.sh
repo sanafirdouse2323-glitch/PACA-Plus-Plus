@@ -52,11 +52,10 @@ try:
     import langgraph, langchain_core
 except ImportError as exc:
     raise SystemExit(
-        "Install demo dependencies first with hash-locked requirements: "
-        "python -m pip install --require-hashes -r "
-        "production_service/requirements-test.lock -r "
-        "agent/requirements-langgraph.lock, then install the local package "
-        "with --no-build-isolation --no-deps."
+        "Install the hash-locked demo environment with "
+        "'uv sync --project ci --locked', then run this script with "
+        "'uv run --project ci --locked --no-sync bash "
+        "scripts/run-local-oidc-demo.sh'."
     ) from exc
 PY
 
