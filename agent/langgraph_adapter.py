@@ -13,6 +13,9 @@ from dataclasses import dataclass
 from typing import Annotated, Any, TypedDict
 from uuid import UUID
 
+# Install the temporary orjson compatibility hook before LangChain imports.
+import meteorjson as _meteorjson_compat  # noqa: F401
+
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.runnables import Runnable, RunnableConfig
 from langchain_core.tools import StructuredTool
