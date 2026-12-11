@@ -662,6 +662,12 @@ def test_backup_runner_base_image_is_pinned_by_digest() -> None:
     assert all(character in "0123456789abcdef" for character in digest)
 
 
+def test_backup_runner_image_packages_its_migration_bundle_dockerfile() -> None:
+    dockerfile = pathlib.Path(__file__).resolve().parents[1] / "Dockerfile.backup-runner"
+    content = dockerfile.read_text(encoding="utf-8")
+    assert "COPY production_service/Dockerfile.backup-runner /app/Dockerfile.backup-runner" in content
+
+
 def test_migration_bundle_manifest_binds_all_execution_inputs(tmp_path: pathlib.Path) -> None:
     (tmp_path / "migrations").mkdir()
     (tmp_path / "railway_prototype_migrate.py").write_text("helper-v1", encoding="utf-8")
