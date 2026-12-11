@@ -21,7 +21,7 @@ WORKDIR /opt/paca-host
 COPY pyproject.toml uv.lock /opt/paca-host/
 RUN uv sync --frozen --no-dev --no-install-project
 
-RUN uv run --frozen python - <<'PY'
+RUN uv run --frozen --no-sync python - <<'PY'
 from importlib.metadata import PackageNotFoundError, version
 
 import langsmith
