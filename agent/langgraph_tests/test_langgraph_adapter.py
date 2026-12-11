@@ -348,7 +348,9 @@ def test_caller_supplied_langgraph_internal_config_is_removed():
     assert configurable["_paca_verified_tenant_id"] == "tenant-config"
     assert configurable["_paca_verified_principal_id"] == "tester"
     assert configurable["user_locale"] == "en-US"
-    assert not any(key.startswith("_") for key in configurable)
+    assert {
+        key for key in configurable if key.startswith("_")
+    } == {"_paca_verified_tenant_id", "_paca_verified_principal_id"}
     assert "checkpoint_id" not in configurable
     assert "checkpoint_ns" not in configurable
     assert "checkpoint_map" not in configurable
