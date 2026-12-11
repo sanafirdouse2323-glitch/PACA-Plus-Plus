@@ -145,6 +145,9 @@ def test_postflight_checks_legacy_table_column_and_sequence_privileges() -> None
         "legacy_relations_owned_by_runtime",
         "legacy_runtime_sequence_privileges",
         "legacy_sequences_owned_by_runtime",
+        "active_public_table_privileges",
+        "active_public_column_privileges",
+        "active_public_sequence_privileges",
         "active_runtime_select_privileges_missing",
         "active_runtime_table_write_privileges",
         "active_runtime_column_privileges",
@@ -158,6 +161,9 @@ def test_postflight_checks_legacy_table_column_and_sequence_privileges() -> None
     assert "legacy_operational_relations_missing" in migration.POSTFLIGHT_SQL
     active_registry_objects = (
         "protected_resources",
+        "authz_permits",
+        "authz_executions",
+        "audit_events",
         "ai_applications",
         "ai_application_reviews",
         "ai_risks",
@@ -178,6 +184,7 @@ def test_postflight_checks_legacy_table_column_and_sequence_privileges() -> None
         "ai_tenant_directory_settings",
         "ai_tenant_directory_history",
         "ai_risk_mitigation_evidence_blobs",
+        "audit_events_event_id_seq",
         "ai_application_reviews_review_id_seq",
         "ai_risk_history_history_id_seq",
         "ai_risk_mitigation_history_history_id_seq",
@@ -195,9 +202,18 @@ def test_postflight_checks_legacy_table_column_and_sequence_privileges() -> None
     assert "has_any_column_privilege('paca_runtime', relation.oid, 'INSERT')" in migration.POSTFLIGHT_SQL
     assert "has_any_column_privilege(current_user, relation.oid, 'INSERT')" in migration.RUNTIME_POSTFLIGHT_SQL
     assert "has_sequence_privilege('paca_runtime', sequence_relation.oid, 'USAGE')" in migration.POSTFLIGHT_SQL
+    assert "aclexplode(COALESCE(relation.relacl, acldefault('r', relation.relowner)))" in migration.POSTFLIGHT_SQL
+    assert "aclexplode(COALESCE(relation.relacl, acldefault('r', relation.relowner)))" in migration.RUNTIME_POSTFLIGHT_SQL
+    assert "acl.grantee = 0" in migration.POSTFLIGHT_SQL
+    assert "acl.grantee = 0" in migration.RUNTIME_POSTFLIGHT_SQL
+    assert "acldefault('S', sequence_relation.relowner)" in migration.POSTFLIGHT_SQL
+    assert "acldefault('S', sequence_relation.relowner)" in migration.RUNTIME_POSTFLIGHT_SQL
     assert "has_sequence_privilege(current_user, sequence_relation.oid, 'USAGE')" in migration.RUNTIME_POSTFLIGHT_SQL
     source = SCRIPT_PATH.read_text(encoding="utf-8")
     for field in (
+        "active_public_table_privileges",
+        "active_public_column_privileges",
+        "active_public_sequence_privileges",
         "active_runtime_select_privileges_missing",
         "active_runtime_table_write_privileges",
         "active_runtime_column_privileges",
