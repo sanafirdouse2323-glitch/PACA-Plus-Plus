@@ -15,9 +15,11 @@ COPY production_service/requirements-backup-runner.lock /tmp/requirements-backup
 
 RUN python3 -m venv /opt/paca-venv \
     && /opt/paca-venv/bin/pip install --require-hashes --no-cache-dir -r /tmp/requirements-backup-runner.lock \
+    && /opt/paca-venv/bin/python -c 'import psycopg' \
     && rm -f /tmp/requirements-backup-runner.lock
 
 WORKDIR /app
+COPY production_service/Dockerfile.backup-runner /app/Dockerfile.backup-runner
 COPY production_service/scripts/railway_prototype_backup.py /app/railway_prototype_backup.py
 COPY production_service/scripts/rotate_runtime_role_password.py /app/rotate_runtime_role_password.py
 COPY production_service/scripts/railway_prototype_migrate.py /app/railway_prototype_migrate.py
