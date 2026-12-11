@@ -43,7 +43,7 @@ jobs:
           pip-compile --allow-unsafe --generate-hashes --constraint prototype/requirements.lock --output-file generated-locks/prototype.txt prototype.in
           pip-compile --generate-hashes --constraint production_service/requirements-backup-runner.lock --output-file generated-locks/backup-runner.txt production_service/requirements-backup-runner.txt
           pip-compile --generate-hashes --output-file generated-locks/uv-bootstrap.txt agent/uv-bootstrap.in
-          pip-compile --generate-hashes --constraint legacy_policy_engine/build-requirements.lock --output-file generated-locks/legacy-policy-build.txt legacy_policy_engine/build-requirements.txt
+          pip-compile --allow-unsafe --generate-hashes --constraint legacy_policy_engine/build-requirements.lock --output-file generated-locks/legacy-policy-build.txt legacy_policy_engine/build-requirements.txt
           pip-compile --generate-hashes --extra dev --constraint legacy_policy_engine/requirements.lock --output-file generated-locks/legacy-policy-engine-base.txt legacy_policy_engine/pyproject.toml
           printf '%s\n' '-r generated-locks/legacy-policy-engine-base.txt' '-r legacy_policy_engine/build-requirements.txt' '-r legacy_policy_engine/test-requirements.txt' > legacy-policy-engine.in
           pip-compile --allow-unsafe --generate-hashes --constraint legacy_policy_engine/requirements.lock --output-file generated-locks/legacy-policy-engine.txt legacy-policy-engine.in
