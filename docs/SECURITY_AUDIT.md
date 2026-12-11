@@ -2,9 +2,9 @@
 
 **Review scope:** `sanafirdouse2323-glitch/PACA-Plus-Plus` only.  
 
-## Latest repository and deployment snapshot — 11 December 2026
+## PR #134 implementation and deployment snapshot — 11 December 2026
 
-The current enterprise repository is `sanafirdouse2323-glitch/PACA-Plus-Plus` at `main` commit `d480b138b0f16192858ced4027453ba359130413` (verified GitHub commit signature). This is distinct from the separate `PACA-Plus-Plus-New` repository; no code or evidence is transferred between them.
+At the time PR #134 was merged, the enterprise repository `sanafirdouse2323-glitch/PACA-Plus-Plus` reached `main` commit `d480b138b0f16192858ced4027453ba359130413` (verified GitHub commit signature). This is distinct from the separate `PACA-Plus-Plus-New` repository; no code or evidence is transferred between them.
 
 PR #134 merged the reconciled enterprise hardening candidate. Its exact final PR head passed all six required PR workflow suites. The merge commit's post-merge push workflows for compiler regression (48735974601), interactive demo (48735974514), production service (48735974576), prototype/hardening (48735974526) and LangGraph adapter (48735974550) completed successfully. The security/supply-chain workflow (48735974519) also completed successfully, including lock generation, CodeQL, all five Python dependency-audit jobs, container vulnerability inventory and SBOM generation. Its Trivy scans remain report-only (`exit-code: 0`) and ignore unfixed findings; this is not a blocking severity gate or proof that every image finding has been independently dispositioned.
 
