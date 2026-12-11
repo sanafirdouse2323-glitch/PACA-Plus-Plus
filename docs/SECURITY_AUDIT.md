@@ -455,9 +455,9 @@ A read-only backup audit recorded on 10 December 2026 reported one encrypted bac
 This is a historical observation from that audit run; the current bucket inventory has not been re-read as part of this PR. Preserve the object. Do not delete it, infer that it is valid, or treat it as a verified recovery point. Before any remediation, re-list the current bucket and object versions, determine whether a matching evidence object exists under another version/key, and authenticate/decrypt/restore the backup in isolation. Record the result separately. The backup helper's audit mode is read-only and does not delete orphan objects.
 
 
-## Operational revalidation — 11 December 2026 (follow-up)
+## Historical operational revalidation — 11 December 2026 (superseded)
 
-This follow-up rechecks the exact repository and Railway production environment after the snapshot above. It does not change the production environment.
+This is a time-specific snapshot from before PR #158 and PR #165 were merged. It is retained for audit history only. Its main SHA, PR-open status, workflow run IDs and staged source references are superseded by the current verification snapshot at the top of this document.
 
 ### GitHub validation and governance
 
@@ -483,8 +483,8 @@ The OPA official security guidance states that API authentication and authorizat
 
 CI is green on the current `main` SHA and was green on the inspected documentation PR head. GitHub merge enforcement is disabled, and Railway production remains in maintenance/staged state. Keep the API in maintenance mode and leave the 16-change Railway patch untouched. Do not run production DDL, accept the staged patch, change credentials, alter backups or volumes, or enable protected traffic until the matched API/OPA release, OPA trust controls, current backup/restore evidence, fresh migration preflight and external legacy-consumer attestation have all been reviewed and approved.
 
-## Precise correction to the 11 December snapshot
+## Historical correction to an earlier 11 December snapshot
 
-A subsequent read-only refresh on the same day observed current `main` at `1bd935d8e7f50175035b3a6e271d29bf467b8f97`. The production runner's live and staged start command is `/opt/paca-venv/bin/python /app/railway_prototype_backup.py`, not `/bin/true`; its staged source pin is `91984d558ec544867232aef251bed18e3ba26c2b`. The API and OPA remain staged/live as separate states, and the API remains in maintenance mode. The staged configuration was not accepted. This correction supersedes contradictory runner-command and main-SHA claims in earlier dated notes; those notes remain historical records, not current state.
+This correction is retained as a historical record. It is superseded by the current verification snapshot at the top of this document. The earlier read-only refresh observed `main` at `1bd935d8e7f50175035b3a6e271d29bf467b8f97`. The production runner's live and staged start command is `/opt/paca-venv/bin/python /app/railway_prototype_backup.py`, not `/bin/true`; its staged source pin is `91984d558ec544867232aef251bed18e3ba26c2b`. The API and OPA remain staged/live as separate states, and the API remains in maintenance mode. The staged configuration was not accepted. This correction supersedes contradictory runner-command and main-SHA claims in earlier dated notes; those notes remain historical records, not current state.
 
 The PostgreSQL volume is 500 MB with approximately 111.94 MB used at the refresh. Railway-native volume backup listing is empty and PITR is disabled. The object bucket `paca-prod-backups` was preserved; bucket existence alone does not prove object integrity or restoreability. No backup was created/deleted, no object was deleted, and no database migration was run.
