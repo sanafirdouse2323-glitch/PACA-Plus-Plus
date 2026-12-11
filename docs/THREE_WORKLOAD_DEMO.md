@@ -31,7 +31,7 @@ This is a synthetic integration test, not a live customer deployment. Keycloak c
 
 ## Prerequisites
 
-Use Linux, macOS, or WSL2 with Docker Desktop/Engine and Docker Compose V2 available to the shell. The runner requires Python 3.11 or newer and these Python packages: `httpx`, `psycopg`, `pytest`, `langgraph` and `langchain_core`.
+Use Linux, macOS, or WSL2 with Docker Desktop/Engine and Docker Compose V2 available to the shell. The locked combined environment uses Python 3.12 and uv 0.13.14; `uv sync --project ci --locked` installs the required `httpx`, `psycopg`, `pytest`, `langgraph` and `langchain_core` dependencies.
 
 From the repository root:
 

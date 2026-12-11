@@ -130,7 +130,7 @@ This separate deployment path uses an OIDC provider that you administer or are a
 
 ### 1. Configure and start the gateway
 
-Requirements: Python 3.11+, Docker Engine/Desktop with Compose v2, and an HTTPS OIDC discovery endpoint.
+Requirements: uv 0.13.14 with Python 3.12 available for the locked combined environment, Docker Engine/Desktop with Compose v2, and an HTTPS OIDC discovery endpoint. The production-service package itself supports Python 3.11+.
 
 From the repository root:
 

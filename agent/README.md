@@ -91,7 +91,7 @@ strict Pydantic argument schema, extracts the resource ID, then calls the produc
 gateway's `authorize()` and `execute()` endpoints. The model cannot choose an arbitrary
 action, resource route, endpoint URL, or unregistered tool name.
 
-Install the locked integration dependencies from the repository root with uv 0.13.6:
+Install the locked integration dependencies from the repository root with uv 0.13.14:
 
 ```sh
 uv sync --project agent --locked --extra test
