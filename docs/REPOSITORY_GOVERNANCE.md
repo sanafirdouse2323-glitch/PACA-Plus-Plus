@@ -2,9 +2,9 @@
 
 ## Current repository state
 
-As of 11 December 2026, the GitHub branch metadata for `main` explicitly reports `protected=false`, `protection.enabled=false`, and required-status-check enforcement `off` with no contexts; the repository-rulesets collection is empty. The separate classic branch-protection details endpoint returns HTTP 403 through this connection, but the readable branch metadata is sufficient to conclude that **no active `main` branch protection or required-check enforcement is configured**. Do not rely on CI as a merge gate until an owner/admin creates and verifies a ruleset or branch-protection policy. The CODEOWNERS file routes review requests but does not enforce them.
+Verified 11 December 2026 against exact main `f7278e916134e541fb2ec89ff209fa4c9e7bbcab`: five push workflow suites passed, there are zero open pull requests, and 173 branch refs exist. See `docs/SECURITY_AUDIT.md` for exact run IDs and `docs/BRANCH_HYGIENE.md` for branch-retention rules.
 
-The connected GitHub integration cannot verify or change the classic branch-protection settings. A repository owner/admin must inspect GitHub **Settings → Rules → Rulesets** and **Settings → Branches** directly, then configure the controls below. Do not treat a checked-in document, CODEOWNERS file, or green workflow run as merge enforcement.
+The GitHub branch metadata reports `main.protected=false`, protection disabled, and required-status-check enforcement off; the repository-rulesets collection is empty. The connected GitHub integration does not expose a branch-protection/ruleset write operation. Therefore **main is not protected and green CI is not an enforced merge gate**. A repository owner/admin must configure and verify the remote ruleset in GitHub Settings. This file and CODEOWNERS do not enforce anything remotely.
 
 ## Recommended `main` ruleset
 
@@ -12,14 +12,13 @@ Target branch: `main`.
 
 Enable:
 - Require a pull request before merging.
-- Require the required status checks listed below.
+- Require the successful functional and security workflow checks listed below.
 - Require branches to be up to date before merging.
 - Block force pushes and branch deletion.
-- Require linear history if the repository's selected merge strategy is compatible.
-- Restrict bypass privileges to the minimum number of repository administrators; record any emergency bypass.
+- Restrict bypass privileges to the minimum number of repository administrators; record emergency bypasses.
+- Require one independent approval only when a second trusted reviewer exists. Do not create a self-approval deadlock in a single-maintainer repository.
 
-Required check names from the current workflows:
-- `PACA++ interactive demo checks / test`
+Expected check contexts (select the exact names from a successful pull-request run; do not use historical or skipped contexts):
 - `PACA++ compiler regression checks / compiler-regressions`
 - `PACA++ LangGraph adapter checks / langgraph-adapter`
 - `PACA++ production-service checks / python-and-postgres`
@@ -34,8 +33,13 @@ Required check names from the current workflows:
 - `PACA++ security and supply-chain analysis / Python dependency audit (backup-runner)`
 - `PACA++ security and supply-chain analysis / Python dependency audit (agent-runtime)`
 - `PACA++ security and supply-chain analysis / Python dependency audit (prototype)`
+- `PACA++ security and supply-chain analysis / Python dependency audit (legacy-policy-engine)`
+- `Interactive demo checks / test`
 
-Select these exact contexts from successful PR runs when configuring the ruleset. The connected integration cannot enforce them. Require the security/supply-chain checks as well as functional tests; do not treat a workflow suite as complete when any child job is skipped or still running.
+The interactive-demo workflow is being changed to run on every pull request targeting `main` and every push to `main`; its prior path filters made it unsuitable as an unconditional required check. Confirm its exact check context after the reconciliation PR completes. If any workflow is intentionally skipped or conditional, do not require its missing context unconditionally.
+
+The detailed classic branch-protection endpoint is unavailable to this integration. Do not claim a ruleset has been enabled until the owner/admin verifies it in GitHub and a deliberately failing test branch demonstrates that required checks block merging.
+
 ## Review policy
 
 `.github/CODEOWNERS` routes ownership review requests to the repository maintainer. In a single-maintainer repository this does not create independent review. Require an additional approval only when a second trusted maintainer/reviewer is available; do not configure a self-approval requirement that makes the repository impossible to merge. Security-sensitive changes should be reviewed by someone other than the author whenever feasible.
