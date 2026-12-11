@@ -70,6 +70,12 @@ def test_matches_operator_rejects_non_string_operands():
         _compare(object(), "matches", "value")
 
 
-def test_matches_operator_times_out_on_pathological_backtracking_pattern():
-    with pytest.raises(ValueError, match="exceeded its time budget"):
-        _compare("a" * 4096 + "!", "matches", r"^(a+)+$")
+def test_matches_operator_uses_linear_time_engine_for_nested_quantifiers():
+    assert _compare("a" * 8191 + "!", "matches", r"^(a+)+$") is False
+
+
+def test_matches_operator_rejects_backtracking_only_constructs():
+    with pytest.raises(ValueError, match="invalid or unsupported"):
+        _compare("report-42", "matches", r"(?=report-)report-[0-9]+")
+    with pytest.raises(ValueError, match="invalid or unsupported"):
+        _compare("aa", "matches", r"^(a)\\1$")
