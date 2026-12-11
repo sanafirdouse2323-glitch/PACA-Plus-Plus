@@ -13,4 +13,4 @@ python -m pip install -e ".[dev]"
 python -m pytest tests -q
 ```
 
-Policy files read through either `paca.parser.parse_policy_file` or `paca.compiler.parse_policy_file` are limited to 1 MiB. This is a parser input bound, not a complete policy-language resource budget or a production authorization guarantee.
+Policy files read through either `paca.parser.parse_policy_file` or `paca.compiler.parse_policy_file` are limited to 1 MiB. The experimental `matches` operator uses the `regex` package with a 50 ms execution timeout, a 256-character pattern limit, and an 8,192-character input limit. It rejects non-string operands and raises evaluation errors for invalid patterns, timeouts, and oversized values; these errors must not be interpreted as permit decisions. These bounds mitigate one regex denial-of-service path but do not make this experimental evaluator a production authorization engine or a complete policy-language resource budget.
