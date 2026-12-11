@@ -97,7 +97,7 @@ The `production_service/` package contains:
 - The database append-only audit trigger constrains the runtime role; it is not immutable against a privileged database administrator. Independent retention requires operating and verifying the separate export destination.
 - OAuth token audience/resource acceptance, client registration, key/secret custody and server-side token validation remain deployment responsibilities.
 - The current FastAPI request path does **not** invoke `DPoPValidator`. The DPoP module is a standalone utility with unit tests, not an active sender-constrained-token control in the gateway.
-- The current FastAPI request path does **not** wire `TraceparentParser` into middleware or propagate W3C trace context across OPA, PostgreSQL and downstream adapters. The telemetry module is a standalone utility with unit tests, not an end-to-end tracing implementation.
+- **Historical finding at the implementation baseline reviewed above:** the FastAPI request path did not wire `TraceparentParser` into middleware or propagate W3C trace context. This follow-up hardening change adds request-ID and W3C trace-context middleware, propagates unique child traceparent values to OPA and HTTP adapters, emits allow-listed JSON request logs, and exposes optional authenticated Prometheus counters/histograms. It does not add a full OpenTelemetry SDK/exporter, database spans, or tenant-level rate/quota enforcement.
 - The former `production_service/compose.sandbox.yaml` profile was stale: it referenced a missing `agent/Dockerfile` and old gateway environment-variable names. It is removed from the supported path. The separate `agent/security_harness/` is a test harness using a mock gateway and synthetic services, not a production gateway deployment.
 
 ## 4. Prototype review
@@ -159,7 +159,7 @@ The baseline review found the following inconsistencies:
 |---|---|---|
 | `production_service/compose.sandbox.yaml` | Broken/stale Compose profile: missing `agent/Dockerfile`, old OIDC variable names and no current CI validation | Remove; point readers to the separate, explicitly scoped test harness |
 | Duplicate remote OPA paragraph in `production_service/README.md` | Same operational instruction repeated twice | Keep one copy |
-| `production_service/paca_service/dpop.py` and `telemetry.py` | Not imported by the current gateway request path, but each has its own unit tests and a discrete utility API | Retain as standalone utilities; do not advertise as active controls |
+| `production_service/paca_service/dpop.py` and `telemetry.py` | DPoP remains a standalone utility. `telemetry.py` is wired for request IDs, W3C trace-context propagation, JSON request logs and optional authenticated Prometheus metrics; it is not a full OpenTelemetry SDK/exporter | Retain; advertise only the request-correlation and metrics behavior actually wired |
 | `archive/paca-plus-plus-new/snapshot/` | Text-only recovery archive, not live Python source | Retain as an explicitly scoped archive |
 | `compiler/` and `legacy_policy_engine/` | Different experimental parser/emitter and legacy policy-engine scopes; the legacy package is separately named and has independent CI tests | Retain as separate packages; neither is a duplicate or runtime dependency of the production gateway |
 | `prototype/THREAT_MODEL.md` | Intentionally covers only the legacy in-memory engine | Retain; its scope is correctly explicit |
@@ -314,29 +314,79 @@ These responses are consistent with the configured maintenance listener: only `G
 
 The API is behaving consistently with its deliberate maintenance lockout, not serving the normal gateway. The runner deployment statuses alone did not yield backup or audit evidence. Keep the API in maintenance mode, do not accept the staged API/OPA patch, and do not execute migration preflight as the final approved digest or apply DDL until a verifiable encrypted backup/restore and the external legacy-consumer attestation are obtained.
 
-## 14. Backup recovery-integrity follow-up (11 December 2026)
 
-### Confirmed code-level gap
+## 14. Legacy risk-register migration correction (10 December 2026)
 
-The current `production_service/scripts/railway_prototype_backup.py` implementation records `user_object_count` in each database manifest. Its `restore_test()` compares only the restored PostgreSQL catalogue-object count with that manifest value. This confirms an object-inventory match; it does not compare source and restored table rows or values. Consequently, the existing `PACA_PROTOTYPE_BACKUP_RESTORE_PASS` event is not sufficient evidence of complete data equivalence.
+This section supersedes the earlier backup and migration status statements where they conflict with the newer evidence below. Sections 11–13 remain historical snapshots of the earlier inspection points.
 
-A remediation work item is tracked in [issue #135](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/issues/135). The required design must bind `pg_dump` and source fingerprints to the same exported MVCC snapshot, stream deterministic fingerprints without exposing row contents, cover all data classes included by the dump (including partitioned/inherited tables and large objects), compare exact restored relation sets/counts/digests, and explicitly distinguish legacy v1 object-only evidence from full data-integrity verification. It must fail closed and include PostgreSQL integration tests for concurrent writes and adversarial data mismatches.
+### Confirmed live legacy risk schema
 
-No backup-helper implementation change or production backup was performed as part of this follow-up. No evidence of complete source-to-restore data equivalence is currently available.
+The read-only PostgreSQL catalogue inventory used for the migration review confirmed:
 
-### Current GitHub and Railway observations
+- `public.ai_risks` is the older risk-register shape: `application_id` is text, and the table has legacy `severity`, `mitigation`, `owner_id` and `residual_risk` columns. Its validated foreign key targets `public.ai_applications_legacy(tenant_id, application_id)`.
+- `public.ai_risk_history` is the corresponding older history shape, including `reviewer_id`, `severity` and `residual_risk`. Its validated foreign key targets `public.ai_risks(risk_id)`.
+- Both relations have forced row-level security and tenant-isolation policies. The inventory found no non-internal triggers or sequence dependencies on these two relations. The only observed inbound foreign key to `ai_risks` is the legacy history relation; no inbound foreign key to `ai_risk_history` was listed.
+- The current application schema expects a different UUID-backed, tenant-scoped risk register. `CREATE TABLE IF NOT EXISTS` alone cannot upgrade the existing legacy table shape.
 
-- Repository `main` was observed at `f44899cc98048f009d94a948423d2062e17d0349`.
-- PR #128, head `1144051296ee68e0489d1caad839a381b980a78e`, remains open and unmerged. Its seven current-head checks completed successfully. It is migration-preservation code, not a production migration or recovery attestation.
-- PR #134, head `4386c7b3ced95d55aa21b84a944c5714c891c2b3`, remains an open draft and unmerged. Its 17 current-head check runs completed successfully. Passing checks do not establish production deployment or independent security review.
-- Railway production reports all four services online, no active warnings or critical alerts, and no recent failed deployments in the inspected 24-hour window. The one-shot migration runner has no running replica after its successful execution.
-- The nine-change Railway environment patch remains staged. It was not accepted or deployed.
-- The latest runner deployment log contains a read-only `PACA_MIGRATION_PREFLIGHT_PASS` inventory with `apply_mode=false`; it is not evidence of a backup or restore. The inventory does not establish a current digest-bound migration preflight from PR #128's branch bundle.
-- The runner's variable values are redacted in the connected inspection. Their mode and key-custody values therefore cannot be inferred from the variable-name inventory.
+This is a concrete migration compatibility issue, not evidence that the legacy rows are corrupt. The safe response is to preserve both existing relations, their FK relationship, indexes, policies and rows under archive names, then create the current schema separately.
 
-### Decision and safety boundary
+### Corrective change under validation
 
-Keep production schema unchanged and the API in its maintenance configuration. Do not accept the staged Railway patch, change runner flags, trigger a backup, deploy a candidate, or run migration DDL on the basis of the evidence above. Before migration, require the corrected and tested data-integrity verifier, verified encryption-key custody, a fresh encrypted backup with independently validated isolated restore, the exact current digest-bound migration preflight, external legacy-consumer attestation, and explicit operational approval.
+PR #128 — [Preserve legacy AI risk register during schema migration](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/pull/128) — adds:
 
-This is an evidence update and defect record, not a claim that the backup defect is fixed, the production database is recoverable, or PACA++ is production-certified.
+- Read-only preflight recognition of both legacy risk table shapes and their row counts, with those counts included in the preflight digest and postflight equality checks.
+- Fail-closed handling for ambiguous archive-name collisions, mismatched risk/history shapes, unexpected foreign-key dependents, and a missing or incorrectly mapped validated legacy risk-to-application foreign key. The migration checks catalog column identities, not rendered constraint text.
+- Transactional renaming to `ai_risks_legacy` and `ai_risk_history_legacy`; the history FK remains attached to the archived risk relation. Legacy indexes are renamed deterministically to avoid collisions with the new tables' index names.
+- Ownership reassignment and revocation of table-level and explicit column-level PUBLIC/runtime grants. Existing RLS policies remain attached to the archived relations.
+- Expanded pre-upgrade dependency/privilege and backup inventories.
+- PostgreSQL 18 workflow and backup/restore fixtures covering seeded legacy rows, both RLS policies, FK preservation, all legacy indexes, ownership and ACL cleanup.
 
+PR #128 was merged into main at commit 9da971142fe7e84b29dab1470a8736f9ea03dee6. All four required workflows passed on its exact PR head before merge. Four post-merge workflows were triggered on the merge commit; their final results must be checked separately. This code merge does not authorize production DDL.
+
+### Backup, restore and migration status
+
+The application-managed encrypted backup runner subsequently produced verifiable evidence:
+
+- Backup object: `paca-prototype/postgres-20261210T072055Z-011aabfec0484eec9658287ee705b4b0.pacaenc`.
+- Encrypted object SHA-256: `e9f9aafcf918f733a8ca7558f1ffc5e37f6f9b0ffdd1679464591474d3e0a30d`.
+- The runner reported a successful encrypted-object audit and isolated temporary PostgreSQL restore, including decryption and restoration. Three backup/evidence pairs were authenticated by the runner.
+
+These are application-managed encrypted backup/restore results, not Railway-native volume snapshots. Railway's native volume-backup listing remained empty. Preserve the object and evidence pairs; do not infer that this replaces independent retention/key-custody review.
+
+The earlier preflight digest `9b26c36c354c458acd674f74d7102ddfea4f0183ecf41fbfddc01aabc59e0178` predates the risk-archive correction and is **not** the final migration digest. PR #128 is now merged. Generate a fresh read-only preflight against the exact merged main commit and reviewed migration bundle; verify the dependency inventory and row counts before any apply-mode authorization.
+
+### Outstanding production gates
+
+- External legacy-consumer attestation is still outstanding. The catalogue/source inventory does not prove that no dormant external integration, operator script, scheduled job or client uses the legacy relations. Do not set the attestation variable on inference.
+- PR #112 remains open and diverged from current main; its historical workflow results are not current-base validation. PR #113 is closed unmerged and must not be reported as merged. The current main contains a later operations/observability hardening commit (4b616aefb8e5b61f7902aac6a2d1836a6e43cffc); its content must be treated as existing main-branch work when reconciling the remaining candidates.
+- The live API remains on the maintenance listener, pinned to `08b8c90f09586d1caa85c3720958cb5d7e54b4de`; OPA remains on its separate branch. No matched current-main API/OPA release has been activated.
+- No production schema DDL, data conversion, migration apply, or live protected authorization/execution smoke test has been performed.
+
+### Decision
+
+The backup and isolated-restore gate is evidenced. PR #128's legacy risk migration correction is merged into main; its post-merge workflow verification was still pending at the time of this record. External-consumer attestation, reconciliation of the remaining PRs, a matched current-main API/OPA release, a fresh post-correction migration digest and production approval remain outstanding. Keep the API in maintenance mode and do not run production DDL or protected execution tests until those gates are closed.
+
+
+## 15. Backup data-integrity implementation and production evidence boundary (11 December 2026)
+
+### Code-level remediation now present on main
+
+The merged main backup helper includes a version-2 logical data-integrity verification path:
+
+- open_exported_snapshot() starts a read-only repeatable-read transaction and exports one MVCC snapshot.
+- pg_dump receives that exact exported snapshot, and fingerprint_database() computes the source fingerprint while the snapshot remains open.
+- Sequence state is checked before and after dump and fingerprinting because PostgreSQL sequence state is not MVCC-versioned; an observed sequence advance fails the backup attempt closed.
+- The deterministic SHA-256 fingerprint covers non-system ordinary and unlogged tables (read with ONLY to avoid double-counting partition/inheritance hierarchies), materialized views, sequence definitions/current state, and large-object metadata/pages. Foreign tables are rejected rather than silently omitted.
+- During isolated restore, version-2 manifests require a source fingerprint and the restored database is fingerprinted again. A mismatch fails restore verification. Version-1 manifests remain explicitly limited to object-inventory verification and are not upgraded into full data-integrity evidence.
+
+The implementation and PostgreSQL integration tests are code-level evidence. They do not, by themselves, prove that a new version-2 backup was created and restored successfully from the live Railway database, that production encryption-key custody and S3 retention are correct, or that an independent recovery exercise has passed.
+
+### Production evidence qualification
+
+At the latest Railway inspection after the PR #128 merge, the one-shot runner's latest deployment was still commit b3e4327f38b57f71835b833cb1eafe2a1c67c4c9; no deployment of the merged version-2 helper or corresponding live version-2 restore evidence was observed. The historical encrypted backup/evidence pairs recorded above must not be treated as proof of version-2 source-to-restore data equivalence.
+
+The production API remains on its maintenance configuration, and the staged Railway patch remains untouched. No production migration DDL, API release cutover, secret change, backup deletion, volume change, or Railway plan upgrade was performed by the PR #128 merge.
+
+### Decision
+
+Treat the version-2 verifier as implemented in repository code, pending post-merge CI confirmation and a controlled, explicitly approved production recovery exercise. Keep migration apply mode disabled until the external legacy-consumer attestation, fresh digest-bound preflight, verified key custody, independent restore review, maintenance window, and operational approval are all documented.
