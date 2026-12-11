@@ -269,3 +269,42 @@ jobs:
           path: "*.spdx.json"
           if-no-files-found: error
           retention-days: 30
+
+  commit-generated-uv-locks:
+    name: Commit generated uv lockfiles for the trusted integration branch
+    needs: dependency-lock-generation
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'hardening/enterprise-opa-langgraph-integration-2026-12-10'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Check out the trusted pull-request branch
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.pull_request.head.ref }}
+          persist-credentials: true
+      - name: Download generated dependency locks
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: paca-hash-locked-dependencies
+          path: artifact
+      - name: Commit only the generated uv lockfiles
+        env:
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+        run: |
+          cp artifact/agent/uv.lock agent/uv.lock
+          cp artifact/ci/uv.lock ci/uv.lock
+          cp artifact/generated-locks/uv-bootstrap.txt agent/uv-bootstrap.lock
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add agent/uv.lock ci/uv.lock agent/uv-bootstrap.lock
+          if git diff --cached --quiet; then
+            echo "Generated uv locks already match the branch."
+          else
+            git commit -m "Add hash-locked uv environments for LangGraph"
+            git push origin "HEAD:${BRANCH}"
+          fi
