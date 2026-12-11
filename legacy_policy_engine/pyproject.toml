@@ -20,7 +20,7 @@ classifiers = [
   "Operating System :: OS Independent",
 ]
 
-dependencies = ["regex==2026.12.10"]
+dependencies = ["google-re2==1.1.20261208"]
 
 [project.optional-dependencies]
 dev = ["pytest==9.2.0"]
