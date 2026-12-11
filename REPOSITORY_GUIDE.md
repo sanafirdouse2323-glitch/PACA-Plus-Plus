@@ -45,6 +45,6 @@ OPA is the policy decision point. The FastAPI service is the policy enforcement 
 
 ## Change-control rule
 
-A change to authorization, trusted context, permit binding, execution state, database grants/RLS, adapter dispatch, or audit integrity must include focused regression tests and an updated threat-model/operations note where the trust boundary changes. Run all relevant GitHub Actions workflows on the exact commit. The repository's main branch currently has no required status-check ruleset; repository owners must enable branch protection in GitHub settings before CI becomes an enforced merge gate.
+A change to authorization, trusted context, permit binding, execution state, database grants/RLS, adapter dispatch, or audit integrity must include focused regression tests and an updated threat-model/operations note where the trust boundary changes. Run all relevant GitHub Actions workflows on the exact commit. The current `main` branch-protection state is unverified: the connected integration could not read the classic branch-protection endpoint. Repository owners must inspect GitHub Rulesets and Branches settings directly and confirm required status checks before treating CI as an enforced merge gate.
 
 Do not move or delete experimental components as a cosmetic cleanup. Archive/removal requires a separately reviewed import/dependency check, migration note and compatibility decision.
