@@ -157,3 +157,14 @@ def test_nginx_access_log_omits_raw_request_target():
     access_log_format = config[start:end]
     assert "$uri" not in access_log_format
     assert "$request_uri" not in access_log_format
+
+
+def test_agent_demo_proxy_overwrites_client_forwarded_for():
+    config_path = (
+        Path(__file__).resolve().parents[1]
+        / "agent-host-demo"
+        / "nginx.conf"
+    )
+    config = config_path.read_text(encoding="utf-8")
+    assert "proxy_set_header X-Forwarded-For $remote_addr;" in config
+    assert "$proxy_add_x_forwarded_for" not in config
