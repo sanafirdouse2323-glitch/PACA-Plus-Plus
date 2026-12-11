@@ -926,7 +926,11 @@ def audit_stored_backups(s3, bucket: str, key: bytes) -> dict:
     # An empty inventory is not evidence of a complete restore. Require at
     # least one audited backup and at least one verified restored database
     # for every backup before emitting a full data-integrity PASS.
-    legacy_incomplete = not audited or any(
+    # An unpaired encrypted backup is still part of the bucket inventory.
+    # It has no authenticated restore evidence, so the inventory as a whole
+    # cannot be represented as fully integrity-verified. Preserve it for
+    # operator investigation; this audit is read-only and never deletes it.
+    audit_incomplete = bool(orphan_backup_keys) or not audited or any(
         not item["restore_test"].get("restored_databases")
         or not all(
             database.get("data_integrity_verified") is True
@@ -937,9 +941,9 @@ def audit_stored_backups(s3, bucket: str, key: bytes) -> dict:
     report = {
         "event": (
             "PACA_PROTOTYPE_BACKUP_AUDIT_INCOMPLETE"
-            if legacy_incomplete else "PACA_PROTOTYPE_BACKUP_AUDIT_PASS"
+            if audit_incomplete else "PACA_PROTOTYPE_BACKUP_AUDIT_PASS"
         ),
-        "full_data_integrity_verified": not legacy_incomplete,
+        "full_data_integrity_verified": not audit_incomplete,
         "audited_backup_count": len(audited),
         "orphan_backup_objects_without_evidence": orphan_backup_keys,
         "audited_backups": audited,
