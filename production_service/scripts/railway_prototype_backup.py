@@ -900,6 +900,7 @@ def audit_stored_backups(s3, bucket: str, key: bytes) -> dict:
                     "paca-postgresql-prototype-backup-v2",
                 }
                 or not isinstance(manifest.get("databases"), list)
+                or not manifest["databases"]
                 or len(manifest["databases"]) != evidence.get("database_count")
             ):
                 raise RuntimeError("backup manifest does not match recovery evidence")
@@ -922,10 +923,14 @@ def audit_stored_backups(s3, bucket: str, key: bytes) -> dict:
                 "restore_test": restore_result,
             })
 
-    legacy_incomplete = any(
-        not all(
+    # An empty inventory is not evidence of a complete restore. Require at
+    # least one audited backup and at least one verified restored database
+    # for every backup before emitting a full data-integrity PASS.
+    legacy_incomplete = not audited or any(
+        not item["restore_test"].get("restored_databases")
+        or not all(
             database.get("data_integrity_verified") is True
-            for database in item["restore_test"].get("restored_databases", [])
+            for database in item["restore_test"]["restored_databases"]
         )
         for item in audited
     )
