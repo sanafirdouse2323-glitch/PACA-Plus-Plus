@@ -43,6 +43,14 @@ The backend demonstration uses three synthetic applications: Synthetic Customer 
 
 **Start here:** [Repository/component guide](REPOSITORY_GUIDE.md) · [Seven-layer architecture diagrams](docs/ARCHITECTURE_DIAGRAMS.md) · [HTTP API reference](docs/API_REFERENCE.md) · [Adapter development](docs/ADAPTER_DEVELOPMENT.md) · [Policy authoring](docs/POLICY_AUTHORING.md) · [Repository governance](docs/REPOSITORY_GOVERNANCE.md) · [Three-workload reviewer runbook](docs/THREE_WORKLOAD_DEMO.md) · [Production deployment](production_service/DEPLOYMENT.md) · [Security review](docs/SECURITY_AUDIT.md).
 
+## Current verification and deployment state — 11 December 2026
+
+Current GitHub `main` is `f7278e916134e541fb2ec89ff209fa4c9e7bbcab`; all five main push workflow suites passed on that exact commit. PR #134, #158 and #165 are merged; no PRs are currently open. This is CI evidence only, not a live production approval.
+
+The Railway backend remains restricted: the API is intentionally in maintenance mode and normal protected-action routes return 503; live OPA is 1.21.3 on the private `opa` endpoint; PostgreSQL 18.7 is online. The 16-change Railway candidate has its API, OPA and runner source pins refreshed to exact current main, but it remains staged and has not been deployed. No live backup/restore or migration approval is established. See the [current security evidence](docs/SECURITY_AUDIT.md) and [Railway runbook](production_service/docs/RAILWAY_PROTOTYPE_RUNBOOK.md) before any operational change.
+
+GitHub main-branch protection is not enabled. The interactive-demo check is being made unconditional on main PRs so it can be a reliable required check. The repository has 173 branch refs; see [branch hygiene](docs/BRANCH_HYGIENE.md). No branch deletion or license selection has been performed.
+
 ## Core authorization flow
 
 The production gateway implements a two-phase protocol:
