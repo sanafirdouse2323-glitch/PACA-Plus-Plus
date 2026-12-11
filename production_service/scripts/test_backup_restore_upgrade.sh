@@ -386,7 +386,7 @@ SELECT
      AND column_name='history_id'),
   (SELECT count(*)=1
    FROM public.ai_risk_history_legacy
-   WHERE history_id='00000000-0000-4000-8000-000000007001'::uuid
+   WHERE history_id='00000000-0000-4000-8000-000000001b59'::uuid
      AND reviewer_id='legacy-risk-reviewer'),
   (SELECT count(*)=1
    FROM pg_constraint
