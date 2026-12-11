@@ -1,13 +1,13 @@
 from __future__ import annotations
 
-import regex as bounded_regex
+import re2 as bounded_re2
 from typing import Any, Dict, Iterable, List
 
 from .ast import EvaluationResult, Expression, Policy, ProvenanceRecord
 
 MAX_REGEX_PATTERN_LENGTH = 256
 MAX_REGEX_INPUT_LENGTH = 8192
-REGEX_TIMEOUT_SECONDS = 0.05
+RE2_MAX_MEMORY_BYTES = 256 * 1024
 
 
 def _lookup(context: Dict[str, Any], entity: str, attribute: str) -> Any:
@@ -66,17 +66,16 @@ def _compare(actual: Any, operator: str, expected: Any) -> bool:
             raise ValueError("Policy regular-expression pattern exceeds the configured size limit.")
         if len(actual) > MAX_REGEX_INPUT_LENGTH:
             raise ValueError("Policy regular-expression input exceeds the configured size limit.")
+        options = bounded_re2.Options()
+        options.max_mem = RE2_MAX_MEMORY_BYTES
+        options.log_errors = False
         try:
-            return bounded_regex.search(
-                expected, actual, timeout=REGEX_TIMEOUT_SECONDS
-            ) is not None
-        except TimeoutError as exc:
-            # A timeout is an evaluation error, never a false comparison or permit.
-            raise ValueError(
-                "Policy regular-expression evaluation exceeded its time budget."
-            ) from exc
-        except bounded_regex.error as exc:
-            raise ValueError("Policy regular-expression pattern is invalid.") from exc
+            # RE2 guarantees linear-time matching; it deliberately rejects
+            # backreferences and look-around constructs that require backtracking.
+            compiled = bounded_re2.compile(expected, options=options)
+            return compiled.search(actual) is not None
+        except (bounded_re2.error, UnicodeError) as exc:
+            raise ValueError("Policy regular-expression pattern is invalid or unsupported.") from exc
     raise ValueError(f"Unsupported operator: {operator!r}")
 
 
