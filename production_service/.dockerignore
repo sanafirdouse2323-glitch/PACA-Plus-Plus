@@ -1,0 +1,8 @@
+# The API build context is production_service/, not the repository root.
+# Default-deny all context files and allow only the inputs copied by Dockerfile.
+**
+!Dockerfile
+!pyproject.toml
+!requirements.lock
+!paca_service/
+!paca_service/**
