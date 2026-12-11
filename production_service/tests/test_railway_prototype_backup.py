@@ -226,12 +226,13 @@ def test_audit_stored_backups_verifies_pair_and_repeats_isolated_restore(
     report = backup.audit_stored_backups(FakeS3(), "test-bucket", key)
     output = json.loads(capsys.readouterr().out)
 
-    assert report["event"] == "PACA_PROTOTYPE_BACKUP_AUDIT_PASS"
+    assert report["event"] == "PACA_PROTOTYPE_BACKUP_AUDIT_INCOMPLETE"
+    assert report["full_data_integrity_verified"] is False
     assert report["audited_backup_count"] == 1
     assert report["audited_backups"][0]["object_key"] == backup_key
     assert report["audited_backups"][0]["restore_test"] == restored
     assert report["orphan_backup_objects_without_evidence"] == []
-    assert output["event"] == "PACA_PROTOTYPE_BACKUP_AUDIT_PASS"
+    assert output["event"] == "PACA_PROTOTYPE_BACKUP_AUDIT_INCOMPLETE"
 
 
 def test_load_encryption_key_requires_exactly_256_bits() -> None:
@@ -453,8 +454,16 @@ def test_audit_stored_backups_reports_orphan_without_deleting_it(
     assert output["backup_objects_without_evidence"] == [orphan_key]
 
 
+@pytest.mark.parametrize(
+    ("manifest_format", "expected_verified"),
+    [
+        ("paca-postgresql-prototype-backup-v1", False),
+        ("paca-postgresql-prototype-backup-v2", True),
+    ],
+)
 def test_restore_test_bounds_postgres_startup_and_redirects_server_log(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    manifest_format: str, expected_verified: bool,
 ) -> None:
     bundle_dir = tmp_path / "bundle"
     bundle_dir.mkdir()
@@ -482,13 +491,29 @@ def test_restore_test_bounds_postgres_startup_and_redirects_server_log(
     monkeypatch.setattr(backup.tempfile, "mkdtemp", fake_mkdtemp)
     monkeypatch.setattr(backup, "run", fake_run)
     monkeypatch.setattr(backup, "object_count", lambda db_url, env=None: 3)
+    expected_fingerprint = {
+        "algorithm": "sha256-paca-postgres-logical-dataset-v1",
+        "sha256": "a" * 64,
+        "relation_count": 1,
+        "row_count": 2,
+        "sequence_count": 0,
+        "large_object_count": 0,
+        "relations": [{"schema": "public", "name": "items", "kind": "r", "row_count": 2}],
+        "scope": "test fixture",
+    }
+    monkeypatch.setattr(backup, "fingerprint_database", lambda connection: expected_fingerprint)
     monkeypatch.setattr(backup.subprocess, "run", fake_subprocess_run)
 
     result = backup.restore_test(
         bundle_dir,
         {
+            "format": manifest_format,
             "databases": [
-                {"name": "postgres", "archive": "database-000.dump", "user_object_count": 3}
+                {
+                    "name": "postgres", "archive": "database-000.dump",
+                    "user_object_count": 3,
+                    **({"data_fingerprint": expected_fingerprint} if expected_verified else {}),
+                }
             ]
         },
     )
@@ -500,8 +525,76 @@ def test_restore_test_bounds_postgres_startup_and_redirects_server_log(
     assert start_command[start_command.index("-t") + 1] == "60"
     assert any(command[-1] == "stop" for command in stop_commands)
     assert stop_commands[0][stop_commands[0].index("-t") + 1] == "10"
-    assert result["restored_databases"] == [{"database": "postgres", "user_objects": 3}]
+    restored = result["restored_databases"][0]
+    assert restored["database"] == "postgres"
+    assert restored["user_objects"] == 3
+    assert restored["data_integrity_verified"] is expected_verified
+    assert restored["verification_level"] == (
+        "snapshot_consistent_logical_data" if expected_verified else "object_inventory_only"
+    )
     assert result["globals_export_present"] is True
+
+
+
+def test_exported_snapshot_fingerprint_is_stable_across_concurrent_commits() -> None:
+    """Use PostgreSQL CI to prove the fingerprint stays on its exported MVCC snapshot."""
+    database_url = os.environ.get("PACA_TEST_ADMIN_DATABASE_URL", "").strip()
+    if not database_url:
+        pytest.skip("requires the PostgreSQL 18 CI database fixture")
+
+    import uuid
+    import psycopg
+    from psycopg import sql
+
+    schema_name = "paca_backup_fp_" + uuid.uuid4().hex
+    with psycopg.connect(database_url) as setup:
+        setup.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema_name)))
+        setup.execute(
+            sql.SQL('CREATE TABLE {}.{} ("odd col" text, payload jsonb, raw bytea)').format(
+                sql.Identifier(schema_name), sql.Identifier("odd table")
+            )
+        )
+        setup.execute(
+            sql.SQL('INSERT INTO {}.{} VALUES (%s, %s::jsonb, %s), (%s, %s::jsonb, %s)').format(
+                sql.Identifier(schema_name), sql.Identifier("odd table")
+            ),
+            ("duplicate", '{"b":2,"a":1}', b"\\x00\\xff", "duplicate", '{"b":2,"a":1}', b"\\x00\\xff"),
+        )
+
+    snapshot_connection = None
+    try:
+        snapshot_connection, snapshot_id = backup.open_exported_snapshot(database_url)
+        assert snapshot_id
+        before = backup.fingerprint_database(snapshot_connection)
+        assert before["row_count"] >= 2
+        assert before["algorithm"] == "sha256-paca-postgres-logical-dataset-v1"
+
+        with psycopg.connect(database_url) as writer:
+            writer.execute(
+                sql.SQL('INSERT INTO {}.{} VALUES (%s, %s::jsonb, %s)').format(
+                    sql.Identifier(schema_name), sql.Identifier("odd table")
+                ),
+                ("committed-after-snapshot", '{"new":true}', b"\\x10"),
+            )
+
+        during = backup.fingerprint_database(snapshot_connection)
+        assert during == before
+
+        snapshot_connection.rollback()
+        snapshot_connection.close()
+        snapshot_connection = None
+        with psycopg.connect(database_url) as fresh:
+            after = backup.fingerprint_database(fresh)
+        assert after["sha256"] != before["sha256"]
+        assert after["row_count"] == before["row_count"] + 1
+    finally:
+        if snapshot_connection is not None:
+            snapshot_connection.rollback()
+            snapshot_connection.close()
+        with psycopg.connect(database_url) as cleanup:
+            cleanup.execute(
+                sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(schema_name))
+            )
 
 
 def test_backup_key_escrow_wraps_key_without_exposing_plaintext() -> None:
