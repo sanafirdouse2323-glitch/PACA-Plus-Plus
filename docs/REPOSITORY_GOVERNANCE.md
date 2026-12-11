@@ -4,6 +4,8 @@
 
 Verified 11 December 2026 against exact main `f7278e916134e541fb2ec89ff209fa4c9e7bbcab`: five push workflow suites passed, PR #166 is the only open pull request, and 174 branch refs exist (173 before creating this reconciliation branch). See `docs/SECURITY_AUDIT.md` for exact run IDs and `docs/BRANCH_HYGIENE.md` for branch-retention rules.
 
+PR #166 (`de8880b0438511e5b02c06666193f16136a05764`) was also checked on its exact pull-request head: all 18 reported check runs completed successfully (16 GitHub Actions checks and two GitHub Advanced Security checks). The PR is open, non-draft and mergeable, 33 commits ahead of `main` and zero behind, with no submitted reviews or review threads. These green results show successful CI on that SHA; they do not establish remote required-check enforcement.
+
 The GitHub branch metadata reports `main.protected=false`, protection disabled, and required-status-check enforcement off; the repository-rulesets collection is empty. The connected GitHub integration does not expose a branch-protection/ruleset write operation. Therefore **main is not protected and green CI is not an enforced merge gate**. A repository owner/admin must configure and verify the remote ruleset in GitHub Settings. This file and CODEOWNERS do not enforce anything remotely.
 
 ## Recommended `main` ruleset
@@ -18,25 +20,29 @@ Enable:
 - Restrict bypass privileges to the minimum number of repository administrators; record emergency bypasses.
 - Require one independent approval only when a second trusted reviewer exists. Do not create a self-approval deadlock in a single-maintainer repository.
 
-Expected check contexts (select the exact names from a successful pull-request run; do not use historical or skipped contexts):
-- `PACA++ compiler regression checks / compiler-regressions`
-- `PACA++ LangGraph adapter checks / langgraph-adapter`
-- `PACA++ production-service checks / python-and-postgres`
-- `PACA++ production-service checks / opa-policy`
-- `PACA++ production-service checks / containerized-agent-host-demo`
-- `PACA++ production-service checks / local-e2e-demo`
-- `PACA++ prototype and hardening checks / test-prototype`
-- `PACA++ security and supply-chain analysis / CodeQL Python analysis`
-- `PACA++ security and supply-chain analysis / Generate hash-locked dependency manifests`
-- `PACA++ security and supply-chain analysis / Container vulnerability inventory and SBOM`
-- `PACA++ security and supply-chain analysis / Python dependency audit (production-service)`
-- `PACA++ security and supply-chain analysis / Python dependency audit (backup-runner)`
-- `PACA++ security and supply-chain analysis / Python dependency audit (agent-runtime)`
-- `PACA++ security and supply-chain analysis / Python dependency audit (prototype)`
-- `PACA++ security and supply-chain analysis / Python dependency audit (legacy-policy-engine)`
-- `Interactive demo checks / test`
+Exact check-run contexts observed on PR #166's verified head `de8880b0438511e5b02c06666193f16136a05764` (select these names as displayed by GitHub; do not prepend workflow titles):
+- `compiler-regressions` (GitHub Actions)
+- `langgraph-adapter` (GitHub Actions)
+- `python-and-postgres` (GitHub Actions)
+- `opa-policy` (GitHub Actions)
+- `containerized-agent-host-demo` (GitHub Actions)
+- `local-e2e-demo` (GitHub Actions)
+- `test-prototype` (GitHub Actions)
+- `CodeQL Python analysis` (GitHub Actions)
+- `Generate hash-locked dependency manifests` (GitHub Actions)
+- `Container vulnerability inventory and SBOM` (GitHub Actions)
+- `Python dependency audit (production-service)` (GitHub Actions)
+- `Python dependency audit (backup-runner)` (GitHub Actions)
+- `Python dependency audit (agent-runtime)` (GitHub Actions)
+- `Python dependency audit (prototype)` (GitHub Actions)
+- `Python dependency audit (legacy-policy-engine)` (GitHub Actions)
+- `test` (GitHub Actions)
+- `CodeQL` (GitHub Advanced Security)
+- `Trivy` (GitHub Advanced Security)
 
-The interactive-demo workflow is being changed to run on every pull request targeting `main` and every push to `main`; its prior path filters made it unsuitable as an unconditional required check. Confirm its exact check context after the reconciliation PR completes. If any workflow is intentionally skipped or conditional, do not require its missing context unconditionally.
+The GitHub API reported all 18 of these check runs as `completed` with conclusion `success` on that exact head SHA. Where the ruleset UI offers an expected-app selector, keep each check tied to its observed originating app. Trivy is currently report-only (`exit-code: 0`, unfixed findings excluded): requiring its status enforces that the scan ran, not a vulnerability-severity threshold.
+
+The interactive-demo workflow now runs on every pull request targeting `main` and every push to `main`. Its exact check-run context on the verified PR #166 head is `test` (GitHub Actions). The workflow no longer depends on path filters, so this context was present and successful on the exact PR head.
 
 The detailed classic branch-protection endpoint is unavailable to this integration. Do not claim a ruleset has been enabled until the owner/admin verifies it in GitHub and a deliberately failing test branch demonstrates that required checks block merging.
 
