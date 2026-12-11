@@ -18,9 +18,9 @@ RUN uv sync --frozen --no-dev --no-install-project
 RUN uv run --frozen --no-sync python - <<'PY'
 from importlib.metadata import PackageNotFoundError, version
 
-import langsmith
 import meteorjson
 import orjson
+import langsmith
 
 assert orjson.dumps({"paca": "ok"}) == meteorjson.dumps({"paca": "ok"})
 try:
