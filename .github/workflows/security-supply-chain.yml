@@ -59,7 +59,7 @@ jobs:
         run: |
           uv lock --project agent
           uv sync --project agent --locked --group test --group security
-          uv run --project agent --locked python - <<'PY'
+          uv run --project agent --locked --extra test --extra security --no-sync python - <<'PY'
           from importlib.metadata import PackageNotFoundError, version
           try:
               version("orjson")
@@ -162,7 +162,7 @@ jobs:
         run: pip-audit --progress-spinner off --format json --output "pip-audit-${{ matrix.component }}.json"
       - name: Audit uv-managed LangGraph dependency graph
         if: matrix.component == 'agent-runtime'
-        run: uv run --project agent --locked pip-audit --local --progress-spinner off --format json --output "pip-audit-agent-runtime.json"
+        run: uv run --project agent --locked --extra security --no-sync pip-audit --local --progress-spinner off --format json --output "pip-audit-agent-runtime.json"
       - name: Upload dependency audit report
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
