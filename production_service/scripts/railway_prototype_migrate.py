@@ -1670,6 +1670,12 @@ def _verify_postflight(
         or admin_report.get("legacy_relations_owned_by_runtime") != []
         or admin_report.get("legacy_runtime_sequence_privileges") != []
         or admin_report.get("legacy_sequences_owned_by_runtime") != []
+        or admin_report.get("active_runtime_table_write_privileges") != []
+        or admin_report.get("active_runtime_column_privileges") != []
+        or admin_report.get("active_relations_owned_by_runtime") != []
+        or admin_report.get("active_runtime_sequence_privileges") != []
+        or admin_report.get("active_sequences_owned_by_runtime") != []
+        or admin_report.get("active_required_sequences_missing") != []
         or not isinstance(role, dict)
         or role.get("login") is not True
         or role.get("superuser") is not False
@@ -1704,6 +1710,12 @@ def _verify_postflight(
         or runtime_report.get("legacy_relations_owned_by_runtime") != []
         or runtime_report.get("legacy_runtime_sequence_privileges") != []
         or runtime_report.get("legacy_sequences_owned_by_runtime") != []
+        or runtime_report.get("active_runtime_table_write_privileges") != []
+        or runtime_report.get("active_runtime_column_privileges") != []
+        or runtime_report.get("active_relations_owned_by_runtime") != []
+        or runtime_report.get("active_runtime_sequence_privileges") != []
+        or runtime_report.get("active_sequences_owned_by_runtime") != []
+        or runtime_report.get("active_required_sequences_missing") != []
         or runtime_report.get("role_least_privilege") is not True
         or runtime_report.get("database_create") is not False
         or runtime_report.get("public_schema_usage") is not True
@@ -1736,6 +1748,12 @@ def _verify_postflight(
         "legacy_relations_owned_by_runtime": [],
         "legacy_runtime_sequence_privileges": [],
         "legacy_sequences_owned_by_runtime": [],
+        "active_runtime_table_write_privileges": [],
+        "active_runtime_column_privileges": [],
+        "active_relations_owned_by_runtime": [],
+        "active_runtime_sequence_privileges": [],
+        "active_sequences_owned_by_runtime": [],
+        "active_required_sequences_missing": [],
         "runtime_role": ROLE_NAME,
         "runtime_role_least_privilege": True,
         "private_key_store_inaccessible": True,
