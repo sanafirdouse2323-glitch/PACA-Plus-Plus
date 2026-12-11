@@ -1,6 +1,7 @@
 import pytest
 
 from paca import evaluate_policy
+from paca.ast import Expression, Policy
 from paca.evaluator_asp import _compare
 from paca.fuzzer import PolicyEngine as RegisteredPolicyEngine
 
@@ -79,3 +80,22 @@ def test_matches_operator_rejects_backtracking_only_constructs():
         _compare("report-42", "matches", r"(?=report-)report-[0-9]+")
     with pytest.raises(ValueError, match="invalid or unsupported"):
         _compare("aa", "matches", r"^(a)\1$")
+
+
+def test_regex_evaluation_error_propagates_instead_of_returning_a_permit():
+    policy = Policy(
+        name="invalid-regex",
+        action="readFile",
+        effect="permit",
+        expressions=[
+            Expression(
+                entity="user",
+                attribute="name",
+                operator="matches",
+                value=r"(?=admin)admin",
+            )
+        ],
+    )
+
+    with pytest.raises(ValueError, match="invalid or unsupported"):
+        evaluate_policy(policy, {"user": {"name": "admin"}})
