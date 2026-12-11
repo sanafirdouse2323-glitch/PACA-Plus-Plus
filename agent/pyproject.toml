@@ -29,5 +29,5 @@ packages = ["agent"]
 package-dir = { "agent" = "." }
 
 [tool.uv]
-required-version = "==0.13.6"
+required-version = "==0.13.14"
 exclude-dependencies = ["orjson"]
