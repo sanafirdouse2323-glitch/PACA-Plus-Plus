@@ -510,10 +510,27 @@ SELECT jsonb_build_object(
     'active_runtime_select_privileges_missing', (
         SELECT COALESCE(jsonb_agg(required.table_name ORDER BY required.table_name), '[]'::jsonb)
         FROM (VALUES
+            ('protected_resources'),
             ('ai_applications'),
             ('ai_application_reviews'),
             ('ai_risks'),
-            ('ai_risk_history')
+            ('ai_risk_history'),
+            ('ai_risk_mitigations'),
+            ('ai_risk_mitigation_history'),
+            ('ai_risk_mitigation_evidence'),
+            ('ai_risk_mitigation_evidence_history'),
+            ('security_alerts'),
+            ('security_alert_history'),
+            ('security_incidents'),
+            ('security_incident_history'),
+            ('ai_application_policies'),
+            ('ai_application_policy_versions'),
+            ('ai_application_policy_history'),
+            ('ai_policy_scope_assignments'),
+            ('ai_tenant_directory_members'),
+            ('ai_tenant_directory_settings'),
+            ('ai_tenant_directory_history'),
+            ('ai_risk_mitigation_evidence_blobs')
         ) AS required(table_name)
         LEFT JOIN pg_class AS relation
           ON relation.relnamespace = 'public'::regnamespace
@@ -528,10 +545,27 @@ SELECT jsonb_build_object(
         JOIN pg_namespace AS ns ON ns.oid = relation.relnamespace
         WHERE ns.nspname = 'public'
           AND relation.relname IN (
+              'protected_resources',
               'ai_applications',
               'ai_application_reviews',
               'ai_risks',
-              'ai_risk_history'
+              'ai_risk_history',
+              'ai_risk_mitigations',
+              'ai_risk_mitigation_history',
+              'ai_risk_mitigation_evidence',
+              'ai_risk_mitigation_evidence_history',
+              'security_alerts',
+              'security_alert_history',
+              'security_incidents',
+              'security_incident_history',
+              'ai_application_policies',
+              'ai_application_policy_versions',
+              'ai_application_policy_history',
+              'ai_policy_scope_assignments',
+              'ai_tenant_directory_members',
+              'ai_tenant_directory_settings',
+              'ai_tenant_directory_history',
+              'ai_risk_mitigation_evidence_blobs'
           )
           AND relation.relkind IN ('r', 'p')
           AND (
@@ -549,10 +583,27 @@ SELECT jsonb_build_object(
         JOIN pg_namespace AS ns ON ns.oid = relation.relnamespace
         WHERE ns.nspname = 'public'
           AND relation.relname IN (
+              'protected_resources',
               'ai_applications',
               'ai_application_reviews',
               'ai_risks',
-              'ai_risk_history'
+              'ai_risk_history',
+              'ai_risk_mitigations',
+              'ai_risk_mitigation_history',
+              'ai_risk_mitigation_evidence',
+              'ai_risk_mitigation_evidence_history',
+              'security_alerts',
+              'security_alert_history',
+              'security_incidents',
+              'security_incident_history',
+              'ai_application_policies',
+              'ai_application_policy_versions',
+              'ai_application_policy_history',
+              'ai_policy_scope_assignments',
+              'ai_tenant_directory_members',
+              'ai_tenant_directory_settings',
+              'ai_tenant_directory_history',
+              'ai_risk_mitigation_evidence_blobs'
           )
           AND relation.relkind IN ('r', 'p')
           AND (
@@ -568,10 +619,27 @@ SELECT jsonb_build_object(
         JOIN pg_roles AS owner_role ON owner_role.oid = relation.relowner
         WHERE ns.nspname = 'public'
           AND relation.relname IN (
+              'protected_resources',
               'ai_applications',
               'ai_application_reviews',
               'ai_risks',
-              'ai_risk_history'
+              'ai_risk_history',
+              'ai_risk_mitigations',
+              'ai_risk_mitigation_history',
+              'ai_risk_mitigation_evidence',
+              'ai_risk_mitigation_evidence_history',
+              'security_alerts',
+              'security_alert_history',
+              'security_incidents',
+              'security_incident_history',
+              'ai_application_policies',
+              'ai_application_policy_versions',
+              'ai_application_policy_history',
+              'ai_policy_scope_assignments',
+              'ai_tenant_directory_members',
+              'ai_tenant_directory_settings',
+              'ai_tenant_directory_history',
+              'ai_risk_mitigation_evidence_blobs'
           )
           AND owner_role.rolname = 'paca_runtime'
     ),
@@ -583,7 +651,13 @@ SELECT jsonb_build_object(
           AND sequence_relation.relkind = 'S'
           AND sequence_relation.relname IN (
               'ai_application_reviews_review_id_seq',
-              'ai_risk_history_history_id_seq'
+              'ai_risk_history_history_id_seq',
+              'ai_risk_mitigation_history_history_id_seq',
+              'ai_risk_mitigation_evidence_history_history_id_seq',
+              'security_alert_history_history_id_seq',
+              'ai_application_policy_history_history_id_seq',
+              'security_incident_history_history_id_seq',
+              'ai_tenant_directory_history_history_id_seq'
           )
           AND (
               has_sequence_privilege('paca_runtime', sequence_relation.oid, 'USAGE')
@@ -600,7 +674,13 @@ SELECT jsonb_build_object(
           AND sequence_relation.relkind = 'S'
           AND sequence_relation.relname IN (
               'ai_application_reviews_review_id_seq',
-              'ai_risk_history_history_id_seq'
+              'ai_risk_history_history_id_seq',
+              'ai_risk_mitigation_history_history_id_seq',
+              'ai_risk_mitigation_evidence_history_history_id_seq',
+              'security_alert_history_history_id_seq',
+              'ai_application_policy_history_history_id_seq',
+              'security_incident_history_history_id_seq',
+              'ai_tenant_directory_history_history_id_seq'
           )
           AND owner_role.rolname = 'paca_runtime'
     ),
@@ -608,7 +688,13 @@ SELECT jsonb_build_object(
         SELECT COALESCE(jsonb_agg(required.sequence_name ORDER BY required.sequence_name), '[]'::jsonb)
         FROM (VALUES
             ('ai_application_reviews_review_id_seq'),
-            ('ai_risk_history_history_id_seq')
+            ('ai_risk_history_history_id_seq'),
+            ('ai_risk_mitigation_history_history_id_seq'),
+            ('ai_risk_mitigation_evidence_history_history_id_seq'),
+            ('security_alert_history_history_id_seq'),
+            ('ai_application_policy_history_history_id_seq'),
+            ('security_incident_history_history_id_seq'),
+            ('ai_tenant_directory_history_history_id_seq')
         ) AS required(sequence_name)
         LEFT JOIN pg_class AS sequence_relation
           ON sequence_relation.relnamespace = 'public'::regnamespace
@@ -948,10 +1034,27 @@ SELECT jsonb_build_object(
     'active_runtime_select_privileges_missing', (
         SELECT COALESCE(jsonb_agg(required.table_name ORDER BY required.table_name), '[]'::jsonb)
         FROM (VALUES
+            ('protected_resources'),
             ('ai_applications'),
             ('ai_application_reviews'),
             ('ai_risks'),
-            ('ai_risk_history')
+            ('ai_risk_history'),
+            ('ai_risk_mitigations'),
+            ('ai_risk_mitigation_history'),
+            ('ai_risk_mitigation_evidence'),
+            ('ai_risk_mitigation_evidence_history'),
+            ('security_alerts'),
+            ('security_alert_history'),
+            ('security_incidents'),
+            ('security_incident_history'),
+            ('ai_application_policies'),
+            ('ai_application_policy_versions'),
+            ('ai_application_policy_history'),
+            ('ai_policy_scope_assignments'),
+            ('ai_tenant_directory_members'),
+            ('ai_tenant_directory_settings'),
+            ('ai_tenant_directory_history'),
+            ('ai_risk_mitigation_evidence_blobs')
         ) AS required(table_name)
         LEFT JOIN pg_class AS relation
           ON relation.relnamespace = 'public'::regnamespace
@@ -966,10 +1069,27 @@ SELECT jsonb_build_object(
         JOIN pg_namespace AS ns ON ns.oid = relation.relnamespace
         WHERE ns.nspname = 'public'
           AND relation.relname IN (
+              'protected_resources',
               'ai_applications',
               'ai_application_reviews',
               'ai_risks',
-              'ai_risk_history'
+              'ai_risk_history',
+              'ai_risk_mitigations',
+              'ai_risk_mitigation_history',
+              'ai_risk_mitigation_evidence',
+              'ai_risk_mitigation_evidence_history',
+              'security_alerts',
+              'security_alert_history',
+              'security_incidents',
+              'security_incident_history',
+              'ai_application_policies',
+              'ai_application_policy_versions',
+              'ai_application_policy_history',
+              'ai_policy_scope_assignments',
+              'ai_tenant_directory_members',
+              'ai_tenant_directory_settings',
+              'ai_tenant_directory_history',
+              'ai_risk_mitigation_evidence_blobs'
           )
           AND relation.relkind IN ('r', 'p')
           AND (
@@ -987,10 +1107,27 @@ SELECT jsonb_build_object(
         JOIN pg_namespace AS ns ON ns.oid = relation.relnamespace
         WHERE ns.nspname = 'public'
           AND relation.relname IN (
+              'protected_resources',
               'ai_applications',
               'ai_application_reviews',
               'ai_risks',
-              'ai_risk_history'
+              'ai_risk_history',
+              'ai_risk_mitigations',
+              'ai_risk_mitigation_history',
+              'ai_risk_mitigation_evidence',
+              'ai_risk_mitigation_evidence_history',
+              'security_alerts',
+              'security_alert_history',
+              'security_incidents',
+              'security_incident_history',
+              'ai_application_policies',
+              'ai_application_policy_versions',
+              'ai_application_policy_history',
+              'ai_policy_scope_assignments',
+              'ai_tenant_directory_members',
+              'ai_tenant_directory_settings',
+              'ai_tenant_directory_history',
+              'ai_risk_mitigation_evidence_blobs'
           )
           AND relation.relkind IN ('r', 'p')
           AND (
@@ -1006,10 +1143,27 @@ SELECT jsonb_build_object(
         JOIN pg_roles AS owner_role ON owner_role.oid = relation.relowner
         WHERE ns.nspname = 'public'
           AND relation.relname IN (
+              'protected_resources',
               'ai_applications',
               'ai_application_reviews',
               'ai_risks',
-              'ai_risk_history'
+              'ai_risk_history',
+              'ai_risk_mitigations',
+              'ai_risk_mitigation_history',
+              'ai_risk_mitigation_evidence',
+              'ai_risk_mitigation_evidence_history',
+              'security_alerts',
+              'security_alert_history',
+              'security_incidents',
+              'security_incident_history',
+              'ai_application_policies',
+              'ai_application_policy_versions',
+              'ai_application_policy_history',
+              'ai_policy_scope_assignments',
+              'ai_tenant_directory_members',
+              'ai_tenant_directory_settings',
+              'ai_tenant_directory_history',
+              'ai_risk_mitigation_evidence_blobs'
           )
           AND owner_role.rolname = current_user
     ),
@@ -1021,7 +1175,13 @@ SELECT jsonb_build_object(
           AND sequence_relation.relkind = 'S'
           AND sequence_relation.relname IN (
               'ai_application_reviews_review_id_seq',
-              'ai_risk_history_history_id_seq'
+              'ai_risk_history_history_id_seq',
+              'ai_risk_mitigation_history_history_id_seq',
+              'ai_risk_mitigation_evidence_history_history_id_seq',
+              'security_alert_history_history_id_seq',
+              'ai_application_policy_history_history_id_seq',
+              'security_incident_history_history_id_seq',
+              'ai_tenant_directory_history_history_id_seq'
           )
           AND (
               has_sequence_privilege(current_user, sequence_relation.oid, 'USAGE')
@@ -1038,7 +1198,13 @@ SELECT jsonb_build_object(
           AND sequence_relation.relkind = 'S'
           AND sequence_relation.relname IN (
               'ai_application_reviews_review_id_seq',
-              'ai_risk_history_history_id_seq'
+              'ai_risk_history_history_id_seq',
+              'ai_risk_mitigation_history_history_id_seq',
+              'ai_risk_mitigation_evidence_history_history_id_seq',
+              'security_alert_history_history_id_seq',
+              'ai_application_policy_history_history_id_seq',
+              'security_incident_history_history_id_seq',
+              'ai_tenant_directory_history_history_id_seq'
           )
           AND owner_role.rolname = current_user
     ),
@@ -1046,7 +1212,13 @@ SELECT jsonb_build_object(
         SELECT COALESCE(jsonb_agg(required.sequence_name ORDER BY required.sequence_name), '[]'::jsonb)
         FROM (VALUES
             ('ai_application_reviews_review_id_seq'),
-            ('ai_risk_history_history_id_seq')
+            ('ai_risk_history_history_id_seq'),
+            ('ai_risk_mitigation_history_history_id_seq'),
+            ('ai_risk_mitigation_evidence_history_history_id_seq'),
+            ('security_alert_history_history_id_seq'),
+            ('ai_application_policy_history_history_id_seq'),
+            ('security_incident_history_history_id_seq'),
+            ('ai_tenant_directory_history_history_id_seq')
         ) AS required(sequence_name)
         LEFT JOIN pg_class AS sequence_relation
           ON sequence_relation.relnamespace = 'public'::regnamespace
