@@ -52,11 +52,36 @@ jobs:
           diff -u <(grep -v '^[[:space:]]*#' production_service/requirements-backup-runner.lock) <(grep -v '^[[:space:]]*#' generated-locks/backup-runner.txt)
           diff -u <(grep -v '^[[:space:]]*#' agent/requirements-langgraph.lock) <(grep -v '^[[:space:]]*#' generated-locks/agent-runtime.txt)
           diff -u <(grep -v '^[[:space:]]*#' prototype/requirements.lock) <(grep -v '^[[:space:]]*#' generated-locks/prototype.txt)
+      - name: Set up pinned uv for the LangGraph runtime
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.13.6"
+          enable-cache: false
+      - name: Generate and smoke-test the uv-managed LangGraph lock
+        run: |
+          uv lock --project agent
+          uv sync --project agent --locked --group test --group security
+          uv run --project agent --locked python - <<'PY'
+          from importlib.metadata import PackageNotFoundError, version
+          try:
+              version("orjson")
+          except PackageNotFoundError:
+              pass
+          else:
+              raise SystemExit("vulnerable upstream orjson must not be installed")
+          import meteorjson
+          import orjson
+          assert orjson.dumps({"paca": "safe"}) == meteorjson.dumps({"paca": "safe"})
+          import langsmith
+          print("LangSmith import compatibility verified; upstream orjson absent.")
+          PY
       - name: Upload generated hash locks
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: paca-hash-locked-dependencies
-          path: generated-locks/*.txt
+          path: |
+            generated-locks/*.txt
+            agent/uv.lock
           if-no-files-found: error
           retention-days: 7
 
