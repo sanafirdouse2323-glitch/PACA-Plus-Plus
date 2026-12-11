@@ -1097,7 +1097,7 @@ def fingerprint_database(connection) -> dict[str, object]:
         ).fetchone()[0]
         digest.update(b"LARGE-OBJECT-METADATA\\x00")
         metadata_query = (
-            "COPY (SELECT oid, lomowner, COALESCE(lomacl::text, '') "
+            "COPY (SELECT oid, lomowner::regrole::text, COALESCE(lomacl::text, '') "
             "FROM pg_largeobject_metadata ORDER BY oid) TO STDOUT"
         )
         with cursor.copy(metadata_query) as copy:
@@ -1142,7 +1142,9 @@ def fingerprint_database_url(database_url: str) -> dict[str, object]:
     with psycopg.connect(database_url, autocommit=True) as connection:
         connection.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
         connection.execute("SET LOCAL row_security = off")
-        return fingerprint_database(connection)
+        result = fingerprint_database(connection)
+        connection.execute("ROLLBACK")
+        return result
 
 
 def restore_test(bundle_dir: Path, manifest: dict) -> dict:
