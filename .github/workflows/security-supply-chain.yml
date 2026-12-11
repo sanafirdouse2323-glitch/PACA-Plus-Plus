@@ -59,12 +59,12 @@ jobs:
               i for i in range(start + 1, len(lines))
               if lines[i].startswith("    # via")
           )
-          if not re.fullmatch(r"regex==2026\\.12\\.10 \\\\", lines[start]):
+          if not lines[start].startswith("regex==2026.12.10 ") or not lines[start].endswith(chr(92)):
               raise SystemExit("unexpected regex lock version/format")
           lines[start + 1:end] = [
               "    --hash=sha256:85c33bab61df950b78b0084d72bd1ef636da68aaab453bd7a9852d3cbdb98c0f"
           ]
-          lock.write_text("\\n".join(lines) + "\\n", encoding="utf-8")
+          lock.write_text("\n".join(lines) + "\n", encoding="utf-8")
           PY
           rm -f production-service-runtime.in production-service-test.in prototype.in legacy-policy-engine.in
       - name: Upload generated legacy policy lock for initial verification
