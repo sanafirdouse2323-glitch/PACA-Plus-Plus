@@ -17,9 +17,9 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 import psycopg
 import pytest
 from cryptography.hazmat.primitives import hashes, serialization
-from psycopg import sql
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from psycopg import sql
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "railway_prototype_backup.py"
 SPEC = importlib.util.spec_from_file_location("paca_railway_prototype_backup", SCRIPT)
