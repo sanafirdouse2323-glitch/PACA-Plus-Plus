@@ -1455,8 +1455,7 @@ def test_restore_manifest_rejects_missing_globals_and_empty_archives(
 
 
 
-def test_sequence_state_fence_detects_non_mvcc_advances_during_backup(
-) -> None:
+def test_sequence_state_fence_detects_non_mvcc_advances_during_backup() -> None:
     """Sequence state is not MVCC; the backup fence must observe live advances."""
     database_url = os.environ.get("PACA_TEST_ADMIN_DATABASE_URL", "").strip()
     if not database_url:
