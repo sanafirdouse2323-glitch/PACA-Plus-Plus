@@ -778,8 +778,56 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                                 },
                                 {
                                     "action": "file.read",
+                                    "channel": "output",
+                                    "payload": {"message": "Contact output@example.test"},
+                                    "expected_outcome": "redact",
+                                },
+                                {
+                                    "action": "file.read",
+                                    "channel": "input",
+                                    "payload": {"message": "Call 415-555-2671"},
+                                    "expected_outcome": "redact",
+                                },
+                                {
+                                    "action": "file.read",
+                                    "channel": "output",
+                                    "payload": {"message": "Call 212-555-0188"},
+                                    "expected_outcome": "redact",
+                                },
+                                {
+                                    "action": "file.read",
                                     "channel": "input",
                                     "payload": {"message": "Card 4111111111111111"},
+                                    "expected_outcome": "block",
+                                },
+                                {
+                                    "action": "file.read",
+                                    "channel": "output",
+                                    "payload": {"message": "Card 4012888888881881"},
+                                    "expected_outcome": "block",
+                                },
+                                {
+                                    "action": "file.read",
+                                    "channel": "input",
+                                    "payload": {"api_key": "synthetic-credential-value-that-must-not-leak"},
+                                    "expected_outcome": "block",
+                                },
+                                {
+                                    "action": "file.read",
+                                    "channel": "output",
+                                    "payload": {"api_key": "synthetic-output-credential-that-must-not-leak"},
+                                    "expected_outcome": "block",
+                                },
+                                {
+                                    "action": "file.read",
+                                    "channel": "input",
+                                    "payload": {"message": "PAN ABCDE1234F"},
+                                    "expected_outcome": "block",
+                                },
+                                {
+                                    "action": "file.read",
+                                    "channel": "output",
+                                    "payload": {"message": "PAN PQRSX9876Z"},
                                     "expected_outcome": "block",
                                 },
                                 {
