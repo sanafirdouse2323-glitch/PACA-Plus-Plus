@@ -1374,3 +1374,81 @@ def test_fingerprint_rejects_foreign_tables_before_hashing() -> None:
 
     with pytest.raises(RuntimeError, match="refuses databases containing foreign tables"):
         backup.fingerprint_database(ForeignRelationConnection())
+
+
+
+@pytest.mark.parametrize(
+    ("databases", "expected_error"),
+    [
+        ([], "must contain at least one database"),
+        (
+            [
+                {"name": "db", "archive": "one.dump", "user_object_count": 0,
+                 "data_fingerprint": {"sha256": "a" * 64}},
+                {"name": "db", "archive": "two.dump", "user_object_count": 0,
+                 "data_fingerprint": {"sha256": "b" * 64}},
+            ],
+            "duplicate database name",
+        ),
+        (
+            [
+                {"name": "db1", "archive": "same.dump", "user_object_count": 0,
+                 "data_fingerprint": {"sha256": "a" * 64}},
+                {"name": "db2", "archive": "same.dump", "user_object_count": 0,
+                 "data_fingerprint": {"sha256": "a" * 64}},
+            ],
+            "duplicate database archive",
+        ),
+        (
+            [{"name": "db", "archive": "../outside.dump", "user_object_count": 0,
+              "data_fingerprint": {"sha256": "a" * 64}}],
+            "invalid or duplicate database archive",
+        ),
+        (
+            [{"name": "db", "archive": "one.dump", "user_object_count": True,
+              "data_fingerprint": {"sha256": "a" * 64}}],
+            "invalid object inventory count",
+        ),
+        (
+            [{"name": "db", "archive": "one.dump", "user_object_count": 0}],
+            "missing its source data fingerprint",
+        ),
+    ],
+)
+def test_restore_manifest_rejects_empty_ambiguous_or_incomplete_inputs(
+    tmp_path: Path,
+    databases: list[dict],
+    expected_error: str,
+) -> None:
+    (tmp_path / "globals.sql").write_text("-- globals", encoding="utf-8")
+    (tmp_path / "one.dump").write_bytes(b"dump")
+    (tmp_path / "two.dump").write_bytes(b"dump")
+    with pytest.raises(RuntimeError, match=expected_error):
+        backup.validate_restore_manifest(
+            tmp_path,
+            {"format": "paca-postgresql-prototype-backup-v2", "databases": databases},
+        )
+
+
+def test_restore_manifest_rejects_missing_globals_and_empty_archives(
+    tmp_path: Path,
+) -> None:
+    entry = {
+        "name": "db",
+        "archive": "database.dump",
+        "user_object_count": 0,
+        "data_fingerprint": {"sha256": "a" * 64},
+    }
+    with pytest.raises(RuntimeError, match="globals export is missing or empty"):
+        backup.validate_restore_manifest(
+            tmp_path,
+            {"format": "paca-postgresql-prototype-backup-v2", "databases": [entry]},
+        )
+
+    (tmp_path / "globals.sql").write_text("-- globals", encoding="utf-8")
+    (tmp_path / "database.dump").write_bytes(b"")
+    with pytest.raises(RuntimeError, match="missing or empty database archive"):
+        backup.validate_restore_manifest(
+            tmp_path,
+            {"format": "paca-postgresql-prototype-backup-v2", "databases": [entry]},
+        )
