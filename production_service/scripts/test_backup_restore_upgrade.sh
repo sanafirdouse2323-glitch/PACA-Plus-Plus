@@ -434,6 +434,12 @@ reset_negative_fixture
 admin_psql "$NEGATIVE_DB" -c "ALTER TABLE public.ai_risk_history DROP CONSTRAINT ai_risk_history_pkey"
 assert_legacy_schema_rejected "missing-risk-history-primary-key" "legacy_ai_risk_history_schema_or_key_review_required"
 
+# An unknown history_id type remains fail-closed even though UUID and int8
+# are both supported legacy variants.
+reset_negative_fixture
+admin_psql "$NEGATIVE_DB" -c "ALTER TABLE public.ai_risk_history ALTER COLUMN history_id TYPE text USING history_id::text"
+assert_legacy_schema_rejected "altered-risk-history-id-type" "legacy_ai_risk_history_schema_or_key_review_required"
+
 # Required tenant/application FK removed.
 reset_negative_fixture
 admin_psql "$NEGATIVE_DB" <<'SQL'
