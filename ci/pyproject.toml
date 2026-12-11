@@ -1,0 +1,18 @@
+[project]
+name = "paca-enterprise-integration-tests"
+version = "0.1.0"
+description = "Combined PACA++ production-service and LangGraph integration test environment"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "paca-authorization-service[dev,audit-export]",
+  "paca-langgraph-integration[test]",
+]
+
+[tool.uv.sources]
+paca-authorization-service = { path = "../production_service", editable = true }
+paca-langgraph-integration = { path = "../agent", editable = true }
+
+[tool.uv]
+required-version = "==0.13.6"
+package = false
+exclude-dependencies = ["orjson"]
