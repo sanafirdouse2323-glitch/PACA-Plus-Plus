@@ -318,11 +318,14 @@ The policy definition is deliberately narrow and validated by the API:
   `allow`, `redact` or `block`.
 
 The deterministic detectors are regular-expression/format heuristics. Payment
-card candidates are checked with Luhn; credentials are found only when a
-supported credential label precedes the value; PAN detection uses a fixed
-format. This is not an exhaustive detector for all personal, financial,
-health, confidential or credential data, and must not be represented as a
-general-purpose DLP engine.
+card candidates are checked with Luhn; the credential detector recognizes
+common secret-bearing JSON field names, labelled secrets, bearer tokens,
+JWT-shaped values, common GitHub/Slack/Google/OpenAI token formats and
+credential-bearing database URLs; PAN detection uses a fixed format. These
+patterns can produce false positives and do not reliably detect encoded,
+split, obfuscated, binary, image or document-embedded secrets. This is not an
+exhaustive detector for all personal, financial, health, confidential or
+credential data, and must not be represented as a general-purpose DLP engine.
 
 Governance API lifecycle:
 
