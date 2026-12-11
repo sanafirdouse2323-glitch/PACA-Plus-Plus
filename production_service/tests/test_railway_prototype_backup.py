@@ -580,7 +580,7 @@ def test_exported_snapshot_fingerprint_is_stable_across_concurrent_commits() -> 
         during = backup.fingerprint_database(snapshot_connection)
         assert during == before
 
-        snapshot_connection.rollback()
+        snapshot_connection.execute("ROLLBACK")
         snapshot_connection.close()
         snapshot_connection = None
         with psycopg.connect(database_url) as fresh:
@@ -589,7 +589,7 @@ def test_exported_snapshot_fingerprint_is_stable_across_concurrent_commits() -> 
         assert after["row_count"] == before["row_count"] + 1
     finally:
         if snapshot_connection is not None:
-            snapshot_connection.rollback()
+            snapshot_connection.execute("ROLLBACK")
             snapshot_connection.close()
         with psycopg.connect(database_url) as cleanup:
             cleanup.execute(
