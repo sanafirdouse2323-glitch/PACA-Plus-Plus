@@ -1,6 +1,6 @@
 FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 
-# The uv release archive is checksum-pinned to the official 0.13.6 x86_64 Linux asset.
+# Checksum-pinned official uv 0.13.6 x86_64 Linux release asset.
 ADD --checksum=sha256:f29c3e94ffabd7e6f3ba521dba169a9b7ec12100bf3257087f0f24f6123f3645 \
     https://github.com/astral-sh/uv/releases/download/0.13.6/uv-x86_64-unknown-linux-gnu.tar.gz \
     /tmp/uv.tar.gz
@@ -19,9 +19,23 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /opt/paca-host
 COPY pyproject.toml uv.lock /opt/paca-host/
-RUN uv sync --frozen --no-dev --no-install-project \
-    && uv run --frozen python -c "from importlib.metadata import PackageNotFoundError, version; import meteorjson, orjson, langsmith; assert orjson.dumps({'paca':'ok'}) == meteorjson.dumps({'paca':'ok'}); \
-try: version('orjson')\nexcept PackageNotFoundError: pass\nelse: raise SystemExit('upstream orjson unexpectedly installed')"
+RUN uv sync --frozen --no-dev --no-install-project
+
+RUN uv run --frozen python - <<'PY'
+from importlib.metadata import PackageNotFoundError, version
+
+import langsmith
+import meteorjson
+import orjson
+
+assert orjson.dumps({"paca": "ok"}) == meteorjson.dumps({"paca": "ok"})
+try:
+    version("orjson")
+except PackageNotFoundError:
+    pass
+else:
+    raise SystemExit("upstream orjson unexpectedly installed")
+PY
 
 COPY __init__.py /opt/paca-host/agent/__init__.py
 COPY langgraph_adapter.py /opt/paca-host/agent/langgraph_adapter.py
