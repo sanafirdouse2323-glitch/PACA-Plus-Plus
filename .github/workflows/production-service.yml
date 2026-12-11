@@ -52,21 +52,35 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: |
-            production_service/requirements-test.lock
-            agent/requirements-langgraph.lock
-      - name: Install service and LangGraph integration test dependencies
+          cache-dependency-path: ci/uv.lock
+      - name: Set up pinned uv for the combined integration environment
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.13.6"
+          enable-cache: false
+      - name: Install hash-locked production and LangGraph integration dependencies
+        run: uv sync --project ci --locked
+      - name: Verify meteorjson compatibility and absence of upstream orjson
         run: |
-          python -m pip install --require-hashes -r production_service/requirements-test.lock
-          python -m pip install --require-hashes -r agent/requirements-langgraph.lock
-          python -m pip install --no-build-isolation --no-deps -e production_service
-          python -m pip check
+          uv run --project ci --locked --no-sync python - <<'PY'
+          from importlib.metadata import PackageNotFoundError, version
+          import langsmith
+          import meteorjson
+          import orjson
+          assert orjson.dumps({"paca": "ok"}) == meteorjson.dumps({"paca": "ok"})
+          try:
+              version("orjson")
+          except PackageNotFoundError:
+              pass
+          else:
+              raise SystemExit("upstream orjson unexpectedly installed")
+          PY
       - name: Syntax-check one-shot encrypted Railway backup runner
         run: python -m py_compile production_service/scripts/railway_prototype_backup.py
       - name: Build PostgreSQL 18 backup runner image with pinned base digest
         run: docker build --file production_service/Dockerfile.backup-runner --tag paca-backup-runner:ci .
       - name: Test the host-side PACA++ client
-        run: python -m pytest agent/tests -q
+        run: uv run --project ci --locked --no-sync pytest agent/tests -q
       - name: Validate the self-contained local demo runner
         run: |
           bash -n scripts/run-local-oidc-demo.sh
@@ -438,7 +452,7 @@ jobs:
           SET key_material = EXCLUDED.key_material, enabled = TRUE;
           SQL
       - name: Test encrypted Railway backup key and CA handling against initialized least-privilege PostgreSQL
-        run: python -m pytest production_service/tests/test_railway_prototype_backup.py -q
+        run: uv run --project ci --locked --no-sync pytest production_service/tests/test_railway_prototype_backup.py -q
       - name: Rehearse backup, restore and upgrade from the PR-base database schema
         env:
           PGPASSWORD: postgres
@@ -538,11 +552,11 @@ jobs:
           GRANT SELECT, INSERT, UPDATE ON TABLE paca_langgraph.execution_journal TO paca_agent_ledger_runtime;
           SQL
       - name: Lint service code
-        run: ruff check production_service
+        run: uv run --project ci --locked --no-sync ruff check production_service
       - name: Run service unit and least-privilege PostgreSQL integration tests
         env:
           PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/production_service
-        run: pytest production_service/tests -q
+        run: uv run --project ci --locked --no-sync pytest production_service/tests -q
       - name: Build and verify the pinned OPA 1.23.2 service image
         run: |
           set -euo pipefail
@@ -747,7 +761,7 @@ jobs:
           PACA_TEST_REMOTE_OPA_AUTH_DIR: ${{ runner.temp }}/paca-remote-opa-auth/tokens
           PACA_TEST_REMOTE_OPA_CA_FILE: ${{ runner.temp }}/paca-remote-opa-auth/server.crt
           PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/production_service
-        run: pytest production_service/tests/test_remote_opa_auth.py -q
+        run: uv run --project ci --locked --no-sync pytest production_service/tests/test_remote_opa_auth.py -q
       - name: Clean up authenticated remote OPA test service
         if: always()
         run: docker rm -f paca-opa-auth-test || true
@@ -780,7 +794,7 @@ jobs:
           PACA_TEST_OPA_URL: http://127.0.0.1:8181
           PACA_BENCHMARK_REPORT_PATH: ${{ runner.temp }}/paca-security-benchmark.json
           PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/production_service
-        run: pytest production_service/tests/test_oidc_integration.py -q
+        run: uv run --project ci --locked --no-sync pytest production_service/tests/test_oidc_integration.py -q
       - name: Upload measured OIDC/OPA/PostgreSQL/LangGraph benchmark report
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 (Node 24)
@@ -846,16 +860,16 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: |
-            production_service/requirements-test.lock
-            agent/requirements-langgraph.lock
-      - name: Install local demonstration dependencies
-        run: |
-          python -m pip install --require-hashes -r production_service/requirements-test.lock
-          python -m pip install --require-hashes -r agent/requirements-langgraph.lock
-          python -m pip install --no-build-isolation --no-deps -e production_service
+          cache-dependency-path: production_service/requirements-test.lock
+      - name: Set up pinned uv for local demonstration dependencies
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.13.6"
+          enable-cache: false
+      - name: Install hash-locked local demonstration dependencies
+        run: uv sync --project ci --locked
       - name: Run the self-contained Keycloak/OPA/PostgreSQL/LangGraph demonstration
-        run: bash scripts/run-local-oidc-demo.sh
+        run: uv run --project ci --locked --no-sync bash scripts/run-local-oidc-demo.sh
       - name: Upload local demonstration benchmark
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 (Node 24)
