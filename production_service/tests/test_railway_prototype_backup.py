@@ -9,14 +9,17 @@ import io
 import json
 import os
 import tarfile
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import parse_qsl, unquote, urlsplit
 
+import psycopg
 import pytest
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from psycopg import sql
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "railway_prototype_backup.py"
 SPEC = importlib.util.spec_from_file_location("paca_railway_prototype_backup", SCRIPT)
@@ -151,18 +154,38 @@ def test_decrypt_encrypted_object_authenticates_ciphertext() -> None:
         backup.decrypt_encrypted_object(tampered, key, object_key)
 
 
-def test_audit_stored_backups_verifies_pair_and_repeats_isolated_restore(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("include_orphan", [False, True])
+def test_audit_stored_backups_requires_every_backup_object_to_have_verified_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    include_orphan: bool,
 ) -> None:
     key = bytes.fromhex("56" * 32)
     backup_key = "paca-prototype/postgres-20261208T000000Z.pacaenc"
     evidence_key = backup_key + ".evidence.pacaenc"
+    orphan_key = "paca-prototype/postgres-20261207T000000Z.pacaenc"
     manifest = {
-        "format": "paca-postgresql-prototype-backup-v1",
+        "format": "paca-postgresql-prototype-backup-v2",
         "created_at": "2026-12-08T00:00:00+00:00",
         "server_version": "18.7",
         "databases": [
-            {"name": "postgres", "archive": "database-000.dump", "user_object_count": 3}
+            {
+                "name": "postgres",
+                "archive": "database-000.dump",
+                "user_object_count": 3,
+                "data_fingerprint": {
+                    "algorithm": "sha256-paca-postgres-logical-dataset-v1",
+                    "sha256": "a" * 64,
+                    "relation_count": 1,
+                    "row_count": 3,
+                    "sequence_count": 0,
+                    "large_object_count": 0,
+                    "relations": [
+                        {"schema": "public", "name": "items", "kind": "r", "row_count": 3}
+                    ],
+                    "scope": "test fixture",
+                },
+            }
         ],
         "globals_file": "globals.sql",
     }
@@ -208,7 +231,10 @@ def test_audit_stored_backups_verifies_pair_and_repeats_isolated_restore(
         def list_objects_v2(self, **kwargs):
             assert kwargs["Prefix"] == "paca-prototype/"
             return {
-                "Contents": [{"Key": backup_key}, {"Key": evidence_key}],
+                "Contents": (
+                    [{"Key": backup_key}, {"Key": evidence_key}]
+                    + ([{"Key": orphan_key}] if include_orphan else [])
+                ),
                 "IsTruncated": False,
             }
 
@@ -220,18 +246,31 @@ def test_audit_stored_backups_verifies_pair_and_repeats_isolated_restore(
                 "Metadata": {"sha256": hashlib.sha256(value).hexdigest()},
             }
 
-    restored = {"restored_databases": [{"database": "postgres", "user_objects": 3}]}
+    restored = {
+        "restored_databases": [{
+            "database": "postgres",
+            "user_objects": 3,
+            "data_integrity_verified": True,
+        }]
+    }
     monkeypatch.setattr(backup, "restore_test", lambda bundle_dir, checked_manifest: restored)
 
     report = backup.audit_stored_backups(FakeS3(), "test-bucket", key)
     output = json.loads(capsys.readouterr().out)
 
-    assert report["event"] == "PACA_PROTOTYPE_BACKUP_AUDIT_PASS"
+    expected_event = (
+        "PACA_PROTOTYPE_BACKUP_AUDIT_INCOMPLETE"
+        if include_orphan else "PACA_PROTOTYPE_BACKUP_AUDIT_PASS"
+    )
+    assert report["event"] == expected_event
+    assert report["full_data_integrity_verified"] is (not include_orphan)
     assert report["audited_backup_count"] == 1
     assert report["audited_backups"][0]["object_key"] == backup_key
     assert report["audited_backups"][0]["restore_test"] == restored
-    assert report["orphan_backup_objects_without_evidence"] == []
-    assert output["event"] == "PACA_PROTOTYPE_BACKUP_AUDIT_PASS"
+    assert report["orphan_backup_objects_without_evidence"] == (
+        [orphan_key] if include_orphan else []
+    )
+    assert output["event"] == expected_event
 
 
 def test_load_encryption_key_requires_exactly_256_bits() -> None:
@@ -453,8 +492,16 @@ def test_audit_stored_backups_reports_orphan_without_deleting_it(
     assert output["backup_objects_without_evidence"] == [orphan_key]
 
 
+@pytest.mark.parametrize(
+    ("manifest_format", "expected_verified"),
+    [
+        ("paca-postgresql-prototype-backup-v1", False),
+        ("paca-postgresql-prototype-backup-v2", True),
+    ],
+)
 def test_restore_test_bounds_postgres_startup_and_redirects_server_log(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    manifest_format: str, expected_verified: bool,
 ) -> None:
     bundle_dir = tmp_path / "bundle"
     bundle_dir.mkdir()
@@ -482,13 +529,29 @@ def test_restore_test_bounds_postgres_startup_and_redirects_server_log(
     monkeypatch.setattr(backup.tempfile, "mkdtemp", fake_mkdtemp)
     monkeypatch.setattr(backup, "run", fake_run)
     monkeypatch.setattr(backup, "object_count", lambda db_url, env=None: 3)
+    expected_fingerprint = {
+        "algorithm": "sha256-paca-postgres-logical-dataset-v1",
+        "sha256": "a" * 64,
+        "relation_count": 1,
+        "row_count": 2,
+        "sequence_count": 0,
+        "large_object_count": 0,
+        "relations": [{"schema": "public", "name": "items", "kind": "r", "row_count": 2}],
+        "scope": "test fixture",
+    }
+    monkeypatch.setattr(backup, "fingerprint_database_url", lambda database_url: expected_fingerprint)
     monkeypatch.setattr(backup.subprocess, "run", fake_subprocess_run)
 
     result = backup.restore_test(
         bundle_dir,
         {
+            "format": manifest_format,
             "databases": [
-                {"name": "postgres", "archive": "database-000.dump", "user_object_count": 3}
+                {
+                    "name": "postgres", "archive": "database-000.dump",
+                    "user_object_count": 3,
+                    **({"data_fingerprint": expected_fingerprint} if expected_verified else {}),
+                }
             ]
         },
     )
@@ -500,8 +563,124 @@ def test_restore_test_bounds_postgres_startup_and_redirects_server_log(
     assert start_command[start_command.index("-t") + 1] == "60"
     assert any(command[-1] == "stop" for command in stop_commands)
     assert stop_commands[0][stop_commands[0].index("-t") + 1] == "10"
-    assert result["restored_databases"] == [{"database": "postgres", "user_objects": 3}]
+    restored = result["restored_databases"][0]
+    assert restored["database"] == "postgres"
+    assert restored["user_objects"] == 3
+    assert restored["data_integrity_verified"] is expected_verified
+    assert restored["verification_level"] == (
+        "snapshot_consistent_logical_data" if expected_verified else "object_inventory_only"
+    )
     assert result["globals_export_present"] is True
+
+
+
+def test_exported_snapshot_fingerprint_is_stable_across_concurrent_commits(tmp_path: Path) -> None:
+    """Use PostgreSQL CI to prove the fingerprint stays on its exported MVCC snapshot."""
+    database_url = os.environ.get("PACA_TEST_ADMIN_DATABASE_URL", "").strip()
+    if not database_url:
+        pytest.skip("requires the PostgreSQL 18 CI database fixture")
+
+    schema_name = "paca_backup_fp_" + uuid.uuid4().hex
+    with psycopg.connect(database_url) as setup:
+        setup.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema_name)))
+        setup.execute(
+            sql.SQL('CREATE TABLE {}.{} ("odd col" text, payload jsonb, raw bytea)').format(
+                sql.Identifier(schema_name), sql.Identifier("odd table")
+            )
+        )
+        setup.execute(
+            sql.SQL('INSERT INTO {}.{} VALUES (%s, %s::jsonb, %s), (%s, %s::jsonb, %s)').format(
+                sql.Identifier(schema_name), sql.Identifier("odd table")
+            ),
+            ("duplicate", '{"b":2,"a":1}', bytes([0, 255]), "duplicate", '{"b":2,"a":1}', bytes([0, 255])),
+        )
+        setup.execute(
+            sql.SQL('CREATE SEQUENCE {}.{} START WITH 41').format(
+                sql.Identifier(schema_name), sql.Identifier("odd sequence")
+            )
+        )
+        setup.execute(
+            "SELECT nextval(%s::regclass)",
+            (f'"{schema_name}"."odd sequence"',),
+        )
+        large_object_oid = setup.execute("SELECT lo_create(0)").fetchone()[0]
+        large_object_fd = setup.execute(
+            "SELECT lo_open(%s, 131072)", (large_object_oid,)
+        ).fetchone()[0]
+        setup.execute("SELECT lowrite(%s, %s)", (large_object_fd, bytes([0, 255])))
+        setup.execute("SELECT lo_close(%s)", (large_object_fd,))
+
+    snapshot_connection = None
+    try:
+        snapshot_connection, snapshot_id = backup.open_exported_snapshot(database_url)
+        assert snapshot_id
+        before = backup.fingerprint_database(snapshot_connection)
+        assert before["row_count"] >= 2
+        # The early unit-test invocation may precede client installation. The
+        # complete PostgreSQL integration suite runs again after pg_dump is installed.
+        if backup.shutil.which("pg_dump") is not None:
+            dump_path = tmp_path / "exported-snapshot.dump"
+            backup.run([
+                "pg_dump", "--format=custom", "--compress=0",
+                "--snapshot", snapshot_id, "--file", str(dump_path),
+                "--dbname", database_url,
+            ])
+            assert dump_path.is_file()
+            assert dump_path.stat().st_size > 0
+        assert before["algorithm"] == "sha256-paca-postgres-logical-dataset-v1"
+        assert before["sequence_count"] >= 1
+        assert before["large_object_count"] >= 1
+
+        with psycopg.connect(database_url) as writer:
+            writer.execute(
+                sql.SQL('INSERT INTO {}.{} VALUES (%s, %s::jsonb, %s)').format(
+                    sql.Identifier(schema_name), sql.Identifier("odd table")
+                ),
+                ("committed-after-snapshot", '{"new":true}', bytes([16])),
+            )
+
+        during = backup.fingerprint_database(snapshot_connection)
+        assert during == before
+
+        snapshot_connection.execute("ROLLBACK")
+        snapshot_connection.close()
+        snapshot_connection = None
+        with psycopg.connect(database_url) as fresh:
+            after = backup.fingerprint_database(fresh)
+        assert after["sha256"] != before["sha256"]
+        assert after["row_count"] == before["row_count"] + 1
+
+        with psycopg.connect(database_url) as writer:
+            writer.execute(
+                sql.SQL('UPDATE {}.{} SET "odd col" = %s WHERE "odd col" = %s').format(
+                    sql.Identifier(schema_name), sql.Identifier("odd table")
+                ),
+                ("changed-value", "committed-after-snapshot"),
+            )
+        with psycopg.connect(database_url) as changed:
+            changed_fingerprint = backup.fingerprint_database(changed)
+        assert changed_fingerprint["sha256"] != after["sha256"]
+
+        with psycopg.connect(database_url) as writer:
+            writer.execute(
+                sql.SQL('DELETE FROM {}.{} WHERE "odd col" = %s').format(
+                    sql.Identifier(schema_name), sql.Identifier("odd table")
+                ),
+                ("changed-value",),
+            )
+        with psycopg.connect(database_url) as deleted:
+            deleted_fingerprint = backup.fingerprint_database(deleted)
+        assert deleted_fingerprint["sha256"] != changed_fingerprint["sha256"]
+        assert deleted_fingerprint["row_count"] == changed_fingerprint["row_count"] - 1
+    finally:
+        if snapshot_connection is not None:
+            snapshot_connection.execute("ROLLBACK")
+            snapshot_connection.close()
+        with psycopg.connect(database_url) as cleanup:
+            cleanup.execute("SELECT lo_unlink(%s)", (large_object_oid,))
+            cleanup.execute(
+                sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(schema_name))
+            )
 
 
 def test_backup_key_escrow_wraps_key_without_exposing_plaintext() -> None:
@@ -983,3 +1162,366 @@ def test_main_rejects_conflicting_read_only_database_audit_modes(
 
     with pytest.raises(RuntimeError, match="select only one read-only database audit mode"):
         backup.main()
+
+
+
+def test_fingerprint_covers_postgres_relation_classes_and_fails_closed_on_rls(
+    tmp_path: Path,
+) -> None:
+    """Exercise the declared data scope, including partition/inheritance and RLS."""
+    database_url = os.environ.get("PACA_TEST_ADMIN_DATABASE_URL", "").strip()
+    if not database_url:
+        pytest.skip("requires the PostgreSQL 18 CI database fixture")
+
+    schema_name = "aaa_paca_backup_scope_" + uuid.uuid4().hex
+    role_name = "paca_fp_rls_" + uuid.uuid4().hex
+    with psycopg.connect(database_url) as setup:
+        setup.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema_name)))
+        setup.execute(
+            sql.SQL("CREATE TABLE {}.{} (id integer, value text) PARTITION BY RANGE (id)").format(
+                sql.Identifier(schema_name), sql.Identifier("partitioned_parent")
+            )
+        )
+        setup.execute(
+            sql.SQL("CREATE TABLE {}.{} PARTITION OF {}.{} FOR VALUES FROM (0) TO (10)").format(
+                sql.Identifier(schema_name), sql.Identifier("partition_leaf"),
+                sql.Identifier(schema_name), sql.Identifier("partitioned_parent"),
+            )
+        )
+        setup.execute(
+            sql.SQL("INSERT INTO {}.{} VALUES (1, 'partition-row')").format(
+                sql.Identifier(schema_name), sql.Identifier("partitioned_parent")
+            )
+        )
+        setup.execute(
+            sql.SQL("CREATE TABLE {}.{} (id integer, value text)").format(
+                sql.Identifier(schema_name), sql.Identifier("inheritance_parent")
+            )
+        )
+        setup.execute(
+            sql.SQL("CREATE TABLE {}.{} (extra text) INHERITS ({}.{})").format(
+                sql.Identifier(schema_name), sql.Identifier("inheritance_child"),
+                sql.Identifier(schema_name), sql.Identifier("inheritance_parent"),
+            )
+        )
+        setup.execute(
+            sql.SQL("INSERT INTO {}.{} (id, value) VALUES (1, 'parent-row')").format(
+                sql.Identifier(schema_name), sql.Identifier("inheritance_parent")
+            )
+        )
+        setup.execute(
+            sql.SQL("INSERT INTO {}.{} (id, value, extra) VALUES (2, 'child-row', 'extra')").format(
+                sql.Identifier(schema_name), sql.Identifier("inheritance_child")
+            )
+        )
+        setup.execute(
+            sql.SQL("CREATE UNLOGGED TABLE {}.{} (id integer, nullable text)").format(
+                sql.Identifier(schema_name), sql.Identifier("unlogged_rows")
+            )
+        )
+        setup.execute(
+            sql.SQL("INSERT INTO {}.{} VALUES (1, NULL)").format(
+                sql.Identifier(schema_name), sql.Identifier("unlogged_rows")
+            )
+        )
+        setup.execute(
+            sql.SQL("CREATE TABLE {}.{} (id integer, value text)").format(
+                sql.Identifier(schema_name), sql.Identifier("empty_rows")
+            )
+        )
+        setup.execute(
+            sql.SQL("CREATE TABLE {}.{} (tenant text, value text)").format(
+                sql.Identifier(schema_name), sql.Identifier("a_rls_rows")
+            )
+        )
+        setup.execute(
+            sql.SQL("ALTER TABLE {}.{} ENABLE ROW LEVEL SECURITY").format(
+                sql.Identifier(schema_name), sql.Identifier("a_rls_rows")
+            )
+        )
+        setup.execute(
+            sql.SQL("CREATE POLICY visible_tenant ON {}.{} USING (tenant = 'visible')").format(
+                sql.Identifier(schema_name), sql.Identifier("a_rls_rows")
+            )
+        )
+        setup.execute(
+            sql.SQL("INSERT INTO {}.{} VALUES ('visible', 'one'), ('hidden', 'two')").format(
+                sql.Identifier(schema_name), sql.Identifier("a_rls_rows")
+            )
+        )
+        setup.execute(
+            sql.SQL("CREATE MATERIALIZED VIEW {}.{} AS SELECT id, nullable FROM {}.{}").format(
+                sql.Identifier(schema_name), sql.Identifier("materialized_rows"),
+                sql.Identifier(schema_name), sql.Identifier("unlogged_rows"),
+            )
+        )
+        setup.execute(
+            sql.SQL("CREATE ROLE {} NOLOGIN NOBYPASSRLS").format(sql.Identifier(role_name))
+        )
+        setup.execute(
+            sql.SQL("GRANT USAGE ON SCHEMA {} TO {}").format(
+                sql.Identifier(schema_name), sql.Identifier(role_name)
+            )
+        )
+        setup.execute(
+            sql.SQL("GRANT SELECT ON {}.{} TO {}").format(
+                sql.Identifier(schema_name), sql.Identifier("a_rls_rows"),
+                sql.Identifier(role_name),
+            )
+        )
+
+    try:
+        with psycopg.connect(database_url, autocommit=True) as admin:
+            admin.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            backup.set_fingerprint_session_settings(admin)
+            fingerprint = backup.fingerprint_database(admin)
+            admin.execute("ROLLBACK")
+
+        relation_names = {
+            (relation["schema"], relation["name"])
+            for relation in fingerprint["relations"]
+        }
+        assert (schema_name, "partition_leaf") in relation_names
+        assert (schema_name, "partitioned_parent") not in relation_names
+        assert (schema_name, "inheritance_parent") in relation_names
+        assert (schema_name, "inheritance_child") in relation_names
+        assert (schema_name, "unlogged_rows") in relation_names
+        assert (schema_name, "empty_rows") in relation_names
+        assert (schema_name, "a_rls_rows") in relation_names
+        assert (schema_name, "materialized_rows") in relation_names
+        empty_relation = next(
+            relation for relation in fingerprint["relations"]
+            if relation["schema"] == schema_name and relation["name"] == "empty_rows"
+        )
+        assert empty_relation["row_count"] == 0
+        # Superuser/BYPASSRLS fingerprinting must include both visible and hidden rows.
+        assert next(
+            relation["row_count"] for relation in fingerprint["relations"]
+            if relation["schema"] == schema_name and relation["name"] == "a_rls_rows"
+        ) == 2
+
+        with psycopg.connect(database_url, autocommit=True) as restricted:
+            restricted.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            restricted.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(role_name)))
+            backup.set_fingerprint_session_settings(restricted)
+            with pytest.raises(psycopg.errors.InsufficientPrivilege, match="row-level security"):
+                backup.fingerprint_database(restricted)
+            restricted.execute("ROLLBACK")
+    finally:
+        with psycopg.connect(database_url) as cleanup:
+            cleanup.execute(sql.SQL("DROP OWNED BY {}").format(sql.Identifier(role_name)))
+            cleanup.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(role_name)))
+            cleanup.execute(
+                sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(schema_name))
+            )
+
+
+def test_backup_audit_never_reports_full_integrity_for_an_empty_inventory(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    class EmptyS3:
+        def list_objects_v2(self, **kwargs):
+            return {"Contents": [], "IsTruncated": False}
+
+    with pytest.raises(RuntimeError, match="no authenticated recovery-evidence"):
+        backup.audit_stored_backups(
+            EmptyS3(), "test-bucket", bytes.fromhex("ab" * 32)
+        )
+    output = json.loads(capsys.readouterr().out)
+    assert output["event"] == "PACA_PROTOTYPE_BACKUP_AUDIT_EMPTY"
+    assert "full_data_integrity_verified" not in output
+
+
+
+@pytest.mark.parametrize("fingerprint_state", ["missing", "mismatch"])
+def test_restore_test_fails_closed_on_missing_or_tampered_v2_fingerprint(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fingerprint_state: str,
+) -> None:
+    bundle_dir = tmp_path / "bundle-negative"
+    bundle_dir.mkdir()
+    (bundle_dir / "globals.sql").write_text("-- synthetic globals", encoding="utf-8")
+    (bundle_dir / "database-000.dump").write_bytes(b"synthetic dump")
+    restore_root = tmp_path / "restore-negative"
+
+    def fake_mkdtemp(*, prefix: str) -> str:
+        assert prefix == "paca-restore-test-"
+        restore_root.mkdir()
+        return str(restore_root)
+
+    def fake_run(args: list[str], *, stdout=None, env=None):
+        return type("Completed", (), {"stdout": "", "stderr": ""})()
+
+    def fake_subprocess_run(args: list[str], **kwargs):
+        return type("Completed", (), {"returncode": 0})()
+
+    monkeypatch.setattr(backup.os, "geteuid", lambda: 1000)
+    monkeypatch.setattr(backup.tempfile, "mkdtemp", fake_mkdtemp)
+    monkeypatch.setattr(backup, "run", fake_run)
+    monkeypatch.setattr(backup, "object_count", lambda db_url, env=None: 3)
+    monkeypatch.setattr(backup.subprocess, "run", fake_subprocess_run)
+
+    expected = {
+        "algorithm": "sha256-paca-postgres-logical-dataset-v1",
+        "sha256": "a" * 64,
+        "relation_count": 1,
+        "row_count": 2,
+        "sequence_count": 0,
+        "large_object_count": 0,
+        "relations": [{"schema": "public", "name": "items", "kind": "r", "row_count": 2}],
+        "scope": "test fixture",
+    }
+    actual = {**expected, "sha256": "b" * 64}
+    monkeypatch.setattr(
+        backup, "fingerprint_database_url", lambda database_url: actual
+    )
+    manifest_entry = {
+        "name": "postgres",
+        "archive": "database-000.dump",
+        "user_object_count": 3,
+    }
+    if fingerprint_state == "mismatch":
+        manifest_entry["data_fingerprint"] = expected
+
+    expected_error = (
+        "version 2 backup is missing its source data fingerprint"
+        if fingerprint_state == "missing"
+        else "restored database data fingerprint differs from source"
+    )
+    with pytest.raises(RuntimeError, match=expected_error):
+        backup.restore_test(
+            bundle_dir,
+            {"format": "paca-postgresql-prototype-backup-v2", "databases": [manifest_entry]},
+        )
+
+
+
+def test_fingerprint_rejects_foreign_tables_before_hashing() -> None:
+    class ForeignRelationResult:
+        def fetchone(self):
+            return (1,)
+
+    class ForeignRelationConnection:
+        def execute(self, query):
+            assert "c.relkind = 'f'" in query
+            return ForeignRelationResult()
+
+    with pytest.raises(RuntimeError, match="refuses databases containing foreign tables"):
+        backup.fingerprint_database(ForeignRelationConnection())
+
+
+
+@pytest.mark.parametrize(
+    ("databases", "expected_error"),
+    [
+        ([], "must contain at least one database"),
+        (
+            [
+                {"name": "db", "archive": "one.dump", "user_object_count": 0,
+                 "data_fingerprint": {"sha256": "a" * 64}},
+                {"name": "db", "archive": "two.dump", "user_object_count": 0,
+                 "data_fingerprint": {"sha256": "b" * 64}},
+            ],
+            "duplicate database name",
+        ),
+        (
+            [
+                {"name": "db1", "archive": "same.dump", "user_object_count": 0,
+                 "data_fingerprint": {"sha256": "a" * 64}},
+                {"name": "db2", "archive": "same.dump", "user_object_count": 0,
+                 "data_fingerprint": {"sha256": "a" * 64}},
+            ],
+            "invalid or duplicate database archive",
+        ),
+        (
+            [{"name": "db", "archive": "../outside.dump", "user_object_count": 0,
+              "data_fingerprint": {"sha256": "a" * 64}}],
+            "invalid or duplicate database archive",
+        ),
+        (
+            [{"name": "db", "archive": "one.dump", "user_object_count": True,
+              "data_fingerprint": {"sha256": "a" * 64}}],
+            "invalid object inventory count",
+        ),
+        (
+            [{"name": "db", "archive": "one.dump", "user_object_count": 0}],
+            "missing its source data fingerprint",
+        ),
+    ],
+)
+def test_restore_manifest_rejects_empty_ambiguous_or_incomplete_inputs(
+    tmp_path: Path,
+    databases: list[dict],
+    expected_error: str,
+) -> None:
+    (tmp_path / "globals.sql").write_text("-- globals", encoding="utf-8")
+    (tmp_path / "one.dump").write_bytes(b"dump")
+    (tmp_path / "two.dump").write_bytes(b"dump")
+    (tmp_path / "same.dump").write_bytes(b"dump")
+    with pytest.raises(RuntimeError, match=expected_error):
+        backup.validate_restore_manifest(
+            tmp_path,
+            {"format": "paca-postgresql-prototype-backup-v2", "databases": databases},
+        )
+
+
+def test_restore_manifest_rejects_missing_globals_and_empty_archives(
+    tmp_path: Path,
+) -> None:
+    entry = {
+        "name": "db",
+        "archive": "database.dump",
+        "user_object_count": 0,
+        "data_fingerprint": {"sha256": "a" * 64},
+    }
+    with pytest.raises(RuntimeError, match="cluster role/grant export is missing or empty"):
+        backup.validate_restore_manifest(
+            tmp_path,
+            {"format": "paca-postgresql-prototype-backup-v2", "databases": [entry]},
+        )
+
+    (tmp_path / "globals.sql").write_text("-- globals", encoding="utf-8")
+    (tmp_path / "database.dump").write_bytes(b"")
+    with pytest.raises(RuntimeError, match="missing or empty database archive"):
+        backup.validate_restore_manifest(
+            tmp_path,
+            {"format": "paca-postgresql-prototype-backup-v2", "databases": [entry]},
+        )
+
+
+
+def test_sequence_state_fence_detects_non_mvcc_advances_during_backup() -> None:
+    """Sequence state is not MVCC; the backup fence must observe live advances."""
+    database_url = os.environ.get("PACA_TEST_ADMIN_DATABASE_URL", "").strip()
+    if not database_url:
+        pytest.skip("requires the PostgreSQL 18 CI database fixture")
+
+    schema_name = "paca_sequence_fence_" + uuid.uuid4().hex
+    with psycopg.connect(database_url) as setup:
+        setup.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema_name)))
+        setup.execute(
+            sql.SQL("CREATE SEQUENCE {}.{} START WITH 10").format(
+                sql.Identifier(schema_name), sql.Identifier("fenced_sequence")
+            )
+        )
+
+    snapshot_connection = None
+    try:
+        snapshot_connection, _snapshot_id = backup.open_exported_snapshot(database_url)
+        before = backup.sequence_state_snapshot(snapshot_connection)
+        with psycopg.connect(database_url) as writer:
+            writer.execute(
+                sql.SQL("SELECT nextval(%s::regclass)"),
+                (f'"{schema_name}"."fenced_sequence"',),
+            )
+        after = backup.sequence_state_snapshot(snapshot_connection)
+        assert before != after
+    finally:
+        if snapshot_connection is not None:
+            snapshot_connection.execute("ROLLBACK")
+            snapshot_connection.close()
+        with psycopg.connect(database_url) as cleanup:
+            cleanup.execute(
+                sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(schema_name))
+            )

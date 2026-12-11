@@ -895,8 +895,12 @@ def audit_stored_backups(s3, bucket: str, key: bytes) -> dict:
                 raise RuntimeError("backup archive is missing its manifest or cluster globals")
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             if (
-                manifest.get("format") != "paca-postgresql-prototype-backup-v1"
+                manifest.get("format") not in {
+                    "paca-postgresql-prototype-backup-v1",
+                    "paca-postgresql-prototype-backup-v2",
+                }
                 or not isinstance(manifest.get("databases"), list)
+                or not manifest["databases"]
                 or len(manifest["databases"]) != evidence.get("database_count")
             ):
                 raise RuntimeError("backup manifest does not match recovery evidence")
@@ -919,8 +923,27 @@ def audit_stored_backups(s3, bucket: str, key: bytes) -> dict:
                 "restore_test": restore_result,
             })
 
+    # An empty inventory is not evidence of a complete restore. Require at
+    # least one audited backup and at least one verified restored database
+    # for every backup before emitting a full data-integrity PASS.
+    # An unpaired encrypted backup is still part of the bucket inventory.
+    # It has no authenticated restore evidence, so the inventory as a whole
+    # cannot be represented as fully integrity-verified. Preserve it for
+    # operator investigation; this audit is read-only and never deletes it.
+    audit_incomplete = bool(orphan_backup_keys) or not audited or any(
+        not item["restore_test"].get("restored_databases")
+        or not all(
+            database.get("data_integrity_verified") is True
+            for database in item["restore_test"]["restored_databases"]
+        )
+        for item in audited
+    )
     report = {
-        "event": "PACA_PROTOTYPE_BACKUP_AUDIT_PASS",
+        "event": (
+            "PACA_PROTOTYPE_BACKUP_AUDIT_INCOMPLETE"
+            if audit_incomplete else "PACA_PROTOTYPE_BACKUP_AUDIT_PASS"
+        ),
+        "full_data_integrity_verified": not audit_incomplete,
         "audited_backup_count": len(audited),
         "orphan_backup_objects_without_evidence": orphan_backup_keys,
         "audited_backups": audited,
@@ -930,7 +953,308 @@ def audit_stored_backups(s3, bucket: str, key: bytes) -> dict:
     return report
 
 
+
+
+def set_fingerprint_session_settings(connection) -> None:
+    """Normalize PostgreSQL output settings before deterministic serialization."""
+    for statement in (
+        "SET LOCAL row_security = off",
+        "SET LOCAL TIME ZONE 'UTC'",
+        "SET LOCAL DateStyle = 'ISO, YMD'",
+        "SET LOCAL IntervalStyle = 'iso_8601'",
+        "SET LOCAL extra_float_digits = 3",
+        "SET LOCAL bytea_output = 'hex'",
+    ):
+        connection.execute(statement)
+
+
+def open_exported_snapshot(database_url: str):
+    """Open a repeatable-read snapshot that pg_dump and fingerprints can share."""
+    import psycopg
+
+    connection = psycopg.connect(database_url, autocommit=True)
+    try:
+        connection.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        # A backup must never silently fingerprint only rows visible through RLS.
+        # PostgreSQL raises an error for a role that cannot disable row security.
+        set_fingerprint_session_settings(connection)
+        snapshot_id = connection.execute("SELECT pg_export_snapshot()").fetchone()[0]
+        return connection, snapshot_id
+    except BaseException:
+        connection.close()
+        raise
+
+
+
+def snapshot_object_count(connection) -> int:
+    """Count user objects inside the same exported MVCC snapshot."""
+    return int(connection.execute(
+        """
+        SELECT count(*)
+        FROM pg_class AS c
+        JOIN pg_namespace AS n ON n.oid = c.relnamespace
+        WHERE n.nspname NOT IN ('information_schema')
+          AND n.nspname NOT LIKE 'pg_%%'
+          AND c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
+        """
+    ).fetchone()[0])
+
+
+def hash_copy_rows(copy, digest) -> None:
+    """Hash COPY output one parsed row at a time, without buffering a whole table."""
+    while True:
+        row = copy.read_row()
+        if row is None:
+            break
+        payload = json.dumps(
+            row, ensure_ascii=False, separators=(",", ":"),
+        ).encode("utf-8")
+        digest.update(len(payload).to_bytes(8, "big"))
+        digest.update(payload)
+
+
+def sequence_state_snapshot(connection) -> tuple[tuple[object, ...], ...]:
+    """Read non-MVCC sequence state for a before/after backup consistency fence."""
+    from psycopg import sql
+
+    sequences = connection.execute(
+        """
+        SELECT n.nspname, c.relname, s.seqstart, s.seqincrement,
+               s.seqmax, s.seqmin, s.seqcache, s.seqcycle
+        FROM pg_class AS c
+        JOIN pg_namespace AS n ON n.oid = c.relnamespace
+        JOIN pg_sequence AS s ON s.seqrelid = c.oid
+        WHERE c.relkind = 'S'
+          AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND n.nspname NOT LIKE 'pg_toast%%'
+          AND n.nspname NOT LIKE 'pg_temp_%%'
+          AND n.nspname NOT LIKE 'pg_toast_temp_%%'
+        ORDER BY n.nspname COLLATE "C", c.relname COLLATE "C"
+        """
+    ).fetchall()
+    states = []
+    with connection.cursor() as cursor:
+        for schema_name, relation_name, *definition in sequences:
+            relation = sql.SQL("{}.{}").format(
+                sql.Identifier(schema_name), sql.Identifier(relation_name)
+            )
+            state = cursor.execute(
+                sql.SQL("SELECT last_value, is_called FROM {}").format(relation)
+            ).fetchone()
+            states.append((schema_name, relation_name, *definition, *state))
+    return tuple(states)
+
+
+def fingerprint_database(connection) -> dict[str, object]:
+    """Stream a deterministic logical data fingerprint from the active snapshot.
+
+    Scope is explicit: non-system ordinary tables (including unlogged tables,
+    partition leaves, and ordinary-inheritance members), materialized views,
+    sequence definitions/current state, and large-object metadata/pages.
+    Tables are read with ONLY so inheritance and partition hierarchies are not
+    double-counted. Foreign tables are rejected because pg_dump does not copy
+    their remote contents. Unsupported value types or inaccessible data fail
+    closed rather than producing a partial digest.
+    """
+    from psycopg import sql
+
+    digest = hashlib.sha256()
+    digest.update(b"PACA-POSTGRES-LOGICAL-DATASET-V1\\x00")
+
+    foreign_count = connection.execute(
+        """
+        SELECT count(*)
+        FROM pg_class AS c
+        JOIN pg_namespace AS n ON n.oid = c.relnamespace
+        WHERE c.relkind = 'f'
+          AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND n.nspname NOT LIKE 'pg_toast%%'
+          AND n.nspname NOT LIKE 'pg_temp_%%'
+          AND n.nspname NOT LIKE 'pg_toast_temp_%%'
+        """
+    ).fetchone()[0]
+    if foreign_count:
+        raise RuntimeError("backup fingerprint refuses databases containing foreign tables")
+
+    relations = connection.execute(
+        """
+        SELECT n.nspname, c.relname, c.relkind
+        FROM pg_class AS c
+        JOIN pg_namespace AS n ON n.oid = c.relnamespace
+        WHERE c.relkind IN ('r', 'm')
+          AND c.relpersistence IN ('p', 'u')
+          AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND n.nspname NOT LIKE 'pg_toast%%'
+          AND n.nspname NOT LIKE 'pg_temp_%%'
+          AND n.nspname NOT LIKE 'pg_toast_temp_%%'
+        ORDER BY n.nspname COLLATE "C", c.relname COLLATE "C", c.relkind
+        """
+    ).fetchall()
+
+    row_count = 0
+    relation_digests = []
+    with connection.cursor() as cursor:
+        for schema_name, relation_name, relation_kind in relations:
+            identity = json.dumps(
+                [schema_name, relation_name, relation_kind],
+                ensure_ascii=False, separators=(",", ":"),
+            ).encode("utf-8")
+            digest.update(len(identity).to_bytes(8, "big"))
+            digest.update(identity)
+            relation = sql.SQL("{}.{}").format(
+                sql.Identifier(schema_name), sql.Identifier(relation_name)
+            )
+            count = cursor.execute(
+                sql.SQL("SELECT count(*) FROM ONLY {}").format(relation)
+            ).fetchone()[0]
+            row_count += count
+            digest.update(int(count).to_bytes(8, "big", signed=False))
+            copy_query = sql.SQL(
+                'COPY (SELECT to_jsonb(t)::text FROM ONLY {} AS t '
+                'ORDER BY (to_jsonb(t)::text) COLLATE "C") TO STDOUT'
+            ).format(relation)
+            with cursor.copy(copy_query) as copy:
+                hash_copy_rows(copy, digest)
+            relation_digests.append({
+                "schema": schema_name,
+                "name": relation_name,
+                "kind": relation_kind,
+                "row_count": int(count),
+            })
+
+        sequence_rows = cursor.execute(
+            """
+            SELECT n.nspname, c.relname, s.seqstart, s.seqincrement,
+                   s.seqmax, s.seqmin, s.seqcache, s.seqcycle
+            FROM pg_class AS c
+            JOIN pg_namespace AS n ON n.oid = c.relnamespace
+            JOIN pg_sequence AS s ON s.seqrelid = c.oid
+            WHERE c.relkind = 'S'
+              AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+              AND n.nspname NOT LIKE 'pg_toast%%'
+              AND n.nspname NOT LIKE 'pg_temp_%%'
+              AND n.nspname NOT LIKE 'pg_toast_temp_%%'
+            ORDER BY n.nspname COLLATE "C", c.relname COLLATE "C"
+            """
+        ).fetchall()
+        for sequence in sequence_rows:
+            schema_name, relation_name, *definition = sequence
+            relation = sql.SQL("{}.{}").format(
+                sql.Identifier(schema_name), sql.Identifier(relation_name)
+            )
+            state = cursor.execute(
+                sql.SQL("SELECT last_value, is_called FROM {}").format(relation)
+            ).fetchone()
+            payload = json.dumps(
+                [schema_name, relation_name, definition, state],
+                separators=(",", ":"), ensure_ascii=False,
+            ).encode("utf-8")
+            digest.update(b"SEQUENCE\\x00")
+            digest.update(len(payload).to_bytes(8, "big"))
+            digest.update(payload)
+
+        large_object_count = cursor.execute(
+            "SELECT count(*) FROM pg_largeobject_metadata"
+        ).fetchone()[0]
+        digest.update(b"LARGE-OBJECT-METADATA\\x00")
+        metadata_query = (
+            "COPY (SELECT oid, lomowner::regrole::text, COALESCE(lomacl::text, '') "
+            "FROM pg_largeobject_metadata ORDER BY oid) TO STDOUT"
+        )
+        with cursor.copy(metadata_query) as copy:
+            hash_copy_rows(copy, digest)
+
+        digest.update(b"LARGE-OBJECT-PAGES\\x00")
+        pages_query = (
+            "COPY (SELECT loid, pageno, encode(data, 'hex') "
+            "FROM pg_largeobject ORDER BY loid, pageno) TO STDOUT"
+        )
+        with cursor.copy(pages_query) as copy:
+            hash_copy_rows(copy, digest)
+
+    return {
+        "algorithm": "sha256-paca-postgres-logical-dataset-v1",
+        "sha256": digest.hexdigest(),
+        "relation_count": len(relation_digests),
+        "row_count": row_count,
+        "sequence_count": len(sequence_rows),
+        "large_object_count": int(large_object_count),
+        "relations": relation_digests,
+        "scope": (
+            "non-system ordinary and unlogged tables read with ONLY; materialized views; "
+            "sequence definitions and current state; large-object metadata and pages; "
+            "foreign tables are rejected; system and temporary schemas are excluded"
+        ),
+    }
+
+
+def fingerprint_database_url(database_url: str) -> dict[str, object]:
+    """Fingerprint a database URL using one read-only PostgreSQL transaction."""
+    import psycopg
+
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        connection.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        set_fingerprint_session_settings(connection)
+        result = fingerprint_database(connection)
+        connection.execute("ROLLBACK")
+        return result
+
+
+def validate_restore_manifest(bundle_dir: Path, manifest: dict) -> list[dict]:
+    """Reject incomplete or ambiguous restore instructions before starting PostgreSQL."""
+    if not isinstance(manifest, dict):
+        raise TypeError("backup manifest must be an object")
+    manifest_format = manifest.get("format")
+    if manifest_format not in {
+        "paca-postgresql-prototype-backup-v1",
+        "paca-postgresql-prototype-backup-v2",
+    }:
+        raise RuntimeError("backup manifest format is unsupported")
+    databases = manifest.get("databases")
+    if not isinstance(databases, list) or not databases:
+        raise RuntimeError("backup manifest must contain at least one database")
+    globals_path = bundle_dir / "globals.sql"
+    if not globals_path.is_file() or not globals_path.stat().st_size:
+        raise RuntimeError("cluster role/grant export is missing or empty")
+
+    seen_names: set[str] = set()
+    seen_archives: set[str] = set()
+    for entry in databases:
+        if not isinstance(entry, dict):
+            raise TypeError("backup manifest contains an invalid database entry")
+        name = entry.get("name")
+        archive_name = entry.get("archive")
+        object_count = entry.get("user_object_count")
+        if not isinstance(name, str) or not name or name in seen_names:
+            raise RuntimeError("backup manifest contains an invalid or duplicate database name")
+        if (
+            not isinstance(archive_name, str)
+            or Path(archive_name).name != archive_name
+            or not archive_name.endswith(".dump")
+            or archive_name in seen_archives
+        ):
+            raise RuntimeError("backup manifest contains an invalid or duplicate database archive reference")
+        if (
+            not isinstance(object_count, int)
+            or isinstance(object_count, bool)
+            or object_count < 0
+        ):
+            raise RuntimeError("backup manifest contains an invalid object inventory count")
+        archive_path = bundle_dir / archive_name
+        if not archive_path.is_file() or not archive_path.stat().st_size:
+            raise RuntimeError("backup manifest references a missing or empty database archive")
+        if (
+            manifest_format == "paca-postgresql-prototype-backup-v2"
+            and not isinstance(entry.get("data_fingerprint"), dict)
+        ):
+            raise RuntimeError("version 2 backup is missing its source data fingerprint")
+        seen_names.add(name)
+        seen_archives.add(archive_name)
+    return databases
+
+
 def restore_test(bundle_dir: Path, manifest: dict) -> dict:
+    databases = validate_restore_manifest(bundle_dir, manifest)
     # The temporary restore runs over a private Unix socket, not the remote
     # Railway endpoint. Do not inherit the source database's TLS requirements.
     restore_env = isolated_restore_environment()
@@ -957,7 +1281,7 @@ def restore_test(bundle_dir: Path, manifest: dict) -> dict:
              "--username", "paca_restore_admin", "--dbname", "postgres",
              "--file", str(bundle_dir / "globals.sql")], env=restore_env)
         restored = []
-        for index, entry in enumerate(manifest["databases"]):
+        for index, entry in enumerate(databases):
             target = f"paca_restore_{index:03d}"
             run(["createdb", "--host", str(socket_dir), "--port", str(port),
                  "--username", "paca_restore_admin", target], env=restore_env)
@@ -971,9 +1295,24 @@ def restore_test(bundle_dir: Path, manifest: dict) -> dict:
             restored_count = object_count(target_url, env=restore_env)
             if restored_count != entry["user_object_count"]:
                 raise RuntimeError("restored object inventory differs from source")
-            restored.append({"database": entry["name"], "user_objects": restored_count})
-        if not (bundle_dir / "globals.sql").is_file() or not (bundle_dir / "globals.sql").stat().st_size:
-            raise RuntimeError("cluster role/grant export is missing or empty")
+            result_entry = {
+                "database": entry["name"],
+                "user_objects": restored_count,
+                "data_integrity_verified": False,
+                "verification_level": "object_inventory_only",
+            }
+            expected_fingerprint = entry.get("data_fingerprint")
+            if manifest.get("format") == "paca-postgresql-prototype-backup-v2":
+                actual_fingerprint = fingerprint_database_url(target_url)
+                if actual_fingerprint != expected_fingerprint:
+                    raise RuntimeError("restored database data fingerprint differs from source")
+                result_entry.update({
+                    "data_integrity_verified": True,
+                    "verification_level": "snapshot_consistent_logical_data",
+                    "data_fingerprint_sha256": actual_fingerprint["sha256"],
+                    "row_count": actual_fingerprint["row_count"],
+                })
+            restored.append(result_entry)
         return {"restored_databases": restored, "globals_export_present": True}
     finally:
         if data_dir.exists():
@@ -1068,13 +1407,34 @@ def main() -> None:
         for index, name in enumerate(names):
             archive = f"database-{index:03d}.dump"
             source_url = database_uri(database_url, name, str(ca_path))
-            run(["pg_dump", "--format=custom", "--compress=0", "--file",
-                 str(work / archive), "--dbname", source_url])
-            databases.append({
-                "name": name, "archive": archive,
-                "archive_bytes": (work / archive).stat().st_size,
-                "user_object_count": object_count(source_url),
-            })
+            source_connection, snapshot_id = open_exported_snapshot(source_url)
+            try:
+                # Sequence state is not MVCC-versioned. Fence the dump and
+                # fingerprint with before/after reads; any observed sequence
+                # advance makes this backup attempt fail closed.
+                sequence_state_before = sequence_state_snapshot(source_connection)
+                run(["pg_dump", "--format=custom", "--compress=0", "--snapshot", snapshot_id,
+                     "--file", str(work / archive), "--dbname", source_url])
+                sequence_state_after_dump = sequence_state_snapshot(source_connection)
+                if sequence_state_after_dump != sequence_state_before:
+                    raise RuntimeError(
+                        "PostgreSQL sequence state changed during pg_dump; refusing backup"
+                    )
+                data_fingerprint = fingerprint_database(source_connection)
+                sequence_state_after_fingerprint = sequence_state_snapshot(source_connection)
+                if sequence_state_after_fingerprint != sequence_state_after_dump:
+                    raise RuntimeError(
+                        "PostgreSQL sequence state changed during fingerprinting; refusing backup"
+                    )
+                databases.append({
+                    "name": name, "archive": archive,
+                    "archive_bytes": (work / archive).stat().st_size,
+                    "user_object_count": snapshot_object_count(source_connection),
+                    "data_fingerprint": data_fingerprint,
+                })
+            finally:
+                source_connection.execute("ROLLBACK")
+                source_connection.close()
 
         globals_path = work / "globals.sql"
         with globals_path.open("wb") as output:
@@ -1084,7 +1444,7 @@ def main() -> None:
             raise RuntimeError("PostgreSQL cluster role/grant export is empty")
 
         manifest = {
-            "format": "paca-postgresql-prototype-backup-v1",
+            "format": "paca-postgresql-prototype-backup-v2",
             "created_at": datetime.now(UTC).isoformat(),
             "server_version": scalar(database_url, "SHOW server_version"),
             "databases": databases,

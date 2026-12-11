@@ -11,7 +11,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 RUN python3 -m venv /opt/paca-venv \
-    && /opt/paca-venv/bin/pip install --no-cache-dir "boto3>=1.35,<2" "cryptography>=44,<47"
+    && /opt/paca-venv/bin/pip install --no-cache-dir "boto3>=1.35,<2" "cryptography>=44,<47" "psycopg[binary]>=3.2,<4"
 
 WORKDIR /app
 COPY production_service/scripts/railway_prototype_backup.py /app/railway_prototype_backup.py
