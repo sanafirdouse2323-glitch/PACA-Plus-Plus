@@ -1061,7 +1061,7 @@ def fingerprint_database(connection) -> dict[str, object]:
             ).format(relation)
             with cursor.copy(copy_query) as copy:
                 while True:
-                    chunk = copy.read()
+                    chunk = copy.read(1024 * 1024)
                     if not chunk:
                         break
                     if isinstance(chunk, str):
@@ -1115,7 +1115,7 @@ def fingerprint_database(connection) -> dict[str, object]:
         )
         with cursor.copy(metadata_query) as copy:
             while True:
-                chunk = copy.read()
+                chunk = copy.read(1024 * 1024)
                 if not chunk:
                     break
                 digest.update(chunk.encode("utf-8") if isinstance(chunk, str) else chunk)
@@ -1127,7 +1127,7 @@ def fingerprint_database(connection) -> dict[str, object]:
         )
         with cursor.copy(pages_query) as copy:
             while True:
-                chunk = copy.read()
+                chunk = copy.read(1024 * 1024)
                 if not chunk:
                     break
                 digest.update(chunk.encode("utf-8") if isinstance(chunk, str) else chunk)
