@@ -1,9 +1,13 @@
 from __future__ import annotations
 
-import re
+import regex as bounded_regex
 from typing import Any, Dict, Iterable, List
 
 from .ast import EvaluationResult, Expression, Policy, ProvenanceRecord
+
+MAX_REGEX_PATTERN_LENGTH = 256
+MAX_REGEX_INPUT_LENGTH = 8192
+REGEX_TIMEOUT_SECONDS = 0.05
 
 
 def _lookup(context: Dict[str, Any], entity: str, attribute: str) -> Any:
@@ -55,8 +59,24 @@ def _compare(actual: Any, operator: str, expected: Any) -> bool:
         if actual is None or expected is None:
             return False
         if not isinstance(expected, str):
-            expected = str(expected)
-        return re.search(expected, str(actual)) is not None
+            raise ValueError("Policy regular-expression pattern must be a string.")
+        if not isinstance(actual, str):
+            raise ValueError("Policy regular-expression input must be a string.")
+        if len(expected) > MAX_REGEX_PATTERN_LENGTH:
+            raise ValueError("Policy regular-expression pattern exceeds the configured size limit.")
+        if len(actual) > MAX_REGEX_INPUT_LENGTH:
+            raise ValueError("Policy regular-expression input exceeds the configured size limit.")
+        try:
+            return bounded_regex.search(
+                expected, actual, timeout=REGEX_TIMEOUT_SECONDS
+            ) is not None
+        except TimeoutError as exc:
+            # A timeout is an evaluation error, never a false comparison or permit.
+            raise ValueError(
+                "Policy regular-expression evaluation exceeded its time budget."
+            ) from exc
+        except bounded_regex.error as exc:
+            raise ValueError("Policy regular-expression pattern is invalid.") from exc
     raise ValueError(f"Unsupported operator: {operator!r}")
 
 
