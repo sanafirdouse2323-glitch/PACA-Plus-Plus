@@ -346,13 +346,29 @@ SQL
 # unknown key types remain fail-closed in the negative fixture below.
 createdb --host "$PGHOST" --port "$PGPORT" --username "$PGUSER" \
   --template "$SOURCE_DB" "$UUID_HISTORY_DB"
-admin_psql "$UUID_HISTORY_DB" <<'SQL'
+HISTORY_ID_DATA_TYPE="$(admin_psql "$UUID_HISTORY_DB" --quiet --tuples-only --no-align \
+  --command "SELECT data_type FROM information_schema.columns WHERE table_schema='public' AND table_name='ai_risk_history' AND column_name='history_id'")"
+case "$HISTORY_ID_DATA_TYPE" in
+  bigint)
+    UUID_HISTORY_EXPECTED="$(admin_psql "$UUID_HISTORY_DB" --quiet --tuples-only --no-align \
+      --command "SELECT '00000000-0000-4000-8000-' || lpad(to_hex(history_id), 12, '0') FROM public.ai_risk_history WHERE reviewer_id='legacy-risk-reviewer'")"
+    admin_psql "$UUID_HISTORY_DB" <<'SQL'
 ALTER TABLE public.ai_risk_history
   ALTER COLUMN history_id TYPE uuid
   USING (
     '00000000-0000-4000-8000-' || lpad(to_hex(history_id), 12, '0')
   )::uuid;
 SQL
+    ;;
+  uuid)
+    UUID_HISTORY_EXPECTED="$(admin_psql "$UUID_HISTORY_DB" --quiet --tuples-only --no-align \
+      --command "SELECT history_id::text FROM public.ai_risk_history WHERE reviewer_id='legacy-risk-reviewer'")"
+    ;;
+  *)
+    echo "Unsupported UUID fixture history_id data type: $HISTORY_ID_DATA_TYPE" >&2
+    exit 1
+    ;;
+esac
 python3 - <<'PY'
 import importlib.util
 import pathlib
@@ -377,7 +393,8 @@ assert report["ai_risks_legacy_application_fk_valid"] is True
 PY
 admin_psql "$UUID_HISTORY_DB" --file production_service/paca_service/schema.sql
 admin_psql "$UUID_HISTORY_DB" --file production_service/paca_service/schema.sql
-admin_psql "$UUID_HISTORY_DB" --tuples-only --no-align --field-separator '|' \
+admin_psql "$UUID_HISTORY_DB" --set=uuid_history_expected="$UUID_HISTORY_EXPECTED" \
+  --tuples-only --no-align --field-separator '|' \
   > /tmp/uuid-history-assertions.txt <<'SQL'
 SELECT
   (SELECT data_type='uuid'
@@ -386,7 +403,7 @@ SELECT
      AND column_name='history_id'),
   (SELECT count(*)=1
    FROM public.ai_risk_history_legacy
-   WHERE history_id='00000000-0000-4000-8000-000000001b59'::uuid
+   WHERE history_id=:'uuid_history_expected'::uuid
      AND reviewer_id='legacy-risk-reviewer'),
   (SELECT count(*)=1
    FROM pg_constraint
