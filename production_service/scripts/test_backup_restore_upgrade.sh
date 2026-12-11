@@ -683,14 +683,14 @@ RETURNS integer
 LANGUAGE sql
 SECURITY DEFINER
 SET search_path = pg_catalog
-AS $ SELECT 1 $;
+AS $paca_probe$ SELECT 1 $paca_probe$;
 
 CREATE OR REPLACE FUNCTION paca_private.paca_default_privilege_probe()
 RETURNS integer
 LANGUAGE sql
 SECURITY DEFINER
 SET search_path = pg_catalog
-AS $ SELECT 1 $;
+AS $paca_probe$ SELECT 1 $paca_probe$;
 
 DO $paca_default_privilege_check$
 BEGIN
