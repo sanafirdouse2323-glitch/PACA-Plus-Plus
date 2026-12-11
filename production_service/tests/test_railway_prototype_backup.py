@@ -1397,7 +1397,7 @@ def test_fingerprint_rejects_foreign_tables_before_hashing() -> None:
                 {"name": "db2", "archive": "same.dump", "user_object_count": 0,
                  "data_fingerprint": {"sha256": "a" * 64}},
             ],
-            "duplicate database archive",
+            "invalid or duplicate database archive",
         ),
         (
             [{"name": "db", "archive": "../outside.dump", "user_object_count": 0,
@@ -1423,6 +1423,7 @@ def test_restore_manifest_rejects_empty_ambiguous_or_incomplete_inputs(
     (tmp_path / "globals.sql").write_text("-- globals", encoding="utf-8")
     (tmp_path / "one.dump").write_bytes(b"dump")
     (tmp_path / "two.dump").write_bytes(b"dump")
+    (tmp_path / "same.dump").write_bytes(b"dump")
     with pytest.raises(RuntimeError, match=expected_error):
         backup.validate_restore_manifest(
             tmp_path,
@@ -1439,7 +1440,7 @@ def test_restore_manifest_rejects_missing_globals_and_empty_archives(
         "user_object_count": 0,
         "data_fingerprint": {"sha256": "a" * 64},
     }
-    with pytest.raises(RuntimeError, match="globals export is missing or empty"):
+    with pytest.raises(RuntimeError, match="cluster role/grant export is missing or empty"):
         backup.validate_restore_manifest(
             tmp_path,
             {"format": "paca-postgresql-prototype-backup-v2", "databases": [entry]},
