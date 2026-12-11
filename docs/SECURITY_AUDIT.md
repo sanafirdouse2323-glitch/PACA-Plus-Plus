@@ -2,6 +2,30 @@
 
 **Review scope:** `sanafirdouse2323-glitch/PACA-Plus-Plus` only.  
 
+## Current verification snapshot — 11 December 2026
+
+**Repository:** `sanafirdouse2323-glitch/PACA-Plus-Plus` only. The companion `PACA-Plus-Plus-New` repository is separate and is not part of this audit.
+
+**Current main:** `1bd935d8e7f50175035b3a6e271d29bf467b8f97`. This is the Dependabot Python base-image update on top of the Enterprise AI Security implementation. All five push workflows completed successfully on this exact commit: production-service (48743963575), prototype/hardening (48743963580), LangGraph adapter (48743963523), compiler regression (48743963479), and security/supply-chain (48743963558). The production-service run's OPA policy, containerized-agent-host, Python/PostgreSQL and local-E2E jobs all completed successfully. This is repository CI evidence, not live deployment or independent assessment.
+
+**Railway backend:** project `paca-plus-plus-prototype`, production environment. The separate public `PACA-Plus-Plus-Demo` project is not included. The current pending patch is `6367146b-1492-4438-bb30-4c919892c18d`, status `STAGED`, with 16 field changes across the API, OPA and one-shot runner. All three staged source pins are `91984d558ec544867232aef251bed18e3ba26c2b`, not current `main` (`1bd935d8e7f50175035b3a6e271d29bf467b8f97`). The patch is marked non-destructive and has not been accepted.
+
+- Latest live API deployment ID: `c60146c1-1f09-4f8f-9dc6-0b2707247d34`. Its start command is `python -m paca_service.maintenance`; this is an intentional maintenance listener, not an operational authorization gateway. Do not describe the API as serving protected actions. A POST to `/v1/authorizations` returned 503, consistent with maintenance mode. GET readiness evidence is separate from application functionality.
+- Live OPA deployment: branch `railway-opa`, commit `4565c8b62e745703076cd2dee8b7ae6f98c3b1fa`, OPA 1.21.3, private endpoint `opa`, no public domain. The staged candidate uses `production_service/opa/Dockerfile`, checksum-verified OPA 1.23.2, and an explicit `/opa run --server --addr=0.0.0.0:8080 --log-format=json /bundle` command to match the API's existing private port. The image's default port is 8181; the staged 8080 override is intentional. The candidate does not enable OPA server-side token/TLS authentication or include the separate remote-auth policy. Its trust boundary is limited to trusted services in the same Railway project/environment; do not expose OPA publicly or connect untrusted services.
+- Latest live one-shot runner deployment ID: `1a54eb8a-eed4-4cea-a9a2-97e41687625f`, running source commit `1bd935d8e7f50175035b3a6e271d29bf467b8f97` on `main`. Its 10 December read-only preflight reported digest `9b26c36c354c458acd674f74d7102ddfea4f0183ecf41fbfddc01aabc59e0178` and zero counts for the five reported legacy/operational tables. This digest predates the current migration-helper and main changes; it is not current migration approval. The live and staged start command both invoke `/opt/paca-venv/bin/python /app/railway_prototype_backup.py`; the staged runner source is pinned to `91984d558ec544867232aef251bed18e3ba26c2b`. It remains a one-shot backup/audit utility, not a scheduled worker. Do not infer that a successful deployment proves a backup or restore completed.
+- PostgreSQL 18.7 is online on a 500 MB volume. Railway reports no native volume backups and no backup schedules; PITR is disabled. The `paca-prod-backups` bucket exists, but the connected Railway tools do not expose object inventory or a verified object restore. No encrypted live backup or successful isolated live restore is established by this inspection. Bucket existence and CI backup/restore fixtures are not live recovery evidence.
+- The database audit reports missing `pg_stat_statements` and a duplicate-index observation on `ai_applications_legacy`. These are not permission to install extensions or drop indexes automatically. No DDL, extension change, role change, backup operation or database mutation was performed.
+
+**Migration and release gates:** No production schema migration has been executed. Before migration, require a fresh preflight against the exact current runner image, a newly created encrypted backup with authenticated evidence, a successful isolated restore, full privilege/dependency review, and an independently completed human attestation for external legacy consumers. The previous five zero row counts and inventory digest are historical evidence only. Keep the API in maintenance mode until the documented gates are met. Do not set apply-mode flags or the explicit apply confirmation without the separate review and authorization.
+
+**Repository governance:** the GitHub branch metadata endpoint for `main` currently returns `protected: false`; its embedded protection object reports `enabled: false`, required-status-check enforcement `off`, and no required contexts. The connected repository-rulesets collection was also empty in the inspected snapshot. Therefore branch protection and required-check enforcement are **not enabled** for `main` in the observed GitHub metadata. No ruleset or protection setting was changed during this inspection. Configure these controls through GitHub owner/admin settings before relying on CI as a merge gate. The open-PR inventory is time-sensitive and was not revalidated as part of this documentation change; do not treat the PR numbers or counts in older snapshots below as current.
+
+Historical PR-specific dependency notes retained in later sections are snapshots, not a current inventory or current CI verdict. Re-query each PR head/base and workflow status before taking action.
+
+ The current main CI passing does not itself enforce merge protection.
+
+**Safety record:** this inspection did not deploy, restart, accept the Railway patch, change variables/secrets, rotate credentials, alter database state, create/delete backups, modify volumes, change plans, or modify the separate demo project. This record is a connected-tool engineering snapshot, not an independent audit, penetration test, certification or production approval.
+
 ## PR #134 implementation and deployment snapshot — 11 December 2026
 
 At the time PR #134 was merged, the enterprise repository `sanafirdouse2323-glitch/PACA-Plus-Plus` reached `main` commit `d480b138b0f16192858ced4027453ba359130413` (verified GitHub commit signature). This is distinct from the separate `PACA-Plus-Plus-New` repository; no code or evidence is transferred between them.
@@ -417,3 +441,38 @@ A read-only backup audit recorded on 10 December 2026 reported one encrypted bac
 `paca-prototype/postgres-20261208T064518Z.pacaenc`
 
 This is a historical observation from that audit run; the current bucket inventory has not been re-read as part of this PR. Preserve the object. Do not delete it, infer that it is valid, or treat it as a verified recovery point. Before any remediation, re-list the current bucket and object versions, determine whether a matching evidence object exists under another version/key, and authenticate/decrypt/restore the backup in isolation. Record the result separately. The backup helper's audit mode is read-only and does not delete orphan objects.
+
+
+## Operational revalidation — 11 December 2026 (follow-up)
+
+This follow-up rechecks the exact repository and Railway production environment after the snapshot above. It does not change the production environment.
+
+### GitHub validation and governance
+
+- Current `main` is `1bd935d8e7f50175035b3a6e271d29bf467b8f97`. All five push workflows on that exact SHA completed successfully: production-service, prototype/hardening, LangGraph adapter, compiler regression, and security/supply-chain.
+- The previous documentation PR #158 revision `10c9ececb50a63beaf3d4ddfab0ee5d0efeead5b` completed all five PR workflows successfully. The later correction commit in this PR is subject to its own CI; consult the PR for the exact current head and checks.
+- PR #158 remains open and unmerged, with no submitted reviews. Green CI is not a substitute for independent review; this follow-up does not merge it.
+- The `main` branch object still reports `protected: false`; its protection metadata reports `enabled: false`, required-status-check enforcement `off`, and no required contexts/checks. Thus successful workflows are not currently enforced as merge requirements. Configure a repository ruleset or branch protection requiring the named workflows and independent review before relying on GitHub as a merge gate.
+
+### Railway production revalidation
+
+- The exact `paca-plus-plus-prototype` production environment reports four services online, zero recent deployment failures, and zero warning/critical alerts: API, OPA, PostgreSQL and the one-shot runner. Service-online status is not proof that protected API traffic is enabled or that authorization works end to end.
+- The live API remains on `python -m paca_service.maintenance`. It is intentionally not serving normal protected API operations. Do not interpret its successful Railway health status as gateway readiness.
+- The live OPA remains on the separate `railway-opa` deployment, commit `4565c8b62e745703076cd2dee8b7ae6f98c3b1fa`, with private endpoint `opa` and no public domain. The candidate OPA 1.23.2 image and the API policy-revision setting remain staged, not live.
+- The staged patch `6367146b-1492-4438-bb30-4c919892c18d` remains `STAGED`, with 16 non-destructive field changes across API, OPA and runner. Its runner command remains `/opt/paca-venv/bin/python /app/railway_prototype_backup.py`; accepting this config would configure a one-shot backup/audit utility, but deployment success alone would not prove a backup or isolated restore. Do not treat the patch as a completed deployment or alter the runner command as part of an API/OPA cutover.
+- The staged OPA command listens on port 8080 to match the existing API private URL. The Dockerfile's default port 8181 is overridden by the staged command; this is an intentional port override, not evidence of a port mismatch. The image still lacks OPA server-side authentication/authorization and the separate remote-auth policy.
+- A fresh Railway native PostgreSQL backup listing returned zero backups and zero schedules. This does not enumerate the application-managed object-storage bucket and does not invalidate historical encrypted backup evidence; it means no Railway-native volume recovery point is currently evidenced by that listing.
+
+### OPA trust-boundary requirement
+
+The OPA official security guidance states that API authentication and authorization are off by default and recommends TLS, client authentication and a default-deny `system.authz` policy when OPA is used as a service: [OPA Security documentation](https://www.openpolicyagent.org/docs/security). The current candidate remains restricted to the trusted same-project/same-environment private network. Before connecting untrusted workloads, exposing OPA beyond that boundary, or claiming a hardened remote OPA service, implement and test server-side authentication, TLS identity validation and default-deny API authorization. A client-supplied bearer header alone does not authenticate the OPA server or protect OPA's management endpoints.
+
+### Decision
+
+CI is green on the current `main` SHA and was green on the inspected documentation PR head. GitHub merge enforcement is disabled, and Railway production remains in maintenance/staged state. Keep the API in maintenance mode and leave the 16-change Railway patch untouched. Do not run production DDL, accept the staged patch, change credentials, alter backups or volumes, or enable protected traffic until the matched API/OPA release, OPA trust controls, current backup/restore evidence, fresh migration preflight and external legacy-consumer attestation have all been reviewed and approved.
+
+## Precise correction to the 11 December snapshot
+
+A subsequent read-only refresh on the same day observed current `main` at `1bd935d8e7f50175035b3a6e271d29bf467b8f97`. The production runner's live and staged start command is `/opt/paca-venv/bin/python /app/railway_prototype_backup.py`, not `/bin/true`; its staged source pin is `91984d558ec544867232aef251bed18e3ba26c2b`. The API and OPA remain staged/live as separate states, and the API remains in maintenance mode. The staged configuration was not accepted. This correction supersedes contradictory runner-command and main-SHA claims in earlier dated notes; those notes remain historical records, not current state.
+
+The PostgreSQL volume is 500 MB with approximately 111.94 MB used at the refresh. Railway-native volume backup listing is empty and PITR is disabled. The object bucket `paca-prod-backups` was preserved; bucket existence alone does not prove object integrity or restoreability. No backup was created/deleted, no object was deleted, and no database migration was run.
