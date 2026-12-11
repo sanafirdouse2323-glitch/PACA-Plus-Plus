@@ -19,6 +19,7 @@ RUN python3 -m venv /opt/paca-venv \
     && rm -f /tmp/requirements-backup-runner.lock
 
 WORKDIR /app
+COPY production_service/Dockerfile.backup-runner /app/Dockerfile.backup-runner
 COPY production_service/scripts/railway_prototype_backup.py /app/railway_prototype_backup.py
 COPY production_service/scripts/rotate_runtime_role_password.py /app/rotate_runtime_role_password.py
 COPY production_service/scripts/railway_prototype_migrate.py /app/railway_prototype_migrate.py
