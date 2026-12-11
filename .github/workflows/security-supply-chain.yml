@@ -51,7 +51,6 @@ jobs:
           # The CI lock is intentionally scoped to its Linux x86_64 runner.
           python - <<'PY'
           from pathlib import Path
-          import re
 
           lock = Path("generated-locks/legacy-policy-engine.txt")
           lines = lock.read_text(encoding="utf-8").splitlines()
