@@ -759,85 +759,84 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                     assert policy_create.status_code == 201, policy_create.text
                     policy_id = policy_create.json()["policy_id"]
 
+                    policy_test_cases = [
+                        {
+                            "action": "file.read",
+                            "channel": "input",
+                            "payload": {"message": "Routine synthetic support request"},
+                            "expected_outcome": "allow",
+                        },
+                        {
+                            "action": "file.read",
+                            "channel": "input",
+                            "payload": {"message": "Contact input@example.test"},
+                            "expected_outcome": "redact",
+                        },
+                        {
+                            "action": "file.read",
+                            "channel": "output",
+                            "payload": {"message": "Contact output@example.test"},
+                            "expected_outcome": "redact",
+                        },
+                        {
+                            "action": "file.read",
+                            "channel": "input",
+                            "payload": {"message": "Call 415-555-2671"},
+                            "expected_outcome": "redact",
+                        },
+                        {
+                            "action": "file.read",
+                            "channel": "output",
+                            "payload": {"message": "Call 212-555-0188"},
+                            "expected_outcome": "redact",
+                        },
+                        {
+                            "action": "file.read",
+                            "channel": "input",
+                            "payload": {"message": "Card 4111111111111111"},
+                            "expected_outcome": "block",
+                        },
+                        {
+                            "action": "file.read",
+                            "channel": "output",
+                            "payload": {"message": "Card 4012888888881881"},
+                            "expected_outcome": "block",
+                        },
+                        {
+                            "action": "file.read",
+                            "channel": "input",
+                            "payload": {"api_key": "synthetic-credential-value-that-must-not-leak"},
+                            "expected_outcome": "block",
+                        },
+                        {
+                            "action": "file.read",
+                            "channel": "output",
+                            "payload": {"api_key": "synthetic-output-credential-that-must-not-leak"},
+                            "expected_outcome": "block",
+                        },
+                        {
+                            "action": "file.read",
+                            "channel": "input",
+                            "payload": {"message": "PAN ABCDE1234F"},
+                            "expected_outcome": "block",
+                        },
+                        {
+                            "action": "file.read",
+                            "channel": "output",
+                            "payload": {"message": "PAN PQRSX9876Z"},
+                            "expected_outcome": "block",
+                        },
+                        {
+                            "action": "file.export",
+                            "channel": "input",
+                            "payload": {"message": "Routine synthetic support request"},
+                            "expected_outcome": "block",
+                        },
+                    ]
                     policy_tests = enterprise_client.post(
                         f"/v1/policies/{policy_id}/versions/1/test",
                         headers=registrar_headers,
-                        json={
-                            "cases": [
-                                {
-                                    "action": "file.read",
-                                    "channel": "input",
-                                    "payload": {"message": "Routine synthetic support request"},
-                                    "expected_outcome": "allow",
-                                },
-                                {
-                                    "action": "file.read",
-                                    "channel": "input",
-                                    "payload": {"message": "Contact input@example.test"},
-                                    "expected_outcome": "redact",
-                                },
-                                {
-                                    "action": "file.read",
-                                    "channel": "output",
-                                    "payload": {"message": "Contact output@example.test"},
-                                    "expected_outcome": "redact",
-                                },
-                                {
-                                    "action": "file.read",
-                                    "channel": "input",
-                                    "payload": {"message": "Call 415-555-2671"},
-                                    "expected_outcome": "redact",
-                                },
-                                {
-                                    "action": "file.read",
-                                    "channel": "output",
-                                    "payload": {"message": "Call 212-555-0188"},
-                                    "expected_outcome": "redact",
-                                },
-                                {
-                                    "action": "file.read",
-                                    "channel": "input",
-                                    "payload": {"message": "Card 4111111111111111"},
-                                    "expected_outcome": "block",
-                                },
-                                {
-                                    "action": "file.read",
-                                    "channel": "output",
-                                    "payload": {"message": "Card 4012888888881881"},
-                                    "expected_outcome": "block",
-                                },
-                                {
-                                    "action": "file.read",
-                                    "channel": "input",
-                                    "payload": {"api_key": "synthetic-credential-value-that-must-not-leak"},
-                                    "expected_outcome": "block",
-                                },
-                                {
-                                    "action": "file.read",
-                                    "channel": "output",
-                                    "payload": {"api_key": "synthetic-output-credential-that-must-not-leak"},
-                                    "expected_outcome": "block",
-                                },
-                                {
-                                    "action": "file.read",
-                                    "channel": "input",
-                                    "payload": {"message": "PAN ABCDE1234F"},
-                                    "expected_outcome": "block",
-                                },
-                                {
-                                    "action": "file.read",
-                                    "channel": "output",
-                                    "payload": {"message": "PAN PQRSX9876Z"},
-                                    "expected_outcome": "block",
-                                },
-                                {
-                                    "action": "file.export",
-                                    "channel": "input",
-                                    "payload": {"message": "Routine synthetic support request"},
-                                    "expected_outcome": "block",
-                                },
-                            ]
-                        },
+                        json={"cases": policy_test_cases},
                     )
                     assert policy_tests.status_code == 200, policy_tests.text
                     assert policy_tests.json()["tested"] is True
@@ -879,34 +878,7 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                     fraud_policy_tests = enterprise_client.post(
                         f"/v1/policies/{fraud_policy_id}/versions/1/test",
                         headers=registrar_headers,
-                        json={
-                            "cases": [
-                                {
-                                    "action": "file.read",
-                                    "channel": "input",
-                                    "payload": {"message": "Routine synthetic fraud review"},
-                                    "expected_outcome": "allow",
-                                },
-                                {
-                                    "action": "file.read",
-                                    "channel": "input",
-                                    "payload": {"message": "Contact fraud@example.test"},
-                                    "expected_outcome": "redact",
-                                },
-                                {
-                                    "action": "file.read",
-                                    "channel": "input",
-                                    "payload": {"message": "Card 4111111111111111"},
-                                    "expected_outcome": "block",
-                                },
-                                {
-                                    "action": "file.export",
-                                    "channel": "input",
-                                    "payload": {"message": "Routine synthetic fraud review"},
-                                    "expected_outcome": "block",
-                                }
-                            ]
-                        },
+                        json={"cases": policy_test_cases},
                     )
                     assert fraud_policy_tests.status_code == 200, fraud_policy_tests.text
                     assert fraud_policy_tests.json()["failed_cases"] == 0
