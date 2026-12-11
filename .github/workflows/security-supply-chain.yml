@@ -194,29 +194,46 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - name: Build production API image
+      - name: Build Compose production API image
         run: docker build --file production_service/Dockerfile --tag paca-api:ci production_service
+      - name: Build Railway production API image
+        run: docker build --file Dockerfile --tag paca-api-railway:ci .
       - name: Build OPA policy image
         run: docker build --file production_service/opa/Dockerfile --tag paca-opa:ci .
       - name: Build PostgreSQL backup runner image
         run: docker build --file production_service/Dockerfile.backup-runner --tag paca-backup-runner:ci .
       - name: Build production LangGraph agent image
         run: docker build --file agent/security_harness/Dockerfile.production-agent --tag paca-agent:ci agent
-      - name: Scan production API image
+      - name: Scan Compose production API image
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: paca-api:ci
           format: sarif
-          output: trivy-api.sarif
+          output: trivy-api-compose.sarif
           vuln-type: os,library
           severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
           ignore-unfixed: true
           exit-code: "0"
-      - name: Upload API image findings
+      - name: Upload Compose API image findings
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
-          sarif_file: trivy-api.sarif
-          category: trivy-api-image
+          sarif_file: trivy-api-compose.sarif
+          category: trivy-api-compose-image
+      - name: Scan Railway production API image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: paca-api-railway:ci
+          format: sarif
+          output: trivy-api-railway.sarif
+          vuln-type: os,library
+          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "0"
+      - name: Upload Railway API image findings
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: trivy-api-railway.sarif
+          category: trivy-api-railway-image
       - name: Scan OPA image
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
@@ -262,12 +279,18 @@ jobs:
         with:
           sarif_file: trivy-agent.sarif
           category: trivy-agent-image
-      - name: Generate production API SBOM
+      - name: Generate Compose API SBOM
         uses: anchore/sbom-action@3ad7283483fc7af8ff2b4ea19663c2d5ca935e26 # v0.24.2
         with:
           image: paca-api:ci
           format: spdx-json
           output-file: sbom-api.spdx.json
+      - name: Generate Railway API SBOM
+        uses: anchore/sbom-action@3ad7283483fc7af8ff2b4ea19663c2d5ca935e26 # v0.24.2
+        with:
+          image: paca-api-railway:ci
+          format: spdx-json
+          output-file: sbom-api-railway.spdx.json
       - name: Generate OPA SBOM
         uses: anchore/sbom-action@3ad7283483fc7af8ff2b4ea19663c2d5ca935e26 # v0.24.2
         with:
