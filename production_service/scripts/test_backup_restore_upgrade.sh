@@ -1033,11 +1033,11 @@ admin_psql "$RESTORE_DB" --tuples-only --no-align \
   -c "SELECT NOT has_table_privilege('paca_runtime','public.ai_risks_legacy','SELECT') AND NOT has_table_privilege('paca_runtime','public.ai_risk_history_legacy','SELECT') AND NOT has_any_column_privilege('paca_runtime','public.ai_risks_legacy','SELECT') AND NOT has_any_column_privilege('paca_runtime','public.ai_risk_history_legacy','SELECT') AND (SELECT pg_get_userbyid(relowner)<>'paca_runtime' FROM pg_class WHERE oid='public.ai_risks_legacy'::regclass) AND (SELECT pg_get_userbyid(relowner)<>'paca_runtime' FROM pg_class WHERE oid='public.ai_risk_history_legacy'::regclass)" | grep -qx t
 
 
-admin_psql "$RESTORE_DB" --tuples-only --no-align \\
+admin_psql "$RESTORE_DB" --tuples-only --no-align \
   -c "SELECT count(*)=0 FROM pg_class relation JOIN pg_namespace ns ON ns.oid=relation.relnamespace WHERE ns.nspname='public' AND relation.relname IN ('ai_applications','ai_application_reviews','ai_risks','ai_risk_history') AND relation.relkind IN ('r','p') AND (has_table_privilege('paca_runtime',relation.oid,'INSERT') OR has_table_privilege('paca_runtime',relation.oid,'UPDATE') OR has_table_privilege('paca_runtime',relation.oid,'DELETE') OR has_table_privilege('paca_runtime',relation.oid,'TRUNCATE') OR has_table_privilege('paca_runtime',relation.oid,'REFERENCES') OR has_table_privilege('paca_runtime',relation.oid,'TRIGGER') OR has_any_column_privilege('paca_runtime',relation.oid,'INSERT') OR has_any_column_privilege('paca_runtime',relation.oid,'UPDATE') OR has_any_column_privilege('paca_runtime',relation.oid,'REFERENCES'))" | grep -qx t
-admin_psql "$RESTORE_DB" --tuples-only --no-align \\
+admin_psql "$RESTORE_DB" --tuples-only --no-align \
   -c "SELECT count(*)=0 FROM pg_class relation JOIN pg_namespace ns ON ns.oid=relation.relnamespace JOIN pg_roles owner_role ON owner_role.oid=relation.relowner WHERE ns.nspname='public' AND relation.relname IN ('ai_applications','ai_application_reviews','ai_risks','ai_risk_history') AND owner_role.rolname='paca_runtime'" | grep -qx t
-admin_psql "$RESTORE_DB" --tuples-only --no-align \\
+admin_psql "$RESTORE_DB" --tuples-only --no-align \
   -c "SELECT count(*)=2 FROM pg_class sequence_relation JOIN pg_namespace ns ON ns.oid=sequence_relation.relnamespace JOIN pg_roles owner_role ON owner_role.oid=sequence_relation.relowner WHERE ns.nspname='public' AND sequence_relation.relkind='S' AND sequence_relation.relname IN ('ai_application_reviews_review_id_seq','ai_risk_history_history_id_seq') AND NOT has_sequence_privilege('paca_runtime',sequence_relation.oid,'USAGE') AND NOT has_sequence_privilege('paca_runtime',sequence_relation.oid,'SELECT') AND NOT has_sequence_privilege('paca_runtime',sequence_relation.oid,'UPDATE') AND owner_role.rolname<>'paca_runtime'" | grep -qx t
 
 # Execute the exact SQL postflight statements shipped by the migration helper
