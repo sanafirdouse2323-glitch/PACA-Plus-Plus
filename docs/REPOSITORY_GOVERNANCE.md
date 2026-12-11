@@ -2,7 +2,7 @@
 
 ## Current repository state
 
-Verified 11 December 2026 against exact main `f7278e916134e541fb2ec89ff209fa4c9e7bbcab`: five push workflow suites passed, there are zero open pull requests, and 173 branch refs exist. See `docs/SECURITY_AUDIT.md` for exact run IDs and `docs/BRANCH_HYGIENE.md` for branch-retention rules.
+Verified 11 December 2026 against exact main `f7278e916134e541fb2ec89ff209fa4c9e7bbcab`: five push workflow suites passed, PR #166 is the only open pull request, and 174 branch refs exist (173 before creating this reconciliation branch). See `docs/SECURITY_AUDIT.md` for exact run IDs and `docs/BRANCH_HYGIENE.md` for branch-retention rules.
 
 The GitHub branch metadata reports `main.protected=false`, protection disabled, and required-status-check enforcement off; the repository-rulesets collection is empty. The connected GitHub integration does not expose a branch-protection/ruleset write operation. Therefore **main is not protected and green CI is not an enforced merge gate**. A repository owner/admin must configure and verify the remote ruleset in GitHub Settings. This file and CODEOWNERS do not enforce anything remotely.
 
