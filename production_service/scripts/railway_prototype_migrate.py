@@ -507,6 +507,100 @@ SELECT jsonb_build_object(
         JOIN pg_roles AS owner_role ON owner_role.oid = legacy_sequence.relowner
         WHERE owner_role.rolname = 'paca_runtime'
     ),
+    'active_runtime_table_write_privileges', (
+        SELECT COALESCE(jsonb_agg(relation.relname ORDER BY relation.relname), '[]'::jsonb)
+        FROM pg_class AS relation
+        JOIN pg_namespace AS ns ON ns.oid = relation.relnamespace
+        WHERE ns.nspname = 'public'
+          AND relation.relname IN (
+              'ai_applications',
+              'ai_application_reviews',
+              'ai_risks',
+              'ai_risk_history'
+          )
+          AND relation.relkind IN ('r', 'p')
+          AND (
+              has_table_privilege('paca_runtime', relation.oid, 'INSERT')
+              OR has_table_privilege('paca_runtime', relation.oid, 'UPDATE')
+              OR has_table_privilege('paca_runtime', relation.oid, 'DELETE')
+              OR has_table_privilege('paca_runtime', relation.oid, 'TRUNCATE')
+              OR has_table_privilege('paca_runtime', relation.oid, 'REFERENCES')
+              OR has_table_privilege('paca_runtime', relation.oid, 'TRIGGER')
+          )
+    ),
+    'active_runtime_column_privileges', (
+        SELECT COALESCE(jsonb_agg(relation.relname ORDER BY relation.relname), '[]'::jsonb)
+        FROM pg_class AS relation
+        JOIN pg_namespace AS ns ON ns.oid = relation.relnamespace
+        WHERE ns.nspname = 'public'
+          AND relation.relname IN (
+              'ai_applications',
+              'ai_application_reviews',
+              'ai_risks',
+              'ai_risk_history'
+          )
+          AND relation.relkind IN ('r', 'p')
+          AND (
+              has_any_column_privilege('paca_runtime', relation.oid, 'INSERT')
+              OR has_any_column_privilege('paca_runtime', relation.oid, 'UPDATE')
+              OR has_any_column_privilege('paca_runtime', relation.oid, 'REFERENCES')
+          )
+    ),
+    'active_relations_owned_by_runtime', (
+        SELECT COALESCE(jsonb_agg(relation.relname ORDER BY relation.relname), '[]'::jsonb)
+        FROM pg_class AS relation
+        JOIN pg_namespace AS ns ON ns.oid = relation.relnamespace
+        JOIN pg_roles AS owner_role ON owner_role.oid = relation.relowner
+        WHERE ns.nspname = 'public'
+          AND relation.relname IN (
+              'ai_applications',
+              'ai_application_reviews',
+              'ai_risks',
+              'ai_risk_history'
+          )
+          AND owner_role.rolname = 'paca_runtime'
+    ),
+    'active_runtime_sequence_privileges', (
+        SELECT COALESCE(jsonb_agg(sequence_relation.relname ORDER BY sequence_relation.relname), '[]'::jsonb)
+        FROM pg_class AS sequence_relation
+        JOIN pg_namespace AS ns ON ns.oid = sequence_relation.relnamespace
+        WHERE ns.nspname = 'public'
+          AND sequence_relation.relkind = 'S'
+          AND sequence_relation.relname IN (
+              'ai_application_reviews_review_id_seq',
+              'ai_risk_history_history_id_seq'
+          )
+          AND (
+              has_sequence_privilege('paca_runtime', sequence_relation.oid, 'USAGE')
+              OR has_sequence_privilege('paca_runtime', sequence_relation.oid, 'SELECT')
+              OR has_sequence_privilege('paca_runtime', sequence_relation.oid, 'UPDATE')
+          )
+    ),
+    'active_sequences_owned_by_runtime', (
+        SELECT COALESCE(jsonb_agg(sequence_relation.relname ORDER BY sequence_relation.relname), '[]'::jsonb)
+        FROM pg_class AS sequence_relation
+        JOIN pg_namespace AS ns ON ns.oid = sequence_relation.relnamespace
+        JOIN pg_roles AS owner_role ON owner_role.oid = sequence_relation.relowner
+        WHERE ns.nspname = 'public'
+          AND sequence_relation.relkind = 'S'
+          AND sequence_relation.relname IN (
+              'ai_application_reviews_review_id_seq',
+              'ai_risk_history_history_id_seq'
+          )
+          AND owner_role.rolname = 'paca_runtime'
+    ),
+    'active_required_sequences_missing', (
+        SELECT COALESCE(jsonb_agg(required.sequence_name ORDER BY required.sequence_name), '[]'::jsonb)
+        FROM (VALUES
+            ('ai_application_reviews_review_id_seq'),
+            ('ai_risk_history_history_id_seq')
+        ) AS required(sequence_name)
+        LEFT JOIN pg_class AS sequence_relation
+          ON sequence_relation.relnamespace = 'public'::regnamespace
+         AND sequence_relation.relname = required.sequence_name
+         AND sequence_relation.relkind = 'S'
+        WHERE sequence_relation.oid IS NULL
+    ),
     'runtime_role', (
         SELECT jsonb_build_object(
             'exists', TRUE,
@@ -835,6 +929,100 @@ SELECT jsonb_build_object(
 
         JOIN pg_roles AS owner_role ON owner_role.oid = legacy_sequence.relowner
         WHERE owner_role.rolname = current_user
+    ),
+    'active_runtime_table_write_privileges', (
+        SELECT COALESCE(jsonb_agg(relation.relname ORDER BY relation.relname), '[]'::jsonb)
+        FROM pg_class AS relation
+        JOIN pg_namespace AS ns ON ns.oid = relation.relnamespace
+        WHERE ns.nspname = 'public'
+          AND relation.relname IN (
+              'ai_applications',
+              'ai_application_reviews',
+              'ai_risks',
+              'ai_risk_history'
+          )
+          AND relation.relkind IN ('r', 'p')
+          AND (
+              has_table_privilege(current_user, relation.oid, 'INSERT')
+              OR has_table_privilege(current_user, relation.oid, 'UPDATE')
+              OR has_table_privilege(current_user, relation.oid, 'DELETE')
+              OR has_table_privilege(current_user, relation.oid, 'TRUNCATE')
+              OR has_table_privilege(current_user, relation.oid, 'REFERENCES')
+              OR has_table_privilege(current_user, relation.oid, 'TRIGGER')
+          )
+    ),
+    'active_runtime_column_privileges', (
+        SELECT COALESCE(jsonb_agg(relation.relname ORDER BY relation.relname), '[]'::jsonb)
+        FROM pg_class AS relation
+        JOIN pg_namespace AS ns ON ns.oid = relation.relnamespace
+        WHERE ns.nspname = 'public'
+          AND relation.relname IN (
+              'ai_applications',
+              'ai_application_reviews',
+              'ai_risks',
+              'ai_risk_history'
+          )
+          AND relation.relkind IN ('r', 'p')
+          AND (
+              has_any_column_privilege(current_user, relation.oid, 'INSERT')
+              OR has_any_column_privilege(current_user, relation.oid, 'UPDATE')
+              OR has_any_column_privilege(current_user, relation.oid, 'REFERENCES')
+          )
+    ),
+    'active_relations_owned_by_runtime', (
+        SELECT COALESCE(jsonb_agg(relation.relname ORDER BY relation.relname), '[]'::jsonb)
+        FROM pg_class AS relation
+        JOIN pg_namespace AS ns ON ns.oid = relation.relnamespace
+        JOIN pg_roles AS owner_role ON owner_role.oid = relation.relowner
+        WHERE ns.nspname = 'public'
+          AND relation.relname IN (
+              'ai_applications',
+              'ai_application_reviews',
+              'ai_risks',
+              'ai_risk_history'
+          )
+          AND owner_role.rolname = current_user
+    ),
+    'active_runtime_sequence_privileges', (
+        SELECT COALESCE(jsonb_agg(sequence_relation.relname ORDER BY sequence_relation.relname), '[]'::jsonb)
+        FROM pg_class AS sequence_relation
+        JOIN pg_namespace AS ns ON ns.oid = sequence_relation.relnamespace
+        WHERE ns.nspname = 'public'
+          AND sequence_relation.relkind = 'S'
+          AND sequence_relation.relname IN (
+              'ai_application_reviews_review_id_seq',
+              'ai_risk_history_history_id_seq'
+          )
+          AND (
+              has_sequence_privilege(current_user, sequence_relation.oid, 'USAGE')
+              OR has_sequence_privilege(current_user, sequence_relation.oid, 'SELECT')
+              OR has_sequence_privilege(current_user, sequence_relation.oid, 'UPDATE')
+          )
+    ),
+    'active_sequences_owned_by_runtime', (
+        SELECT COALESCE(jsonb_agg(sequence_relation.relname ORDER BY sequence_relation.relname), '[]'::jsonb)
+        FROM pg_class AS sequence_relation
+        JOIN pg_namespace AS ns ON ns.oid = sequence_relation.relnamespace
+        JOIN pg_roles AS owner_role ON owner_role.oid = sequence_relation.relowner
+        WHERE ns.nspname = 'public'
+          AND sequence_relation.relkind = 'S'
+          AND sequence_relation.relname IN (
+              'ai_application_reviews_review_id_seq',
+              'ai_risk_history_history_id_seq'
+          )
+          AND owner_role.rolname = current_user
+    ),
+    'active_required_sequences_missing', (
+        SELECT COALESCE(jsonb_agg(required.sequence_name ORDER BY required.sequence_name), '[]'::jsonb)
+        FROM (VALUES
+            ('ai_application_reviews_review_id_seq'),
+            ('ai_risk_history_history_id_seq')
+        ) AS required(sequence_name)
+        LEFT JOIN pg_class AS sequence_relation
+          ON sequence_relation.relnamespace = 'public'::regnamespace
+         AND sequence_relation.relname = required.sequence_name
+         AND sequence_relation.relkind = 'S'
+        WHERE sequence_relation.oid IS NULL
     ),
     'role_least_privilege', COALESCE((
         SELECT rolcanlogin
