@@ -15,12 +15,14 @@ export PGUSER=postgres
 SOURCE_DB=paca_upgrade_backup_source
 RESTORE_DB=paca_upgrade_backup_restore
 NEGATIVE_DB=paca_upgrade_bad_risk_fk
+UUID_HISTORY_DB=paca_upgrade_uuid_history_variant
 WORK_DIR="$(mktemp -d)"
 
 cleanup() {
   local status=$?
   set +e
   dropdb --if-exists --host "$PGHOST" --port "$PGPORT" --username "$PGUSER" "$NEGATIVE_DB"
+  dropdb --if-exists --host "$PGHOST" --port "$PGPORT" --username "$PGUSER" "$UUID_HISTORY_DB"
   dropdb --if-exists --host "$PGHOST" --port "$PGPORT" --username "$PGUSER" "$RESTORE_DB"
   dropdb --if-exists --host "$PGHOST" --port "$PGPORT" --username "$PGUSER" "$SOURCE_DB"
   rm -rf "$WORK_DIR"
@@ -328,6 +330,53 @@ ALTER TABLE public.ai_application_reviews OWNER TO paca_runtime;
 ALTER FUNCTION public.paca_constant_time_equal(bytea, bytea) OWNER TO paca_runtime;
 ALTER FUNCTION public.paca_reject_audit_mutation() OWNER TO paca_runtime;
 REVOKE CREATE ON DATABASE paca_upgrade_backup_source FROM paca_runtime;
+SQL
+
+# Exercise the exact production legacy variant: UUID history_id with the same
+# validated history-to-risk FK. The migration must preserve the UUID value and
+# relationship while renaming the legacy tables; it must not cast or regenerate
+# historical identifiers.
+createdb --host "$PGHOST" --port "$PGPORT" --username "$PGUSER" \
+  --template "$SOURCE_DB" "$UUID_HISTORY_DB"
+admin_psql "$UUID_HISTORY_DB" <<'SQL'
+ALTER TABLE public.ai_risk_history
+  ALTER COLUMN history_id TYPE uuid
+  USING (
+    '00000000-0000-4000-8000-' || lpad(history_id::text, 12, '0')
+  )::uuid;
+SQL
+admin_psql "$UUID_HISTORY_DB" --file production_service/paca_service/schema.sql
+admin_psql "$UUID_HISTORY_DB" --tuples-only --no-align <<'SQL' | grep -qx t
+SELECT
+  (SELECT data_type='uuid'
+   FROM information_schema.columns
+   WHERE table_schema='public' AND table_name='ai_risk_history_legacy'
+     AND column_name='history_id')
+  AND (SELECT count(*)=1
+       FROM public.ai_risk_history_legacy
+       WHERE history_id='00000000-0000-4000-8000-000000007001'::uuid
+         AND reviewer_id='legacy-risk-reviewer')
+  AND (SELECT count(*)=1
+       FROM pg_constraint
+       WHERE conrelid='public.ai_risk_history_legacy'::regclass
+         AND confrelid='public.ai_risks_legacy'::regclass
+         AND contype='f' AND convalidated)
+  AND (SELECT relrowsecurity AND relforcerowsecurity
+       FROM pg_class WHERE oid='public.ai_risk_history_legacy'::regclass)
+  AND (SELECT count(*)=1
+       FROM pg_class index_relation
+       JOIN pg_namespace ns ON ns.oid=index_relation.relnamespace
+       WHERE ns.nspname='public'
+         AND index_relation.relkind='i'
+         AND index_relation.relname LIKE 'paca_legacy_ai_risk_history_%')
+  AND (SELECT data_type='int8'
+       FROM information_schema.columns
+       WHERE table_schema='public' AND table_name='ai_risk_history'
+         AND column_name='history_id')
+  AND (SELECT data_type='uuid'
+       FROM information_schema.columns
+       WHERE table_schema='public' AND table_name='ai_risks'
+         AND column_name='application_id');
 SQL
 
 # Each malformed-schema case starts from a clean clone of the same seeded
