@@ -4,6 +4,7 @@
 #
 #    pip-compile --generate-hashes --output-file=generated-locks/backup-runner.txt production_service/requirements-backup-runner.txt
 #
+
 boto3==1.44.23 \
     --hash=sha256:9f0b1f57a34c8d134fd2ad8913c143c9e9ba472cbe32259ae0a19b0fe67b003e \
     --hash=sha256:f26832f5e8cc798122c6933390256bf08c741e3b28ec58054dad1947b0d2364f
@@ -207,6 +208,11 @@ urllib3==2.8.0 \
     --hash=sha256:63bf2ead4c879426ebf22ef2a781eeb4aa3b4ae798a0435506f8687fd5bb9b63
     # via botocore
 
+psycopg[binary]==3.3.10 \
+    --hash=sha256:29583a16c32c3472839df753e4297ce1b02511b3b0204d7f8e90c53de6a1d972 \
+    --hash=sha256:a0c6910e905c0bf28ece8a5c6374ecacdb21c32938dc376090add4b59b433440
+    # via -r production_service/requirements-backup-runner.txt
+
 psycopg-binary==3.3.10 \
     --hash=sha256:01925fafcb837c7cd85863918c691f7dd38cabeda33ca68dc555c129591e2887 \
     --hash=sha256:0337fd690ffd6f1ed4086b4f5325cc93079f477ebf802321f41df5a84843745d \
@@ -277,11 +283,6 @@ psycopg-binary==3.3.10 \
     # via
     #   -r psycopg[binary]
     #   psycopg
-
-psycopg[binary]==3.3.10 \
-    --hash=sha256:29583a16c32c3472839df753e4297ce1b02511b3b0204d7f8e90c53de6a1d972 \
-    --hash=sha256:a0c6910e905c0bf28ece8a5c6374ecacdb21c32938dc376090add4b59b433440
-    # via -r production_service/requirements-backup-runner.txt
 
 typing-extensions==4.16.0 \
     --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8 \
