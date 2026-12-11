@@ -376,8 +376,8 @@ PY
 admin_psql "$UUID_HISTORY_DB" --file production_service/paca_service/schema.sql
 # A second schema pass exercises the archived UUID-history shape validator.
 admin_psql "$UUID_HISTORY_DB" --file production_service/paca_service/schema.sql
-admin_psql "$UUID_HISTORY_DB" --tuples-only --no-align --field-separator '|' <<'SQL' \
-  > "$WORK_DIR/uuid-history-assertions.txt"
+admin_psql "$UUID_HISTORY_DB" --tuples-only --no-align --field-separator '|' \
+  > "$WORK_DIR/uuid-history-assertions.txt" <<'SQL'
 SELECT
   (SELECT data_type='uuid'
    FROM information_schema.columns
