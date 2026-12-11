@@ -280,7 +280,9 @@ Until that evidence exists, describe PACA++ as a security-engineering prototype 
 
 
 
-## 11. Live Railway readiness snapshot (10 December 2026)
+## 11. Historical Railway readiness snapshot (10 December 2026; superseded)
+
+This is a dated historical snapshot. Its deployment IDs, branch/PR status, backup claims and staged-patch state are superseded by the current verification snapshot and live recovery evidence at the top of this document. Retain it for audit history only.
 
 This section records a read-only inspection of the backend Railway project `paca-plus-plus-prototype` production environment. The separate `PACA-Plus-Plus-Demo` project is not part of this backend deployment.
 
@@ -314,7 +316,9 @@ This section records a read-only inspection of the backend Railway project `paca
 The backend is **not ready to resume protected API traffic or apply schema migrations** on the evidence above. Keep the API in maintenance mode and preserve the staged Railway patch unchanged until a current-main API/OPA pair, matching policy revision, backup/restore evidence, reviewed migration preflight and external-consumer attestation are all verified. This snapshot is an operational evidence record, not a production approval or independent security assessment.
 
 
-## 12. Backup execution and legacy-consumer follow-up (10 December 2026)
+## 12. Historical backup execution and legacy-consumer follow-up (10 December 2026; superseded)
+
+This is a dated historical runner invocation, before the 11 December verified backup/restore and final preflight. Its failure to emit a recovery record is not the latest runner result; see the current evidence at the top of this document. Retain the original failure as audit history.
 
 ### Backup runner execution result
 
