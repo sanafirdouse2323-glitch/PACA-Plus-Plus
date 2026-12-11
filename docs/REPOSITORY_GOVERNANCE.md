@@ -66,7 +66,7 @@ The integrated candidate adds:
 - SPDX JSON SBOMs for all five images.
 - Hash-locked pip and uv dependency manifests, exact lock validation, and no privileged PR lockfile pushes.
 - Blocking pip-audit jobs for production-service, backup-runner, agent-runtime and prototype dependencies.
-- Weekly Dependabot updates for Python, Docker and GitHub Actions dependencies.
+- Manage dependency changes through maintainer-reviewed pull requests; preserve pinned and hash-locked dependency manifests.
 
 The earlier code candidate at `ba2c907c3315644480dbbe3f000ccf9b60dbc8b1` passed its six workflow suites; that result is historical evidence for that candidate, not the current main-branch status. The reconciled PR #134 was subsequently validated on its final exact head and merged into `main` as `d480b138b0f16192858ced4027453ba359130413`. The current post-merge workflow results are recorded in the root README and the current snapshot at the top of `SECURITY_AUDIT.md`.
 
