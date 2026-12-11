@@ -1272,3 +1272,67 @@ def test_backup_audit_never_reports_full_integrity_for_an_empty_inventory(
     output = json.loads(capsys.readouterr().out)
     assert output["event"] == "PACA_PROTOTYPE_BACKUP_AUDIT_EMPTY"
     assert "full_data_integrity_verified" not in output
+
+
+
+@pytest.mark.parametrize("fingerprint_state", ["missing", "mismatch"])
+def test_restore_test_fails_closed_on_missing_or_tampered_v2_fingerprint(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fingerprint_state: str,
+) -> None:
+    bundle_dir = tmp_path / "bundle-negative"
+    bundle_dir.mkdir()
+    (bundle_dir / "globals.sql").write_text("-- synthetic globals", encoding="utf-8")
+    (bundle_dir / "database-000.dump").write_bytes(b"synthetic dump")
+    restore_root = tmp_path / "restore-negative"
+
+    def fake_mkdtemp(*, prefix: str) -> str:
+        assert prefix == "paca-restore-test-"
+        restore_root.mkdir()
+        return str(restore_root)
+
+    def fake_run(args: list[str], *, stdout=None, env=None):
+        return type("Completed", (), {"stdout": "", "stderr": ""})()
+
+    def fake_subprocess_run(args: list[str], **kwargs):
+        return type("Completed", (), {"returncode": 0})()
+
+    monkeypatch.setattr(backup.os, "geteuid", lambda: 1000)
+    monkeypatch.setattr(backup.tempfile, "mkdtemp", fake_mkdtemp)
+    monkeypatch.setattr(backup, "run", fake_run)
+    monkeypatch.setattr(backup, "object_count", lambda db_url, env=None: 3)
+    monkeypatch.setattr(backup.subprocess, "run", fake_subprocess_run)
+
+    expected = {
+        "algorithm": "sha256-paca-postgres-logical-dataset-v1",
+        "sha256": "a" * 64,
+        "relation_count": 1,
+        "row_count": 2,
+        "sequence_count": 0,
+        "large_object_count": 0,
+        "relations": [{"schema": "public", "name": "items", "kind": "r", "row_count": 2}],
+        "scope": "test fixture",
+    }
+    actual = {**expected, "sha256": "b" * 64}
+    monkeypatch.setattr(
+        backup, "fingerprint_database_url", lambda database_url: actual
+    )
+    manifest_entry = {
+        "name": "postgres",
+        "archive": "database-000.dump",
+        "user_object_count": 3,
+    }
+    if fingerprint_state == "mismatch":
+        manifest_entry["data_fingerprint"] = expected
+
+    expected_error = (
+        "version 2 backup is missing its source data fingerprint"
+        if fingerprint_state == "missing"
+        else "restored database data fingerprint differs from source"
+    )
+    with pytest.raises(RuntimeError, match=expected_error):
+        backup.restore_test(
+            bundle_dir,
+            {"format": "paca-postgresql-prototype-backup-v2", "databases": [manifest_entry]},
+        )
