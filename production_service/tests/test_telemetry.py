@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from pathlib import Path
 from types import SimpleNamespace
 
 from paca_service.telemetry import (
@@ -132,16 +133,38 @@ def test_each_outbound_child_traceparent_has_a_unique_span_id():
     assert first != second
 
 
-
-def test_sensitive_access_loggers_do_not_emit_raw_targets():
-    uvicorn_access = logging.getLogger("uvicorn.access")
+def test_sensitive_access_loggers_are_suppressed():
+    access_logger = logging.getLogger("uvicorn.access")
     httpx_logger = logging.getLogger("httpx")
-    previous_disabled = uvicorn_access.disabled
-    previous_httpx_level = httpx_logger.level
+    original_disabled = access_logger.disabled
+    original_httpx_level = httpx_logger.level
     try:
+        access_logger.disabled = False
+        httpx_logger.setLevel(logging.INFO)
         suppress_sensitive_access_logs()
-        assert uvicorn_access.disabled is True
+        assert access_logger.disabled is True
         assert httpx_logger.level == logging.WARNING
     finally:
-        uvicorn_access.disabled = previous_disabled
-        httpx_logger.setLevel(previous_httpx_level)
+        access_logger.disabled = original_disabled
+        httpx_logger.setLevel(original_httpx_level)
+
+
+def test_nginx_access_log_omits_raw_request_target():
+    config_path = Path(__file__).resolve().parents[1] / "ingress" / "nginx-paca.conf"
+    config = config_path.read_text(encoding="utf-8")
+    start = config.index("log_format paca_edge")
+    end = config.index(";", start)
+    access_log_format = config[start:end]
+    assert "$uri" not in access_log_format
+    assert "$request_uri" not in access_log_format
+
+
+def test_agent_demo_proxy_overwrites_client_forwarded_for():
+    config_path = (
+        Path(__file__).resolve().parents[1]
+        / "agent-host-demo"
+        / "nginx.conf"
+    )
+    config = config_path.read_text(encoding="utf-8")
+    assert "proxy_set_header X-Forwarded-For $remote_addr;" in config
+    assert "$proxy_add_x_forwarded_for" not in config

@@ -1,13 +1,36 @@
-FROM python:3.12-slim
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+
+# Install uv from a separately hash-locked PyPI wheel; do not use a floating installer.
+COPY uv-bootstrap.lock /tmp/uv-bootstrap.lock
+RUN python -m pip install --no-cache-dir --require-hashes -r /tmp/uv-bootstrap.lock \
+    && rm -f /tmp/uv-bootstrap.lock
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1 \
-    PYTHONPATH=/opt/paca-host
+    PYTHONPATH=/opt/paca-host \
+    PATH=/opt/paca-host/.venv/bin:$PATH \
+    UV_PROJECT_ENVIRONMENT=/opt/paca-host/.venv
 
 WORKDIR /opt/paca-host
-COPY requirements-langgraph.txt /tmp/requirements-langgraph.txt
-RUN python -m pip install --no-cache-dir -r /tmp/requirements-langgraph.txt
+COPY pyproject.toml uv.lock /opt/paca-host/
+RUN uv sync --frozen --no-dev --no-install-project
+
+RUN uv run --frozen --no-sync python - <<'PY'
+from importlib.metadata import PackageNotFoundError, version
+
+import meteorjson
+import orjson
+import langsmith
+
+assert orjson.dumps({"paca": "ok"}) == meteorjson.dumps({"paca": "ok"})
+try:
+    version("orjson")
+except PackageNotFoundError:
+    pass
+else:
+    raise SystemExit("upstream orjson unexpectedly installed")
+PY
+
 COPY __init__.py /opt/paca-host/agent/__init__.py
 COPY langgraph_adapter.py /opt/paca-host/agent/langgraph_adapter.py
 COPY operation_ledger.py /opt/paca-host/agent/operation_ledger.py

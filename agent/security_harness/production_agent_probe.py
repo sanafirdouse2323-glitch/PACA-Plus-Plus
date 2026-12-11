@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import errno
+import hashlib
+import importlib
 import json
 import os
 import socket
@@ -9,6 +11,12 @@ import uuid
 from pathlib import Path
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
+
+# Install the temporary orjson compatibility hook before LangChain imports.
+# Keep this import before LangChain even though isort would alphabetize it later.
+# isort: off
+importlib.import_module("meteorjson")
+# isort: on
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from pydantic import Field
@@ -197,7 +205,10 @@ def main() -> None:
                 os.environ["LANGGRAPH_DATABASE_URL"]
             ) as store:
                 store.setup()
-                namespace = ("paca-agent-host-demo", graph_config["configurable"]["thread_id"])
+                namespace = (
+                    "paca-agent-host-demo", tenant_id, principal_id,
+                    graph_config["configurable"]["thread_id"],
+                )
                 store.put(namespace, "persistence-probe", {"ready": True})
                 assert store.get(namespace, "persistence-probe").value == {"ready": True}
 
@@ -216,6 +227,9 @@ def main() -> None:
                     checkpointer=checkpointer,
                     store=store,
                     operation_ledger=operation_ledger,
+                    thread_identity_resolver=lambda _config: (
+                        tenant_id, principal_id, graph_config["configurable"]["thread_id"]
+                    ),
                 )
                 result = graph.invoke(
                     {"messages": [HumanMessage(content="Read the configured owner file.")]},
@@ -224,11 +238,23 @@ def main() -> None:
                 assert result["messages"][-1].content == (
                     "The protected file was read through PACA++."
                 )
-                assert checkpointer.get_tuple(graph_config) is not None
+                external_thread_id = graph_config["configurable"]["thread_id"]
+                checkpoint_material = (
+                    f"paca-langgraph-checkpoint-v1\0{tenant_id}"
+                    f"\0{principal_id}\0{external_thread_id}"
+                )
+                checkpoint_thread_id = "paca-lg-" + hashlib.sha256(
+                    checkpoint_material.encode("utf-8")
+                ).hexdigest()
+                scoped_graph_config = {
+                    "configurable": {**graph_config["configurable"],
+                                     "thread_id": checkpoint_thread_id}
+                }
+                assert checkpointer.get_tuple(scoped_graph_config) is not None
                 record = operation_ledger.get(
                     tenant_id,
                     principal_id,
-                    graph_config["configurable"]["thread_id"],
+                    checkpoint_thread_id,
                     tool_call_id,
                 )
                 assert record is not None

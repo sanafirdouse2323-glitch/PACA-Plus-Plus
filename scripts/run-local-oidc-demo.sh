@@ -22,6 +22,11 @@ compose() {
 cleanup() {
   status=$?
   trap - EXIT INT TERM
+  if [[ "$status" -ne 0 ]]; then
+    echo "Local OIDC demo failed; collecting isolated service diagnostics before cleanup." >&2
+    compose ps >&2 || true
+    compose logs --no-color --tail=200 postgres opa keycloak >&2 || true
+  fi
   if [[ "$KEEP_STACK" == "1" ]]; then
     echo "Keeping isolated demo services under Compose project $PROJECT."
     echo "Stop and remove only this demo stack with:"
@@ -47,14 +52,26 @@ try:
     import langgraph, langchain_core
 except ImportError as exc:
     raise SystemExit(
-        "Install demo dependencies first: python -m pip install "
-        "-e 'production_service[dev]' -r agent/requirements-langgraph.txt"
+        "Install the hash-locked demo environment with "
+        "'uv sync --project ci --locked', then run this script with "
+        "'uv run --project ci --locked --no-sync bash "
+        "scripts/run-local-oidc-demo.sh'."
     ) from exc
 PY
 
 echo "[1/6] Starting isolated PostgreSQL, OPA and test-only Keycloak services..."
-compose up -d --wait postgres opa
-compose up -d keycloak
+if ! compose up -d --wait postgres opa; then
+  echo "PostgreSQL or OPA failed readiness; collecting service logs." >&2
+  compose ps >&2 || true
+  compose logs --no-color --tail=200 postgres opa >&2 || true
+  exit 1
+fi
+if ! compose up -d keycloak; then
+  echo "Keycloak failed to start; collecting service logs." >&2
+  compose ps >&2 || true
+  compose logs --no-color --tail=200 keycloak >&2 || true
+  exit 1
+fi
 
 echo "[2/6] Waiting for the imported test realm..."
 python - "$KEYCLOAK_PORT" <<'PY'

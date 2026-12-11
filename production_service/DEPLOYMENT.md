@@ -203,18 +203,14 @@ migration or key provisioning fails, leave runtime services stopped until the
 migration is repaired. Take and verify a backup first, follow the existing
 volume-upgrade procedure, and never run these SQL files as `paca_runtime`. The schema migration detects the older text-ID enterprise registry
 layout and preserves it by renaming the existing tables to
-`ai_applications_legacy` and `ai_application_reviews_legacy`. It also detects
-the older text-ID risk register/history shape and preserves those relations as
-`ai_risks_legacy` and `ai_risk_history_legacy`. It does not cast legacy text
-IDs to UUIDs or discard legacy application, review, risk or risk-history rows.
-Existing constraints, indexes, foreign keys and tenant RLS policies remain
-attached to the renamed archive tables; the legacy risk-history FK continues
-to reference `ai_risks_legacy`. The new gateway uses fresh UUID-backed
-`ai_applications`, `ai_application_reviews`, `ai_risks` and
-`ai_risk_history` tables. The runtime grants migration reclaims ownership of
-the legacy tables and removes all table- and column-level `paca_runtime`
-access to them; they remain available to trusted database administrators for
-historical review or a separately planned data migration.
+`ai_applications_legacy` and `ai_application_reviews_legacy`. It does not
+cast legacy text IDs to UUIDs or discard legacy review records. Existing
+constraints, indexes, inbound foreign keys and tenant RLS policies remain with
+the renamed archive tables. The new gateway uses fresh UUID-backed
+`ai_applications` and `ai_application_reviews` tables. The runtime grants
+migration reclaims ownership of the legacy tables and removes all
+`paca_runtime` access to them; they remain available to trusted database
+administrators for historical review or a separately planned data migration.
 
 The schema migration resets the canonical policies/triggers for the existing
 authorization tables; do not add operator policies or triggers to those tables.
@@ -316,22 +312,30 @@ The policy definition is deliberately narrow and validated by the API:
 
 - `allowed_actions` contains the exact protected action identifiers allowed
   for that registered application.
-- `data_protection` defines exactly one rule for each supported detector:
-  `email`, `phone`, `payment_card`, `credential` and `pan`.
+- `data_protection` requires exactly one rule for each baseline detector:
+  `email`, `phone`, `payment_card`, `credential` and `pan`. Optional
+  `iban`, `ssn`, `cloud_key` and `private_key` detectors may be added once.
 - Each detector has separate `input_action` and `output_action` values:
-  `allow`, `redact` or `block`.
+  `allow`, `redact` or `block`. Detectors classified as `restricted`
+  (`payment_card`, `credential`, `pan`, `iban`, `ssn`, `cloud_key`
+  and `private_key`) cannot be configured to `allow` on either channel;
+  they must be redacted or blocked. `allow` remains available for the
+  `confidential` email and phone detectors.
 
 The deterministic detectors are regular-expression/format heuristics. Payment
-card candidates are checked with Luhn; credentials are found only when a
-supported credential label precedes the value; PAN detection uses a fixed
-format. This is not an exhaustive detector for all personal, financial,
-health, confidential or credential data, and must not be represented as a
-general-purpose DLP engine.
+card candidates are checked with Luhn; the credential detector recognizes
+common secret-bearing JSON field names, labelled secrets, bearer tokens,
+JWT-shaped values, common GitHub/Slack/Google/OpenAI token formats and
+credential-bearing database URLs; PAN detection uses a fixed format. These
+patterns can produce false positives and do not reliably detect encoded,
+split, obfuscated, binary, image or document-embedded secrets. This is not an
+exhaustive detector for all personal, financial, health, confidential or
+credential data, and must not be represented as a general-purpose DLP engine.
 
 Governance API lifecycle:
 
 1. Create a policy with `POST /v1/policies`.
-2. Run representative allow, redact and block cases using
+2. Run allow, redact and block cases for every configured detector on both input and output channels using
    `POST /v1/policies/{policy_id}/versions/{version_number}/test`.
 3. Obtain independent review using
    `POST /v1/policies/{policy_id}/versions/{version_number}/review`.
@@ -427,7 +431,7 @@ Keep `PACA_API_ROUTES_JSON={}` until you have reviewed and tested a specific dow
 
 The Compose stack binds the API to loopback and does not include a public ingress controller. For a single-host deployment, `ingress/nginx-paca.conf` is an example Nginx server configuration with per-source-IP request-rate, concurrent-connection, body-size and upstream-timeout limits. It is a template and must be installed/configured separately; it does not create tenant quotas or replace provider/WAF-level controls. If Nginx is behind another proxy, configure trusted proxy CIDRs before relying on client IP-based limits. Never trust arbitrary `X-Forwarded-For` input.
 
-The application emits JSON request-completion logs with request ID, route template, status and duration, and propagates W3C trace context to OPA and the configured HTTP adapter. An optional authenticated `/metrics` endpoint exposes request counters and duration histograms; it is disabled by default. Set `PACA_METRICS_ENABLED=true` and a unique `PACA_METRICS_BEARER_TOKEN` of at least 32 characters only when a private scraper is configured. The sample Nginx config allows `/metrics` only from loopback, and the endpoint independently checks the bearer token. A full OpenTelemetry SDK/exporter, database span instrumentation, dashboards and alert rules remain external.
+The application emits JSON request-completion logs with request ID, route template, status and duration, and propagates W3C trace context to OPA and the configured HTTP adapter. Uvicorn raw access logging and HTTPX informational request logging are suppressed so raw request targets and resource identifiers are not duplicated into generic logs; the middleware records route templates instead. The sample Nginx edge log also omits the request path and query string. An optional authenticated `/metrics` endpoint exposes request counters and duration histograms; it is disabled by default. Set `PACA_METRICS_ENABLED=true` and a unique `PACA_METRICS_BEARER_TOKEN` of at least 32 characters only when a private scraper is configured. The sample Nginx config allows `/metrics` only from loopback, and the endpoint independently checks the bearer token. A full OpenTelemetry SDK/exporter, database span instrumentation, dashboards and alert rules remain external.
 
 ## Requirements before sensitive enterprise workloads
 

@@ -18,6 +18,8 @@ The target lifecycle is:
 
 **Discover AI systems → Register them → Assess risk → Approve them → Apply policies → Protect data → Enforce access → Monitor activity → Respond to incidents.**
 
+**Canonical architecture:** PACA++ is organized around seven connected layers: (1) the production gateway as the authoritative enforcement point, (2) OIDC identity and trusted resource ownership, (3) OPA/Rego policy decisions, (4) permit-bound execution and idempotency, (5) gateway-mediated agent adapters, (6) tenant-scoped audit with optional independently administered immutable export, and (7) repeatable operations and CI. These are implementation boundaries, not a claim that every enterprise capability is complete. See [Architecture and Scope](docs/ARCHITECTURE_AND_SCOPE.md) for the precise contracts and limitations.
+
 The detailed [Enterprise Prototype Scope and Completion Roadmap](docs/ENTERPRISE_PROTOTYPE_ROADMAP.md) records all 11 target capability areas, their acceptance tests, the target architecture, cross-cutting engineering requirements, nine implementation phases, the integrated three-application demonstration, explicit out-of-scope items, definition of done and a 14-item completion tracker.
 
 ## Current implementation status
@@ -97,25 +99,38 @@ The LangGraph adapter restricts model-proposed calls to host-configured PACA ope
 
 ## Running the local end-to-end demonstrations
 
-For the fast synthetic Keycloak/OPA/PostgreSQL/LangGraph integration test, see [the local integration demo](docs/PORTFOLIO_DEMO.md#run-the-self-contained-local-integration-demonstration) and run `bash scripts/run-local-oidc-demo.sh`. It exercises the FastAPI application in-process under its test client.
+For the fast synthetic Keycloak/OPA/PostgreSQL/LangGraph integration test, see [the local integration demo](docs/PORTFOLIO_DEMO.md#run-the-self-contained-local-integration-demonstration). From the repository root, install the locked environment and run:
 
-For the stronger containerized host demonstration, see [the production-gateway agent-host demo](docs/PORTFOLIO_DEMO.md#run-the-containerized-production-gateway-agent-host-demonstration) and run `bash scripts/run-containerized-agent-demo.sh`. It starts the actual production FastAPI container, OPA, PostgreSQL and test-only Keycloak, then runs a separate non-root LangGraph agent container through a restricted TLS proxy. The agent has no direct network path to the gateway database, OPA, API or Keycloak and does not receive the protected file mount.
+```sh
+uv sync --project ci --locked
+uv run --project ci --locked --no-sync bash scripts/run-local-oidc-demo.sh
+```
+
+For the stronger containerized host demonstration, see [the production-gateway agent-host demo](docs/PORTFOLIO_DEMO.md#run-the-containerized-production-gateway-agent-host-demonstration). Install the host-side production-service dependencies from the committed hash lock, then run:
+
+```sh
+python -m pip install --require-hashes -r production_service/requirements-test.lock
+python -m pip install --no-build-isolation --no-deps -e production_service
+bash scripts/run-containerized-agent-demo.sh
+```
+
+It starts the actual production FastAPI container, OPA, PostgreSQL and test-only Keycloak, then runs a separate non-root LangGraph agent container through a restricted TLS proxy. The agent has no direct network path to the gateway database, OPA, API or Keycloak and does not receive the protected file mount.
 
 ## Running the production-service checks
 
-The production-service package requires Python 3.11 or newer. The focused gateway suite can be run from `production_service/`. The complete collection, including the OIDC/LangGraph integration module, should be run from the repository root after installing the optional LangGraph test dependencies:
+The production-service package supports Python 3.11 or newer. The combined locked integration environment uses Python 3.12. From the repository root, run the complete collection (including OIDC/LangGraph integration) with:
 
 ~~~sh
-python -m pip install -e "production_service[dev,audit-export]" -r agent/requirements-langgraph.txt
-PYTHONPATH=.:production_service pytest production_service/tests -q
-ruff check production_service
+uv sync --project ci --locked
+uv run --project ci --locked --no-sync pytest production_service/tests -q
+uv run --project ci --locked --no-sync ruff check production_service
 ~~~
 
 On Windows, the POSIX filesystem-hardening cases are expected to be unavailable because the platform does not provide `O_NOFOLLOW`, FIFOs, Unix permission bits or unrestricted symlink creation. Run those cases in Linux/WSL or the repository's Docker/CI environment; do not weaken the adapter to make them pass on Windows.
 
 The production-service workflow provisions PostgreSQL, starts pinned OPA, tests allow/default-deny behavior, configures test Keycloak, exercises OIDC authorization/execution, runs the synthetic three-workload lifecycle and containerized gateway/agent-host demonstration, and verifies the Compose stack. PR #102 was merged as `db1d13809383815b08b496a1e674a69a0be1df4d`; all four post-merge `main` workflows passed: [production service run 48133136071](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/48133136071), [prototype/hardening run 48133136078](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/48133136078), [LangGraph adapter run 48133135996](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/48133135996), and [compiler regressions run 48133136059](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/48133136059). PR #104 was validated on the combined candidate head `27979d4fc08ad9edfa29bb6efa1ea48d3494f187`; all four workflows passed: [production service run 48133387949](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/48133387949), [prototype/hardening run 48133387925](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/48133387925), [LangGraph adapter run 48133387900](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/48133387900), and [compiler regressions run 48133388034](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/48133388034). The combined production-service workflow reported 428 passed and 2 intentionally skipped in its general service/PostgreSQL collection; the dedicated authenticated remote-OPA and Keycloak OIDC integration stages both passed. The separate backup-runner suite reported 45 passed, its PostgreSQL 18 image built, the migration/idempotency rehearsal passed, and Compose health/readiness/cleanup passed. Post-merge push workflows on `main` at `63c99a9e26da5de7aefca727c0a98119e534c416` also all passed: [production service run 48134012798](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/48134012798), [prototype/hardening run 48134012574](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/48134012574), [LangGraph adapter run 48134012650](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/48134012650), and [compiler regressions run 48134012817](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/48134012817). These are CI results on disposable synthetic infrastructure—not a live Railway backup or restore, customer-data validation, independent security assessment, certification or production approval.
 
-The legacy policy-engine tests are installed and run separately by `.github/workflows/paca-fuzzer.yml`; they validate only that experimental package. The LangGraph integration dependencies and tests are defined separately in `agent/requirements-langgraph.txt` and `agent/langgraph_tests/`. The host-isolation harness is run from the repository root with:
+The legacy policy-engine tests are installed and run separately by `.github/workflows/paca-fuzzer.yml`; they validate only that experimental package. The LangGraph integration dependencies are defined in `agent/pyproject.toml` and `agent/uv.lock`, with tests in `agent/langgraph_tests/`. The host-isolation harness is run from the repository root with:
 
 ~~~sh
 bash agent/security_harness/run.sh

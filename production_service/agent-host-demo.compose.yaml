@@ -2,6 +2,7 @@
 # The agent is isolated from the gateway DB, OPA and protected file volume.
 services:
   api:
+    networks: [control-plane, outbound, api_ingress, identity_ingress]
     environment:
       SSL_CERT_FILE: /run/paca-certs/server.crt
     volumes:
@@ -26,7 +27,7 @@ services:
       - ./tests/identity/keycloak-realm.json:/opt/keycloak/data/import/paca-realm.json:ro
       - ${PACA_DEMO_CERT_DIR:?set by run script}/server.crt:/run/keycloak-certs/server.crt:ro
       - ${PACA_DEMO_CERT_DIR:?set by run script}/server.key:/run/keycloak-certs/server.key:ro
-    networks: [control-plane]
+    networks: [identity_ingress]
     security_opt: ["no-new-privileges:true"]
 
   file-seed:
@@ -47,7 +48,7 @@ services:
       - ./agent-host-demo/nginx.conf:/etc/nginx/conf.d/default.conf:ro
       - ${PACA_DEMO_CERT_DIR:?set by run script}/server.crt:/etc/nginx/certs/server.crt:ro
       - ${PACA_DEMO_CERT_DIR:?set by run script}/server.key:/etc/nginx/certs/server.key:ro
-    networks: [control-plane, agent_gateway]
+    networks: [api_ingress, identity_ingress, agent_gateway]
     depends_on:
       api:
         condition: service_healthy
@@ -62,13 +63,13 @@ services:
       - /var/run:uid=101,gid=101,mode=0755
 
   agent-state-db:
-    image: postgres:17-alpine
+    image: postgres:18.7-alpine3.25@sha256:4eb13de708a64eaf62abcffd1e3a79a3da2b997c19e3ed4bbb418b928f925733
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: ${PACA_DEMO_AGENT_STATE_ADMIN_PASSWORD:?set by run script}
       POSTGRES_DB: postgres
     volumes:
-      - agent-state-db:/var/lib/postgresql/data
+      - agent-state-db:/var/lib/postgresql
       - ../agent/migrations/0001-operation-ledger.sql:/ledger/0001-operation-ledger.sql:ro
     networks: [agent_state]
     healthcheck:
@@ -116,6 +117,10 @@ services:
     restart: "no"
 
 networks:
+  api_ingress:
+    internal: true
+  identity_ingress:
+    internal: true
   agent_gateway:
     internal: true
   agent_state:

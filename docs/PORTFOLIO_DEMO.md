@@ -91,10 +91,8 @@ This is the stronger host-integration demonstration. It runs the actual producti
 Install the host provisioning and agent dependencies in a virtual environment:
 
 ```sh
-python -m venv .venv
-source .venv/bin/activate
-python -m pip install -e "production_service[dev]" -r agent/requirements-langgraph.txt
-bash scripts/run-containerized-agent-demo.sh
+uv sync --project ci --locked
+uv run --project ci --locked --no-sync bash scripts/run-containerized-agent-demo.sh
 ```
 
 Docker Compose and OpenSSL are required. The runner creates short-lived test TLS material and random database credentials, starts the production gateway with real OPA and PostgreSQL services, imports the synthetic Keycloak realm, provisions two file resources using a cryptographically verified test identity via a short-lived control-plane provisioner container, and starts the isolated agent host.
@@ -114,10 +112,8 @@ For a reproducible software demonstration without configuring an external identi
 From the repository root, create and activate a virtual environment, install the test dependencies, then run:
 
 ```sh
-python -m venv .venv
-source .venv/bin/activate
-python -m pip install -e "production_service[dev]" -r agent/requirements-langgraph.txt
-bash scripts/run-local-oidc-demo.sh
+uv sync --project ci --locked
+uv run --project ci --locked --no-sync bash scripts/run-local-oidc-demo.sh
 ```
 
 The script starts an isolated PostgreSQL instance, pinned OPA and the test-only Keycloak realm. It creates fresh random database passwords and a tenant-context HMAC key, applies the production gateway schema and restricted grants, provisions separate LangGraph checkpoint/store and operation-ledger databases, then runs the same end-to-end OIDC integration test used by CI.
@@ -134,16 +130,16 @@ This separate deployment path uses an OIDC provider that you administer or are a
 
 ### 1. Configure and start the gateway
 
-Requirements: Python 3.11+, Docker Engine/Desktop with Compose v2, and an HTTPS OIDC discovery endpoint.
+Requirements: uv 0.13.14 with Python 3.12 available for the locked combined environment, Docker Engine/Desktop with Compose v2, and an HTTPS OIDC discovery endpoint. The production-service package itself supports Python 3.11+.
 
-From `production_service/`:
+From the repository root:
 
 ```sh
-python -m pip install -e ".[dev,audit-export]"
-python paca_deploy.py init --discovery-url "https://YOUR-TEST-IDP/realms/YOUR-REALM/.well-known/openid-configuration" --audience paca-api
-python paca_deploy.py check
-python paca_deploy.py up
-python paca_deploy.py status
+uv sync --project ci --locked
+uv run --project ci --locked --no-sync python production_service/paca_deploy.py init --discovery-url "https://YOUR-TEST-IDP/realms/YOUR-REALM/.well-known/openid-configuration" --audience paca-api
+uv run --project ci --locked --no-sync python production_service/paca_deploy.py check
+uv run --project ci --locked --no-sync python production_service/paca_deploy.py up
+uv run --project ci --locked --no-sync python production_service/paca_deploy.py status
 ```
 
 Use the exact issuer and JWKS metadata from your test identity provider. Configure it to issue RS256-signed access tokens with an administrator-controlled `tenant_id`, the expected access-token-purpose claim (default `token_use=access`), the `paca-api` audience, and only the roles/scopes needed for the demonstration. Do not derive tenant membership or privileged roles from user-editable profile data.

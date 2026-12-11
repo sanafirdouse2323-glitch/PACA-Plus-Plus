@@ -4,6 +4,13 @@ BEGIN;
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
+-- The migration owner also owns the application schema. Revoke the default
+-- PUBLIC EXECUTE grant before creating any SECURITY DEFINER function below;
+-- this applies to future functions created by this same migration role.
+ALTER SCHEMA public OWNER TO CURRENT_USER;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+    REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
+
 -- The HMAC key is provisioned by the database administrator. The runtime role
 -- has no schema/table access; SECURITY DEFINER verification functions read it.
 CREATE SCHEMA IF NOT EXISTS paca_private;
@@ -20,6 +27,8 @@ CREATE TABLE IF NOT EXISTS paca_private.tenant_context_keys (
 -- legacy runtime owner cannot read, replace, or drop the signing-key store.
 ALTER SCHEMA paca_private OWNER TO CURRENT_USER;
 ALTER TABLE paca_private.tenant_context_keys OWNER TO CURRENT_USER;
+ALTER DEFAULT PRIVILEGES IN SCHEMA paca_private
+    REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
 REVOKE ALL ON SCHEMA paca_private FROM PUBLIC, paca_runtime;
 REVOKE ALL ON TABLE paca_private.tenant_context_keys FROM PUBLIC, paca_runtime;
 

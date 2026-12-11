@@ -36,11 +36,12 @@ The original harness validates only the network/container configuration and prob
 Run the production integration harness from the repository root:
 
 ~~~sh
-python -m pip install -e "production_service[dev]" -r agent/requirements-langgraph.txt
+python -m pip install --require-hashes -r production_service/requirements-test.lock
+python -m pip install --no-build-isolation --no-deps -e production_service
 bash scripts/run-containerized-agent-demo.sh
 ~~~
 
-This harness starts the actual `production_service/compose.yaml` FastAPI service, real OPA and PostgreSQL, plus the synthetic Keycloak realm. It uses a short-lived test CA and a restricted TLS reverse proxy. The proxy is attached to the control-plane and agent-gateway networks; the agent is attached only to the agent-gateway and its separate agent-state networks. The gateway API and Keycloak are not directly attached to the agent network. OPA and the gateway database remain on the control-plane network. The separate agent-state PostgreSQL service is not connected to the gateway control plane.
+This harness starts the actual `production_service/compose.yaml` FastAPI service, real OPA and PostgreSQL, plus the synthetic Keycloak realm. It uses a short-lived test CA and a restricted TLS reverse proxy. The API remains on the control-plane and outbound networks and also joins dedicated API/identity ingress networks. Keycloak joins only the identity-ingress network. The proxy joins the API-ingress, identity-ingress and agent-gateway networks, but not the control-plane, outbound or agent-state networks; it can route to the API and Keycloak without direct access to the gateway database or OPA. The agent is attached only to the agent-gateway and its separate agent-state networks. The separate agent-state PostgreSQL service is not connected to the gateway control plane.
 
 The protected file is placed in the gateway's named file volume and is not mounted into the agent. The agent uses the production `PACAClient` and LangGraph adapter with a deterministic model, PostgreSQL checkpoint/store persistence and a separately permissioned operation ledger. The test verifies the authorized file read, same-tenant wrong-owner denial, cross-tenant denial, wrong-audience denial, no direct agent route to the database/OPA/API/Keycloak/public internet, and an actual `EROFS` response when attempting a root-filesystem write.
 

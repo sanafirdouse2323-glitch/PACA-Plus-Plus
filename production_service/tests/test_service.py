@@ -3530,6 +3530,54 @@ def enterprise_policy_definition(
     }
 
 
+def enterprise_policy_test_cases(definition: dict[str, Any]) -> list[dict[str, Any]]:
+    samples = {
+        "email": {"message": "Contact user@example.test"},
+        "phone": {"message": "Call +1 (202) 555-0123"},
+        "payment_card": {"message": "4111 1111 1111 1111"},
+        "credential": {"password": "synthetic-secret-value-that-must-not-leak"},
+        "pan": {"message": "ABCDE1234F"},
+        "iban": {"message": "GB82 WEST 1234 5698 7654 32"},
+        "ssn": {"message": "123-45-6789"},
+        "cloud_key": {"message": "AKIAIOSFODNN7EXAMPLE"},
+        "private_key": {
+            "message": (
+                "-----BEGIN PRIVATE KEY-----\\n"
+                "synthetic-private-key-material\\n"
+                "-----END PRIVATE KEY-----"
+            )
+        },
+    }
+    cases: list[dict[str, Any]] = [
+        {
+            "action": "file.read",
+            "channel": "input",
+            "payload": {"message": "ordinary synthetic text"},
+            "expected_outcome": "allow",
+        }
+    ]
+    for rule in definition["data_protection"]:
+        detector = rule["detector"]
+        payload = samples[detector]
+        for channel in ("input", "output"):
+            cases.append({
+                "action": "file.read",
+                "channel": channel,
+                "payload": payload,
+                "expected_outcome": rule[f"{channel}_action"],
+            })
+    denied_action = "file.export"
+    if denied_action in definition["allowed_actions"]:
+        denied_action = "policy.test.denied"
+    cases.append({
+        "action": denied_action,
+        "channel": "input",
+        "payload": {"message": "ordinary synthetic text"},
+        "expected_outcome": "block",
+    })
+    return cases
+
+
 def activate_test_policy(client: TestClient, application_id: str,
                          definition: dict[str, Any]) -> str:
     created = client.post(
@@ -3546,19 +3594,7 @@ def activate_test_policy(client: TestClient, application_id: str,
     tests = client.post(
         f"/v1/policies/{policy_id}/versions/1/test",
         headers=auth_headers("signed-by-security"),
-        json={
-            "cases": [
-                {"action": "file.read", "channel": "input",
-                 "payload": {"message": "ordinary synthetic text"},
-                 "expected_outcome": "allow"},
-                {"action": "file.read", "channel": "input",
-                 "payload": {"message": "Contact user@example.test"},
-                 "expected_outcome": "redact"},
-                {"action": "file.read", "channel": "input",
-                 "payload": {"message": "4111 1111 1111 1111"},
-                 "expected_outcome": "block"},
-            ]
-        },
+        json={"cases": enterprise_policy_test_cases(definition)},
     )
     assert tests.status_code == 200, tests.text
     reviewed = client.post(
@@ -3627,7 +3663,10 @@ def test_enterprise_policy_requires_test_and_independent_review_then_redacts_bef
         )
         assert review_before_test.status_code == 409
         assert premature_activation.status_code == 409
-        tests = client.post(
+
+        # A DLP block on an otherwise allowed action is not proof that the
+        # explicit action allow-list is enforced during policy activation.
+        dlp_only_tests = client.post(
             f"/v1/policies/{policy_id}/versions/1/test",
             headers=auth_headers("signed-by-security"),
             json={
@@ -3643,6 +3682,40 @@ def test_enterprise_policy_requires_test_and_independent_review_then_redacts_bef
                      "expected_outcome": "block"},
                 ]
             },
+        )
+        assert dlp_only_tests.status_code == 422
+        assert dlp_only_tests.json()["detail"]["code"] == (
+            "policy_test_action_denial_case_required"
+        )
+
+        incomplete_coverage = client.post(
+            f"/v1/policies/{policy_id}/versions/1/test",
+            headers=auth_headers("signed-by-security"),
+            json={
+                "cases": [
+                    {"action": "file.read", "channel": "input",
+                     "payload": {"message": "ordinary synthetic text"},
+                     "expected_outcome": "allow"},
+                    {"action": "file.read", "channel": "input",
+                     "payload": {"message": "Contact user@example.test"},
+                     "expected_outcome": "redact"},
+                    {"action": "file.read", "channel": "input",
+                     "payload": {"message": "4111 1111 1111 1111"},
+                     "expected_outcome": "block"},
+                    {"action": "file.export", "channel": "input",
+                     "payload": {"message": "ordinary synthetic text"},
+                     "expected_outcome": "block"},
+                ]
+            },
+        )
+        assert incomplete_coverage.status_code == 422
+        assert incomplete_coverage.json()["detail"]["code"] == (
+            "policy_test_detector_channel_coverage_required"
+        )
+        tests = client.post(
+            f"/v1/policies/{policy_id}/versions/1/test",
+            headers=auth_headers("signed-by-security"),
+            json={"cases": enterprise_policy_test_cases(definition)},
         )
         assert tests.status_code == 200, tests.text
         assert tests.json()["tested"] is True
@@ -3766,32 +3839,19 @@ def test_policy_activation_invalidates_existing_permit_and_rollback_restores_app
         )
         old_permit = authorize(client)
 
+        version2_definition = enterprise_policy_definition(
+            input_email="redact", output_email="allow"
+        )
         version2 = client.post(
             f"/v1/policies/{policy_id}/versions",
             headers=auth_headers("signed-by-security"),
-            json={
-                "definition": enterprise_policy_definition(
-                    input_email="redact", output_email="allow"
-                )
-            },
+            json={"definition": version2_definition},
         )
         assert version2.status_code == 201, version2.text
         tests = client.post(
             f"/v1/policies/{policy_id}/versions/2/test",
             headers=auth_headers("signed-by-security"),
-            json={
-                "cases": [
-                    {"action": "file.read", "channel": "input",
-                     "payload": {"message": "ordinary synthetic text"},
-                     "expected_outcome": "allow"},
-                    {"action": "file.read", "channel": "input",
-                     "payload": {"message": "Contact user@example.test"},
-                     "expected_outcome": "redact"},
-                    {"action": "file.read", "channel": "input",
-                     "payload": {"message": "4111 1111 1111 1111"},
-                     "expected_outcome": "block"},
-                ]
-            },
+            json={"cases": enterprise_policy_test_cases(version2_definition)},
         )
         assert tests.status_code == 200, tests.text
         reviewed = client.post(
@@ -3874,30 +3934,17 @@ def test_policy_activated_during_adapter_call_controls_output_release():
 
         # Stage an independently tested/approved version which blocks output
         # email, but leave version one active until the adapter is executing.
+        version2_definition = enterprise_policy_definition(output_email="block")
         version = client.post(
             f"/v1/policies/{policy_id}/versions",
             headers=auth_headers("signed-by-security"),
-            json={
-                "definition": enterprise_policy_definition(output_email="block"),
-            },
+            json={"definition": version2_definition},
         )
         assert version.status_code == 201, version.text
         tested = client.post(
             f"/v1/policies/{policy_id}/versions/2/test",
             headers=auth_headers("signed-by-security"),
-            json={
-                "cases": [
-                    {"action": "file.read", "channel": "input",
-                     "payload": {"message": "ordinary text"},
-                     "expected_outcome": "allow"},
-                    {"action": "file.read", "channel": "input",
-                     "payload": {"message": "mail user@example.test"},
-                     "expected_outcome": "redact"},
-                    {"action": "file.read", "channel": "output",
-                     "payload": {"message": "mail latest-output@example.test"},
-                     "expected_outcome": "block"},
-                ]
-            },
+            json={"cases": enterprise_policy_test_cases(version2_definition)},
         )
         assert tested.status_code == 200, tested.text
         reviewed = client.post(

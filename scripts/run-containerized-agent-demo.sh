@@ -49,8 +49,10 @@ try:
     import jwt, psycopg
 except ImportError as exc:
     raise SystemExit(
-        "Install host provisioning dependencies first: "
-        "python -m pip install -e 'production_service[dev]'"
+        "Install hash-locked host dependencies with "
+        "'python -m pip install --require-hashes -r "
+        "production_service/requirements-test.lock', then install the "
+        "local package with '--no-build-isolation --no-deps -e production_service'."
     ) from exc
 PY
 
@@ -155,6 +157,18 @@ if ! compose up -d --wait --wait-timeout 120 api paca-proxy; then
   compose logs --no-color database opa keycloak api paca-proxy >&2 || true
   exit 1
 fi
+PROXY_CONTAINER_ID="$(compose ps -q paca-proxy)"
+docker inspect "$PROXY_CONTAINER_ID" --format '{{json .NetworkSettings.Networks}}' | python -c '
+import json, sys
+networks = set(json.load(sys.stdin))
+for forbidden in ("control-plane", "outbound", "agent_state"):
+    if any(name.endswith("_" + forbidden) for name in networks):
+        raise SystemExit("paca_proxy_must_not_join_" + forbidden)
+for required in ("api_ingress", "identity_ingress", "agent_gateway"):
+    if not any(name.endswith("_" + required) for name in networks):
+        raise SystemExit("paca_proxy_missing_" + required)
+print("PASS: proxy has API/identity ingress only; no direct DB/OPA or agent-state network")
+'
 
 echo "[4/5] Provisioning test resources from a cryptographically verified Keycloak identity..."
 if ! python "$ROOT/scripts/provision_containerized_agent_demo.py"; then

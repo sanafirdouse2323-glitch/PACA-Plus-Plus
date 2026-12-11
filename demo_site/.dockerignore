@@ -1,0 +1,6 @@
+# The demo-site build context needs only its three runtime files.
+**
+!Dockerfile
+!server.py
+!index.html
+!app.js

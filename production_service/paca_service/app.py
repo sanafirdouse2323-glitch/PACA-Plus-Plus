@@ -1365,7 +1365,13 @@ def create_app(
                 raise PolicyDefinitionError("policy_definition_digest_mismatch")
             outcomes = {"allow": 0, "redact": 0, "block": 0}
             detector_counts: dict[str, int] = {}
+            detector_channels: dict[str, set[str]] = {}
             failures = 0
+            allowed_actions = set(version["definition"]["allowed_actions"])
+            required_detectors = {
+                rule["detector"] for rule in version["definition"]["data_protection"]
+            }
+            action_denial_cases = 0
             for case in payload.cases:
                 result = inspect_and_transform(
                     version["definition"],
@@ -1374,15 +1380,76 @@ def create_app(
                     action=case.action,
                 )
                 outcomes[result.outcome] += 1
+                action_denied = (
+                    case.action not in allowed_actions
+                    and result.outcome == "block"
+                    and result.reason == "enterprise_policy_action_denied"
+                    and any(
+                        finding.get("detector") == "action_policy"
+                        for finding in result.findings
+                    )
+                )
+                if action_denied:
+                    action_denial_cases += 1
                 for finding in result.findings:
                     detector = finding["detector"]
                     detector_counts[detector] = detector_counts.get(detector, 0) + int(finding["count"])
+                    if detector in required_detectors:
+                        detector_channels.setdefault(detector, set()).add(case.channel)
                 if result.outcome != case.expected_outcome:
                     failures += 1
+            if action_denial_cases < 1:
+                record_audit_or_503(
+                    event_type="enterprise_policy_test_failed",
+                    tenant_id=principal.tenant_id,
+                    principal_id=principal.subject,
+                    request_id=request_id(request),
+                    action="policy.test",
+                    resource_id=str(policy_id),
+                    reason_code="policy_test_action_denial_case_required",
+                    details={
+                        "policy_id": str(policy_id),
+                        "version_number": version_number,
+                        "case_count": len(payload.cases),
+                    },
+                )
+                raise HTTPException(
+                    status_code=422,
+                    detail={"code": "policy_test_action_denial_case_required"},
+                )
+            missing_detector_channels = sorted(
+                detector
+                for detector in required_detectors
+                if not {"input", "output"}.issubset(detector_channels.get(detector, set()))
+            )
+            if missing_detector_channels:
+                record_audit_or_503(
+                    event_type="enterprise_policy_test_failed",
+                    tenant_id=principal.tenant_id,
+                    principal_id=principal.subject,
+                    request_id=request_id(request),
+                    action="policy.test",
+                    resource_id=str(policy_id),
+                    reason_code="policy_test_detector_channel_coverage_required",
+                    details={
+                        "policy_id": str(policy_id),
+                        "version_number": version_number,
+                        "case_count": len(payload.cases),
+                        "missing_detectors": missing_detector_channels,
+                    },
+                )
+                raise HTTPException(
+                    status_code=422,
+                    detail={
+                        "code": "policy_test_detector_channel_coverage_required",
+                        "detectors": missing_detector_channels,
+                    },
+                )
             summary = {
                 "case_count": len(payload.cases),
                 "outcomes": outcomes,
                 "detector_counts": detector_counts,
+                "action_denial_cases": action_denial_cases,
                 "failed_cases": failures,
             }
             test_digest = canonical_digest({

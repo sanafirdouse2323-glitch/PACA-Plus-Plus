@@ -76,8 +76,13 @@ This is a thin HTTP client integration test using a local test server. It is not
 ```text
 agent/langgraph_adapter.py
 agent/langgraph_tests/test_langgraph_adapter.py
-agent/requirements-langgraph.txt
+agent/pyproject.toml
+agent/uv.lock
 ```
+
+**Required thread-ownership contract:** `build_paca_langgraph_agent` requires a `thread_identity_resolver`. The host must authenticate the request using a server-side session, look up the requested conversation, verify that the authenticated principal owns it, and return `(verified_tenant_id, verified_principal_id, server_controlled_thread_id)`. Do not derive these values from model arguments or trust caller-supplied tenant/principal fields in `RunnableConfig`. The adapter derives a tenant/principal/thread-scoped checkpoint key before reading history, discards caller-selected checkpoint namespace/ID values and all caller-supplied underscore-prefixed configurable keys (including LangGraph internal and PACA-reserved keys), and rejects a PACA authorization response whose tenant/principal differs from the resolved owner. Only the trusted identity fields are reintroduced after filtering. Resolver failure is fail-closed.
+
+The built-in graph does not use the supplied `BaseStore`; custom host nodes must independently namespace all long-term-store access. Every host entry point—including state inspection, history, updates, streaming and resume—must use the wrapped graph returned by the builder, never an unwrapped `CompiledStateGraph` or raw checkpointer. Host-side integration still needs its own authorization and bypass tests.
 
 This is a real LangGraph `StateGraph` integration, separate from the prototype's vendor-neutral
 `GuardedAgentRuntime`. The model is bound only to a host-configured allowlist of
@@ -86,11 +91,14 @@ strict Pydantic argument schema, extracts the resource ID, then calls the produc
 gateway's `authorize()` and `execute()` endpoints. The model cannot choose an arbitrary
 action, resource route, endpoint URL, or unregistered tool name.
 
-Install the pinned integration dependencies from the repository root:
+Install the locked integration dependencies from the repository root with uv 0.13.14:
 
 ```sh
-python -m pip install -r agent/requirements-langgraph.txt
+uv sync --project agent --locked --extra test
+uv run --project agent --locked --no-sync pytest agent/langgraph_tests -q
 ```
+
+The dependency lock deliberately excludes the vulnerable upstream `orjson` distribution. LangSmith currently imports `orjson` transitively, so the project installs Trail of Bits' temporary `meteorjson[orjson]` compatibility shim and uses uv's `exclude-dependencies = ["orjson"]` resolver setting. Do not install this environment with pip: pip does not apply that exclusion. **Import `meteorjson` before importing LangSmith, LangChain, or any other dependency that may import `orjson`**; the compatibility extra installs an import hook, and loading it too late can leave the vulnerable module path unresolved. The adapter and container probe bootstrap the shim before LangChain imports. Verify that `import orjson` resolves through `meteorjson` and that no upstream `orjson` distribution is installed. This is a temporary compatibility measure, not a permanent dependency strategy. The published meteorjson maintenance commitment currently ends on 31 May 2027; track a migration to the standard-library `json` module, `pydantic_core`, or another maintained solution before that date.
 
 The adapter requires three independent persistence components:
 
@@ -115,6 +123,7 @@ from agent.langgraph_adapter import (
     PACAOperation,
     build_paca_langgraph_agent,
 )
+from agent.operation_ledger import PostgresOperationLedger
 from agent.paca_client import PACAClient
 from pydantic import Field
 
@@ -139,6 +148,13 @@ operation = PACAOperation(
     args_schema=ReadFileArgs,
 )
 
+def resolve_owned_thread(config):
+    # Replace this stub with your host's authenticated server-side request context
+    # and a database lookup scoped by the authenticated tenant/principal. The
+    # lookup must prove ownership and return a server-controlled conversation ID.
+    raise NotImplementedError("Implement authenticated thread ownership lookup")
+
+
 database_url = os.environ["LANGGRAPH_DATABASE_URL"]
 operation_ledger = PostgresOperationLedger(database_url, claim_ttl_seconds=120)
 operation_ledger.open()
@@ -154,6 +170,7 @@ try:
                 checkpointer=checkpointer,
                 store=store,
                 operation_ledger=operation_ledger,
+                thread_identity_resolver=resolve_owned_thread,
             )
             config = {"configurable": {"thread_id": "stable-host-generated-thread-id"}}
             result = graph.invoke(
@@ -217,13 +234,13 @@ The probe asserts that direct protected-file reads, root-filesystem writes, data
 Run the second, stronger integration harness from the repository root:
 
 ```sh
-python -m pip install -e "production_service[dev]" -r agent/requirements-langgraph.txt
-bash scripts/run-containerized-agent-demo.sh
+uv sync --project ci --locked
+uv run --project ci --locked --no-sync bash scripts/run-containerized-agent-demo.sh
 ```
 
-Unlike `agent/security_harness/run.sh`, this harness does not use the mock gateway stub. It starts the production `production_service/compose.yaml` FastAPI application, the real OPA policy service, PostgreSQL and the committed test-only Keycloak realm. A separate non-root LangGraph agent container reaches the API and Keycloak only through `paca-proxy`, a TLS reverse proxy with explicit route prefixes. The proxy and API are on the control-plane network; the agent is not.
+Unlike `agent/security_harness/run.sh`, this harness does not use the mock gateway stub. It starts the production `production_service/compose.yaml` FastAPI application, the real OPA policy service, PostgreSQL and the committed test-only Keycloak realm. A separate non-root LangGraph agent container reaches the API and Keycloak only through `paca-proxy`, a TLS reverse proxy with explicit route prefixes. The API remains on the control-plane network and also joins dedicated API/identity ingress networks. The proxy joins only those ingress networks plus the agent-gateway network; it is not attached to the control-plane, outbound or agent-state networks. The agent is attached only to the agent-gateway and its separate agent-state networks.
 
-The agent has a separate internal network to its own LangGraph PostgreSQL state database. It has no direct network route to the gateway database, OPA, API, Keycloak or public internet. The protected file is mounted only into the gateway's named file volume. The host runner launches a short-lived provisioner using the production API image on the control-plane network. That provisioner obtains a test-only Keycloak token over the internal TLS endpoint and verifies its signature, issuer, audience and token-use claims with the production JWT authenticator and configured JWKS. The host runner then uses the verified tenant/principal claims to provision the synthetic resource rows. The agent itself has no direct Keycloak route; its token endpoint is available only through the restricted TLS proxy.
+The agent has a separate internal network to its own LangGraph PostgreSQL state database. It has no direct network route to the gateway database, OPA, API, Keycloak or public internet. The protected file is mounted only into the gateway's named file volume. The host runner launches a short-lived provisioner using the production API image on the control-plane network. That provisioner obtains a test-only Keycloak token over the internal TLS endpoint and verifies its signature, issuer, audience and token-use claims with the production JWT authenticator and configured JWKS. The host runner then uses the verified tenant/principal claims to provision the synthetic resource rows. The API remains on the control-plane network; Keycloak and the API share dedicated internal ingress networks with the proxy. The proxy is not attached to the control-plane, outbound or agent-state networks, so it cannot directly reach the gateway database or OPA. The agent itself has no direct Keycloak route; its token endpoint is available only through the restricted TLS proxy.
 
 The probe verifies a successful LangGraph file read through the real PACA HTTP client, durable checkpoint/store/operation-ledger state, same-tenant wrong-owner denial, cross-tenant denial, wrong-audience denial, unavailable direct network paths, absence of the protected file mount, and a read-only root filesystem failure with `EROFS`.
 

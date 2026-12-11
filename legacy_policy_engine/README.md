@@ -13,4 +13,6 @@ python -m pip install -e ".[dev]"
 python -m pytest tests -q
 ```
 
-Policy files read through either `paca.parser.parse_policy_file` or `paca.compiler.parse_policy_file` are limited to 1 MiB. This is a parser input bound, not a complete policy-language resource budget or a production authorization guarantee.
+The committed `requirements.lock` is a CI lock for CPython 3.12 on Linux x86_64 and pins the provenance-verified Google RE2 wheel for that runner. It is not a cross-platform developer lock; local development should install from `pyproject.toml` as shown above.
+
+Policy files read through either `paca.parser.parse_policy_file` or `paca.compiler.parse_policy_file` are limited to 1 MiB. The experimental `matches` operator uses Google's RE2 engine (`google-re2`) with linear-time matching, an approximate 256 KiB RE2 memory cap per compiled pattern (capture storage is disabled), a 256-character pattern limit, and an 8,192-character input limit. RE2 intentionally rejects backreferences and look-around constructs that require backtracking. Non-string operands, invalid/unsupported patterns and oversized values raise evaluation errors; these errors must not be interpreted as permit decisions. These bounds mitigate regex denial-of-service risk but do not make this experimental evaluator a production authorization engine or a complete policy-language resource budget.

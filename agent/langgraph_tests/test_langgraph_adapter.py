@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import hashlib
 from uuid import UUID
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.runnables import Runnable
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.prebuilt.tool_node import ToolInvocationError
 from langgraph.store.memory import InMemoryStore
@@ -93,7 +95,18 @@ def operation():
     )
 
 
-def build_graph(model, client, *, checkpointer=None, store=None, operation_ledger=None):
+def scoped_checkpoint_thread_id(tenant_id, principal_id, server_thread_id):
+    material = f"paca-langgraph-checkpoint-v1\0{tenant_id}\0{principal_id}\0{server_thread_id}"
+    return "paca-lg-" + hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+
+def build_graph(
+    model, client, *, checkpointer=None, store=None, operation_ledger=None,
+    thread_identity_resolver=None,
+):
+    resolver = thread_identity_resolver or (
+        lambda config: (client.tenant_id, client.principal_id, config["configurable"]["thread_id"])
+    )
     return build_paca_langgraph_agent(
         model=model,
         paca_client=client,
@@ -101,6 +114,7 @@ def build_graph(model, client, *, checkpointer=None, store=None, operation_ledge
         checkpointer=checkpointer or InMemorySaver(),
         store=store or InMemoryStore(),
         operation_ledger=operation_ledger or InMemoryOperationLedger(),
+        thread_identity_resolver=resolver,
     )
 
 
@@ -189,7 +203,11 @@ def test_tool_call_id_and_thread_id_produce_stable_idempotency_key_on_resume():
 
     with pytest.raises(PACARequestError):
         graph.invoke({"messages": [HumanMessage(content="Read report-1.")]}, config)
-    pending = ledger.get("tenant-1", "alice", "resume-after-network-error", "call-001")
+    pending = ledger.get(
+        "tenant-1", "alice",
+        scoped_checkpoint_thread_id("tenant-1", "alice", "resume-after-network-error"),
+        "call-001",
+    )
     assert pending is not None and pending.dispatch_started is True
 
     # Re-authorize the current identity/context, but reuse the original permit and
@@ -229,7 +247,10 @@ def test_restart_refreshes_permit_only_before_any_dispatch():
             {"messages": [HumanMessage(content="Read report-1.")]}, config
         )
     assert first_client.executions == []
-    pending = ledger.get("tenant-1", "alice", thread_id, "call-001")
+    pending = ledger.get(
+        "tenant-1", "alice", scoped_checkpoint_thread_id("tenant-1", "alice", thread_id),
+        "call-001",
+    )
     assert pending is not None
     assert pending.dispatch_started is False
 
@@ -247,7 +268,10 @@ def test_restart_refreshes_permit_only_before_any_dispatch():
     assert result["messages"][-1].content == "Recovered with renewed permit."
     assert second_client.executions[0][3] == renewed_permit
     assert len(second_client.executions) == 1
-    completed = ledger.get("tenant-1", "alice", thread_id, "call-001")
+    completed = ledger.get(
+        "tenant-1", "alice", scoped_checkpoint_thread_id("tenant-1", "alice", thread_id),
+        "call-001",
+    )
     assert completed is not None and completed.dispatch_started is True
 
 
@@ -292,6 +316,276 @@ def test_permit_is_not_refreshed_after_dispatch_may_have_started():
     assert renewed.dispatch_started is True
     assert renewed.permit_id == PERMIT_ID
 
+
+def test_identity_scoped_graph_preserves_langchain_runnable_interface():
+    client = FakePACAClient(tenant_id="tenant-runnable", principal_id="tester")
+    graph = build_graph(FakeModel([]), client)
+    assert isinstance(graph, Runnable)
+
+
+def test_caller_supplied_langgraph_internal_config_is_removed():
+    graph = build_graph(
+        FakeModel([]),
+        FakePACAClient(tenant_id="tenant-config", principal_id="tester"),
+        thread_identity_resolver=lambda _cfg: ("tenant-config", "tester", "owned-thread"),
+    )
+    scoped = graph._scoped_config({
+        "configurable": {
+            "thread_id": "external-thread",
+            "checkpoint_id": "attacker-checkpoint",
+            "checkpoint_ns": "attacker-namespace",
+            "checkpoint_map": {"attacker": "state"},
+            "__pregel_runtime": {"attacker": True},
+            "__pregel_store": "attacker-store",
+            "__pregel_task_id": "attacker-task",
+            "_paca_verified_tenant_id": "forged-tenant",
+            "_paca_verified_principal_id": "forged-principal",
+            "user_locale": "en-US",
+        }
+    })
+    configurable = scoped["configurable"]
+    assert configurable["thread_id"].startswith("paca-lg-")
+    assert configurable["_paca_verified_tenant_id"] == "tenant-config"
+    assert configurable["_paca_verified_principal_id"] == "tester"
+    assert configurable["user_locale"] == "en-US"
+    assert {
+        key for key in configurable if key.startswith("_")
+    } == {"_paca_verified_tenant_id", "_paca_verified_principal_id"}
+    assert "checkpoint_id" not in configurable
+    assert "checkpoint_ns" not in configurable
+    assert "checkpoint_map" not in configurable
+
+
+def test_checkpoint_state_isolated_when_external_thread_id_is_reused_across_identities():
+    checkpointer = InMemorySaver()
+    store = InMemoryStore()
+    config = {"configurable": {
+        "thread_id": "caller-visible-shared-thread",
+        "checkpoint_id": "attacker-selected-history",
+        "checkpoint_ns": "untrusted-namespace",
+        "_paca_verified_tenant_id": "caller-forged-tenant",
+        "_paca_verified_principal_id": "caller-forged-principal",
+    }}
+    client_a = FakePACAClient(tenant_id="tenant-a", principal_id="alice")
+    graph_a = build_graph(
+        FakeModel([tool_call(), AIMessage(content="tenant-a-private-history")]), client_a,
+        checkpointer=checkpointer, store=store,
+        thread_identity_resolver=lambda _cfg: ("tenant-a", "alice", "server-thread-17"),
+    )
+    graph_a.invoke({"messages": [HumanMessage(content="Tenant A request")]}, config)
+
+    client_b = FakePACAClient(tenant_id="tenant-b", principal_id="bob")
+    model_b = FakeModel([tool_call(), AIMessage(content="tenant-b-response")])
+    graph_b = build_graph(
+        model_b, client_b, checkpointer=checkpointer, store=store,
+        thread_identity_resolver=lambda _cfg: ("tenant-b", "bob", "server-thread-17"),
+    )
+    result = graph_b.invoke({"messages": [HumanMessage(content="Tenant B request")]}, config)
+    assert result["messages"][-1].content == "tenant-b-response"
+    assert len(model_b.messages_seen[0]) == 1
+    assert all(getattr(message, "content", None) != "tenant-a-private-history"
+               for message in model_b.messages_seen[0])
+    assert client_b.executions
+
+
+def test_checkpoint_state_history_and_update_apis_are_identity_scoped():
+    checkpointer = InMemorySaver()
+    store = InMemoryStore()
+    config = {"configurable": {
+        "thread_id": "caller-visible-shared-thread",
+        "checkpoint_id": "attacker-selected-history",
+        "checkpoint_ns": "untrusted-namespace",
+        "_paca_verified_tenant_id": "caller-forged-tenant",
+        "_paca_verified_principal_id": "caller-forged-principal",
+    }}
+    graph_a = build_graph(
+        FakeModel([tool_call(), AIMessage(content="Tenant A completed.")]),
+        FakePACAClient(tenant_id="tenant-a", principal_id="alice"),
+        checkpointer=checkpointer,
+        store=store,
+        thread_identity_resolver=lambda _cfg: ("tenant-a", "alice", "server-thread-17"),
+    )
+    graph_a.invoke({"messages": [HumanMessage(content="Tenant A request")]}, config)
+
+    graph_b = build_graph(
+        FakeModel([]),
+        FakePACAClient(tenant_id="tenant-b", principal_id="bob"),
+        checkpointer=checkpointer,
+        store=store,
+        thread_identity_resolver=lambda _cfg: ("tenant-b", "bob", "server-thread-17"),
+    )
+
+    # State inspection and history must resolve the same server-owned identity
+    # scope as invoke(); caller-selected checkpoint IDs/namespaces are discarded.
+    before = graph_b.get_state(config)
+    history = list(graph_b.get_state_history(config))
+    assert all(
+        getattr(message, "content", None) != "Tenant A completed."
+        for message in before.values.get("messages", [])
+    )
+    assert all(
+        getattr(message, "content", None) != "Tenant A completed."
+        for snapshot in history
+        for message in snapshot.values.get("messages", [])
+    )
+
+    graph_b.update_state(
+        config,
+        {"messages": [HumanMessage(content="Tenant B private update")]},
+    )
+    tenant_b_state = graph_b.get_state(config)
+    tenant_a_state = graph_a.get_state(config)
+    assert any(
+        getattr(message, "content", None) == "Tenant B private update"
+        for message in tenant_b_state.values.get("messages", [])
+    )
+    assert all(
+        getattr(message, "content", None) != "Tenant B private update"
+        for message in tenant_a_state.values.get("messages", [])
+    )
+
+
+def test_async_checkpoint_state_history_and_update_apis_are_identity_scoped():
+    import asyncio
+
+    checkpointer = InMemorySaver()
+    store = InMemoryStore()
+    config = {"configurable": {
+        "thread_id": "caller-visible-shared-thread",
+        "checkpoint_id": "attacker-selected-history",
+        "checkpoint_ns": "untrusted-namespace",
+        "_paca_verified_tenant_id": "caller-forged-tenant",
+        "_paca_verified_principal_id": "caller-forged-principal",
+    }}
+    graph_a = build_graph(
+        FakeModel([tool_call(), AIMessage(content="Tenant A async fixture.")]),
+        FakePACAClient(tenant_id="tenant-a", principal_id="alice"),
+        checkpointer=checkpointer,
+        store=store,
+        thread_identity_resolver=lambda _cfg: ("tenant-a", "alice", "server-thread-17"),
+    )
+    graph_a.invoke({"messages": [HumanMessage(content="Tenant A request")]}, config)
+    graph_b = build_graph(
+        FakeModel([]),
+        FakePACAClient(tenant_id="tenant-b", principal_id="bob"),
+        checkpointer=checkpointer,
+        store=store,
+        thread_identity_resolver=lambda _cfg: ("tenant-b", "bob", "server-thread-17"),
+    )
+
+    async def exercise_async_state_apis():
+        before = await graph_b.aget_state(config)
+        history = [
+            snapshot async for snapshot in graph_b.aget_state_history(config)
+        ]
+        await graph_b.aupdate_state(
+            config,
+            {"messages": [HumanMessage(content="Tenant B async update")]},
+        )
+        after = await graph_b.aget_state(config)
+        return before, history, after
+
+    before, history, after = asyncio.run(exercise_async_state_apis())
+    assert all(
+        getattr(message, "content", None) != "Tenant A async fixture."
+        for message in before.values.get("messages", [])
+    )
+    assert all(
+        getattr(message, "content", None) != "Tenant A async fixture."
+        for snapshot in history
+        for message in snapshot.values.get("messages", [])
+    )
+    assert any(
+        getattr(message, "content", None) == "Tenant B async update"
+        for message in after.values.get("messages", [])
+    )
+    tenant_a_state = graph_a.get_state(config)
+    assert all(
+        getattr(message, "content", None) != "Tenant B async update"
+        for message in tenant_a_state.values.get("messages", [])
+    )
+
+
+def test_sync_and_async_stream_entry_points_are_identity_scoped():
+    import asyncio
+
+    checkpointer = InMemorySaver()
+    store = InMemoryStore()
+    config = {"configurable": {
+        "thread_id": "caller-visible-shared-thread",
+        "checkpoint_id": "attacker-selected-history",
+        "checkpoint_ns": "untrusted-namespace",
+        "_paca_verified_tenant_id": "caller-forged-tenant",
+        "_paca_verified_principal_id": "caller-forged-principal",
+    }}
+    graph_a = build_graph(
+        FakeModel([AIMessage(content="Tenant A stream-only secret.")]),
+        FakePACAClient(tenant_id="tenant-a", principal_id="alice"),
+        checkpointer=checkpointer,
+        store=store,
+        thread_identity_resolver=lambda _cfg: ("tenant-a", "alice", "server-thread-17"),
+    )
+    graph_a.invoke(
+        {"messages": [HumanMessage(content="Tenant A request")]},
+        config,
+    )
+
+    sync_model = FakeModel([AIMessage(content="Tenant B stream response.")])
+    graph_b = build_graph(
+        sync_model,
+        FakePACAClient(tenant_id="tenant-b", principal_id="bob"),
+        checkpointer=checkpointer,
+        store=store,
+        thread_identity_resolver=lambda _cfg: ("tenant-b", "bob", "server-thread-17"),
+    )
+    list(graph_b.stream(
+        {"messages": [HumanMessage(content="Tenant B stream request")]},
+        config,
+    ))
+    assert all(
+        getattr(message, "content", None) != "Tenant A stream-only secret."
+        for message in sync_model.messages_seen[0]
+    )
+
+    async_model = FakeModel([AIMessage(content="Tenant C async stream response.")])
+    graph_c = build_graph(
+        async_model,
+        FakePACAClient(tenant_id="tenant-c", principal_id="carol"),
+        checkpointer=checkpointer,
+        store=store,
+        thread_identity_resolver=lambda _cfg: ("tenant-c", "carol", "server-thread-17"),
+    )
+
+    async def consume_async_stream():
+        async for _event in graph_c.astream(
+            {"messages": [HumanMessage(content="Tenant C async stream request")]},
+            config,
+        ):
+            pass
+
+    asyncio.run(consume_async_stream())
+    assert all(
+        getattr(message, "content", None) != "Tenant A stream-only secret."
+        for message in async_model.messages_seen[0]
+    )
+
+
+def test_gateway_identity_must_match_resolved_checkpoint_owner_before_journal_write():
+    client = FakePACAClient(tenant_id="tenant-b", principal_id="bob")
+    model = FakeModel([tool_call()])
+    ledger = InMemoryOperationLedger()
+    graph = build_graph(
+        model, client, operation_ledger=ledger,
+        thread_identity_resolver=lambda _cfg: ("tenant-a", "alice", "server-thread-9"),
+    )
+    with pytest.raises(PACAFrameworkError, match="paca_gateway_identity_does_not_match_host_thread_owner"):
+        graph.invoke({"messages": [HumanMessage(content="Read report-1.")]},
+                     {"configurable": {"thread_id": "conversation-9"}})
+    checkpoint_id = "paca-lg-" + hashlib.sha256(
+        b"paca-langgraph-checkpoint-v1\0tenant-a\0alice\0server-thread-9"
+    ).hexdigest()
+    assert client.executions == []
+    assert ledger.get("tenant-b", "bob", checkpoint_id, "call-001") is None
 
 def test_gateway_unknown_outcome_is_not_converted_to_model_retry_instruction():
     client = FakePACAClient([

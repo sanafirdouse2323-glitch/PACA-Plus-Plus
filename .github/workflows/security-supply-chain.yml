@@ -1,0 +1,349 @@
+name: PACA++ security and supply-chain analysis
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: paca-security-supply-chain-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  dependency-lock-generation:
+    name: Generate hash-locked dependency manifests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - name: Install pinned pip-tools
+        run: python -m pip install "pip-tools==7.7.0"
+      - name: Compile runtime and test lockfiles with hashes
+        run: |
+          mkdir -p generated-locks
+          pip-compile --generate-hashes --constraint production_service/requirements.lock --output-file generated-locks/production-service-runtime-base.txt production_service/pyproject.toml
+          printf '%s\n' '-r generated-locks/production-service-runtime-base.txt' '-r production_service/build-requirements.txt' > production-service-runtime.in
+          pip-compile --allow-unsafe --generate-hashes --constraint production_service/requirements.lock --output-file generated-locks/production-service-runtime.txt production-service-runtime.in
+          pip-compile --generate-hashes --extra dev --extra audit-export --constraint production_service/requirements-test.lock --output-file generated-locks/production-service-test-base.txt production_service/pyproject.toml
+          printf '%s\n' '-r generated-locks/production-service-test-base.txt' '-r production_service/build-requirements.txt' > production-service-test.in
+          pip-compile --allow-unsafe --generate-hashes --constraint production_service/requirements-test.lock --output-file generated-locks/production-service-test.txt production-service-test.in
+          pip-compile --generate-hashes --extra web --extra test --constraint prototype/requirements.lock --output-file generated-locks/prototype-base.txt prototype/pyproject.toml
+          printf '%s\n' '-r generated-locks/prototype-base.txt' '-r prototype/build-requirements.txt' > prototype.in
+          pip-compile --allow-unsafe --generate-hashes --constraint prototype/requirements.lock --output-file generated-locks/prototype.txt prototype.in
+          pip-compile --generate-hashes --constraint production_service/requirements-backup-runner.lock --output-file generated-locks/backup-runner.txt production_service/requirements-backup-runner.txt
+          pip-compile --generate-hashes --output-file generated-locks/uv-bootstrap.txt agent/uv-bootstrap.in
+          pip-compile --allow-unsafe --generate-hashes --constraint legacy_policy_engine/build-requirements.lock --output-file generated-locks/legacy-policy-build.txt legacy_policy_engine/build-requirements.txt
+          pip-compile --generate-hashes --extra dev --constraint legacy_policy_engine/requirements.lock --output-file generated-locks/legacy-policy-engine-base.txt legacy_policy_engine/pyproject.toml
+          printf '%s\n' '-r generated-locks/legacy-policy-engine-base.txt' '-r legacy_policy_engine/build-requirements.txt' '-r legacy_policy_engine/test-requirements.txt' > legacy-policy-engine.in
+          pip-compile --allow-unsafe --generate-hashes --constraint legacy_policy_engine/requirements.lock --output-file generated-locks/legacy-policy-engine.txt legacy-policy-engine.in
+          # Pin the provenance-verified CPython 3.12 manylinux x86_64 wheel.
+          # The CI lock is intentionally scoped to its Linux x86_64 runner.
+          python - <<'PY'
+          from pathlib import Path
+
+          lock = Path("generated-locks/legacy-policy-engine.txt")
+          lines = lock.read_text(encoding="utf-8").splitlines()
+          start = next(i for i, line in enumerate(lines) if line.startswith("google-re2=="))
+          end = next(
+              i for i in range(start + 1, len(lines))
+              if lines[i].startswith("    # via")
+          )
+          if not lines[start].startswith("google-re2==1.1.20261208 ") or not lines[start].endswith(chr(92)):
+              raise SystemExit("unexpected Google RE2 lock version/format")
+          lines[start + 1:end] = [
+              "    --hash=sha256:6c1e8adc9b88dde70075e20bcfef28f422f39238c906317e2d3f626e17e68f63"
+          ]
+          lock.write_text("\n".join(lines) + "\n", encoding="utf-8")
+          PY
+          rm -f production-service-runtime.in production-service-test.in prototype.in legacy-policy-engine.in
+      - name: Verify committed lockfiles match generated locks
+        run: |
+          set -euo pipefail
+          diff -u <(grep -v '^[[:space:]]*#' production_service/requirements.lock) <(grep -v '^[[:space:]]*#' generated-locks/production-service-runtime.txt)
+          diff -u <(grep -v '^[[:space:]]*#' production_service/requirements-test.lock) <(grep -v '^[[:space:]]*#' generated-locks/production-service-test.txt)
+          diff -u <(grep -v '^[[:space:]]*#' production_service/requirements-backup-runner.lock) <(grep -v '^[[:space:]]*#' generated-locks/backup-runner.txt)
+          diff -u <(grep -v '^[[:space:]]*#' prototype/requirements.lock) <(grep -v '^[[:space:]]*#' generated-locks/prototype.txt)
+          diff -u <(grep -v '^[[:space:]]*#' agent/uv-bootstrap.lock) <(grep -v '^[[:space:]]*#' generated-locks/uv-bootstrap.txt)
+          diff -u <(grep -v '^[[:space:]]*#' legacy_policy_engine/requirements.lock) <(grep -v '^[[:space:]]*#' generated-locks/legacy-policy-engine.txt)
+          diff -u <(grep -v '^[[:space:]]*#' legacy_policy_engine/build-requirements.lock) <(grep -v '^[[:space:]]*#' generated-locks/legacy-policy-build.txt)
+      - name: Set up pinned uv for the LangGraph runtime
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.13.14"
+          enable-cache: false
+      - name: Generate and validate the uv-managed runtime and integration locks
+        run: |
+          # Never rewrite committed uv locks in CI. --locked fails if either
+          # committed lock is stale relative to its pyproject.toml.
+          uv sync --project agent --locked --extra test --extra security
+          uv sync --project ci --locked
+          uv run --project agent --locked --extra test --extra security --no-sync python - <<'PY'
+          from importlib.metadata import PackageNotFoundError, version
+          import langsmith
+          import meteorjson
+          import orjson
+          assert orjson.dumps({"paca": "ok"}) == meteorjson.dumps({"paca": "ok"})
+          try:
+              version("orjson")
+          except PackageNotFoundError:
+              pass
+          else:
+              raise SystemExit("upstream orjson unexpectedly installed")
+          PY
+          uv run --project ci --locked --no-sync python - <<'PY'
+          from importlib.metadata import PackageNotFoundError, version
+          import langsmith
+          import meteorjson
+          import orjson
+          assert orjson.dumps({"paca": "ci"}) == meteorjson.dumps({"paca": "ci"})
+          try:
+              version("orjson")
+          except PackageNotFoundError:
+              pass
+          else:
+              raise SystemExit("upstream orjson unexpectedly installed in CI environment")
+          PY
+      - name: Upload generated hash locks
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: paca-hash-locked-dependencies
+          path: |
+            generated-locks/*.txt
+            agent/uv.lock
+            ci/uv.lock
+          if-no-files-found: error
+          retention-days: 7
+
+  python-dependency-audit:
+    name: Python dependency audit (${{ matrix.component }})
+    needs: dependency-lock-generation
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [production-service, agent-runtime, prototype, backup-runner, legacy-policy-engine]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - name: Set up pinned uv for the LangGraph runtime
+        if: matrix.component == 'agent-runtime'
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.13.14"
+          enable-cache: false
+      - name: Install component dependencies
+        env:
+          COMPONENT: ${{ matrix.component }}
+        run: |
+          python -m pip install --upgrade pip
+          case "$COMPONENT" in
+            production-service)
+              python -m pip install --require-hashes -r production_service/requirements-test.lock
+              python -m pip install --no-build-isolation --no-deps -e production_service
+              ;;
+            agent-runtime)
+              uv sync --project agent --locked --extra security
+              ;;
+            prototype)
+              python -m pip install --require-hashes -r prototype/requirements.lock
+              python -m pip install --no-build-isolation --no-deps -e prototype
+              ;;
+            backup-runner)
+              python -m pip install --require-hashes -r production_service/requirements-backup-runner.lock
+              ;;
+            legacy-policy-engine)
+              python -m pip install --require-hashes -r legacy_policy_engine/build-requirements.lock
+              python -m pip install --require-hashes --no-build-isolation -r legacy_policy_engine/requirements.lock
+              python -m pip install --no-build-isolation --no-deps -e legacy_policy_engine
+              ;;
+            *)
+              echo "Unknown component: $COMPONENT" >&2
+              exit 2
+              ;;
+          esac
+      - name: Install pinned pip-audit
+        if: matrix.component != 'agent-runtime'
+        run: python -m pip install "pip-audit==2.10.1"
+      - name: Audit installed dependency graph
+        if: matrix.component != 'agent-runtime'
+        run: pip-audit --progress-spinner off --format json --output "pip-audit-${{ matrix.component }}.json"
+      - name: Audit uv-managed LangGraph dependency graph
+        if: matrix.component == 'agent-runtime'
+        run: uv run --project agent --locked --extra security --no-sync pip-audit --local --progress-spinner off --format json --output "pip-audit-agent-runtime.json"
+      - name: Upload dependency audit report
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: pip-audit-${{ matrix.component }}
+          path: pip-audit-${{ matrix.component }}.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+  codeql:
+    name: CodeQL Python analysis
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: python
+          queries: security-extended
+      - name: Analyze Python
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: /language:python
+
+  container-supply-chain:
+    name: Container vulnerability inventory and SBOM
+    needs: dependency-lock-generation
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Build Compose production API image
+        run: docker build --file production_service/Dockerfile --tag paca-api:ci production_service
+      - name: Build Railway production API image
+        run: docker build --file Dockerfile --tag paca-api-railway:ci .
+      - name: Build OPA policy image
+        run: docker build --file production_service/opa/Dockerfile --tag paca-opa:ci .
+      - name: Build PostgreSQL backup runner image
+        run: docker build --file production_service/Dockerfile.backup-runner --tag paca-backup-runner:ci .
+      - name: Build production LangGraph agent image
+        run: docker build --file agent/security_harness/Dockerfile.production-agent --tag paca-agent:ci agent
+      - name: Scan Compose production API image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: paca-api:ci
+          format: sarif
+          output: trivy-api-compose.sarif
+          vuln-type: os,library
+          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "0"
+      - name: Upload Compose API image findings
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: trivy-api-compose.sarif
+          category: trivy-api-compose-image
+      - name: Scan Railway production API image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: paca-api-railway:ci
+          format: sarif
+          output: trivy-api-railway.sarif
+          vuln-type: os,library
+          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "0"
+      - name: Upload Railway API image findings
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: trivy-api-railway.sarif
+          category: trivy-api-railway-image
+      - name: Scan OPA image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: paca-opa:ci
+          format: sarif
+          output: trivy-opa.sarif
+          vuln-type: os,library
+          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "0"
+      - name: Upload OPA image findings
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: trivy-opa.sarif
+          category: trivy-opa-image
+      - name: Scan backup runner image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: paca-backup-runner:ci
+          format: sarif
+          output: trivy-backup-runner.sarif
+          vuln-type: os,library
+          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "0"
+      - name: Upload backup runner findings
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: trivy-backup-runner.sarif
+          category: trivy-backup-runner-image
+      - name: Scan production LangGraph agent image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: paca-agent:ci
+          format: sarif
+          output: trivy-agent.sarif
+          vuln-type: os,library
+          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "0"
+      - name: Upload production agent findings
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: trivy-agent.sarif
+          category: trivy-agent-image
+      - name: Generate Compose API SBOM
+        uses: anchore/sbom-action@3ad7283483fc7af8ff2b4ea19663c2d5ca935e26 # v0.24.2
+        with:
+          image: paca-api:ci
+          format: spdx-json
+          output-file: sbom-api.spdx.json
+      - name: Generate Railway API SBOM
+        uses: anchore/sbom-action@3ad7283483fc7af8ff2b4ea19663c2d5ca935e26 # v0.24.2
+        with:
+          image: paca-api-railway:ci
+          format: spdx-json
+          output-file: sbom-api-railway.spdx.json
+      - name: Generate OPA SBOM
+        uses: anchore/sbom-action@3ad7283483fc7af8ff2b4ea19663c2d5ca935e26 # v0.24.2
+        with:
+          image: paca-opa:ci
+          format: spdx-json
+          output-file: sbom-opa.spdx.json
+      - name: Generate backup runner SBOM
+        uses: anchore/sbom-action@3ad7283483fc7af8ff2b4ea19663c2d5ca935e26 # v0.24.2
+        with:
+          image: paca-backup-runner:ci
+          format: spdx-json
+          output-file: sbom-backup-runner.spdx.json
+      - name: Generate production LangGraph agent SBOM
+        uses: anchore/sbom-action@3ad7283483fc7af8ff2b4ea19663c2d5ca935e26 # v0.24.2
+        with:
+          image: paca-agent:ci
+          format: spdx-json
+          output-file: sbom-agent.spdx.json
+      - name: Upload SBOMs
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: paca-container-sboms
+          path: "*.spdx.json"
+          if-no-files-found: error
+          retention-days: 30
+

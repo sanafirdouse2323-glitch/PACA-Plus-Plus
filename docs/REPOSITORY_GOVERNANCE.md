@@ -2,7 +2,7 @@
 
 ## Current repository state
 
-As of 11 December 2026, the connected GitHub integration returned an empty repository-rulesets list, but the classic branch-protection endpoint returned HTTP 403. Therefore the current `main` branch-protection state is **unverified**: the empty rulesets response does not establish whether a classic branch-protection rule exists. The CODEOWNERS file routes review requests but does not enforce them.
+As of 11 December 2026, the GitHub branch metadata reports `protected=false`, and the repository-rulesets endpoint returned an empty list. The classic branch-protection details endpoint returned HTTP 403, so its detailed configuration could not be read. The available metadata therefore indicates that `main` has no active protection/ruleset; a repository owner/admin should verify the settings directly. The CODEOWNERS file routes review requests but does not enforce them.
 
 The connected GitHub integration cannot verify or change the classic branch-protection settings. A repository owner/admin must inspect GitHub **Settings → Rules → Rulesets** and **Settings → Branches** directly, then configure the controls below. Do not treat a checked-in document, CODEOWNERS file, or green workflow run as merge enforcement.
 
@@ -19,18 +19,23 @@ Enable:
 - Restrict bypass privileges to the minimum number of repository administrators; record any emergency bypass.
 
 Required check names from the current workflows:
-- `python-and-postgres`
-- `opa-policy`
-- `local-e2e-demo`
-- `containerized-agent-host-demo`
-- `langgraph-adapter`
-- `compiler-regressions`
-- `test-prototype`
+- `PACA++ interactive demo checks / test`
+- `PACA++ compiler regression checks / compiler-regressions`
+- `PACA++ LangGraph adapter checks / langgraph-adapter`
+- `PACA++ production-service checks / python-and-postgres`
+- `PACA++ production-service checks / opa-policy`
+- `PACA++ production-service checks / containerized-agent-host-demo`
+- `PACA++ production-service checks / local-e2e-demo`
+- `PACA++ prototype and hardening checks / test-prototype`
+- `PACA++ security and supply-chain analysis / CodeQL Python analysis`
+- `PACA++ security and supply-chain analysis / Generate hash-locked dependency manifests`
+- `PACA++ security and supply-chain analysis / Container vulnerability inventory and SBOM`
+- `PACA++ security and supply-chain analysis / Python dependency audit (production-service)`
+- `PACA++ security and supply-chain analysis / Python dependency audit (backup-runner)`
+- `PACA++ security and supply-chain analysis / Python dependency audit (agent-runtime)`
+- `PACA++ security and supply-chain analysis / Python dependency audit (prototype)`
 
-GitHub may display these as check-run names under their workflow suites. Select the exact contexts reported by a successful pull request run. Re-check the list when workflows or job names change.
-
-The path-filtered interactive demo workflow has a separate generic `test` check that runs only when its demo files or workflow change. Treat that as a conditional additional check, not a replacement for any of the seven core checks above. When changing the demo, require that additional check for that PR.
-
+Select these exact contexts from successful PR runs when configuring the ruleset. The connected integration cannot enforce them. Require the security/supply-chain checks as well as functional tests; do not treat a workflow suite as complete when any child job is skipped or still running.
 ## Review policy
 
 `.github/CODEOWNERS` routes ownership review requests to the repository maintainer. In a single-maintainer repository this does not create independent review. Require an additional approval only when a second trusted maintainer/reviewer is available; do not configure a self-approval requirement that makes the repository impossible to merge. Security-sensitive changes should be reviewed by someone other than the author whenever feasible.
@@ -48,3 +53,39 @@ The path-filtered interactive demo workflow has a separate generic `test` check 
 Before a tagged prototype release, confirm: all required checks passed on the release commit; the exact Docker image built; the policy revision matches the API configuration; database migration/backup/restore procedure is current; the threat model and known limitations match the implementation; and the release notes identify unverified live integrations.
 
 The GitHub ruleset is a remote repository setting. It cannot be activated by adding this file to Git.
+
+
+## Additional controls in the integrated hardening candidate — 11 December 2026
+
+The integrated candidate adds:
+- Full-commit-SHA pins for checked-in GitHub Actions.
+- Immutable Python base-image digests for the root Railway API and Compose API images, plus a pinned PostgreSQL backup-runner base digest.
+- Deny-by-default Docker build-context allowlists for the repository root, `production_service/`, `agent/` and `demo_site/`.
+- CodeQL Python analysis.
+- Trivy inventory and SARIF upload for both API image paths (Railway root Dockerfile and Compose API Dockerfile), OPA, backup runner and production LangGraph agent.
+- SPDX JSON SBOMs for all five images.
+- Hash-locked pip and uv dependency manifests, exact lock validation, and no privileged PR lockfile pushes.
+- Blocking pip-audit jobs for production-service, backup-runner, agent-runtime and prototype dependencies.
+- Weekly Dependabot updates for Python, Docker and GitHub Actions dependencies.
+
+The code candidate at `ba2c907c3315644480dbbe3f000ccf9b60dbc8b1` passed all six repository workflows. The production-service job reported 523 passed and two skips; the separate OPA policy and local end-to-end jobs passed. The LangGraph adapter, prototype, compiler and interactive-demo workflows passed. All four pip-audit reports contained zero known third-party vulnerabilities. Five image SBOMs were generated; the agent SBOM contains `meteorjson` and its compatibility shim but no upstream `orjson`. Documentation reconciliation commits followed that code candidate, so the latest PR head must be checked again before merge.
+
+Trivy is currently report-only (`exit-code: 0`, with unfixed findings excluded) and uploads SARIF. This is inventory, not a blocking severity gate. A repository owner must review and triage the actual Code Scanning findings before introducing a severity-based threshold. PR #134 is open, ready for review, unmerged and undeployed.
+## Remaining governance and legal blockers
+
+- The current GitHub connection can read the repository rulesets collection, which returned an empty list, but branch-protection reads return 403 because the integration lacks repository-administration permission. A repository owner/admin must verify and configure the main ruleset in GitHub Settings. No branch-protection configuration was changed by this candidate.
+- No LICENSE file or declared repository license is present on main. The repository owner must choose and approve a license before inviting external reuse, redistribution or commercial adoption. Do not infer permission from public visibility.
+- Python project manifests retain compatible version ranges, while committed hash-locked runtime/test/backup-runner/agent/prototype/legacy-policy-engine requirement files are generated by pinned pip-tools and installed with `--require-hashes` in the relevant Docker builds and CI workflows. The legacy policy CI lock is intentionally scoped to the provenance-verified CPython 3.12 manylinux x86_64 Google RE2 wheel; developer installs use the package manifest on supported platforms. The security workflow now compares generated locks byte-for-byte with the committed files and gates dependency audits plus image/SBOM builds on that check. It no longer auto-commits lock changes; a maintainer must review and commit them. The refreshed lock set requires a successful exact-head CI run before it is considered validated.
+- A successful scan is not a substitute for independent security review, threat-model validation, live cloud configuration review or penetration testing.
+
+## Additional exact-scope limitations and open findings — 11 December 2026
+
+- The `legacy_policy_engine/` package is experimental and is not imported by the production gateway. PR #134 includes bounded-regex protections in a stricter form than the overlapping PR #112 implementation: Google RE2 provides linear-time matching with an approximate 256 KiB memory cap per compiled pattern (capture storage is disabled), 256-character pattern and 8,192-character input limits; non-string operands and invalid/unsupported expressions raise evaluation errors. RE2 rejects backreferences and look-around constructs that require backtracking. This is not a production authorization engine; keep untrusted evaluation disabled unless its own dependency, behavior and deployment boundaries are reviewed. PR #112 remains open and must be reconciled by its remaining exact diff rather than closed automatically.
+- The backup runner encrypts/authenticates bundles and performs isolated restore verification, but it does not itself set or verify S3 Object Lock/versioning retention for the backup bucket. Backup-bucket retention, IAM denial of deletion, account separation and version inventory remain external controls requiring independent verification. The separate audit-export sink has its own per-object Object Lock checks; do not conflate the two.
+- `PACA_ENFORCE_AI_APPLICATION_REGISTRY` and `PACA_ENFORCE_ENTERPRISE_POLICY` default to false for staged migration/onboarding compatibility. They must be explicitly enabled and verified after migration gates before claiming enterprise registry/policy enforcement for production workloads.
+- The temporary `meteorjson` compatibility layer is a dependency workaround, not a permanent upstream fix. Reassess it before its published support window ends; the agent lock and SBOM exclude upstream `orjson`.
+- No production DDL, Railway deployment, live backup/restore, S3 configuration change, backup deletion, volume change or plan upgrade was performed by this candidate. No live production recovery evidence is claimed.
+
+## Dependency audit remediation record — 10 December 2026
+
+The first production-service dependency audit identified cryptography 47.0.0 with seven advisory records spanning CVE-2026-69247, CVE-2026-69248, CVE-2026-69249 and GHSA-537c-gmf6-5ccf. The integrated candidate raises the production-service cryptography lower bound to 51.0.1 and introduces a dedicated backup-runner requirements manifest with the same fixed version line. The backup runner is included in the pip-audit matrix. The four audits on the earlier `ebee2d52` candidate reported `No known vulnerabilities found` for the lockfiles present at that commit. A later lock-generation run committed updated locks at `2ac8e69d4414997d52c7c9adca17a82d0cfcff77`, including FastAPI 0.167.0 and LangSmith 0.16.11; GitHub marked the six workflows on that bot-created commit `action_required`, and no jobs ran. Those earlier audits do not validate the refreshed lock set. The workflow now verifies generated/committed lock equality before audits and image builds; revalidation on the corrected exact head remains required. This does not prove that images have no vulnerabilities or replace independent security review.
