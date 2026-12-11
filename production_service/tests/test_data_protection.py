@@ -43,6 +43,22 @@ def test_policy_requires_exact_detector_coverage_and_unique_actions():
     with pytest.raises(PolicyDefinitionError):
         validate_policy_definition(invalid)
 
+@pytest.mark.parametrize(
+    "detector",
+    ["payment_card", "credential", "pan", "iban", "ssn", "cloud_key", "private_key"],
+)
+@pytest.mark.parametrize("channel", ["input_action", "output_action"])
+def test_restricted_detectors_cannot_be_configured_to_allow(
+    detector: str, channel: str
+):
+    definition = policy()
+    rule = next(
+        item for item in definition["data_protection"] if item["detector"] == detector
+    )
+    rule[channel] = "allow"
+    with pytest.raises(PolicyDefinitionError, match="invalid_enterprise_policy_definition"):
+        validate_policy_definition(definition)
+
 
 def test_email_is_redacted_without_mutating_the_input_or_logging_the_value():
     original = {"message": "Contact Sana at sana@example.test for help"}
