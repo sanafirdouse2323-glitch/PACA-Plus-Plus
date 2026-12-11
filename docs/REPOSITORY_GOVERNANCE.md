@@ -2,7 +2,7 @@
 
 ## Current repository state
 
-As of 11 December 2026, the connected GitHub integration reports `protected=false` and an empty repository-rulesets collection, but the classic branch-protection details endpoint returns HTTP 403. The available metadata therefore indicates that no active protection is configured, but the exact branch settings cannot be independently inspected through this connection. Treat required-review and required-status-check enforcement as **unverified and not relied upon** until a repository owner/admin confirms the settings directly. The CODEOWNERS file routes review requests but does not enforce them.
+As of 11 December 2026, the GitHub branch metadata for `main` explicitly reports `protected=false`, `protection.enabled=false`, and required-status-check enforcement `off` with no contexts; the repository-rulesets collection is empty. The separate classic branch-protection details endpoint returns HTTP 403 through this connection, but the readable branch metadata is sufficient to conclude that **no active `main` branch protection or required-check enforcement is configured**. Do not rely on CI as a merge gate until an owner/admin creates and verifies a ruleset or branch-protection policy. The CODEOWNERS file routes review requests but does not enforce them.
 
 The connected GitHub integration cannot verify or change the classic branch-protection settings. A repository owner/admin must inspect GitHub **Settings → Rules → Rulesets** and **Settings → Branches** directly, then configure the controls below. Do not treat a checked-in document, CODEOWNERS file, or green workflow run as merge enforcement.
 
