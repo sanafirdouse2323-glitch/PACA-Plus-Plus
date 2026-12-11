@@ -390,3 +390,12 @@ The production API remains on its maintenance configuration, and the staged Rail
 ### Decision
 
 Treat the version-2 verifier as implemented in repository code, pending post-merge CI confirmation and a controlled, explicitly approved production recovery exercise. Keep migration apply mode disabled until the external legacy-consumer attestation, fresh digest-bound preflight, verified key custody, independent restore review, maintenance window, and operational approval are all documented.
+
+
+## 16. Historical backup evidence reconciliation note (11 December 2026)
+
+A read-only backup audit recorded on 10 December 2026 reported one encrypted backup object without a matching evidence sidecar:
+
+`paca-prototype/postgres-20261208T064518Z.pacaenc`
+
+This is a historical observation from that audit run; the current bucket inventory has not been re-read as part of this PR. Preserve the object. Do not delete it, infer that it is valid, or treat it as a verified recovery point. Before any remediation, re-list the current bucket and object versions, determine whether a matching evidence object exists under another version/key, and authenticate/decrypt/restore the backup in isolation. Record the result separately. The backup helper's audit mode is read-only and does not delete orphan objects.
