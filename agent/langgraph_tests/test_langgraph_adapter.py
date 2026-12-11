@@ -323,6 +323,37 @@ def test_identity_scoped_graph_preserves_langchain_runnable_interface():
     assert isinstance(graph, Runnable)
 
 
+def test_caller_supplied_langgraph_internal_config_is_removed():
+    graph = build_graph(
+        FakeModel([]),
+        FakePACAClient(tenant_id="tenant-config", principal_id="tester"),
+        thread_identity_resolver=lambda _cfg: ("tenant-config", "tester", "owned-thread"),
+    )
+    scoped = graph._scoped_config({
+        "configurable": {
+            "thread_id": "external-thread",
+            "checkpoint_id": "attacker-checkpoint",
+            "checkpoint_ns": "attacker-namespace",
+            "checkpoint_map": {"attacker": "state"},
+            "__pregel_runtime": {"attacker": True},
+            "__pregel_store": "attacker-store",
+            "__pregel_task_id": "attacker-task",
+            "_paca_verified_tenant_id": "forged-tenant",
+            "_paca_verified_principal_id": "forged-principal",
+            "user_locale": "en-US",
+        }
+    })
+    configurable = scoped["configurable"]
+    assert configurable["thread_id"].startswith("paca-lg-")
+    assert configurable["_paca_verified_tenant_id"] == "tenant-config"
+    assert configurable["_paca_verified_principal_id"] == "tester"
+    assert configurable["user_locale"] == "en-US"
+    assert not any(key.startswith("_") for key in configurable)
+    assert "checkpoint_id" not in configurable
+    assert "checkpoint_ns" not in configurable
+    assert "checkpoint_map" not in configurable
+
+
 def test_checkpoint_state_isolated_when_external_thread_id_is_reused_across_identities():
     checkpointer = InMemorySaver()
     store = InMemoryStore()
