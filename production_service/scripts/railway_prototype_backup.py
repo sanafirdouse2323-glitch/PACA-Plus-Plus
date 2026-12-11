@@ -1135,6 +1135,16 @@ def fingerprint_database(connection) -> dict[str, object]:
     }
 
 
+def fingerprint_database_url(database_url: str) -> dict[str, object]:
+    """Fingerprint a database URL using one read-only PostgreSQL transaction."""
+    import psycopg
+
+    with psycopg.connect(database_url) as connection:
+        connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        connection.execute("SET LOCAL row_security = off")
+        return fingerprint_database(connection)
+
+
 def restore_test(bundle_dir: Path, manifest: dict) -> dict:
     # The temporary restore runs over a private Unix socket, not the remote
     # Railway endpoint. Do not inherit the source database's TLS requirements.
@@ -1186,9 +1196,7 @@ def restore_test(bundle_dir: Path, manifest: dict) -> dict:
             if manifest.get("format") == "paca-postgresql-prototype-backup-v2":
                 if not isinstance(expected_fingerprint, dict):
                     raise RuntimeError("version 2 backup is missing its source data fingerprint")
-                import psycopg
-                with psycopg.connect(target_url) as target_connection:
-                    actual_fingerprint = fingerprint_database(target_connection)
+                actual_fingerprint = fingerprint_database_url(target_url)
                 if actual_fingerprint != expected_fingerprint:
                     raise RuntimeError("restored database data fingerprint differs from source")
                 result_entry.update({
