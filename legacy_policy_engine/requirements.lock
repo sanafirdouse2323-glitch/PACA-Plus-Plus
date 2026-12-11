@@ -37,8 +37,8 @@ pytest==9.2.0 \
     --hash=sha256:07acdcf88ec174f907dc01af70bf52d49b014bbab03faeeade31c96b18c2e588 \
     --hash=sha256:97c4f3b1f3c7414aa36465e09b8220f1d03627993bd51b1282e193753c80557b
     # via -r generated-locks/legacy-policy-engine-base.txt
-regex==2026.12.10 \
-    --hash=sha256:85c33bab61df950b78b0084d72bd1ef636da68aaab453bd7a9852d3cbdb98c0f
+google-re2==1.1.20261208 \
+    --hash=sha256:6c1e8adc9b88dde70075e20bcfef28f422f39238c906317e2d3f626e17e68f63
     # via -r generated-locks/legacy-policy-engine-base.txt
 wheel==0.48.0 \
     --hash=sha256:3217dcc807155e45db462d7ef2431f5ddda0d7273b700d05a67b271ceb1287ab \
