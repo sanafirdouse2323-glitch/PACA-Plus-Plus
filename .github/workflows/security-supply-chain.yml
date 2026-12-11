@@ -43,7 +43,17 @@ jobs:
           pip-compile --allow-unsafe --generate-hashes --constraint prototype/requirements.lock --output-file generated-locks/prototype.txt prototype.in
           pip-compile --generate-hashes --constraint production_service/requirements-backup-runner.lock --output-file generated-locks/backup-runner.txt production_service/requirements-backup-runner.txt
           pip-compile --generate-hashes --output-file generated-locks/uv-bootstrap.txt agent/uv-bootstrap.in
-          rm -f production-service-runtime.in production-service-test.in prototype.in
+          pip-compile --generate-hashes --extra dev --constraint legacy_policy_engine/requirements.lock --output-file generated-locks/legacy-policy-engine-base.txt legacy_policy_engine/pyproject.toml
+          printf '%s\\n' '-r generated-locks/legacy-policy-engine-base.txt' '-r legacy_policy_engine/build-requirements.txt' '-r legacy_policy_engine/test-requirements.txt' > legacy-policy-engine.in
+          pip-compile --allow-unsafe --generate-hashes --constraint legacy_policy_engine/requirements.lock --output-file generated-locks/legacy-policy-engine.txt legacy-policy-engine.in
+          rm -f production-service-runtime.in production-service-test.in prototype.in legacy-policy-engine.in
+      - name: Upload generated legacy policy lock for initial verification
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: paca-legacy-policy-lock-bootstrap
+          path: generated-locks/legacy-policy-engine.txt
+          if-no-files-found: error
+          retention-days: 7
       - name: Verify committed lockfiles match generated locks
         run: |
           set -euo pipefail
@@ -52,6 +62,7 @@ jobs:
           diff -u <(grep -v '^[[:space:]]*#' production_service/requirements-backup-runner.lock) <(grep -v '^[[:space:]]*#' generated-locks/backup-runner.txt)
           diff -u <(grep -v '^[[:space:]]*#' prototype/requirements.lock) <(grep -v '^[[:space:]]*#' generated-locks/prototype.txt)
           diff -u <(grep -v '^[[:space:]]*#' agent/uv-bootstrap.lock) <(grep -v '^[[:space:]]*#' generated-locks/uv-bootstrap.txt)
+          diff -u <(grep -v '^[[:space:]]*#' legacy_policy_engine/requirements.lock) <(grep -v '^[[:space:]]*#' generated-locks/legacy-policy-engine.txt)
       - name: Set up pinned uv for the LangGraph runtime
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
@@ -107,7 +118,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        component: [production-service, agent-runtime, prototype, backup-runner]
+        component: [production-service, agent-runtime, prototype, backup-runner, legacy-policy-engine]
     steps:
       - name: Check out repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -140,6 +151,10 @@ jobs:
               ;;
             backup-runner)
               python -m pip install --require-hashes -r production_service/requirements-backup-runner.lock
+              ;;
+            legacy-policy-engine)
+              python -m pip install --require-hashes -r legacy_policy_engine/requirements.lock
+              python -m pip install --no-build-isolation --no-deps -e legacy_policy_engine
               ;;
             *)
               echo "Unknown component: $COMPONENT" >&2
