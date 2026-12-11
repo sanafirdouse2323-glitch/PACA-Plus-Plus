@@ -946,6 +946,19 @@ def audit_stored_backups(s3, bucket: str, key: bytes) -> dict:
 
 
 
+def set_fingerprint_session_settings(connection) -> None:
+    """Normalize PostgreSQL output settings before deterministic serialization."""
+    for statement in (
+        "SET LOCAL row_security = off",
+        "SET LOCAL TIME ZONE 'UTC'",
+        "SET LOCAL DateStyle = 'ISO, YMD'",
+        "SET LOCAL IntervalStyle = 'iso_8601'",
+        "SET LOCAL extra_float_digits = 3",
+        "SET LOCAL bytea_output = 'hex'",
+    ):
+        connection.execute(statement)
+
+
 def open_exported_snapshot(database_url: str):
     """Open a repeatable-read snapshot that pg_dump and fingerprints can share."""
     import psycopg
@@ -955,7 +968,7 @@ def open_exported_snapshot(database_url: str):
         connection.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
         # A backup must never silently fingerprint only rows visible through RLS.
         # PostgreSQL raises an error for a role that cannot disable row security.
-        connection.execute("SET LOCAL row_security = off")
+        set_fingerprint_session_settings(connection)
         snapshot_id = connection.execute("SELECT pg_export_snapshot()").fetchone()[0]
         return connection, snapshot_id
     except BaseException:
@@ -1141,7 +1154,7 @@ def fingerprint_database_url(database_url: str) -> dict[str, object]:
 
     with psycopg.connect(database_url, autocommit=True) as connection:
         connection.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        connection.execute("SET LOCAL row_security = off")
+        set_fingerprint_session_settings(connection)
         result = fingerprint_database(connection)
         connection.execute("ROLLBACK")
         return result
