@@ -507,6 +507,82 @@ SELECT jsonb_build_object(
         JOIN pg_roles AS owner_role ON owner_role.oid = legacy_sequence.relowner
         WHERE owner_role.rolname = 'paca_runtime'
     ),
+    'active_public_table_privileges', (
+        SELECT COALESCE(jsonb_agg(relation.relname ORDER BY relation.relname), '[]'::jsonb)
+        FROM pg_class AS relation
+        JOIN pg_namespace AS ns ON ns.oid = relation.relnamespace
+        CROSS JOIN LATERAL aclexplode(COALESCE(relation.relacl, acldefault('r', relation.relowner))) AS acl
+        WHERE ns.nspname = 'public'
+          AND relation.relname IN (
+              'protected_resources',
+              'authz_permits',
+              'authz_executions',
+              'audit_events',
+              'ai_applications',
+              'ai_application_reviews',
+              'ai_risks',
+              'ai_risk_history',
+              'ai_risk_mitigations',
+              'ai_risk_mitigation_history',
+              'ai_risk_mitigation_evidence',
+              'ai_risk_mitigation_evidence_history',
+              'security_alerts',
+              'security_alert_history',
+              'security_incidents',
+              'security_incident_history',
+              'ai_application_policies',
+              'ai_application_policy_versions',
+              'ai_application_policy_history',
+              'ai_policy_scope_assignments',
+              'ai_tenant_directory_members',
+              'ai_tenant_directory_settings',
+              'ai_tenant_directory_history',
+              'ai_risk_mitigation_evidence_blobs'
+          )
+          AND relation.relkind IN ('r', 'p')
+          AND acl.grantee = 0
+          AND acl.privilege_type IN ('SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER')
+    ),
+    'active_public_column_privileges', (
+        SELECT COALESCE(jsonb_agg(DISTINCT relation.relname ORDER BY relation.relname), '[]'::jsonb)
+        FROM pg_class AS relation
+        JOIN pg_namespace AS ns ON ns.oid = relation.relnamespace
+        JOIN pg_attribute AS attribute
+          ON attribute.attrelid = relation.oid
+         AND attribute.attnum > 0
+         AND NOT attribute.attisdropped
+        CROSS JOIN LATERAL aclexplode(COALESCE(attribute.attacl, '{}'::aclitem[])) AS acl
+        WHERE ns.nspname = 'public'
+          AND relation.relname IN (
+              'protected_resources',
+              'authz_permits',
+              'authz_executions',
+              'audit_events',
+              'ai_applications',
+              'ai_application_reviews',
+              'ai_risks',
+              'ai_risk_history',
+              'ai_risk_mitigations',
+              'ai_risk_mitigation_history',
+              'ai_risk_mitigation_evidence',
+              'ai_risk_mitigation_evidence_history',
+              'security_alerts',
+              'security_alert_history',
+              'security_incidents',
+              'security_incident_history',
+              'ai_application_policies',
+              'ai_application_policy_versions',
+              'ai_application_policy_history',
+              'ai_policy_scope_assignments',
+              'ai_tenant_directory_members',
+              'ai_tenant_directory_settings',
+              'ai_tenant_directory_history',
+              'ai_risk_mitigation_evidence_blobs'
+          )
+          AND relation.relkind IN ('r', 'p')
+          AND acl.grantee = 0
+          AND acl.privilege_type IN ('SELECT', 'INSERT', 'UPDATE', 'REFERENCES')
+    ),
     'active_runtime_select_privileges_missing', (
         SELECT COALESCE(jsonb_agg(required.table_name ORDER BY required.table_name), '[]'::jsonb)
         FROM (VALUES
@@ -643,13 +719,15 @@ SELECT jsonb_build_object(
           )
           AND owner_role.rolname = 'paca_runtime'
     ),
-    'active_runtime_sequence_privileges', (
+    'active_public_sequence_privileges', (
         SELECT COALESCE(jsonb_agg(sequence_relation.relname ORDER BY sequence_relation.relname), '[]'::jsonb)
         FROM pg_class AS sequence_relation
         JOIN pg_namespace AS ns ON ns.oid = sequence_relation.relnamespace
+        CROSS JOIN LATERAL aclexplode(COALESCE(sequence_relation.relacl, acldefault('S', sequence_relation.relowner))) AS acl
         WHERE ns.nspname = 'public'
           AND sequence_relation.relkind = 'S'
           AND sequence_relation.relname IN (
+              'audit_events_event_id_seq',
               'ai_application_reviews_review_id_seq',
               'ai_risk_history_history_id_seq',
               'ai_risk_mitigation_history_history_id_seq',
@@ -659,20 +737,17 @@ SELECT jsonb_build_object(
               'security_incident_history_history_id_seq',
               'ai_tenant_directory_history_history_id_seq'
           )
-          AND (
-              has_sequence_privilege('paca_runtime', sequence_relation.oid, 'USAGE')
-              OR has_sequence_privilege('paca_runtime', sequence_relation.oid, 'SELECT')
-              OR has_sequence_privilege('paca_runtime', sequence_relation.oid, 'UPDATE')
-          )
+          AND acl.grantee = 0
+          AND acl.privilege_type IN ('USAGE', 'SELECT', 'UPDATE')
     ),
-    'active_sequences_owned_by_runtime', (
+    'active_runtime_sequence_privileges', (
         SELECT COALESCE(jsonb_agg(sequence_relation.relname ORDER BY sequence_relation.relname), '[]'::jsonb)
         FROM pg_class AS sequence_relation
         JOIN pg_namespace AS ns ON ns.oid = sequence_relation.relnamespace
-        JOIN pg_roles AS owner_role ON owner_role.oid = sequence_relation.relowner
         WHERE ns.nspname = 'public'
           AND sequence_relation.relkind = 'S'
           AND sequence_relation.relname IN (
+              'audit_events_event_id_seq',
               'ai_application_reviews_review_id_seq',
               'ai_risk_history_history_id_seq',
               'ai_risk_mitigation_history_history_id_seq',
@@ -687,6 +762,7 @@ SELECT jsonb_build_object(
     'active_required_sequences_missing', (
         SELECT COALESCE(jsonb_agg(required.sequence_name ORDER BY required.sequence_name), '[]'::jsonb)
         FROM (VALUES
+            ('audit_events_event_id_seq'),
             ('ai_application_reviews_review_id_seq'),
             ('ai_risk_history_history_id_seq'),
             ('ai_risk_mitigation_history_history_id_seq'),
@@ -1031,6 +1107,82 @@ SELECT jsonb_build_object(
         JOIN pg_roles AS owner_role ON owner_role.oid = legacy_sequence.relowner
         WHERE owner_role.rolname = current_user
     ),
+    'active_public_table_privileges', (
+        SELECT COALESCE(jsonb_agg(relation.relname ORDER BY relation.relname), '[]'::jsonb)
+        FROM pg_class AS relation
+        JOIN pg_namespace AS ns ON ns.oid = relation.relnamespace
+        CROSS JOIN LATERAL aclexplode(COALESCE(relation.relacl, acldefault('r', relation.relowner))) AS acl
+        WHERE ns.nspname = 'public'
+          AND relation.relname IN (
+              'protected_resources',
+              'authz_permits',
+              'authz_executions',
+              'audit_events',
+              'ai_applications',
+              'ai_application_reviews',
+              'ai_risks',
+              'ai_risk_history',
+              'ai_risk_mitigations',
+              'ai_risk_mitigation_history',
+              'ai_risk_mitigation_evidence',
+              'ai_risk_mitigation_evidence_history',
+              'security_alerts',
+              'security_alert_history',
+              'security_incidents',
+              'security_incident_history',
+              'ai_application_policies',
+              'ai_application_policy_versions',
+              'ai_application_policy_history',
+              'ai_policy_scope_assignments',
+              'ai_tenant_directory_members',
+              'ai_tenant_directory_settings',
+              'ai_tenant_directory_history',
+              'ai_risk_mitigation_evidence_blobs'
+          )
+          AND relation.relkind IN ('r', 'p')
+          AND acl.grantee = 0
+          AND acl.privilege_type IN ('SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER')
+    ),
+    'active_public_column_privileges', (
+        SELECT COALESCE(jsonb_agg(DISTINCT relation.relname ORDER BY relation.relname), '[]'::jsonb)
+        FROM pg_class AS relation
+        JOIN pg_namespace AS ns ON ns.oid = relation.relnamespace
+        JOIN pg_attribute AS attribute
+          ON attribute.attrelid = relation.oid
+         AND attribute.attnum > 0
+         AND NOT attribute.attisdropped
+        CROSS JOIN LATERAL aclexplode(COALESCE(attribute.attacl, '{}'::aclitem[])) AS acl
+        WHERE ns.nspname = 'public'
+          AND relation.relname IN (
+              'protected_resources',
+              'authz_permits',
+              'authz_executions',
+              'audit_events',
+              'ai_applications',
+              'ai_application_reviews',
+              'ai_risks',
+              'ai_risk_history',
+              'ai_risk_mitigations',
+              'ai_risk_mitigation_history',
+              'ai_risk_mitigation_evidence',
+              'ai_risk_mitigation_evidence_history',
+              'security_alerts',
+              'security_alert_history',
+              'security_incidents',
+              'security_incident_history',
+              'ai_application_policies',
+              'ai_application_policy_versions',
+              'ai_application_policy_history',
+              'ai_policy_scope_assignments',
+              'ai_tenant_directory_members',
+              'ai_tenant_directory_settings',
+              'ai_tenant_directory_history',
+              'ai_risk_mitigation_evidence_blobs'
+          )
+          AND relation.relkind IN ('r', 'p')
+          AND acl.grantee = 0
+          AND acl.privilege_type IN ('SELECT', 'INSERT', 'UPDATE', 'REFERENCES')
+    ),
     'active_runtime_select_privileges_missing', (
         SELECT COALESCE(jsonb_agg(required.table_name ORDER BY required.table_name), '[]'::jsonb)
         FROM (VALUES
@@ -1167,13 +1319,15 @@ SELECT jsonb_build_object(
           )
           AND owner_role.rolname = current_user
     ),
-    'active_runtime_sequence_privileges', (
+    'active_public_sequence_privileges', (
         SELECT COALESCE(jsonb_agg(sequence_relation.relname ORDER BY sequence_relation.relname), '[]'::jsonb)
         FROM pg_class AS sequence_relation
         JOIN pg_namespace AS ns ON ns.oid = sequence_relation.relnamespace
+        CROSS JOIN LATERAL aclexplode(COALESCE(sequence_relation.relacl, acldefault('S', sequence_relation.relowner))) AS acl
         WHERE ns.nspname = 'public'
           AND sequence_relation.relkind = 'S'
           AND sequence_relation.relname IN (
+              'audit_events_event_id_seq',
               'ai_application_reviews_review_id_seq',
               'ai_risk_history_history_id_seq',
               'ai_risk_mitigation_history_history_id_seq',
@@ -1183,20 +1337,17 @@ SELECT jsonb_build_object(
               'security_incident_history_history_id_seq',
               'ai_tenant_directory_history_history_id_seq'
           )
-          AND (
-              has_sequence_privilege(current_user, sequence_relation.oid, 'USAGE')
-              OR has_sequence_privilege(current_user, sequence_relation.oid, 'SELECT')
-              OR has_sequence_privilege(current_user, sequence_relation.oid, 'UPDATE')
-          )
+          AND acl.grantee = 0
+          AND acl.privilege_type IN ('USAGE', 'SELECT', 'UPDATE')
     ),
-    'active_sequences_owned_by_runtime', (
+    'active_runtime_sequence_privileges', (
         SELECT COALESCE(jsonb_agg(sequence_relation.relname ORDER BY sequence_relation.relname), '[]'::jsonb)
         FROM pg_class AS sequence_relation
         JOIN pg_namespace AS ns ON ns.oid = sequence_relation.relnamespace
-        JOIN pg_roles AS owner_role ON owner_role.oid = sequence_relation.relowner
         WHERE ns.nspname = 'public'
           AND sequence_relation.relkind = 'S'
           AND sequence_relation.relname IN (
+              'audit_events_event_id_seq',
               'ai_application_reviews_review_id_seq',
               'ai_risk_history_history_id_seq',
               'ai_risk_mitigation_history_history_id_seq',
@@ -1211,6 +1362,7 @@ SELECT jsonb_build_object(
     'active_required_sequences_missing', (
         SELECT COALESCE(jsonb_agg(required.sequence_name ORDER BY required.sequence_name), '[]'::jsonb)
         FROM (VALUES
+            ('audit_events_event_id_seq'),
             ('ai_application_reviews_review_id_seq'),
             ('ai_risk_history_history_id_seq'),
             ('ai_risk_mitigation_history_history_id_seq'),
