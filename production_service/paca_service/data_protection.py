@@ -135,6 +135,21 @@ class EnterprisePolicyDefinition(BaseModel):
             )
         return self
 
+    @model_validator(mode="after")
+    def require_restricted_detector_handling(self) -> EnterprisePolicyDefinition:
+        unsafe_detectors = sorted(
+            rule.detector
+            for rule in self.data_protection
+            if _DETECTOR_CLASSIFICATION[rule.detector] == "restricted"
+            and "allow" in {rule.input_action, rule.output_action}
+        )
+        if unsafe_detectors:
+            raise ValueError(
+                "restricted detectors must redact or block on both input and output: "
+                + ", ".join(unsafe_detectors)
+            )
+        return self
+
 
 @dataclass(frozen=True)
 class DataProtectionResult:
