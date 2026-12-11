@@ -69,6 +69,7 @@ def _compare(actual: Any, operator: str, expected: Any) -> bool:
         options = bounded_re2.Options()
         options.max_mem = RE2_MAX_MEMORY_BYTES
         options.log_errors = False
+        options.never_capture = True
         try:
             # RE2 guarantees linear-time matching; it deliberately rejects
             # backreferences and look-around constructs that require backtracking.
