@@ -9,12 +9,15 @@ import io
 import json
 import os
 import tarfile
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import parse_qsl, unquote, urlsplit
 
+import psycopg
 import pytest
 from cryptography.hazmat.primitives import hashes, serialization
+from psycopg import sql
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
@@ -541,10 +544,6 @@ def test_exported_snapshot_fingerprint_is_stable_across_concurrent_commits(tmp_p
     database_url = os.environ.get("PACA_TEST_ADMIN_DATABASE_URL", "").strip()
     if not database_url:
         pytest.skip("requires the PostgreSQL 18 CI database fixture")
-
-    import uuid
-    import psycopg
-    from psycopg import sql
 
     schema_name = "paca_backup_fp_" + uuid.uuid4().hex
     with psycopg.connect(database_url) as setup:
