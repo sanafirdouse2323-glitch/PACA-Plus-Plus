@@ -3530,6 +3530,54 @@ def enterprise_policy_definition(
     }
 
 
+def enterprise_policy_test_cases(definition: dict[str, Any]) -> list[dict[str, Any]]:
+    samples = {
+        "email": {"message": "Contact user@example.test"},
+        "phone": {"message": "Call +1 (202) 555-0123"},
+        "payment_card": {"message": "4111 1111 1111 1111"},
+        "credential": {"password": "synthetic-secret-value-that-must-not-leak"},
+        "pan": {"message": "ABCDE1234F"},
+        "iban": {"message": "GB82 WEST 1234 5698 7654 32"},
+        "ssn": {"message": "123-45-6789"},
+        "cloud_key": {"message": "AKIAIOSFODNN7EXAMPLE"},
+        "private_key": {
+            "message": (
+                "-----BEGIN PRIVATE KEY-----\\n"
+                "synthetic-private-key-material\\n"
+                "-----END PRIVATE KEY-----"
+            )
+        },
+    }
+    cases: list[dict[str, Any]] = [
+        {
+            "action": "file.read",
+            "channel": "input",
+            "payload": {"message": "ordinary synthetic text"},
+            "expected_outcome": "allow",
+        }
+    ]
+    for rule in definition["data_protection"]:
+        detector = rule["detector"]
+        payload = samples[detector]
+        for channel in ("input", "output"):
+            cases.append({
+                "action": "file.read",
+                "channel": channel,
+                "payload": payload,
+                "expected_outcome": rule[f"{channel}_action"],
+            })
+    denied_action = "file.export"
+    if denied_action in definition["allowed_actions"]:
+        denied_action = "policy.test.denied"
+    cases.append({
+        "action": denied_action,
+        "channel": "input",
+        "payload": {"message": "ordinary synthetic text"},
+        "expected_outcome": "block",
+    })
+    return cases
+
+
 def activate_test_policy(client: TestClient, application_id: str,
                          definition: dict[str, Any]) -> str:
     created = client.post(
@@ -3546,22 +3594,7 @@ def activate_test_policy(client: TestClient, application_id: str,
     tests = client.post(
         f"/v1/policies/{policy_id}/versions/1/test",
         headers=auth_headers("signed-by-security"),
-        json={
-            "cases": [
-                {"action": "file.read", "channel": "input",
-                 "payload": {"message": "ordinary synthetic text"},
-                 "expected_outcome": "allow"},
-                {"action": "file.read", "channel": "input",
-                 "payload": {"message": "Contact user@example.test"},
-                 "expected_outcome": "redact"},
-                {"action": "file.read", "channel": "input",
-                 "payload": {"message": "4111 1111 1111 1111"},
-                 "expected_outcome": "block"},
-                {"action": "file.export", "channel": "input",
-                 "payload": {"message": "ordinary synthetic text"},
-                 "expected_outcome": "block"},
-            ]
-        },
+        json={"cases": enterprise_policy_test_cases(definition)},
     )
     assert tests.status_code == 200, tests.text
     reviewed = client.post(
