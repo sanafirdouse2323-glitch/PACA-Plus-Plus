@@ -1365,6 +1365,7 @@ def create_app(
                 raise PolicyDefinitionError("policy_definition_digest_mismatch")
             outcomes = {"allow": 0, "redact": 0, "block": 0}
             detector_counts: dict[str, int] = {}
+            detector_channels: dict[str, set[str]] = {}
             failures = 0
             allowed_actions = set(version["definition"]["allowed_actions"])
             action_denial_cases = 0
@@ -1390,12 +1391,32 @@ def create_app(
                 for finding in result.findings:
                     detector = finding["detector"]
                     detector_counts[detector] = detector_counts.get(detector, 0) + int(finding["count"])
+                    if detector in {
+                        rule["detector"] for rule in version["definition"]["data_protection"]
+                    }:
+                        detector_channels.setdefault(detector, set()).add(case.channel)
                 if result.outcome != case.expected_outcome:
                     failures += 1
             if action_denial_cases < 1:
                 raise HTTPException(
                     status_code=422,
                     detail={"code": "policy_test_action_denial_case_required"},
+                )
+            required_detectors = {
+                rule["detector"] for rule in version["definition"]["data_protection"]
+            }
+            missing_detector_channels = sorted(
+                detector
+                for detector in required_detectors
+                if not {"input", "output"}.issubset(detector_channels.get(detector, set()))
+            )
+            if missing_detector_channels:
+                raise HTTPException(
+                    status_code=422,
+                    detail={
+                        "code": "policy_test_detector_channel_coverage_required",
+                        "detectors": missing_detector_channels,
+                    },
                 )
             summary = {
                 "case_count": len(payload.cases),
