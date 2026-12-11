@@ -145,10 +145,42 @@ def test_postflight_checks_legacy_table_column_and_sequence_privileges() -> None
         "legacy_relations_owned_by_runtime",
         "legacy_runtime_sequence_privileges",
         "legacy_sequences_owned_by_runtime",
+        "active_runtime_table_write_privileges",
+        "active_runtime_column_privileges",
+        "active_relations_owned_by_runtime",
+        "active_runtime_sequence_privileges",
+        "active_sequences_owned_by_runtime",
+        "active_required_sequences_missing",
     ):
         assert field in migration.POSTFLIGHT_SQL
         assert field in migration.RUNTIME_POSTFLIGHT_SQL
     assert "legacy_operational_relations_missing" in migration.POSTFLIGHT_SQL
+    active_registry_objects = (
+        "ai_applications",
+        "ai_application_reviews",
+        "ai_risks",
+        "ai_risk_history",
+        "ai_application_reviews_review_id_seq",
+        "ai_risk_history_history_id_seq",
+    )
+    for object_name in active_registry_objects:
+        assert object_name in migration.POSTFLIGHT_SQL
+        assert object_name in migration.RUNTIME_POSTFLIGHT_SQL
+    assert "has_any_column_privilege('paca_runtime', relation.oid, 'INSERT')" in migration.POSTFLIGHT_SQL
+    assert "has_any_column_privilege(current_user, relation.oid, 'INSERT')" in migration.RUNTIME_POSTFLIGHT_SQL
+    assert "has_sequence_privilege('paca_runtime', sequence_relation.oid, 'USAGE')" in migration.POSTFLIGHT_SQL
+    assert "has_sequence_privilege(current_user, sequence_relation.oid, 'USAGE')" in migration.RUNTIME_POSTFLIGHT_SQL
+    source = SCRIPT_PATH.read_text(encoding="utf-8")
+    for field in (
+        "active_runtime_table_write_privileges",
+        "active_runtime_column_privileges",
+        "active_relations_owned_by_runtime",
+        "active_runtime_sequence_privileges",
+        "active_sequences_owned_by_runtime",
+        "active_required_sequences_missing",
+    ):
+        assert f'admin_report.get("{field}") != []' in source
+        assert f'runtime_report.get("{field}") != []' in source
     assert "has_any_column_privilege" in migration.POSTFLIGHT_SQL
     assert "has_any_column_privilege(current_user, relation.oid, 'SELECT')" in migration.RUNTIME_POSTFLIGHT_SQL
     assert "has_any_column_privilege('current_user'" not in migration.RUNTIME_POSTFLIGHT_SQL
