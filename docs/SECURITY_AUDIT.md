@@ -1,6 +1,22 @@
 # PACA++ Engineering Security Review and Evidence Record
 
 **Review scope:** `sanafirdouse2323-glitch/PACA-Plus-Plus` only.  
+
+## PR #134 implementation and deployment snapshot — 11 December 2026
+
+At the time PR #134 was merged, the enterprise repository `sanafirdouse2323-glitch/PACA-Plus-Plus` reached `main` commit `d480b138b0f16192858ced4027453ba359130413` (verified GitHub commit signature). This is distinct from the separate `PACA-Plus-Plus-New` repository; no code or evidence is transferred between them.
+
+PR #134 merged the reconciled enterprise hardening candidate. Its exact final PR head passed all six required PR workflow suites. The merge commit's post-merge push workflows for compiler regression (48735974601), interactive demo (48735974514), production service (48735974576), prototype/hardening (48735974526) and LangGraph adapter (48735974550) completed successfully. The security/supply-chain workflow (48735974519) also completed successfully, including lock generation, CodeQL, all five Python dependency-audit jobs, container vulnerability inventory and SBOM generation. Its Trivy scans remain report-only (`exit-code: 0`) and ignore unfixed findings; this is not a blocking severity gate or proof that every image finding has been independently dispositioned.
+
+The repository tree contains 308 files. A recursive exact-blob comparison found 13 non-empty archive/source duplicate pairs between the intentionally retained text snapshot in `archive/paca-plus-plus-new/snapshot/` and the separately packaged `legacy_policy_engine/`, plus a repeated build-requirements file used by two independently built packages and a shared empty-blob group of package markers/archive placeholders. Those are not evidence of dead runtime modules. The previously identified zero-byte `agent/mock_agent.py` and broken `production_service/compose.sandbox.yaml` are already absent. No additional file was deleted because each remaining component has a package, test, workflow, deployment, example or provenance role; deleting by filename or apparent similarity would be unsafe.
+
+Railway was inspected read-only. No deployment, restart, staged-patch acceptance, variable update, migration, backup/restore, database DDL, volume operation or plan change was performed. The backend API and OPA services still have an outstanding staged patch whose source revisions predate this merge. The API remains configured for the maintenance listener. The live OPA remains on its older deployment, while the new main-branch image is OPA 1.23.2 with a scratch entrypoint and port 8181; the current staged start command expects `opa` on PATH and port 8080. The candidate image does not include the remote-auth policy and does not enable OPA server-side authentication/authorization. A client bearer header alone does not protect OPA's management API. OPA must be configured and tested with server-side token/TLS authentication and default-deny authorization before it is exposed to any service or identity outside the trusted project/environment boundary.
+
+Railway PostgreSQL is standalone, uses a 500 MB volume, has point-in-time recovery disabled, and the native backup listing/schedules are empty. CI backup/restore rehearsals are disposable tests and are not live Railway recovery evidence. The existing staged patch is intentionally left untouched.
+
+GitHub metadata reports `protected=false` and an empty repository-rulesets collection, but the classic branch-protection details endpoint returns HTTP 403. Required-check and review enforcement therefore remains unverified pending direct owner/admin confirmation. No independent human approval or external security assessment is recorded for PR #134. These records do not amount to production approval.
+
+The dated implementation and deployment entries below are historical snapshots. Where they mention earlier main commits, open pull requests or previous workflow runs, they describe the state at that time and are superseded for current status by this section.
 **Implementation baseline reviewed:** commit `61284d8ab393daf1cac06d69a2e46e814b7c4710` on `main` (2 December 2026), including PR #61's authenticated inter-agent ingress integration, PR #75's bounded demo/legacy policy inputs, PR #76's legacy policy test-discovery repair, PR #77's legacy package identity and repository-boundary corrections, and PR #80's distinct prototype audit-exporter command.  
 **Status:** repository engineering review; not an independent audit, penetration-test report, certification, formal verification or production approval.
 
