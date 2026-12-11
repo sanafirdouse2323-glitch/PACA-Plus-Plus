@@ -18,6 +18,8 @@ The target lifecycle is:
 
 **Discover AI systems → Register them → Assess risk → Approve them → Apply policies → Protect data → Enforce access → Monitor activity → Respond to incidents.**
 
+**Canonical architecture:** PACA++ is organized around seven connected layers: (1) the production gateway as the authoritative enforcement point, (2) OIDC identity and trusted resource ownership, (3) OPA/Rego policy decisions, (4) permit-bound execution and idempotency, (5) gateway-mediated agent adapters, (6) tenant-scoped audit with optional independently administered immutable export, and (7) repeatable operations and CI. These are implementation boundaries, not a claim that every enterprise capability is complete. See [Architecture and Scope](docs/ARCHITECTURE_AND_SCOPE.md) for the precise contracts and limitations.
+
 The detailed [Enterprise Prototype Scope and Completion Roadmap](docs/ENTERPRISE_PROTOTYPE_ROADMAP.md) records all 11 target capability areas, their acceptance tests, the target architecture, cross-cutting engineering requirements, nine implementation phases, the integrated three-application demonstration, explicit out-of-scope items, definition of done and a 14-item completion tracker.
 
 ## Current implementation status
