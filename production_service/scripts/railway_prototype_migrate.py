@@ -184,6 +184,53 @@ SELECT jsonb_build_object(
 COMMIT;
 """
 
+RISK_HISTORY_SCHEMA_DIAGNOSTIC_SQL = r"""
+BEGIN READ ONLY;
+SET LOCAL statement_timeout = '10s';
+SELECT jsonb_build_object(
+    'ai_risks_columns', COALESCE((
+        SELECT jsonb_agg(jsonb_build_object(
+            'name', column_name,
+            'type', udt_name,
+            'nullable', is_nullable = 'YES'
+        ) ORDER BY ordinal_position)
+        FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'ai_risks'
+    ), '[]'::jsonb),
+    'ai_risk_history_columns', COALESCE((
+        SELECT jsonb_agg(jsonb_build_object(
+            'name', column_name,
+            'type', udt_name,
+            'nullable', is_nullable = 'YES'
+        ) ORDER BY ordinal_position)
+        FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'ai_risk_history'
+    ), '[]'::jsonb),
+    'ai_risks_constraints', COALESCE((
+        SELECT jsonb_agg(jsonb_build_object(
+            'name', conname,
+            'type', contype,
+            'validated', convalidated,
+            'definition', pg_get_constraintdef(oid)
+        ) ORDER BY conname)
+        FROM pg_constraint
+        WHERE conrelid = to_regclass('public.ai_risks')
+    ), '[]'::jsonb),
+    'ai_risk_history_constraints', COALESCE((
+        SELECT jsonb_agg(jsonb_build_object(
+            'name', conname,
+            'type', contype,
+            'validated', convalidated,
+            'definition', pg_get_constraintdef(oid)
+        ) ORDER BY conname)
+        FROM pg_constraint
+        WHERE conrelid = to_regclass('public.ai_risk_history')
+    ), '[]'::jsonb)
+)::text;
+COMMIT;
+"""
+
+
 POSTFLIGHT_SQL = r"""
 \getenv paca_hmac_key PACA_TENANT_CONTEXT_HMAC_KEY
 \getenv paca_key_id PACA_TENANT_CONTEXT_KEY_ID
@@ -1282,6 +1329,31 @@ def _preflight(
     )
     registry_shape = _json_report(
         registry_shape_output, "legacy_registry_shape_preflight"
+    )
+    risk_history_diagnostic_output = _run(
+        _psql_args(
+            admin_database,
+            sql=RISK_HISTORY_SCHEMA_DIAGNOSTIC_SQL,
+            tuples_only=True,
+        ),
+        child_env,
+        label="legacy_risk_history_schema_diagnostic",
+        timeout=30,
+    )
+    risk_history_diagnostic = _json_report(
+        risk_history_diagnostic_output,
+        "legacy_risk_history_schema_diagnostic",
+    )
+    print(
+        json.dumps(
+            {
+                "event": "PACA_MIGRATION_RISK_HISTORY_SCHEMA_DIAGNOSTIC",
+                "schema": risk_history_diagnostic,
+            },
+            separators=(",", ":"),
+            sort_keys=True,
+        ),
+        flush=True,
     )
     registry_count_sources = _legacy_registry_count_sources(registry_shape)
     required_registry_counts = {
