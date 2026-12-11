@@ -12,6 +12,13 @@ export PGHOST=localhost
 export PGPORT=5432
 export PGUSER=postgres
 
+HISTORY_ID_TYPE="${PACA_LEGACY_HISTORY_ID_TYPE:-bigint}"
+case "$HISTORY_ID_TYPE" in
+  bigint) HISTORY_ID_VALUE=7001 ;;
+  uuid) HISTORY_ID_VALUE=00000000-0000-4000-8000-000000000701 ;;
+  *) echo "Unsupported PACA_LEGACY_HISTORY_ID_TYPE: $HISTORY_ID_TYPE" >&2; exit 2 ;;
+esac
+
 SOURCE_DB=paca_upgrade_backup_source
 RESTORE_DB=paca_upgrade_backup_restore
 NEGATIVE_DB=paca_upgrade_bad_risk_fk
@@ -85,7 +92,8 @@ VALUES
 SQL
 
 # Recreate the old text-ID registry and its review FK before backup.
-admin_psql "$SOURCE_DB" <<'SQL'
+admin_psql "$SOURCE_DB" --set=history_id_type="$HISTORY_ID_TYPE" \
+  --set=history_id_value="$HISTORY_ID_VALUE" <<'SQL'
 CREATE TABLE public.ai_applications (
   application_id text NOT NULL, tenant_id text NOT NULL, workload_subject text NOT NULL,
   name text NOT NULL, owner_id text NOT NULL, department_id text,
@@ -156,7 +164,7 @@ CREATE TABLE public.ai_risks (
 CREATE INDEX ai_risks_tenant_status_legacy_idx
   ON public.ai_risks (tenant_id, status);
 CREATE TABLE public.ai_risk_history (
-  history_id bigint PRIMARY KEY,
+  history_id :history_id_type PRIMARY KEY,
   tenant_id text NOT NULL,
   risk_id uuid NOT NULL,
   severity text NOT NULL,
@@ -199,7 +207,7 @@ INSERT INTO public.ai_risk_history (
   history_id, tenant_id, risk_id, severity, likelihood, impact,
   mitigation, residual_risk, status, reviewer_id
 ) VALUES (
-  7001, 'legacy-tenant-ci', '00000000-0000-4000-8000-000000000101',
+  :'history_id_value', 'legacy-tenant-ci', '00000000-0000-4000-8000-000000000101',
   'high', 'likely', 'high', 'Retain original mitigation text',
   'medium', 'open', 'legacy-risk-reviewer'
 );
@@ -465,8 +473,8 @@ admin_psql "$RESTORE_DB" --tuples-only --no-align \
   -c "SELECT count(*)=1 FROM public.ai_application_reviews WHERE application_id='legacy-app:not-a-uuid' AND reviewer_id='legacy-reviewer-ci'" | grep -qx t
 admin_psql "$RESTORE_DB" --tuples-only --no-align \
   -c "SELECT count(*)=1 FROM public.ai_risks WHERE tenant_id='legacy-tenant-ci' AND application_id='legacy-app:not-a-uuid' AND owner_id='legacy-risk-owner'" | grep -qx t
-admin_psql "$RESTORE_DB" --tuples-only --no-align \
-  -c "SELECT count(*)=1 FROM public.ai_risk_history WHERE history_id=7001 AND reviewer_id='legacy-risk-reviewer'" | grep -qx t
+admin_psql "$RESTORE_DB" --set=history_id_value="$HISTORY_ID_VALUE" --tuples-only --no-align \
+  -c "SELECT count(*)=1 FROM public.ai_risk_history WHERE history_id=:'history_id_value' AND reviewer_id='legacy-risk-reviewer'" | grep -qx t
 
 # Confirm the legacy table and attached-sequence grants exist before migration.
 admin_psql "$RESTORE_DB" --tuples-only --no-align \
@@ -1000,8 +1008,8 @@ echo "Legacy review sequence after migration: next=$LEGACY_REVIEW_SEQUENCE_NEXT 
 # the schema transition. The new active register must have its current UUID shape.
 admin_psql "$RESTORE_DB" --tuples-only --no-align \
   -c "SELECT count(*)=1 FROM public.ai_risks_legacy WHERE tenant_id='legacy-tenant-ci' AND application_id='legacy-app:not-a-uuid' AND owner_id='legacy-risk-owner'" | grep -qx t
-admin_psql "$RESTORE_DB" --tuples-only --no-align \
-  -c "SELECT count(*)=1 FROM public.ai_risk_history_legacy WHERE history_id=7001 AND reviewer_id='legacy-risk-reviewer'" | grep -qx t
+admin_psql "$RESTORE_DB" --set=history_id_value="$HISTORY_ID_VALUE" --tuples-only --no-align \
+  -c "SELECT count(*)=1 FROM public.ai_risk_history_legacy WHERE history_id=:'history_id_value' AND reviewer_id='legacy-risk-reviewer'" | grep -qx t
 admin_psql "$RESTORE_DB" --tuples-only --no-align \
   -c "SELECT count(*)=1 FROM pg_constraint WHERE conrelid='public.ai_risk_history_legacy'::regclass AND confrelid='public.ai_risks_legacy'::regclass AND contype='f' AND convalidated" | grep -qx t
 admin_psql "$RESTORE_DB" --tuples-only --no-align \
