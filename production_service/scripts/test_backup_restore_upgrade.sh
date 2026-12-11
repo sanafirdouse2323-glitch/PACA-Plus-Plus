@@ -350,7 +350,7 @@ admin_psql "$UUID_HISTORY_DB" <<'SQL'
 ALTER TABLE public.ai_risk_history
   ALTER COLUMN history_id TYPE uuid
   USING (
-    '00000000-0000-4000-8000-' || lpad(history_id::text, 12, '0')
+    '00000000-0000-4000-8000-' || lpad(to_hex(history_id), 12, '0')
   )::uuid;
 SQL
 python3 - <<'PY'
