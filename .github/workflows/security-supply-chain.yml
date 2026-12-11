@@ -55,13 +55,13 @@ jobs:
 
           lock = Path("generated-locks/legacy-policy-engine.txt")
           lines = lock.read_text(encoding="utf-8").splitlines()
-          start = next(i for i, line in enumerate(lines) if line.startswith("regex=="))
+          start = next(i for i, line in enumerate(lines) if line.startswith("google-re2=="))
           end = next(
               i for i in range(start + 1, len(lines))
               if lines[i].startswith("    # via")
           )
           if not lines[start].startswith("google-re2==1.1.20261208 ") or not lines[start].endswith(chr(92)):
-              raise SystemExit("unexpected regex lock version/format")
+              raise SystemExit("unexpected Google RE2 lock version/format")
           lines[start + 1:end] = [
               "    --hash=sha256:6c1e8adc9b88dde70075e20bcfef28f422f39238c906317e2d3f626e17e68f63"
           ]
