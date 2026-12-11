@@ -78,4 +78,4 @@ def test_matches_operator_rejects_backtracking_only_constructs():
     with pytest.raises(ValueError, match="invalid or unsupported"):
         _compare("report-42", "matches", r"(?=report-)report-[0-9]+")
     with pytest.raises(ValueError, match="invalid or unsupported"):
-        _compare("aa", "matches", r"^(a)\\1$")
+        _compare("aa", "matches", r"^(a)\1$")
