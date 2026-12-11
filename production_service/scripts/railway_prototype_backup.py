@@ -950,7 +950,7 @@ def open_exported_snapshot(database_url: str):
     """Open a repeatable-read snapshot that pg_dump and fingerprints can share."""
     import psycopg
 
-    connection = psycopg.connect(database_url)
+    connection = psycopg.connect(database_url, autocommit=True)
     try:
         connection.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
         # A backup must never silently fingerprint only rows visible through RLS.
@@ -1139,8 +1139,8 @@ def fingerprint_database_url(database_url: str) -> dict[str, object]:
     """Fingerprint a database URL using one read-only PostgreSQL transaction."""
     import psycopg
 
-    with psycopg.connect(database_url) as connection:
-        connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        connection.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
         connection.execute("SET LOCAL row_security = off")
         return fingerprint_database(connection)
 
@@ -1304,9 +1304,11 @@ def main() -> None:
             source_url = database_uri(database_url, name, str(ca_path))
             source_connection, snapshot_id = open_exported_snapshot(source_url)
             try:
-                data_fingerprint = fingerprint_database(source_connection)
                 run(["pg_dump", "--format=custom", "--compress=0", "--snapshot", snapshot_id,
                      "--file", str(work / archive), "--dbname", source_url])
+                # Sequence state is not MVCC-versioned. Fingerprinting after pg_dump
+                # detects sequence advances that raced with its sequence export.
+                data_fingerprint = fingerprint_database(source_connection)
                 databases.append({
                     "name": name, "archive": archive,
                     "archive_bytes": (work / archive).stat().st_size,
