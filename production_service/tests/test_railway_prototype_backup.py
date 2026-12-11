@@ -1215,7 +1215,7 @@ def test_fingerprint_covers_postgres_relation_classes_and_fails_closed_on_rls(
             )
         )
         setup.execute(
-            sql.SQL("CREATE MATERIALIZED VIEW {}.{} AS SELECT id, value FROM {}.{}").format(
+            sql.SQL("CREATE MATERIALIZED VIEW {}.{} AS SELECT id, nullable FROM {}.{}").format(
                 sql.Identifier(schema_name), sql.Identifier("materialized_rows"),
                 sql.Identifier(schema_name), sql.Identifier("unlogged_rows"),
             )
