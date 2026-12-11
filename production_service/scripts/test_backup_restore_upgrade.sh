@@ -14,8 +14,8 @@ export PGUSER=postgres
 
 HISTORY_ID_TYPE="${PACA_LEGACY_HISTORY_ID_TYPE:-bigint}"
 case "$HISTORY_ID_TYPE" in
-  bigint) HISTORY_ID_VALUE=7001 ;;
-  uuid) HISTORY_ID_VALUE=00000000-0000-4000-8000-000000000701 ;;
+  bigint) HISTORY_ID_VALUE=7001; HISTORY_ID_SQL_LITERAL=7001 ;;
+  uuid) HISTORY_ID_VALUE=00000000-0000-4000-8000-000000000701; HISTORY_ID_SQL_LITERAL="'$HISTORY_ID_VALUE'::uuid" ;;
   *) echo "Unsupported PACA_LEGACY_HISTORY_ID_TYPE: $HISTORY_ID_TYPE" >&2; exit 2 ;;
 esac
 
@@ -478,8 +478,8 @@ admin_psql "$RESTORE_DB" --tuples-only --no-align \
   -c "SELECT count(*)=1 FROM public.ai_application_reviews WHERE application_id='legacy-app:not-a-uuid' AND reviewer_id='legacy-reviewer-ci'" | grep -qx t
 admin_psql "$RESTORE_DB" --tuples-only --no-align \
   -c "SELECT count(*)=1 FROM public.ai_risks WHERE tenant_id='legacy-tenant-ci' AND application_id='legacy-app:not-a-uuid' AND owner_id='legacy-risk-owner'" | grep -qx t
-admin_psql "$RESTORE_DB" --set=history_id_value="$HISTORY_ID_VALUE" --tuples-only --no-align \
-  -c "SELECT count(*)=1 FROM public.ai_risk_history WHERE history_id=:'history_id_value' AND reviewer_id='legacy-risk-reviewer'" | grep -qx t
+admin_psql "$RESTORE_DB" --tuples-only --no-align \
+  -c "SELECT count(*)=1 FROM public.ai_risk_history WHERE history_id=$HISTORY_ID_SQL_LITERAL AND reviewer_id='legacy-risk-reviewer'" | grep -qx t
 
 # Confirm the legacy table and attached-sequence grants exist before migration.
 admin_psql "$RESTORE_DB" --tuples-only --no-align \
@@ -1013,8 +1013,8 @@ echo "Legacy review sequence after migration: next=$LEGACY_REVIEW_SEQUENCE_NEXT 
 # the schema transition. The new active register must have its current UUID shape.
 admin_psql "$RESTORE_DB" --tuples-only --no-align \
   -c "SELECT count(*)=1 FROM public.ai_risks_legacy WHERE tenant_id='legacy-tenant-ci' AND application_id='legacy-app:not-a-uuid' AND owner_id='legacy-risk-owner'" | grep -qx t
-admin_psql "$RESTORE_DB" --set=history_id_value="$HISTORY_ID_VALUE" --tuples-only --no-align \
-  -c "SELECT count(*)=1 FROM public.ai_risk_history_legacy WHERE history_id=:'history_id_value' AND reviewer_id='legacy-risk-reviewer'" | grep -qx t
+admin_psql "$RESTORE_DB" --tuples-only --no-align \
+  -c "SELECT count(*)=1 FROM public.ai_risk_history_legacy WHERE history_id=$HISTORY_ID_SQL_LITERAL AND reviewer_id='legacy-risk-reviewer'" | grep -qx t
 admin_psql "$RESTORE_DB" --tuples-only --no-align \
   -c "SELECT count(*)=1 FROM pg_constraint WHERE conrelid='public.ai_risk_history_legacy'::regclass AND confrelid='public.ai_risks_legacy'::regclass AND contype='f' AND convalidated" | grep -qx t
 admin_psql "$RESTORE_DB" --tuples-only --no-align \
