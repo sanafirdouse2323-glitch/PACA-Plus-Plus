@@ -335,7 +335,7 @@ credential data, and must not be represented as a general-purpose DLP engine.
 Governance API lifecycle:
 
 1. Create a policy with `POST /v1/policies`.
-2. Run representative allow, redact and block cases using
+2. Run allow, redact and block cases for every configured detector on both input and output channels using
    `POST /v1/policies/{policy_id}/versions/{version_number}/test`.
 3. Obtain independent review using
    `POST /v1/policies/{policy_id}/versions/{version_number}/review`.
