@@ -42,6 +42,7 @@ jobs:
           printf '%s\n' '-r generated-locks/prototype-base.txt' '-r prototype/build-requirements.txt' > prototype.in
           pip-compile --allow-unsafe --generate-hashes --constraint prototype/requirements.lock --output-file generated-locks/prototype.txt prototype.in
           pip-compile --generate-hashes --constraint production_service/requirements-backup-runner.lock --output-file generated-locks/backup-runner.txt production_service/requirements-backup-runner.txt
+          pip-compile --generate-hashes --output-file generated-locks/uv-bootstrap.txt agent/uv-bootstrap.in
           rm -f production-service-runtime.in production-service-test.in prototype.in
       - name: Verify committed lockfiles match generated locks
         run: |
