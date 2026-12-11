@@ -354,7 +354,9 @@ This is useful first-party source mapping, but it is **not** the required extern
 The repository CI baseline is green. The live encrypted backup/restore proof is still unverified; the external legacy-consumer review remains outstanding; and the migration preflight digest must be generated from a fresh read-only preflight after those prerequisites are addressed. Keep production schema unchanged and API in maintenance mode. Do not set the migration apply flags or run DDL.
 
 
-## 13. Maintenance traffic and runner audit follow-up (10 December 2026)
+## 13. Historical maintenance traffic and runner audit follow-up (10 December 2026; superseded)
+
+This is a dated operational snapshot from before the 11 December backup/restore and preflight runs. Its runner, backup, main-SHA and PR-status conclusions are superseded by the current verification snapshot at the top of this document. Retain it for audit history only.
 
 ### API HTTP behavior
 
@@ -385,7 +387,9 @@ These responses are consistent with the configured maintenance listener: only `G
 The API is behaving consistently with its deliberate maintenance lockout, not serving the normal gateway. The runner deployment statuses alone did not yield backup or audit evidence. Keep the API in maintenance mode, do not accept the staged API/OPA patch, and do not execute migration preflight as the final approved digest or apply DDL until a verifiable encrypted backup/restore and the external legacy-consumer attestation are obtained.
 
 
-## 14. Legacy risk-register migration correction (10 December 2026)
+## 14. Historical legacy risk-register migration correction (10 December 2026; superseded)
+
+This records the migration correction while it was under validation. The current main/CI and fresh production preflight state are recorded at the top of this document. Retain the earlier schema and migration reasoning as history, not as current release status.
 
 This section supersedes the earlier backup and migration status statements where they conflict with the newer evidence below. Sections 11–13 remain historical snapshots of the earlier inspection points.
 
@@ -439,7 +443,9 @@ The earlier preflight digest `9b26c36c354c458acd674f74d7102ddfea4f0183ecf41fbfdd
 The backup and isolated-restore gate is evidenced. PR #128's legacy risk migration correction is merged into main; its post-merge workflow verification was still pending at the time of this record. External-consumer attestation, reconciliation of the remaining PRs, a matched current-main API/OPA release, a fresh post-correction migration digest and production approval remain outstanding. Keep the API in maintenance mode and do not run production DDL or protected execution tests until those gates are closed.
 
 
-## 15. Backup data-integrity implementation and production evidence boundary (11 December 2026)
+## 15. Historical backup data-integrity implementation and production evidence boundary (11 December 2026; superseded)
+
+This section was written before the latest live encrypted backup/isolated restore. Its statement that no live version-2 backup had been verified is superseded by the fresh recovery evidence at the top of this document. Retain it for implementation history only.
 
 ### Code-level remediation now present on main
 
