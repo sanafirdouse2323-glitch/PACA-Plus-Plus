@@ -164,6 +164,8 @@ def test_postflight_checks_legacy_table_column_and_sequence_privileges() -> None
     assert "ai_application_reviews_old_shape" in migration.LEGACY_REGISTRY_SHAPE_SQL
     assert "ai_risks_old_shape" in migration.LEGACY_REGISTRY_SHAPE_SQL
     assert "ai_risk_history_old_shape" in migration.LEGACY_REGISTRY_SHAPE_SQL
+    assert '"history_id":{"type":"uuid","nullable":false}' in migration.LEGACY_REGISTRY_SHAPE_SQL
+    assert '"history_id":{"type":"uuid","nullable":false}' in migration.POSTFLIGHT_SQL
     assert "ai_risks_legacy_application_fk_valid" in migration.LEGACY_REGISTRY_SHAPE_SQL
     assert "risk_application_fk.conkey" in migration.LEGACY_REGISTRY_SHAPE_SQL
     assert "ai_risks_legacy_shape_valid" in migration.LEGACY_REGISTRY_SHAPE_SQL
