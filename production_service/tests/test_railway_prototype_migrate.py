@@ -491,6 +491,13 @@ def test_registry_preflight_rejects_inconsistent_legacy_risk_pair() -> None:
         migration._legacy_registry_count_sources(shape)
 
 
+def test_legacy_registry_shape_sql_supports_uuid_and_bigint_history_ids() -> None:
+    sql = migration.LEGACY_REGISTRY_SHAPE_SQL
+    assert '"history_id":{"type":"int8","nullable":false}' in sql
+    assert '"history_id":{"type":"uuid","nullable":false}' in sql
+    assert sql.count("columns IN (") >= 2
+
+
 def test_registry_preflight_requires_boolean_catalogue_shape_flags() -> None:
     shape = {
         "ai_applications_old_shape": 1,
