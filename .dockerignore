@@ -31,3 +31,27 @@
 !agent/security_harness/gateway_stub.py
 !agent/security_harness/Dockerfile.agent-host
 !agent/security_harness/host_probe.py
+# Re-apply sensitive-artifact exclusions after the allowlist. These rules must
+# remain last so a re-included source directory cannot re-include secrets.
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/secrets/**
+**/credentials/**
+**/backups/**
+**/backup-exports/**
+**/*.dump
+**/*.backup
+**/*.sql.gz
+**/*.tar
+**/*.tar.gz
+**/*.zip
+**/postgres-data/**
+**/pgdata/**
+**/__pycache__/**
+**/.pytest_cache/**
+**/.venv/**
+**/node_modules/**
