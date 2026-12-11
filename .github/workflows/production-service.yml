@@ -889,9 +889,7 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: |
-            production_service/requirements-test.lock
-            agent/requirements-langgraph.lock
+          cache-dependency-path: production_service/requirements-test.lock
       - name: Install host-side provisioning dependencies
         run: |
           python -m pip install --require-hashes -r production_service/requirements-test.lock
