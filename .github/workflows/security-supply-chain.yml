@@ -51,6 +51,7 @@ jobs:
           diff -u <(grep -v '^[[:space:]]*#' production_service/requirements-test.lock) <(grep -v '^[[:space:]]*#' generated-locks/production-service-test.txt)
           diff -u <(grep -v '^[[:space:]]*#' production_service/requirements-backup-runner.lock) <(grep -v '^[[:space:]]*#' generated-locks/backup-runner.txt)
           diff -u <(grep -v '^[[:space:]]*#' prototype/requirements.lock) <(grep -v '^[[:space:]]*#' generated-locks/prototype.txt)
+          diff -u <(grep -v '^[[:space:]]*#' agent/uv-bootstrap.lock) <(grep -v '^[[:space:]]*#' generated-locks/uv-bootstrap.txt)
       - name: Set up pinned uv for the LangGraph runtime
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
@@ -58,8 +59,8 @@ jobs:
           enable-cache: false
       - name: Generate and validate the uv-managed runtime and integration locks
         run: |
-          uv lock --project agent
-          uv lock --project ci
+          # Never rewrite committed uv locks in CI. --locked fails if either
+          # committed lock is stale relative to its pyproject.toml.
           uv sync --project agent --locked --extra test --extra security
           uv sync --project ci --locked
           uv run --project agent --locked --extra test --extra security --no-sync python - <<'PY'
@@ -199,6 +200,8 @@ jobs:
         run: docker build --file production_service/opa/Dockerfile --tag paca-opa:ci .
       - name: Build PostgreSQL backup runner image
         run: docker build --file production_service/Dockerfile.backup-runner --tag paca-backup-runner:ci .
+      - name: Build production LangGraph agent image
+        run: docker build --file agent/security_harness/Dockerfile.production-agent --tag paca-agent:ci agent
       - name: Scan production API image
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
@@ -244,6 +247,21 @@ jobs:
         with:
           sarif_file: trivy-backup-runner.sarif
           category: trivy-backup-runner-image
+      - name: Scan production LangGraph agent image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: paca-agent:ci
+          format: sarif
+          output: trivy-agent.sarif
+          vuln-type: os,library
+          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "0"
+      - name: Upload production agent findings
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: trivy-agent.sarif
+          category: trivy-agent-image
       - name: Generate production API SBOM
         uses: anchore/sbom-action@3ad7283483fc7af8ff2b4ea19663c2d5ca935e26 # v0.24.2
         with:
@@ -262,6 +280,12 @@ jobs:
           image: paca-backup-runner:ci
           format: spdx-json
           output-file: sbom-backup-runner.spdx.json
+      - name: Generate production LangGraph agent SBOM
+        uses: anchore/sbom-action@3ad7283483fc7af8ff2b4ea19663c2d5ca935e26 # v0.24.2
+        with:
+          image: paca-agent:ci
+          format: spdx-json
+          output-file: sbom-agent.spdx.json
       - name: Upload SBOMs
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
@@ -270,41 +294,3 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  commit-generated-uv-locks:
-    name: Commit generated uv lockfiles for the trusted integration branch
-    needs: dependency-lock-generation
-    if: >-
-      github.event_name == 'pull_request' &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      github.event.pull_request.head.ref == 'hardening/enterprise-opa-langgraph-integration-2026-12-10'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      actions: read
-    steps:
-      - name: Check out the trusted pull-request branch
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          ref: ${{ github.event.pull_request.head.ref }}
-          persist-credentials: true
-      - name: Download generated dependency locks
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
-        with:
-          name: paca-hash-locked-dependencies
-          path: artifact
-      - name: Commit only the generated uv lockfiles
-        env:
-          BRANCH: ${{ github.event.pull_request.head.ref }}
-        run: |
-          cp artifact/agent/uv.lock agent/uv.lock
-          cp artifact/ci/uv.lock ci/uv.lock
-          cp artifact/generated-locks/uv-bootstrap.txt agent/uv-bootstrap.lock
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add agent/uv.lock ci/uv.lock agent/uv-bootstrap.lock
-          if git diff --cached --quiet; then
-            echo "Generated uv locks already match the branch."
-          else
-            git commit -m "Add hash-locked uv environments for LangGraph"
-            git push origin "HEAD:${BRANCH}"
-          fi
