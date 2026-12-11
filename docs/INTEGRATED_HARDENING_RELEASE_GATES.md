@@ -56,6 +56,7 @@ A LangGraph adapter is an integration boundary, not a second policy engine. Ever
 Policy activation evidence must distinguish policy-action authorization from data-protection transformation.
 
 A complete activation suite must include:
+- At least one input and one output test case for every detector configured in the policy definition; the test endpoint must reject incomplete detector/channel coverage.
 - At least one action in the explicit allowed-action set.
 - At least one action not in the allowed-action set, expected to be denied specifically by action authorization.
 - Input redaction.
