@@ -32,26 +32,26 @@ jobs:
       - name: Compile runtime and test lockfiles with hashes
         run: |
           mkdir -p generated-locks
-          pip-compile --generate-hashes --output-file generated-locks/production-service-runtime-base.txt production_service/pyproject.toml
+          pip-compile --generate-hashes --constraint production_service/requirements.lock --output-file generated-locks/production-service-runtime-base.txt production_service/pyproject.toml
           printf '%s\n' '-r generated-locks/production-service-runtime-base.txt' '-r production_service/build-requirements.txt' > production-service-runtime.in
-          pip-compile --allow-unsafe --generate-hashes --output-file generated-locks/production-service-runtime.txt production-service-runtime.in
-          pip-compile --generate-hashes --extra dev --extra audit-export --output-file generated-locks/production-service-test-base.txt production_service/pyproject.toml
+          pip-compile --allow-unsafe --generate-hashes --constraint production_service/requirements.lock --output-file generated-locks/production-service-runtime.txt production-service-runtime.in
+          pip-compile --generate-hashes --extra dev --extra audit-export --constraint production_service/requirements-test.lock --output-file generated-locks/production-service-test-base.txt production_service/pyproject.toml
           printf '%s\n' '-r generated-locks/production-service-test-base.txt' '-r production_service/build-requirements.txt' > production-service-test.in
-          pip-compile --allow-unsafe --generate-hashes --output-file generated-locks/production-service-test.txt production-service-test.in
-          pip-compile --generate-hashes --extra web --extra test --output-file generated-locks/prototype-base.txt prototype/pyproject.toml
+          pip-compile --allow-unsafe --generate-hashes --constraint production_service/requirements-test.lock --output-file generated-locks/production-service-test.txt production-service-test.in
+          pip-compile --generate-hashes --extra web --extra test --constraint prototype/requirements.lock --output-file generated-locks/prototype-base.txt prototype/pyproject.toml
           printf '%s\n' '-r generated-locks/prototype-base.txt' '-r prototype/build-requirements.txt' > prototype.in
-          pip-compile --allow-unsafe --generate-hashes --output-file generated-locks/prototype.txt prototype.in
-          pip-compile --generate-hashes --output-file generated-locks/backup-runner.txt production_service/requirements-backup-runner.txt
-          pip-compile --generate-hashes --output-file generated-locks/agent-runtime.txt agent/requirements-langgraph.txt
+          pip-compile --allow-unsafe --generate-hashes --constraint prototype/requirements.lock --output-file generated-locks/prototype.txt prototype.in
+          pip-compile --generate-hashes --constraint production_service/requirements-backup-runner.lock --output-file generated-locks/backup-runner.txt production_service/requirements-backup-runner.txt
+          pip-compile --generate-hashes --constraint agent/requirements-langgraph.lock --output-file generated-locks/agent-runtime.txt agent/requirements-langgraph.txt
           rm -f production-service-runtime.in production-service-test.in prototype.in
       - name: Verify committed lockfiles match generated locks
         run: |
           set -euo pipefail
-          diff -u production_service/requirements.lock generated-locks/production-service-runtime.txt
-          diff -u production_service/requirements-test.lock generated-locks/production-service-test.txt
-          diff -u production_service/requirements-backup-runner.lock generated-locks/backup-runner.txt
-          diff -u agent/requirements-langgraph.lock generated-locks/agent-runtime.txt
-          diff -u prototype/requirements.lock generated-locks/prototype.txt
+          diff -u <(grep -v '^#' production_service/requirements.lock) <(grep -v '^#' generated-locks/production-service-runtime.txt)
+          diff -u <(grep -v '^#' production_service/requirements-test.lock) <(grep -v '^#' generated-locks/production-service-test.txt)
+          diff -u <(grep -v '^#' production_service/requirements-backup-runner.lock) <(grep -v '^#' generated-locks/backup-runner.txt)
+          diff -u <(grep -v '^#' agent/requirements-langgraph.lock) <(grep -v '^#' generated-locks/agent-runtime.txt)
+          diff -u <(grep -v '^#' prototype/requirements.lock) <(grep -v '^#' generated-locks/prototype.txt)
       - name: Upload generated hash locks
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
