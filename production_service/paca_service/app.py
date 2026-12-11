@@ -1368,6 +1368,9 @@ def create_app(
             detector_channels: dict[str, set[str]] = {}
             failures = 0
             allowed_actions = set(version["definition"]["allowed_actions"])
+            required_detectors = {
+                rule["detector"] for rule in version["definition"]["data_protection"]
+            }
             action_denial_cases = 0
             for case in payload.cases:
                 result = inspect_and_transform(
@@ -1391,26 +1394,50 @@ def create_app(
                 for finding in result.findings:
                     detector = finding["detector"]
                     detector_counts[detector] = detector_counts.get(detector, 0) + int(finding["count"])
-                    if detector in {
-                        rule["detector"] for rule in version["definition"]["data_protection"]
-                    }:
+                    if detector in required_detectors:
                         detector_channels.setdefault(detector, set()).add(case.channel)
                 if result.outcome != case.expected_outcome:
                     failures += 1
             if action_denial_cases < 1:
+                record_audit_or_503(
+                    event_type="enterprise_policy_test_failed",
+                    tenant_id=principal.tenant_id,
+                    principal_id=principal.subject,
+                    request_id=request_id(request),
+                    action="policy.test",
+                    resource_id=str(policy_id),
+                    reason_code="policy_test_action_denial_case_required",
+                    details={
+                        "policy_id": str(policy_id),
+                        "version_number": version_number,
+                        "case_count": len(payload.cases),
+                    },
+                )
                 raise HTTPException(
                     status_code=422,
                     detail={"code": "policy_test_action_denial_case_required"},
                 )
-            required_detectors = {
-                rule["detector"] for rule in version["definition"]["data_protection"]
-            }
             missing_detector_channels = sorted(
                 detector
                 for detector in required_detectors
                 if not {"input", "output"}.issubset(detector_channels.get(detector, set()))
             )
             if missing_detector_channels:
+                record_audit_or_503(
+                    event_type="enterprise_policy_test_failed",
+                    tenant_id=principal.tenant_id,
+                    principal_id=principal.subject,
+                    request_id=request_id(request),
+                    action="policy.test",
+                    resource_id=str(policy_id),
+                    reason_code="policy_test_detector_channel_coverage_required",
+                    details={
+                        "policy_id": str(policy_id),
+                        "version_number": version_number,
+                        "case_count": len(payload.cases),
+                        "missing_detectors": missing_detector_channels,
+                    },
+                )
                 raise HTTPException(
                     status_code=422,
                     detail={
