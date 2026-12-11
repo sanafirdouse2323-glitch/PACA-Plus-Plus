@@ -46,9 +46,9 @@ jobs:
           --health-retries 20
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 (Node 24)
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6 (Node 24)
         with:
           python-version: "3.12"
           cache: pip
@@ -77,6 +77,17 @@ jobs:
           sudo apt-get install -y postgresql-client
       - name: Validate local Compose configuration from the example environment
         run: docker compose --env-file production_service/.env.example -f production_service/compose.yaml config -q
+      - name: Validate the optional Nginx ingress configuration
+        run: |
+          set -euo pipefail
+          tls_dir="$(mktemp -d)"
+          trap 'rm -rf "$tls_dir"' EXIT
+          openssl req -x509 -nodes -newkey rsa:2048 -subj "/CN=paca.example.invalid" \
+            -keyout "$tls_dir/privkey.pem" -out "$tls_dir/fullchain.pem" -days 1
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE/production_service/ingress/nginx-paca.conf:/etc/nginx/nginx.conf:ro" \
+            -v "$tls_dir:/etc/nginx/tls:ro" \
+            nginx:stable-alpine nginx -t
       - name: Initialize schema and least-privilege runtime role
         env:
           PGPASSWORD: postgres
@@ -643,7 +654,7 @@ jobs:
         run: pytest production_service/tests/test_oidc_integration.py -q
       - name: Upload measured OIDC/OPA/PostgreSQL/LangGraph benchmark report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 (Node 24)
         with:
           name: paca-real-service-security-benchmark
           path: ${{ runner.temp }}/paca-security-benchmark.json
@@ -658,6 +669,10 @@ jobs:
         timeout-minutes: 12
         run: |
           set -euo pipefail
+          # Exercise the optional, separately authenticated metrics endpoint in
+          # the real two-worker Compose container. The generated token is CI-only.
+          export PACA_METRICS_ENABLED=true
+          export PACA_METRICS_BEARER_TOKEN="$(openssl rand -hex 32)"
           compose=(docker compose --env-file production_service/.env.example -f production_service/compose.yaml)
           on_compose_error() {
             "${compose[@]}" ps --all || true
@@ -666,6 +681,14 @@ jobs:
           "${compose[@]}" up --build --wait --wait-timeout 300
           curl --fail --silent --show-error --max-time 5 --retry 10 --retry-connrefused --retry-delay 2 http://127.0.0.1:8000/healthz
           curl --fail --silent --show-error --max-time 5 --retry 10 --retry-connrefused --retry-delay 2 http://127.0.0.1:8000/readyz
+          metrics_unauth_status="$(curl --silent --show-error --max-time 5 --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8000/metrics)"
+          test "$metrics_unauth_status" = "401"
+          metrics_output="$(mktemp)"
+          metrics_status="$(curl --silent --show-error --max-time 5 --header "Authorization: Bearer $PACA_METRICS_BEARER_TOKEN" --output "$metrics_output" --write-out '%{http_code}' http://127.0.0.1:8000/metrics)"
+          test "$metrics_status" = "200"
+          grep -Fq "paca_http_requests_total" "$metrics_output"
+          grep -Fq "paca_http_request_duration_seconds" "$metrics_output"
+          rm -f "$metrics_output"
           dashboard_headers="$(mktemp)"
           dashboard_html="$(mktemp)"
           curl --fail --silent --show-error --max-time 5 \
@@ -688,9 +711,9 @@ jobs:
       PACA_BENCHMARK_REPORT_PATH: /tmp/paca-local-oidc-demo-benchmark.json
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 (Node 24)
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6 (Node 24)
         with:
           python-version: "3.12"
           cache: pip
@@ -703,7 +726,7 @@ jobs:
         run: bash scripts/run-local-oidc-demo.sh
       - name: Upload local demonstration benchmark
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 (Node 24)
         with:
           name: paca-local-oidc-demo-benchmark
           path: /tmp/paca-local-oidc-demo-benchmark.json
@@ -714,9 +737,9 @@ jobs:
     timeout-minutes: 25
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 (Node 24)
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6 (Node 24)
         with:
           python-version: "3.12"
           cache: pip
@@ -737,7 +760,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 (Node 24)
       - name: Verify content-addressed application OPA policy revision
         run: python production_service/paca_deploy.py policy-check
       - name: Check and test Rego policy with pinned OPA

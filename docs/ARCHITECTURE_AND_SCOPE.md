@@ -2,24 +2,33 @@
 
 This document is the repository-level source of truth for product positioning and implementation boundaries. Package-specific READMEs and threat models add detail; they must not be read as merging separate implementations.
 
-## 1. Primary purpose
+## 1. Canonical seven-layer architecture
 
-PACA++'s **product vision is an integrated Enterprise AI Security prototype** covering AI-system inventory, governance, policy administration, data protection, authorization, risk, monitoring, incident response and evidence. The intended lifecycle and completion criteria are specified in [Enterprise Prototype Scope and Completion Roadmap](ENTERPRISE_PROTOTYPE_ROADMAP.md). That roadmap is a target specification, not evidence that every capability is implemented. The currently implemented security-engineering foundation is policy-aware authorization at the protected-action boundary: it binds an authorization decision to the authenticated principal, tenant, action, resource, arguments, trusted context and policy revision in force when an effect is attempted.
+PACA++ has one authoritative protected-action enforcement path: the production FastAPI gateway. The seven layers describe responsibilities around that path; they are not seven separate authorization engines.
 
-The central enforcement sequence is:
+1. **Production gateway — enforcement authority.** `production_service/` is the policy-enforcement point (PEP). It authenticates requests, obtains trusted context, calls OPA and dispatches only configured protected effects.
+2. **Identity — OIDC and trusted ownership.** The gateway validates configured RS256 access tokens and derives tenant/principal identity from verified issuer claims. Resource ownership and authorization attributes come from trusted server-side data, not model/request assertions.
+3. **Policy — OPA/Rego.** OPA is the policy decision point (PDP). Decisions must be well-formed and carry the exact expected policy revision; undefined, unavailable and stale decisions fail closed.
+4. **Execution — permits and recovery.** Short-lived permits bind the request, identity, trusted context and policy revision. PostgreSQL claims local idempotency/execution state; uncertain remote outcomes become `unknown` and require reconciliation.
+5. **Agent integration — mediated protected tools.** The Python client and LangGraph adapter route declared protected operations through the gateway. A host must not expose a direct alternate route to the same protected effects. Host-specific authentication, ownership and bypass validation remain integration responsibilities.
+6. **Evidence — tenant-scoped audit.** The service persists structured tenant-scoped audit events. An optional S3 Object Lock exporter supports independently administered retention, but the live bucket, IAM/KMS permissions, custody and retention policy require deployment validation.
+7. **Operations — repeatable deployment and controls.** Dockerfiles, Compose, deployment runbooks, health/readiness checks and CI support controlled setup and validation. They do not replace ingress rate limits, production monitoring, enforced branch rules, live recovery drills or independent review.
 
-1. Authenticate the caller using a configured trusted identity provider; the production service requires an access-only token-purpose claim (`token_use=access` by default) in addition to signature, issuer and audience validation.
-2. Obtain authorization facts from a trusted server-side source.
-3. Evaluate the request against a policy decision point.
-4. Issue a short-lived permit bound to the request and decision.
-5. At execution, verify the permit, request fingerprint, current context and current policy revision.
-6. Atomically claim local execution/idempotency state before invoking the configured adapter.
-7. Persist the outcome or mark it unknown when the remote outcome cannot safely be determined.
-8. Persist audit information in the relevant component's audit store. The prototype includes a separate at-least-once outbox exporter that requires an independently operated HTTPS receiver. The production service persists structured audit events but does not provision an independent WORM/SIEM receiver; deployments requiring independent retention must integrate and verify that export path.
+The product vision also covers AI-system inventory, governance, data protection, risk, monitoring and incident response. The [Enterprise Prototype Scope and Completion Roadmap](ENTERPRISE_PROTOTYPE_ROADMAP.md) tracks these broader capabilities separately. A documented target is not evidence of implementation; use runtime code and exact-commit tests to establish status.
 
-This is an authorization architecture. It is not itself an identity provider or a replacement for an organization's complete IAM lifecycle.
+### Request-to-effect sequence
 
-## 2. Three distinct areas — correct claims
+1. Validate the OIDC access token.
+2. Resolve trusted tenant, principal, resource ownership and authorization facts.
+3. Ask OPA to evaluate the requested action and current context.
+4. Issue a short-lived permit bound to the request and policy revision.
+5. Re-check the permit, request binding, trusted context and current policy before execution.
+6. Atomically claim local execution/idempotency state and dispatch through one server-configured adapter.
+7. Persist the result or mark it `unknown`, and persist the associated audit event.
+
+The gateway is not an identity provider or a replacement for an organization's complete IAM lifecycle.
+
+## 2. Product scope and implementation boundaries
 
 ### Enterprise AI Security — product direction
 
@@ -43,7 +52,7 @@ The production service validates tokens from one configured OIDC issuer/audience
 
 | Component | Owns | Does not imply |
 |---|---|---|
-| `production_service/` | FastAPI gateway, RS256 access-token validation including access-only token-purpose claim, OPA decisions, PostgreSQL permits/executions, signed tenant context/RLS, configured adapters, and separate remote OPA/downstream credentials supplied as pre-provisioned bearer tokens or OAuth 2.0 client-credentials tokens | Features from the prototype, complete IAM, incoming DPoP enforcement in the FastAPI request path, integrated traceparent propagation, arbitrary agent-framework execution inside the service |
+| `production_service/` | FastAPI gateway, RS256 access-token validation including access-only token-purpose claim, OPA decisions, PostgreSQL permits/executions, signed tenant context/RLS, configured adapters, and separate remote OPA/downstream credentials supplied as pre-provisioned bearer tokens or OAuth 2.0 client-credentials tokens | Features from the prototype, complete IAM, incoming DPoP enforcement in the FastAPI request path, full OpenTelemetry SDK/exporter and database span instrumentation, arbitrary agent-framework execution inside the service |
 | `prototype/` | Python reference prototype, legacy in-memory example, separate OPA/OIDC hardening path, agent boundaries/reference runtime and prototype stores; hardening errors/helpers and SQLite permit persistence are separated into `hardening_core.py` and `sqlite_store.py`, with `hardening.py` retaining compatibility imports | Same schema, same identity model or same RLS guarantees as production_service |
 | `compiler/` | Experimental parser/emitter for an explicitly limited policy subset | Complete ALFA/UCON+ support or semantic equivalence between ASP and Cedar |
 | `legacy_policy_engine/` | Separately packaged experimental legacy policy DSL parser/compiler/evaluator and policy registry; its complete test directory is run by the compiler-regression workflow | Not a production API, not integrated into the FastAPI gateway, and not the separate `PACA-Plus-Plus-New` implementation. The package distribution is named `paca-legacy-policy-engine`. |
@@ -98,5 +107,5 @@ Compare at least: (a) agent/application without PACA++; (b) a clearly specified 
 ## 10. Additional implementation-status notes
 
 - `production_service/paca_service/service_tokens.py` implements a thread-safe OAuth 2.0 client-credentials token provider. `bootstrap.py` wires separate providers to remote OPA and downstream API clients when their respective `PACA_OPA_OAUTH_*` or `PACA_API_OAUTH_*` settings are configured. Static bearer tokens and OAuth settings are mutually exclusive for each integration. Remote configurations require HTTPS and the configured resource/audience restriction. Do not describe client-credentials acquisition/refresh as absent.
-- `production_service/paca_service/dpop.py` and `telemetry.py` are currently standalone utilities covered by their own unit tests. Code search at the reviewed revision found no runtime import/use from the FastAPI request path. DPoP validation and W3C traceparent propagation must not be claimed as active gateway controls until they are wired and tested end-to-end.
+- `production_service/paca_service/dpop.py` remains a standalone utility; incoming DPoP validation is not enforced by the FastAPI request path. `telemetry.py` is now wired for request IDs, W3C traceparent propagation to OPA/downstream HTTP adapters, allow-listed JSON request logs and optional authenticated Prometheus metrics. Full OpenTelemetry SDK/exporter, database span instrumentation and metrics alerting are not included.
 - LangGraph PostgreSQL persistence is tested in CI with deterministic model and gateway-client doubles. Deployment-specific model/provider, credential lifecycle and host-bypass validation remain external integration work.

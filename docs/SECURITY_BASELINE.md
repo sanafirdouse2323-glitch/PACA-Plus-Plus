@@ -55,6 +55,12 @@ This is a threat-informed engineering baseline, not a certification, compliance 
 | Limit HTTP request ambiguity and size | Production API rejects selected duplicate security/framing headers and conflicting request framing, and applies a bounded request body. HTTP adapters use configured routes, fixed upstream origins and no redirects. | `production_service/tests/test_http_boundary.py`; adapter tests. | Rate/concurrency controls, TLS ingress, DNS/egress restrictions, WAF/API gateway policy and service-level monitoring must be configured at deployment. |
 | Preserve audit evidence | Production service writes structured audit events transactionally with relevant state transitions. Prototype includes hash-linked audit and an at-least-once outbox/export worker. | Production audit/store tests; prototype audit export tests. | Production-service audit is not immutable against database administrators and no independent WORM/SIEM destination is provisioned by this repository. The prototype exporter requires a separately operated idempotent receiver. |
 
+### Request correlation and ingress controls
+
+The FastAPI path returns a generated request ID and W3C traceparent context, emits bounded JSON request-completion logs, and propagates request ID/traceparent to OPA and configured downstream HTTP calls. An optional authenticated Prometheus endpoint exposes request counters and latency histograms; it is disabled by default and uses multiprocess aggregation in the supplied Docker images. This is not a full OpenTelemetry SDK/exporter, database span instrumentation, tenant quota system or metrics alerting backend.
+
+The API request-body/header boundary is not a rate limiter. A sample Nginx edge configuration at `production_service/ingress/nginx-paca.conf` applies per-source-IP request-rate and concurrent-connection limits. It is not enabled by Compose or Railway automatically, does not provide tenant quotas and must be deployed with trusted-proxy CIDRs configured correctly. The deployment operator remains responsible for service/tenant quotas, WAF/ingress controls and abuse monitoring.
+
 ## 3. Execution and retry contract
 
 The safe client integration is deliberately two-phase:
@@ -88,7 +94,8 @@ These are deployment and engineering gates, not claims that the repository alrea
 
 - Add sender-constrained access tokens using DPoP or mutual TLS where the identity provider and client ecosystem support it; otherwise use tightly scoped, short-lived bearer tokens and document the residual replay risk.
 - Establish a tested token revocation strategy. The current verifier validates token cryptography and claims but does not consult a per-token revocation/denylist service.
-- Add tenant-level quotas, abuse monitoring, alerting, rate limits and resource-consumption controls at the trusted API ingress.
+- Deploy and validate the sample Nginx or equivalent ingress request/concurrency limits; add tenant/principal quotas, abuse monitoring, alerting and resource-consumption controls in the trusted deployment boundary.
+- Configure an operational metrics backend and alerting. Current JSON request logs, W3C trace-context propagation and Prometheus counters/histograms are operational signals, not a full OpenTelemetry SDK/exporter, database span instrumentation or alerting system.
 - Run fault-injection tests against each real downstream adapter, including timeout-after-commit, gateway 4xx/5xx after partial work, process termination, duplicate submission and reconciliation.
 - Run a reproducible agent-security evaluation against relevant external tasks and conventional baselines. Report attack success, benign utility, false denials, latency, throughput and recovery; do not infer superiority from the repository's hand-authored tests.
 
