@@ -376,38 +376,41 @@ PY
 admin_psql "$UUID_HISTORY_DB" --file production_service/paca_service/schema.sql
 # A second schema pass exercises the archived UUID-history shape validator.
 admin_psql "$UUID_HISTORY_DB" --file production_service/paca_service/schema.sql
-admin_psql "$UUID_HISTORY_DB" --tuples-only --no-align <<'SQL' | grep -qx t
+admin_psql "$UUID_HISTORY_DB" --tuples-only --no-align --field-separator '|' <<'SQL' \
+  > "$WORK_DIR/uuid-history-assertions.txt"
 SELECT
   (SELECT data_type='uuid'
    FROM information_schema.columns
    WHERE table_schema='public' AND table_name='ai_risk_history_legacy'
-     AND column_name='history_id')
-  AND (SELECT count(*)=1
-       FROM public.ai_risk_history_legacy
-       WHERE history_id='00000000-0000-4000-8000-000000007001'::uuid
-         AND reviewer_id='legacy-risk-reviewer')
-  AND (SELECT count(*)=1
-       FROM pg_constraint
-       WHERE conrelid='public.ai_risk_history_legacy'::regclass
-         AND confrelid='public.ai_risks_legacy'::regclass
-         AND contype='f' AND convalidated)
-  AND (SELECT relrowsecurity AND relforcerowsecurity
-       FROM pg_class WHERE oid='public.ai_risk_history_legacy'::regclass)
-  AND (SELECT count(*)=2
-       FROM pg_class index_relation
-       JOIN pg_namespace ns ON ns.oid=index_relation.relnamespace
-       WHERE ns.nspname='public'
-         AND index_relation.relkind='i'
-         AND index_relation.relname LIKE 'paca_legacy_ai_risk_history_%')
-  AND (SELECT data_type='int8'
-       FROM information_schema.columns
-       WHERE table_schema='public' AND table_name='ai_risk_history'
-         AND column_name='history_id')
-  AND (SELECT data_type='uuid'
-       FROM information_schema.columns
-       WHERE table_schema='public' AND table_name='ai_risks'
-         AND column_name='application_id');
+     AND column_name='history_id'),
+  (SELECT count(*)=1
+   FROM public.ai_risk_history_legacy
+   WHERE history_id='00000000-0000-4000-8000-000000007001'::uuid
+     AND reviewer_id='legacy-risk-reviewer'),
+  (SELECT count(*)=1
+   FROM pg_constraint
+   WHERE conrelid='public.ai_risk_history_legacy'::regclass
+     AND confrelid='public.ai_risks_legacy'::regclass
+     AND contype='f' AND convalidated),
+  (SELECT relrowsecurity AND relforcerowsecurity
+   FROM pg_class WHERE oid='public.ai_risk_history_legacy'::regclass),
+  (SELECT count(*)=2
+   FROM pg_class index_relation
+   JOIN pg_namespace ns ON ns.oid=index_relation.relnamespace
+   WHERE ns.nspname='public'
+     AND index_relation.relkind='i'
+     AND index_relation.relname LIKE 'paca_legacy_ai_risk_history_%'),
+  (SELECT data_type='bigint'
+   FROM information_schema.columns
+   WHERE table_schema='public' AND table_name='ai_risk_history'
+     AND column_name='history_id'),
+  (SELECT data_type='uuid'
+   FROM information_schema.columns
+   WHERE table_schema='public' AND table_name='ai_risks'
+     AND column_name='application_id');
 SQL
+cat "$WORK_DIR/uuid-history-assertions.txt"
+grep -qx 't|t|t|t|t|t|t' "$WORK_DIR/uuid-history-assertions.txt"
 
 # Each malformed-schema case starts from a clean clone of the same seeded
 # PostgreSQL 18 pre-upgrade fixture. The migration must fail transactionally:
