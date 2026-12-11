@@ -80,7 +80,7 @@ The report must identify the enforcement layer and reason code for each result. 
 - Pin GitHub Actions to verified full commit SHAs.
 - Pin base images by immutable digest and validate the exact final runtime image.
 - Use a hash-locked Python dependency set for release builds.
-- Use deny-by-default `.dockerignore` allowlists for every Docker build context (repository root, `production_service/`, `agent/`, and `demo_site/)); allowlist only the files each image needs, and exclude secret, backup, local state and credential files.
+- Use deny-by-default `.dockerignore` allowlists for every Docker build context (repository root, `production_service/`, `agent/`, and `demo_site/`); allowlist only the files each image needs, and exclude secret, backup, local state and credential files.
 - Run CodeQL, pip-audit across production-service, agent-runtime, prototype and backup-runner dependencies, Trivy image inventory, SPDX SBOM generation and Dependabot updates. Trivy is initially report-only; its findings must be triaged before a blocking threshold is adopted.
 - Require review and CI checks on the exact commit before merging. CODEOWNERS text alone does not enforce branch protection.
 - The repository owner must enable and verify main-branch rules; a code change cannot configure remote repository protection automatically.
