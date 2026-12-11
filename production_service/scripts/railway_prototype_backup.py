@@ -1199,7 +1199,7 @@ def fingerprint_database_url(database_url: str) -> dict[str, object]:
 def validate_restore_manifest(bundle_dir: Path, manifest: dict) -> list[dict]:
     """Reject incomplete or ambiguous restore instructions before starting PostgreSQL."""
     if not isinstance(manifest, dict):
-        raise RuntimeError("backup manifest must be an object")
+        raise TypeError("backup manifest must be an object")
     manifest_format = manifest.get("format")
     if manifest_format not in {
         "paca-postgresql-prototype-backup-v1",
@@ -1217,7 +1217,7 @@ def validate_restore_manifest(bundle_dir: Path, manifest: dict) -> list[dict]:
     seen_archives: set[str] = set()
     for entry in databases:
         if not isinstance(entry, dict):
-            raise RuntimeError("backup manifest contains an invalid database entry")
+            raise TypeError("backup manifest contains an invalid database entry")
         name = entry.get("name")
         archive_name = entry.get("archive")
         object_count = entry.get("user_object_count")
