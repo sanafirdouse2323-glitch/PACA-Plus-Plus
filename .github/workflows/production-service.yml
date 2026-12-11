@@ -595,7 +595,7 @@ jobs:
           fi
       - name: Verify real OPA allow, default-deny revision and readiness probe
         run: |
-          PYTHONPATH=production_service python - <<'PY'
+          PYTHONPATH=production_service uv run --project ci --locked --no-sync python - <<'PY'
           import json
           from pathlib import Path
           from paca_service.opa import OPAClient
@@ -662,7 +662,7 @@ jobs:
           chmod 644 "$PACA_REMOTE_OPA_AUTH_ROOT/server.key"  # Ephemeral CI-only test key for the OPA container.
           cp production_service/opa/policies/authz.rego "$PACA_REMOTE_OPA_AUTH_ROOT/bundle/policies/authz.rego"
           cp production_service/opa/remote_auth/system_authz.rego "$PACA_REMOTE_OPA_AUTH_ROOT/bundle/policies/system_authz.rego"
-          python - <<'PY'
+          uv run --project ci --locked --no-sync python - <<'PY'
           import json
           import os
           import time
