@@ -963,6 +963,21 @@ def open_exported_snapshot(database_url: str):
         raise
 
 
+
+def snapshot_object_count(connection) -> int:
+    """Count user objects inside the same exported MVCC snapshot."""
+    return int(connection.execute(
+        """
+        SELECT count(*)
+        FROM pg_class AS c
+        JOIN pg_namespace AS n ON n.oid = c.relnamespace
+        WHERE n.nspname NOT IN ('information_schema')
+          AND n.nspname NOT LIKE 'pg_%%'
+          AND c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
+        """
+    ).fetchone()[0])
+
+
 def fingerprint_database(connection) -> dict[str, object]:
     """Stream a deterministic logical data fingerprint from the active snapshot.
 
@@ -1287,7 +1302,7 @@ def main() -> None:
                 databases.append({
                     "name": name, "archive": archive,
                     "archive_bytes": (work / archive).stat().st_size,
-                    "user_object_count": object_count(source_url),
+                    "user_object_count": snapshot_object_count(source_connection),
                     "data_fingerprint": data_fingerprint,
                 })
             finally:
