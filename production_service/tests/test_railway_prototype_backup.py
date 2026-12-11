@@ -558,8 +558,23 @@ def test_exported_snapshot_fingerprint_is_stable_across_concurrent_commits() -> 
             sql.SQL('INSERT INTO {}.{} VALUES (%s, %s::jsonb, %s), (%s, %s::jsonb, %s)').format(
                 sql.Identifier(schema_name), sql.Identifier("odd table")
             ),
-            ("duplicate", '{"b":2,"a":1}', b"\\x00\\xff", "duplicate", '{"b":2,"a":1}', b"\\x00\\xff"),
+            ("duplicate", '{"b":2,"a":1}', bytes([0, 255]), "duplicate", '{"b":2,"a":1}', bytes([0, 255])),
         )
+        setup.execute(
+            sql.SQL('CREATE SEQUENCE {}.{} START WITH 41').format(
+                sql.Identifier(schema_name), sql.Identifier("odd sequence")
+            )
+        )
+        setup.execute(
+            "SELECT nextval(%s::regclass)",
+            (f'"{schema_name}"."odd sequence"',),
+        )
+        large_object_oid = setup.execute("SELECT lo_create(0)").fetchone()[0]
+        large_object_fd = setup.execute(
+            "SELECT lo_open(%s, 131072)", (large_object_oid,)
+        ).fetchone()[0]
+        setup.execute("SELECT lowrite(%s, %s)", (large_object_fd, bytes([0, 255])))
+        setup.execute("SELECT lo_close(%s)", (large_object_fd,))
 
     snapshot_connection = None
     try:
@@ -568,13 +583,15 @@ def test_exported_snapshot_fingerprint_is_stable_across_concurrent_commits() -> 
         before = backup.fingerprint_database(snapshot_connection)
         assert before["row_count"] >= 2
         assert before["algorithm"] == "sha256-paca-postgres-logical-dataset-v1"
+        assert before["sequence_count"] >= 1
+        assert before["large_object_count"] >= 1
 
         with psycopg.connect(database_url) as writer:
             writer.execute(
                 sql.SQL('INSERT INTO {}.{} VALUES (%s, %s::jsonb, %s)').format(
                     sql.Identifier(schema_name), sql.Identifier("odd table")
                 ),
-                ("committed-after-snapshot", '{"new":true}', b"\\x10"),
+                ("committed-after-snapshot", '{"new":true}', bytes([16])),
             )
 
         during = backup.fingerprint_database(snapshot_connection)
@@ -592,6 +609,7 @@ def test_exported_snapshot_fingerprint_is_stable_across_concurrent_commits() -> 
             snapshot_connection.execute("ROLLBACK")
             snapshot_connection.close()
         with psycopg.connect(database_url) as cleanup:
+            cleanup.execute("SELECT lo_unlink(%s)", (large_object_oid,))
             cleanup.execute(
                 sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(schema_name))
             )
