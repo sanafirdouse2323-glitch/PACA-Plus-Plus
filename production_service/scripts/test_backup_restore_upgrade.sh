@@ -675,6 +675,46 @@ admin_psql "$RESTORE_DB" -c "DROP TABLE public.paca_legacy_sequence_consumer_fix
 # must complete and quarantine the owned and default-only legacy sequences.
 admin_psql "$RESTORE_DB" --file production_service/paca_service/runtime_grants.sql
 
+# Future SECURITY DEFINER functions created by the migration owner must not
+# inherit PostgreSQL's default PUBLIC EXECUTE privilege.
+admin_psql "$RESTORE_DB" <<'SQL'
+CREATE OR REPLACE FUNCTION public.paca_default_privilege_probe()
+RETURNS integer
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = pg_catalog
+AS $ SELECT 1 $;
+
+CREATE OR REPLACE FUNCTION paca_private.paca_default_privilege_probe()
+RETURNS integer
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = pg_catalog
+AS $ SELECT 1 $;
+
+DO $paca_default_privilege_check$
+BEGIN
+    IF has_function_privilege(
+        'paca_runtime',
+        'public.paca_default_privilege_probe()',
+        'EXECUTE'
+    ) THEN
+        RAISE EXCEPTION 'new_public_function_inherits_public_execute';
+    END IF;
+    IF has_function_privilege(
+        'paca_runtime',
+        'paca_private.paca_default_privilege_probe()',
+        'EXECUTE'
+    ) THEN
+        RAISE EXCEPTION 'new_private_function_inherits_public_execute';
+    END IF;
+END
+$paca_default_privilege_check$;
+
+DROP FUNCTION public.paca_default_privilege_probe();
+DROP FUNCTION paca_private.paca_default_privilege_probe();
+SQL
+
 # The table names and rows remain, but neither PUBLIC nor paca_runtime retain
 # privileges. Owned and default-referenced sequences are also re-owned and revoked.
 admin_psql "$RESTORE_DB" --tuples-only --no-align \
