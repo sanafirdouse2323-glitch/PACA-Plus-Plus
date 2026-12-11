@@ -501,7 +501,7 @@ def test_restore_test_bounds_postgres_startup_and_redirects_server_log(
         "relations": [{"schema": "public", "name": "items", "kind": "r", "row_count": 2}],
         "scope": "test fixture",
     }
-    monkeypatch.setattr(backup, "fingerprint_database", lambda connection: expected_fingerprint)
+    monkeypatch.setattr(backup, "fingerprint_database_url", lambda database_url: expected_fingerprint)
     monkeypatch.setattr(backup.subprocess, "run", fake_subprocess_run)
 
     result = backup.restore_test(
