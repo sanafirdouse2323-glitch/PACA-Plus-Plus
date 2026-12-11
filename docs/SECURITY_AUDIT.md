@@ -313,3 +313,30 @@ These responses are consistent with the configured maintenance listener: only `G
 ### Decision
 
 The API is behaving consistently with its deliberate maintenance lockout, not serving the normal gateway. The runner deployment statuses alone did not yield backup or audit evidence. Keep the API in maintenance mode, do not accept the staged API/OPA patch, and do not execute migration preflight as the final approved digest or apply DDL until a verifiable encrypted backup/restore and the external legacy-consumer attestation are obtained.
+
+## 14. Backup recovery-integrity follow-up (11 December 2026)
+
+### Confirmed code-level gap
+
+The current `production_service/scripts/railway_prototype_backup.py` implementation records `user_object_count` in each database manifest. Its `restore_test()` compares only the restored PostgreSQL catalogue-object count with that manifest value. This confirms an object-inventory match; it does not compare source and restored table rows or values. Consequently, the existing `PACA_PROTOTYPE_BACKUP_RESTORE_PASS` event is not sufficient evidence of complete data equivalence.
+
+A remediation work item is tracked in [issue #135](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/issues/135). The required design must bind `pg_dump` and source fingerprints to the same exported MVCC snapshot, stream deterministic fingerprints without exposing row contents, cover all data classes included by the dump (including partitioned/inherited tables and large objects), compare exact restored relation sets/counts/digests, and explicitly distinguish legacy v1 object-only evidence from full data-integrity verification. It must fail closed and include PostgreSQL integration tests for concurrent writes and adversarial data mismatches.
+
+No backup-helper implementation change or production backup was performed as part of this follow-up. No evidence of complete source-to-restore data equivalence is currently available.
+
+### Current GitHub and Railway observations
+
+- Repository `main` was observed at `f44899cc98048f009d94a948423d2062e17d0349`.
+- PR #128, head `1144051296ee68e0489d1caad839a381b980a78e`, remains open and unmerged. Its seven current-head checks completed successfully. It is migration-preservation code, not a production migration or recovery attestation.
+- PR #134, head `4386c7b3ced95d55aa21b84a944c5714c891c2b3`, remains an open draft and unmerged. Its 17 current-head check runs completed successfully. Passing checks do not establish production deployment or independent security review.
+- Railway production reports all four services online, no active warnings or critical alerts, and no recent failed deployments in the inspected 24-hour window. The one-shot migration runner has no running replica after its successful execution.
+- The nine-change Railway environment patch remains staged. It was not accepted or deployed.
+- The latest runner deployment log contains a read-only `PACA_MIGRATION_PREFLIGHT_PASS` inventory with `apply_mode=false`; it is not evidence of a backup or restore. The inventory does not establish a current digest-bound migration preflight from PR #128's branch bundle.
+- The runner's variable values are redacted in the connected inspection. Their mode and key-custody values therefore cannot be inferred from the variable-name inventory.
+
+### Decision and safety boundary
+
+Keep production schema unchanged and the API in its maintenance configuration. Do not accept the staged Railway patch, change runner flags, trigger a backup, deploy a candidate, or run migration DDL on the basis of the evidence above. Before migration, require the corrected and tested data-integrity verifier, verified encryption-key custody, a fresh encrypted backup with independently validated isolated restore, the exact current digest-bound migration preflight, external legacy-consumer attestation, and explicit operational approval.
+
+This is an evidence update and defect record, not a claim that the backup defect is fixed, the production database is recoverable, or PACA++ is production-certified.
+
