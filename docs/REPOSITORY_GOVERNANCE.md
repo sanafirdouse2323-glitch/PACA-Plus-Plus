@@ -89,3 +89,15 @@ Trivy remains report-only (`exit-code: 0`, with unfixed findings excluded) and u
 ## Dependency audit remediation record — 10 December 2026
 
 The first production-service dependency audit identified cryptography 47.0.0 with seven advisory records spanning CVE-2026-69247, CVE-2026-69248, CVE-2026-69249 and GHSA-537c-gmf6-5ccf. The integrated candidate raises the production-service cryptography lower bound to 51.0.1 and introduces a dedicated backup-runner requirements manifest with the same fixed version line. The backup runner is included in the pip-audit matrix. The four audits on the earlier `ebee2d52` candidate reported `No known vulnerabilities found` for the lockfiles present at that commit. A later lock-generation run committed updated locks at `2ac8e69d4414997d52c7c9adca17a82d0cfcff77`, including FastAPI 0.167.0 and LangSmith 0.16.11; GitHub marked the six workflows on that bot-created commit `action_required`, and no jobs ran. Those earlier audits do not validate the refreshed lock set. The workflow now verifies generated/committed lock equality before audits and image builds; revalidation on the corrected exact head remains required. This does not prove that images have no vulnerabilities or replace independent security review.
+
+## Verification refresh — 11 December 2026 (main 9073d8e)
+
+The repository was rechecked after merge commit `9073d8eaf019030b71f6fefcf9c5bb4aaae56007`.
+
+- The `main` branch API reports `protected=false`, `protection.enabled=false`, and required-check enforcement `off`; `GET /rulesets?includes_parents=true` returned an empty list.
+- The GitHub connection cannot read the classic branch-protection details endpoint (HTTP 403, `Resource not accessible by integration`) and this work did not change remote repository administration settings.
+- The five current push workflow suites all completed successfully on this exact main commit: compiler regression, prototype/hardening, LangGraph adapter, production-service, and security/supply-chain. Their workflow run IDs are recorded in the commit's Actions history. The production-service run's four jobs all passed; the security/supply-chain run's eight jobs all passed.
+- There are no open pull requests in the repository at the time of this check.
+- CI is not a remote merge gate until a repository owner/admin configures and verifies a ruleset. The check names above are a recommended starting point, but must be selected from successful pull-request check runs; do not blindly require historical contexts from workflows that may have been renamed or changed.
+
+The authenticated integration has push permission but does not expose a repository-ruleset/branch-protection write operation. No GitHub administration setting was modified. Repository governance therefore remains an owner/admin action; the repository file documents the verified limitation and configuration policy but does not enforce it.
