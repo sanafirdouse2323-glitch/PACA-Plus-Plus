@@ -8,6 +8,13 @@ BEGIN
 END
 $paca_migration_guard$;
 
+-- Keep future functions created by this migration owner non-executable by
+-- PUBLIC by default. Existing functions are revoked explicitly below.
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+    REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
+ALTER DEFAULT PRIVILEGES IN SCHEMA paca_private
+    REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
+
 -- CREATE OR REPLACE does not change existing object owners. Reclaim the public
 -- application objects before revoking old ACLs or granting runtime access.
 ALTER SCHEMA public OWNER TO CURRENT_USER;
