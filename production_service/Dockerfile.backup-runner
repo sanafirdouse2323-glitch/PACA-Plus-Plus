@@ -15,6 +15,7 @@ COPY production_service/requirements-backup-runner.lock /tmp/requirements-backup
 
 RUN python3 -m venv /opt/paca-venv \
     && /opt/paca-venv/bin/pip install --require-hashes --no-cache-dir -r /tmp/requirements-backup-runner.lock \
+    && /opt/paca-venv/bin/python -c 'import psycopg' \
     && rm -f /tmp/requirements-backup-runner.lock
 
 WORKDIR /app
