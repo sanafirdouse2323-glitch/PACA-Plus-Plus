@@ -614,6 +614,29 @@ def test_exported_snapshot_fingerprint_is_stable_across_concurrent_commits(tmp_p
             after = backup.fingerprint_database(fresh)
         assert after["sha256"] != before["sha256"]
         assert after["row_count"] == before["row_count"] + 1
+
+        with psycopg.connect(database_url) as writer:
+            writer.execute(
+                sql.SQL('UPDATE {}.{} SET "odd col" = %s WHERE "odd col" = %s').format(
+                    sql.Identifier(schema_name), sql.Identifier("odd table")
+                ),
+                ("changed-value", "committed-after-snapshot"),
+            )
+        with psycopg.connect(database_url) as changed:
+            changed_fingerprint = backup.fingerprint_database(changed)
+        assert changed_fingerprint["sha256"] != after["sha256"]
+
+        with psycopg.connect(database_url) as writer:
+            writer.execute(
+                sql.SQL('DELETE FROM {}.{} WHERE "odd col" = %s').format(
+                    sql.Identifier(schema_name), sql.Identifier("odd table")
+                ),
+                ("changed-value",),
+            )
+        with psycopg.connect(database_url) as deleted:
+            deleted_fingerprint = backup.fingerprint_database(deleted)
+        assert deleted_fingerprint["sha256"] != changed_fingerprint["sha256"]
+        assert deleted_fingerprint["row_count"] == changed_fingerprint["row_count"] - 1
     finally:
         if snapshot_connection is not None:
             snapshot_connection.execute("ROLLBACK")
@@ -1336,3 +1359,18 @@ def test_restore_test_fails_closed_on_missing_or_tampered_v2_fingerprint(
             bundle_dir,
             {"format": "paca-postgresql-prototype-backup-v2", "databases": [manifest_entry]},
         )
+
+
+
+def test_fingerprint_rejects_foreign_tables_before_hashing() -> None:
+    class ForeignRelationResult:
+        def fetchone(self):
+            return (1,)
+
+    class ForeignRelationConnection:
+        def execute(self, query):
+            assert "c.relkind = 'f'" in query
+            return ForeignRelationResult()
+
+    with pytest.raises(RuntimeError, match="refuses databases containing foreign tables"):
+        backup.fingerprint_database(ForeignRelationConnection())
