@@ -419,6 +419,12 @@ Do not configure both modes for the downstream API. OAuth settings require `PACA
 
 Keep `PACA_API_ROUTES_JSON={}` until you have reviewed and tested a specific downstream adapter contract. In particular, test idempotency, timeout-after-commit, redirects, error semantics and reconciliation. An ambiguous outcome is recorded as `unknown`; PACA cannot make an arbitrary remote effect exactly-once.
 
+## Ingress request and connection limits
+
+The Compose stack binds the API to loopback and does not include a public ingress controller. For a single-host deployment, `ingress/nginx-paca.conf` is an example Nginx server configuration with per-source-IP request-rate, concurrent-connection, body-size and upstream-timeout limits. It is a template and must be installed/configured separately; it does not create tenant quotas or replace provider/WAF-level controls. If Nginx is behind another proxy, configure trusted proxy CIDRs before relying on client IP-based limits. Never trust arbitrary `X-Forwarded-For` input.
+
+The application emits JSON request-completion logs with request ID, route template, status and duration, and propagates W3C trace context to OPA and the configured HTTP adapter. An optional authenticated `/metrics` endpoint exposes request counters and duration histograms; it is disabled by default. Set `PACA_METRICS_ENABLED=true` and a unique `PACA_METRICS_BEARER_TOKEN` of at least 32 characters only when a private scraper is configured. The sample Nginx config allows `/metrics` only from loopback, and the endpoint independently checks the bearer token. A full OpenTelemetry SDK/exporter, database span instrumentation, dashboards and alert rules remain external.
+
 ## Requirements before sensitive enterprise workloads
 
 The Compose helper is a controlled deployment path, not a complete production platform. Before exposing sensitive workloads, the operating organization must also provide:

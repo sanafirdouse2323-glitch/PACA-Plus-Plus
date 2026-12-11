@@ -10,6 +10,7 @@ import httpx
 
 from .adapter_base import EffectOutcomeUnknown, EffectRejected, EffectRequest, ExecutionAdapter
 from .service_tokens import ClientCredentialsTokenProvider, TokenProviderUnavailable
+from .telemetry import child_traceparent_header, current_request_id
 
 
 class HttpAPIAdapter(ExecutionAdapter):
@@ -131,6 +132,12 @@ class HttpAPIAdapter(ExecutionAdapter):
             "Idempotency-Key": request.execution_id,
             "X-PACA-Tenant-ID": request.principal.tenant_id,
         }
+        traceparent = child_traceparent_header()
+        request_id = current_request_id()
+        if traceparent:
+            headers["traceparent"] = traceparent
+        if request_id:
+            headers["X-Request-ID"] = request_id
         try:
             access_token = self.bearer_token
             if self.token_provider is not None:

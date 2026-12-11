@@ -83,10 +83,12 @@ The service re-fetches resource context and evaluates the current OPA policy bef
 
 Consequently, a policy or resource change after the final check/claim but before the external effect can race. The gateway does not claim a distributed atomic authorization-and-effect transaction. For high-impact downstream operations, the downstream service must enforce its own current authorization or conditional version/ETag check and durable idempotency contract; uncertain outcomes require reconciliation rather than automatic retry.
 
-## Utility modules not wired into the gateway request path
+## Request correlation, telemetry and remaining controls
 
-The current FastAPI application does not call `DPoPValidator` from `paca_service/dpop.py`. The module has standalone unit tests, but DPoP proof validation is not an active incoming-request control in this gateway revision.
+The FastAPI application now uses `RequestObservabilityMiddleware` to generate a request ID, parse or create a W3C traceparent context, attach both identifiers to the response, and emit a low-cardinality request-completion log with method, route template, status and duration. The JSON formatter emits allow-listed fields; it does not serialize arbitrary log-record extras. The current OPA and downstream HTTP clients forward the request ID and traceparent context.
 
-The current FastAPI application also does not call `TraceparentParser` from `paca_service/telemetry.py` or propagate traceparent values through its authorization, database and adapter calls. The module has standalone unit tests, but end-to-end W3C trace-context propagation is not implemented in the request path.
+This is request correlation and structured logging—not a complete OpenTelemetry implementation. There is no configured SDK/exporter or end-to-end database/client span instrumentation. An optional authenticated Prometheus endpoint can expose bounded request counters and latency histograms when `PACA_METRICS_ENABLED=true` and a separate `PACA_METRICS_BEARER_TOKEN` (at least 32 characters) is configured. It is disabled by default. The Docker images configure Prometheus multiprocess storage for the two-worker Uvicorn process; the storage directory is cleared on container start. Restrict scrapes to a private monitoring network (the sample Nginx config permits only local `/metrics` requests). This endpoint is not a tenant-level quota system or alerting backend.
 
-Do not include either helper in a deployment control inventory until it is wired to the relevant middleware/client boundaries and covered by integration tests.
+The current FastAPI application does not call `DPoPValidator` from `paca_service/dpop.py`. DPoP proof validation remains a standalone utility and is not an active incoming-request control.
+
+Rate limiting is not enforced by the FastAPI service itself. A sample Nginx edge configuration is provided at `production_service/ingress/nginx-paca.conf` for per-source-IP request and connection limits. It is a deployment template, not part of the Compose stack; it does not provide tenant/principal quotas and must be installed behind a correctly configured trusted ingress.
