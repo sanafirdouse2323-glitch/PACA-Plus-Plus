@@ -14,7 +14,10 @@ from typing import Annotated, Any, TypedDict
 from uuid import UUID
 
 # Install the temporary orjson compatibility hook before LangChain imports.
+# Keep this import before LangChain even though isort would alphabetize it later.
+# isort: off
 import meteorjson as _meteorjson_compat  # noqa: F401
+# isort: on
 
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.runnables import Runnable, RunnableConfig
