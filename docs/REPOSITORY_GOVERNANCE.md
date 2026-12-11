@@ -2,9 +2,9 @@
 
 ## Current repository state
 
-As of 9 December 2026, the default branch `main` has no branch-protection rule or ruleset requiring pull requests or GitHub Actions checks. The CODEOWNERS file routes review requests but does not enforce them.
+As of 11 December 2026, the connected GitHub integration returned an empty repository-rulesets list, but the classic branch-protection endpoint returned HTTP 403. Therefore the current `main` branch-protection state is **unverified**: the empty rulesets response does not establish whether a classic branch-protection rule exists. The CODEOWNERS file routes review requests but does not enforce them.
 
-The available GitHub connection can inspect branch protection but does not have repository-administration permission to create/update rulesets. A repository owner/admin must apply the settings below in GitHub **Settings → Rules → Rulesets** (or the branch protection settings UI). Do not treat a checked-in document or CODEOWNERS file as enforcement.
+The connected GitHub integration cannot verify or change the classic branch-protection settings. A repository owner/admin must inspect GitHub **Settings → Rules → Rulesets** and **Settings → Branches** directly, then configure the controls below. Do not treat a checked-in document, CODEOWNERS file, or green workflow run as merge enforcement.
 
 ## Recommended `main` ruleset
 
