@@ -53,7 +53,7 @@ Do not bulk-delete by prefix, age, or the absence of an open PR. Do not delete `
 
 ## Current cleanup result and tool limitation
 
-The connected GitHub integration can list branches, inspect commits and update refs, but it does not expose a branch-ref deletion operation. Therefore this audit has not deleted any branch. The safe outcome is to retain all 173 refs until a repository owner with delete-ref capability completes the per-branch ancestry and deployment-reference review. This is an explicit limitation, not a claim that the branch sprawl has already been removed.
+The connected GitHub integration can list branches, inspect commits and update refs, but it does not expose a branch-ref deletion operation. Therefore this audit has not deleted any branch. The safe outcome is to retain all 174 refs until a repository owner with delete-ref capability completes the per-branch ancestry and deployment-reference review. This is an explicit limitation, not a claim that the branch sprawl has already been removed.
 
 ## Ongoing policy
 
