@@ -341,7 +341,7 @@ PR #128 — [Preserve legacy AI risk register during schema migration](https://g
 - Expanded pre-upgrade dependency/privilege and backup inventories.
 - PostgreSQL 18 workflow and backup/restore fixtures covering seeded legacy rows, both RLS policies, FK preservation, all legacy indexes, ownership and ACL cleanup.
 
-Use the current PR #128 head shown by GitHub for validation. All four workflow runs must complete successfully on that exact head before the PR is marked validated or merged.
+PR #128 was merged into main at commit 9da971142fe7e84b29dab1470a8736f9ea03dee6. All four required workflows passed on its exact PR head before merge. Four post-merge workflows were triggered on the merge commit; their final results must be checked separately. This code merge does not authorize production DDL.
 
 ### Backup, restore and migration status
 
@@ -353,15 +353,40 @@ The application-managed encrypted backup runner subsequently produced verifiable
 
 These are application-managed encrypted backup/restore results, not Railway-native volume snapshots. Railway's native volume-backup listing remained empty. Preserve the object and evidence pairs; do not infer that this replaces independent retention/key-custody review.
 
-The earlier preflight digest `9b26c36c354c458acd674f74d7102ddfea4f0183ecf41fbfddc01aabc59e0178` predates the risk-archive correction and is **not** the final migration digest. Generate a fresh read-only preflight after PR #128 is merged and the migration runner is pinned to that exact current-main commit. Review the expanded dependency inventory and row counts before any apply-mode authorization.
+The earlier preflight digest `9b26c36c354c458acd674f74d7102ddfea4f0183ecf41fbfddc01aabc59e0178` predates the risk-archive correction and is **not** the final migration digest. PR #128 is now merged. Generate a fresh read-only preflight against the exact merged main commit and reviewed migration bundle; verify the dependency inventory and row counts before any apply-mode authorization.
 
 ### Outstanding production gates
 
 - External legacy-consumer attestation is still outstanding. The catalogue/source inventory does not prove that no dormant external integration, operator script, scheduled job or client uses the legacy relations. Do not set the attestation variable on inference.
-- PR #112 and PR #113 remain based on the older merge base `8b92f94a07c4b7ea6ca4161e290a4a542f53c07c`, 25 commits behind the inspected current main. Their historical green workflows are not current-base validation. PR #112 is not mergeable; PR #113 currently reports mergeable but remains behind and needs a deliberate current-main reconciliation and full revalidation.
+- PR #112 remains open and diverged from current main; its historical workflow results are not current-base validation. PR #113 is closed unmerged and must not be reported as merged. The current main contains a later operations/observability hardening commit (4b616aefb8e5b61f7902aac6a2d1836a6e43cffc); its content must be treated as existing main-branch work when reconciling the remaining candidates.
 - The live API remains on the maintenance listener, pinned to `08b8c90f09586d1caa85c3720958cb5d7e54b4de`; OPA remains on its separate branch. No matched current-main API/OPA release has been activated.
 - No production schema DDL, data conversion, migration apply, or live protected authorization/execution smoke test has been performed.
 
 ### Decision
 
-The backup and isolated-restore gate is evidenced. The legacy risk migration correction is under CI validation. External-consumer attestation, PR reconciliation, a matched current-main API/OPA release, a fresh post-correction migration digest and production approval remain outstanding. Keep the API in maintenance mode and do not run production DDL or protected execution tests until those gates are closed.
+The backup and isolated-restore gate is evidenced. PR #128's legacy risk migration correction is merged into main; its post-merge workflow verification was still pending at the time of this record. External-consumer attestation, reconciliation of the remaining PRs, a matched current-main API/OPA release, a fresh post-correction migration digest and production approval remain outstanding. Keep the API in maintenance mode and do not run production DDL or protected execution tests until those gates are closed.
+
+
+## 15. Backup data-integrity implementation and production evidence boundary (11 December 2026)
+
+### Code-level remediation now present on main
+
+The merged main backup helper includes a version-2 logical data-integrity verification path:
+
+- open_exported_snapshot() starts a read-only repeatable-read transaction and exports one MVCC snapshot.
+- pg_dump receives that exact exported snapshot, and fingerprint_database() computes the source fingerprint while the snapshot remains open.
+- Sequence state is checked before and after dump and fingerprinting because PostgreSQL sequence state is not MVCC-versioned; an observed sequence advance fails the backup attempt closed.
+- The deterministic SHA-256 fingerprint covers non-system ordinary and unlogged tables (read with ONLY to avoid double-counting partition/inheritance hierarchies), materialized views, sequence definitions/current state, and large-object metadata/pages. Foreign tables are rejected rather than silently omitted.
+- During isolated restore, version-2 manifests require a source fingerprint and the restored database is fingerprinted again. A mismatch fails restore verification. Version-1 manifests remain explicitly limited to object-inventory verification and are not upgraded into full data-integrity evidence.
+
+The implementation and PostgreSQL integration tests are code-level evidence. They do not, by themselves, prove that a new version-2 backup was created and restored successfully from the live Railway database, that production encryption-key custody and S3 retention are correct, or that an independent recovery exercise has passed.
+
+### Production evidence qualification
+
+At the latest Railway inspection after the PR #128 merge, the one-shot runner's latest deployment was still commit b3e4327f38b57f71835b833cb1eafe2a1c67c4c9; no deployment of the merged version-2 helper or corresponding live version-2 restore evidence was observed. The historical encrypted backup/evidence pairs recorded above must not be treated as proof of version-2 source-to-restore data equivalence.
+
+The production API remains on its maintenance configuration, and the staged Railway patch remains untouched. No production migration DDL, API release cutover, secret change, backup deletion, volume change, or Railway plan upgrade was performed by the PR #128 merge.
+
+### Decision
+
+Treat the version-2 verifier as implemented in repository code, pending post-merge CI confirmation and a controlled, explicitly approved production recovery exercise. Keep migration apply mode disabled until the external legacy-consumer attestation, fresh digest-bound preflight, verified key custody, independent restore review, maintenance window, and operational approval are all documented.
