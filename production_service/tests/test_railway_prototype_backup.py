@@ -1104,3 +1104,172 @@ def test_main_rejects_conflicting_read_only_database_audit_modes(
 
     with pytest.raises(RuntimeError, match="select only one read-only database audit mode"):
         backup.main()
+
+
+
+def test_fingerprint_covers_postgres_relation_classes_and_fails_closed_on_rls(
+    tmp_path: Path,
+) -> None:
+    """Exercise the declared data scope, including partition/inheritance and RLS."""
+    database_url = os.environ.get("PACA_TEST_ADMIN_DATABASE_URL", "").strip()
+    if not database_url:
+        pytest.skip("requires the PostgreSQL 18 CI database fixture")
+
+    schema_name = "aaa_paca_backup_scope_" + uuid.uuid4().hex
+    role_name = "paca_fp_rls_" + uuid.uuid4().hex
+    with psycopg.connect(database_url) as setup:
+        setup.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema_name)))
+        setup.execute(
+            sql.SQL("CREATE TABLE {}.{} (id integer, value text) PARTITION BY RANGE (id)").format(
+                sql.Identifier(schema_name), sql.Identifier("partitioned_parent")
+            )
+        )
+        setup.execute(
+            sql.SQL("CREATE TABLE {}.{} PARTITION OF {}.{} FOR VALUES FROM (0) TO (10)").format(
+                sql.Identifier(schema_name), sql.Identifier("partition_leaf"),
+                sql.Identifier(schema_name), sql.Identifier("partitioned_parent"),
+            )
+        )
+        setup.execute(
+            sql.SQL("INSERT INTO {}.{} VALUES (1, 'partition-row')").format(
+                sql.Identifier(schema_name), sql.Identifier("partitioned_parent")
+            )
+        )
+        setup.execute(
+            sql.SQL("CREATE TABLE {}.{} (id integer, value text)").format(
+                sql.Identifier(schema_name), sql.Identifier("inheritance_parent")
+            )
+        )
+        setup.execute(
+            sql.SQL("CREATE TABLE {}.{} (extra text) INHERITS ({}.{})").format(
+                sql.Identifier(schema_name), sql.Identifier("inheritance_child"),
+                sql.Identifier(schema_name), sql.Identifier("inheritance_parent"),
+            )
+        )
+        setup.execute(
+            sql.SQL("INSERT INTO {}.{} (id, value) VALUES (1, 'parent-row')").format(
+                sql.Identifier(schema_name), sql.Identifier("inheritance_parent")
+            )
+        )
+        setup.execute(
+            sql.SQL("INSERT INTO {}.{} (id, value, extra) VALUES (2, 'child-row', 'extra')").format(
+                sql.Identifier(schema_name), sql.Identifier("inheritance_child")
+            )
+        )
+        setup.execute(
+            sql.SQL("CREATE UNLOGGED TABLE {}.{} (id integer, nullable text)").format(
+                sql.Identifier(schema_name), sql.Identifier("unlogged_rows")
+            )
+        )
+        setup.execute(
+            sql.SQL("INSERT INTO {}.{} VALUES (1, NULL)").format(
+                sql.Identifier(schema_name), sql.Identifier("unlogged_rows")
+            )
+        )
+        setup.execute(
+            sql.SQL("CREATE TABLE {}.{} (id integer, value text)").format(
+                sql.Identifier(schema_name), sql.Identifier("empty_rows")
+            )
+        )
+        setup.execute(
+            sql.SQL("CREATE TABLE {}.{} (tenant text, value text)").format(
+                sql.Identifier(schema_name), sql.Identifier("a_rls_rows")
+            )
+        )
+        setup.execute(
+            sql.SQL("ALTER TABLE {}.{} ENABLE ROW LEVEL SECURITY").format(
+                sql.Identifier(schema_name), sql.Identifier("a_rls_rows")
+            )
+        )
+        setup.execute(
+            sql.SQL("CREATE POLICY visible_tenant ON {}.{} USING (tenant = 'visible')").format(
+                sql.Identifier(schema_name), sql.Identifier("a_rls_rows")
+            )
+        )
+        setup.execute(
+            sql.SQL("INSERT INTO {}.{} VALUES ('visible', 'one'), ('hidden', 'two')").format(
+                sql.Identifier(schema_name), sql.Identifier("a_rls_rows")
+            )
+        )
+        setup.execute(
+            sql.SQL("CREATE MATERIALIZED VIEW {}.{} AS SELECT id, value FROM {}.{}").format(
+                sql.Identifier(schema_name), sql.Identifier("materialized_rows"),
+                sql.Identifier(schema_name), sql.Identifier("unlogged_rows"),
+            )
+        )
+        setup.execute(
+            sql.SQL("CREATE ROLE {} NOLOGIN NOBYPASSRLS").format(sql.Identifier(role_name))
+        )
+        setup.execute(
+            sql.SQL("GRANT USAGE ON SCHEMA {} TO {}").format(
+                sql.Identifier(schema_name), sql.Identifier(role_name)
+            )
+        )
+        setup.execute(
+            sql.SQL("GRANT SELECT ON {}.{} TO {}").format(
+                sql.Identifier(schema_name), sql.Identifier("a_rls_rows"),
+                sql.Identifier(role_name),
+            )
+        )
+
+    try:
+        with psycopg.connect(database_url, autocommit=True) as admin:
+            admin.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            backup.set_fingerprint_session_settings(admin)
+            fingerprint = backup.fingerprint_database(admin)
+            admin.execute("ROLLBACK")
+
+        relation_names = {
+            (relation["schema"], relation["name"])
+            for relation in fingerprint["relations"]
+        }
+        assert (schema_name, "partition_leaf") in relation_names
+        assert (schema_name, "partitioned_parent") not in relation_names
+        assert (schema_name, "inheritance_parent") in relation_names
+        assert (schema_name, "inheritance_child") in relation_names
+        assert (schema_name, "unlogged_rows") in relation_names
+        assert (schema_name, "empty_rows") in relation_names
+        assert (schema_name, "a_rls_rows") in relation_names
+        assert (schema_name, "materialized_rows") in relation_names
+        empty_relation = next(
+            relation for relation in fingerprint["relations"]
+            if relation["schema"] == schema_name and relation["name"] == "empty_rows"
+        )
+        assert empty_relation["row_count"] == 0
+        # Superuser/BYPASSRLS fingerprinting must include both visible and hidden rows.
+        assert next(
+            relation["row_count"] for relation in fingerprint["relations"]
+            if relation["schema"] == schema_name and relation["name"] == "a_rls_rows"
+        ) == 2
+
+        with psycopg.connect(database_url, autocommit=True) as restricted:
+            restricted.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            restricted.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(role_name)))
+            backup.set_fingerprint_session_settings(restricted)
+            with pytest.raises(psycopg.errors.InsufficientPrivilege, match="row-level security"):
+                backup.fingerprint_database(restricted)
+            restricted.execute("ROLLBACK")
+    finally:
+        with psycopg.connect(database_url) as cleanup:
+            cleanup.execute(sql.SQL("DROP OWNED BY {}").format(sql.Identifier(role_name)))
+            cleanup.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(role_name)))
+            cleanup.execute(
+                sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(schema_name))
+            )
+
+
+def test_backup_audit_never_reports_full_integrity_for_an_empty_inventory(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    class EmptyS3:
+        def list_objects_v2(self, **kwargs):
+            return {"Contents": [], "IsTruncated": False}
+
+    report = backup.audit_stored_backups(
+        EmptyS3(), "test-bucket", bytes.fromhex("ab" * 32)
+    )
+    output = json.loads(capsys.readouterr().out)
+    assert report["event"] == "PACA_PROTOTYPE_BACKUP_AUDIT_INCOMPLETE"
+    assert report["full_data_integrity_verified"] is False
+    assert report["audited_backup_count"] == 0
+    assert output["event"] == "PACA_PROTOTYPE_BACKUP_AUDIT_INCOMPLETE"
