@@ -6,6 +6,7 @@ It is deliberately separate from prototype/src/paca_mvp/agent_runtime.py.
 from __future__ import annotations
 
 import hashlib
+import importlib
 import json
 import re
 from collections.abc import Callable
@@ -16,7 +17,7 @@ from uuid import UUID
 # Install the temporary orjson compatibility hook before LangChain imports.
 # Keep this import before LangChain even though isort would alphabetize it later.
 # isort: off
-import meteorjson as _meteorjson_compat  # noqa: F401
+importlib.import_module("meteorjson")
 # isort: on
 
 from langchain_core.messages import AIMessage, BaseMessage
