@@ -345,6 +345,34 @@ ALTER TABLE public.ai_risk_history
     '00000000-0000-4000-8000-' || lpad(history_id::text, 12, '0')
   )::uuid;
 SQL
+python3 - "$WORK_DIR" <<'PY'
+import importlib.util
+import pathlib
+import sys
+
+script = pathlib.Path("production_service/scripts/railway_prototype_migrate.py")
+spec = importlib.util.spec_from_file_location("paca_uuid_history_preflight", script)
+assert spec is not None and spec.loader is not None
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+pathlib.Path(sys.argv[1], "uuid-history-preflight.sql").write_text(
+    module.LEGACY_REGISTRY_SHAPE_SQL, encoding="utf-8"
+)
+PY
+admin_psql "$UUID_HISTORY_DB" --quiet --tuples-only --no-align \
+  --file "$WORK_DIR/uuid-history-preflight.sql" > "$WORK_DIR/uuid-history-preflight.json"
+python3 - "$WORK_DIR" <<'PY'
+import json
+import pathlib
+import sys
+
+report = json.loads(
+    pathlib.Path(sys.argv[1], "uuid-history-preflight.json").read_text(encoding="utf-8")
+)
+assert report["ai_risks_old_shape"] is True
+assert report["ai_risk_history_old_shape"] is True
+assert report["ai_risks_legacy_application_fk_valid"] is True
+PY
 admin_psql "$UUID_HISTORY_DB" --file production_service/paca_service/schema.sql
 # A second schema pass exercises the archived UUID-history shape validator.
 admin_psql "$UUID_HISTORY_DB" --file production_service/paca_service/schema.sql
