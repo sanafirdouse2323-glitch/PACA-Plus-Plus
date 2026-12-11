@@ -76,7 +76,8 @@ This is a thin HTTP client integration test using a local test server. It is not
 ```text
 agent/langgraph_adapter.py
 agent/langgraph_tests/test_langgraph_adapter.py
-agent/requirements-langgraph.txt
+agent/pyproject.toml
+agent/uv.lock
 ```
 
 **Required thread-ownership contract:** `build_paca_langgraph_agent` requires a `thread_identity_resolver`. The host must authenticate the request using a server-side session, look up the requested conversation, verify that the authenticated principal owns it, and return `(verified_tenant_id, verified_principal_id, server_controlled_thread_id)`. Do not derive these values from model arguments or trust caller-supplied tenant/principal fields in `RunnableConfig`. The adapter derives a tenant/principal/thread-scoped checkpoint key before reading history, discards caller-selected checkpoint namespace/ID values, and rejects a PACA authorization response whose tenant/principal differs from the resolved owner. Resolver failure is fail-closed.
@@ -90,11 +91,14 @@ strict Pydantic argument schema, extracts the resource ID, then calls the produc
 gateway's `authorize()` and `execute()` endpoints. The model cannot choose an arbitrary
 action, resource route, endpoint URL, or unregistered tool name.
 
-Install the pinned integration dependencies from the repository root:
+Install the locked integration dependencies from the repository root with uv 0.13.6:
 
 ```sh
-python -m pip install -r agent/requirements-langgraph.txt
+uv sync --project agent --locked --extra test
+uv run --project agent --locked --no-sync pytest agent/langgraph_tests -q
 ```
+
+The dependency lock deliberately excludes the vulnerable upstream `orjson` distribution. LangSmith currently imports `orjson` transitively, so the project installs Trail of Bits' temporary `meteorjson[orjson]` compatibility shim and uses uv's `exclude-dependencies = ["orjson"]` resolver setting. Do not install this environment with pip: pip does not apply that exclusion. Verify that `import orjson` resolves through `meteorjson` and that no upstream `orjson` distribution is installed. This is a temporary compatibility measure, not a permanent dependency strategy; revisit it as upstream dependencies migrate and before the published meteorjson maintenance window ends.
 
 The adapter requires three independent persistence components:
 
@@ -119,6 +123,7 @@ from agent.langgraph_adapter import (
     PACAOperation,
     build_paca_langgraph_agent,
 )
+from agent.operation_ledger import PostgresOperationLedger
 from agent.paca_client import PACAClient
 from pydantic import Field
 
