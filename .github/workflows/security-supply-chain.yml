@@ -115,7 +115,7 @@ jobs:
               raise SystemExit("upstream orjson unexpectedly installed in CI environment")
           PY
       - name: Upload generated hash locks
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: paca-hash-locked-dependencies
           path: |
@@ -187,7 +187,7 @@ jobs:
         run: uv run --project agent --locked --extra security --no-sync pip-audit --local --progress-spinner off --format json --output "pip-audit-agent-runtime.json"
       - name: Upload dependency audit report
         if: always()
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pip-audit-${{ matrix.component }}
           path: pip-audit-${{ matrix.component }}.json
@@ -340,7 +340,7 @@ jobs:
           format: spdx-json
           output-file: sbom-agent.spdx.json
       - name: Upload SBOMs
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: paca-container-sboms
           path: "*.spdx.json"
