@@ -1265,11 +1265,10 @@ def test_backup_audit_never_reports_full_integrity_for_an_empty_inventory(
         def list_objects_v2(self, **kwargs):
             return {"Contents": [], "IsTruncated": False}
 
-    report = backup.audit_stored_backups(
-        EmptyS3(), "test-bucket", bytes.fromhex("ab" * 32)
-    )
+    with pytest.raises(RuntimeError, match="no authenticated recovery-evidence"):
+        backup.audit_stored_backups(
+            EmptyS3(), "test-bucket", bytes.fromhex("ab" * 32)
+        )
     output = json.loads(capsys.readouterr().out)
-    assert report["event"] == "PACA_PROTOTYPE_BACKUP_AUDIT_INCOMPLETE"
-    assert report["full_data_integrity_verified"] is False
-    assert report["audited_backup_count"] == 0
-    assert output["event"] == "PACA_PROTOTYPE_BACKUP_AUDIT_INCOMPLETE"
+    assert output["event"] == "PACA_PROTOTYPE_BACKUP_AUDIT_EMPTY"
+    assert "full_data_integrity_verified" not in output
