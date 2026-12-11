@@ -22,12 +22,14 @@ esac
 SOURCE_DB=paca_upgrade_backup_source
 RESTORE_DB=paca_upgrade_backup_restore
 NEGATIVE_DB=paca_upgrade_bad_risk_fk
+UUID_HISTORY_DB=paca_upgrade_uuid_history_variant
 WORK_DIR="$(mktemp -d)"
 
 cleanup() {
   local status=$?
   set +e
   dropdb --if-exists --host "$PGHOST" --port "$PGPORT" --username "$PGUSER" "$NEGATIVE_DB"
+  dropdb --if-exists --host "$PGHOST" --port "$PGPORT" --username "$PGUSER" "$UUID_HISTORY_DB"
   dropdb --if-exists --host "$PGHOST" --port "$PGPORT" --username "$PGUSER" "$RESTORE_DB"
   dropdb --if-exists --host "$PGHOST" --port "$PGPORT" --username "$PGUSER" "$SOURCE_DB"
   rm -rf "$WORK_DIR"
@@ -337,6 +339,96 @@ ALTER FUNCTION public.paca_constant_time_equal(bytea, bytea) OWNER TO paca_runti
 ALTER FUNCTION public.paca_reject_audit_mutation() OWNER TO paca_runtime;
 REVOKE CREATE ON DATABASE paca_upgrade_backup_source FROM paca_runtime;
 SQL
+
+
+# Exercise the exact production legacy variant: UUID history_id with the same
+# validated history-to-risk FK. Preserve the UUID value through archive rename;
+# unknown key types remain fail-closed in the negative fixture below.
+createdb --host "$PGHOST" --port "$PGPORT" --username "$PGUSER" \
+  --template "$SOURCE_DB" "$UUID_HISTORY_DB"
+HISTORY_ID_DATA_TYPE="$(admin_psql "$UUID_HISTORY_DB" --quiet --tuples-only --no-align \
+  --command "SELECT data_type FROM information_schema.columns WHERE table_schema='public' AND table_name='ai_risk_history' AND column_name='history_id'")"
+case "$HISTORY_ID_DATA_TYPE" in
+  bigint)
+    UUID_HISTORY_EXPECTED="$(admin_psql "$UUID_HISTORY_DB" --quiet --tuples-only --no-align \
+      --command "SELECT '00000000-0000-4000-8000-' || lpad(to_hex(history_id), 12, '0') FROM public.ai_risk_history WHERE reviewer_id='legacy-risk-reviewer'")"
+    admin_psql "$UUID_HISTORY_DB" <<'SQL'
+ALTER TABLE public.ai_risk_history
+  ALTER COLUMN history_id TYPE uuid
+  USING (
+    '00000000-0000-4000-8000-' || lpad(to_hex(history_id), 12, '0')
+  )::uuid;
+SQL
+    ;;
+  uuid)
+    UUID_HISTORY_EXPECTED="$(admin_psql "$UUID_HISTORY_DB" --quiet --tuples-only --no-align \
+      --command "SELECT history_id::text FROM public.ai_risk_history WHERE reviewer_id='legacy-risk-reviewer'")"
+    ;;
+  *)
+    echo "Unsupported UUID fixture history_id data type: $HISTORY_ID_DATA_TYPE" >&2
+    exit 1
+    ;;
+esac
+python3 - <<'PY'
+import importlib.util
+import pathlib
+script = pathlib.Path("production_service/scripts/railway_prototype_migrate.py")
+spec = importlib.util.spec_from_file_location("paca_uuid_history_preflight", script)
+assert spec is not None and spec.loader is not None
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+pathlib.Path("/tmp/uuid-history-preflight.sql").write_text(
+    module.LEGACY_REGISTRY_SHAPE_SQL, encoding="utf-8"
+)
+PY
+admin_psql "$UUID_HISTORY_DB" --quiet --tuples-only --no-align \
+  --file /tmp/uuid-history-preflight.sql > /tmp/uuid-history-preflight.json
+python3 - <<'PY'
+import json
+from pathlib import Path
+report = json.loads(Path("/tmp/uuid-history-preflight.json").read_text(encoding="utf-8"))
+assert report["ai_risks_old_shape"] is True
+assert report["ai_risk_history_old_shape"] is True
+assert report["ai_risks_legacy_application_fk_valid"] is True
+PY
+admin_psql "$UUID_HISTORY_DB" --file production_service/paca_service/schema.sql
+admin_psql "$UUID_HISTORY_DB" --file production_service/paca_service/schema.sql
+admin_psql "$UUID_HISTORY_DB" --set=uuid_history_expected="$UUID_HISTORY_EXPECTED" \
+  --tuples-only --no-align --field-separator '|' \
+  > /tmp/uuid-history-assertions.txt <<'SQL'
+SELECT
+  (SELECT data_type='uuid'
+   FROM information_schema.columns
+   WHERE table_schema='public' AND table_name='ai_risk_history_legacy'
+     AND column_name='history_id'),
+  (SELECT count(*)=1
+   FROM public.ai_risk_history_legacy
+   WHERE history_id=:'uuid_history_expected'::uuid
+     AND reviewer_id='legacy-risk-reviewer'),
+  (SELECT count(*)=1
+   FROM pg_constraint
+   WHERE conrelid='public.ai_risk_history_legacy'::regclass
+     AND confrelid='public.ai_risks_legacy'::regclass
+     AND contype='f' AND convalidated),
+  (SELECT relrowsecurity AND relforcerowsecurity
+   FROM pg_class WHERE oid='public.ai_risk_history_legacy'::regclass),
+  (SELECT count(*)=2
+   FROM pg_class index_relation
+   JOIN pg_namespace ns ON ns.oid=index_relation.relnamespace
+   WHERE ns.nspname='public'
+     AND index_relation.relkind='i'
+     AND index_relation.relname LIKE 'paca_legacy_ai_risk_history_%'),
+  (SELECT data_type='bigint'
+   FROM information_schema.columns
+   WHERE table_schema='public' AND table_name='ai_risk_history'
+     AND column_name='history_id'),
+  (SELECT data_type='uuid'
+   FROM information_schema.columns
+   WHERE table_schema='public' AND table_name='ai_risks'
+     AND column_name='application_id');
+SQL
+cat /tmp/uuid-history-assertions.txt
+grep -qx 't|t|t|t|t|t|t' /tmp/uuid-history-assertions.txt
 
 # Each malformed-schema case starts from a clean clone of the same seeded
 # PostgreSQL 18 pre-upgrade fixture. The migration must fail transactionally:
