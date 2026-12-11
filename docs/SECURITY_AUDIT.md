@@ -417,3 +417,40 @@ A read-only backup audit recorded on 10 December 2026 reported one encrypted bac
 `paca-prototype/postgres-20261208T064518Z.pacaenc`
 
 This is a historical observation from that audit run; the current bucket inventory has not been re-read as part of this PR. Preserve the object. Do not delete it, infer that it is valid, or treat it as a verified recovery point. Before any remediation, re-list the current bucket and object versions, determine whether a matching evidence object exists under another version/key, and authenticate/decrypt/restore the backup in isolation. Record the result separately. The backup helper's audit mode is read-only and does not delete orphan objects.
+
+
+## 16. Current production migration safety checkpoint (11 December 2026)
+
+### Merged code and validated evidence
+
+- PR #160 (backup-runner `psycopg` runtime dependency and image packaging) is merged.
+- PR #161 (read-only legacy risk-history catalogue diagnostics) is merged.
+- PR #163 (support for the production UUID-keyed legacy `ai_risk_history` shape) is merged at `1bd935d8e7f50175035b3a6e271d29bf467b8f97`. Its CI covered both BIGINT and UUID legacy history-key fixtures and retained a fail-closed test for unsupported TEXT keys.
+- The production runner was built from that exact merge commit. Its read-only preflight passed with `apply_mode=false`, preflight digest `7efd1935e416c3e919fcfb1c437a9614e70eb98b4e59bd34b95187c71095277f`, and bundle digest `ab3593d7ea02b1210e122380abf98896a046543cf2eeb0401063d617cdebe470`. The preflight reported zero rows in the seven legacy/archive and operational relations it counts. This digest is historical evidence for the PR #163 bundle only; it is invalidated by any subsequent migration-helper change.
+- A new version-2 encrypted backup, `paca-prototype/postgres-20261211T121424Z-5245f47ef2264cd586417cd6dcf9da14.pacaenc`, was uploaded with its evidence sidecar. The runner downloaded and decrypted it, restored both databases in an isolated temporary PostgreSQL instance, and matched both full data fingerprints. It emitted `PACA_PROTOTYPE_BACKUP_RESTORE_PASS`.
+- The older version-1 backup/evidence pairs and the orphan encrypted object remain preserved. The overall bucket audit is still incomplete because the version-1 pairs have only object-inventory evidence and the orphan has no sidecar.
+- The key-escrow wrapping event was observed, but the separate private-key custodian has not yet independently unwrapped the envelope and verified the challenge proof.
+
+### Production ACL finding and postflight safeguard
+
+The read-only catalogue/ACL inventory found that the live `paca_runtime` role currently has table-level `INSERT` and `UPDATE` privileges on `public.ai_risks`, and `INSERT` on `public.ai_risk_history`. These privileges remain subject to forced row-level security, but they permit direct table writes rather than requiring every write to pass through the signed-context security-definer functions. The current repository's target `runtime_grants.sql` revokes direct writes and grants read-only access to the active registry tables.
+
+The migration helper's previous postflight verified legacy archive ACLs but did not explicitly verify that direct write/column privileges were removed from the new active registry tables. PR #164, `fix/verify-runtime-risk-table-readonly-postflight-20261211`, adds fail-closed postflight checks for:
+- Required SELECT access on `ai_applications`, `ai_application_reviews`, `ai_risks`, and `ai_risk_history`.
+- Absence of table-level and column-level INSERT/UPDATE/DELETE/TRUNCATE/REFERENCES/TRIGGER privileges for `paca_runtime`.
+- Absence of runtime ownership of those tables and the two registry sequences.
+- Presence of the required review/history sequences and absence of runtime sequence privileges.
+
+The production ACLs have **not** been changed. The new postflight checks must pass in CI and the migration helper must be redeployed and rerun through a fresh read-only preflight before its digest can be considered current.
+
+### Remaining human and operational gates
+
+- No external legacy-consumer attestation has been supplied. Repository searches and the Railway project inventory found no application-runtime references to the archive-suffixed tables and no additional Railway worker/cron service, but they cannot establish that dormant external clients, scheduled jobs, operator scripts, or integrations do not connect directly to PostgreSQL.
+- Private-key recovery remains unverified by the separate custodian.
+- The migration apply confirmation, maintenance-window attestation, backup-verification gate and legacy-consumer attestation are not set.
+- The API remains on its maintenance listener; OPA remains private. The mixed staged Railway patch is still unapplied.
+- The runner has been returned to the backup/pre-upgrade audit-only command and safe flags. No production schema DDL, data conversion, live ACL change, backup deletion, API/OPA cutover, volume change, or Railway plan upgrade has occurred.
+
+### Decision
+
+The version-2 backup and isolated restore are evidenced, and the PR #163 preflight passed read-only. Do not apply production migrations yet. Complete PR #164 checks, deploy its exact merged runner build, obtain a new digest-bound preflight, verify private-key recovery, and obtain explicit external-consumer and operational attestations before any production DDL.
