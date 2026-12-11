@@ -312,10 +312,15 @@ The policy definition is deliberately narrow and validated by the API:
 
 - `allowed_actions` contains the exact protected action identifiers allowed
   for that registered application.
-- `data_protection` defines exactly one rule for each supported detector:
-  `email`, `phone`, `payment_card`, `credential` and `pan`.
+- `data_protection` requires exactly one rule for each baseline detector:
+  `email`, `phone`, `payment_card`, `credential` and `pan`. Optional
+  `iban`, `ssn`, `cloud_key` and `private_key` detectors may be added once.
 - Each detector has separate `input_action` and `output_action` values:
-  `allow`, `redact` or `block`.
+  `allow`, `redact` or `block`. Detectors classified as `restricted`
+  (`payment_card`, `credential`, `pan`, `iban`, `ssn`, `cloud_key`
+  and `private_key`) cannot be configured to `allow` on either channel;
+  they must be redacted or blocked. `allow` remains available for the
+  `confidential` email and phone detectors.
 
 The deterministic detectors are regular-expression/format heuristics. Payment
 card candidates are checked with Luhn; the credential detector recognizes
