@@ -14,11 +14,11 @@ ALTER SCHEMA public OWNER TO CURRENT_USER;
 ALTER SCHEMA paca_private OWNER TO CURRENT_USER;
 
 -- Keep future functions created by this migration owner non-executable by
--- PUBLIC by default. Existing functions are revoked explicitly below.
-ALTER DEFAULT PRIVILEGES IN SCHEMA public
-    REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
-ALTER DEFAULT PRIVILEGES IN SCHEMA paca_private
-    REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
+-- PUBLIC by default. PostgreSQL applies global defaults before per-schema
+-- defaults, so a schema-specific REVOKE cannot cancel a global PUBLIC EXECUTE
+-- grant. Revoke the global function default for this migration owner; runtime
+-- entry points required below are granted explicitly.
+ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
 ALTER TABLE public.protected_resources OWNER TO CURRENT_USER;
 ALTER TABLE public.authz_permits OWNER TO CURRENT_USER;
 ALTER TABLE public.authz_executions OWNER TO CURRENT_USER;
