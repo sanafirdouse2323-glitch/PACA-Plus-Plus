@@ -47,8 +47,8 @@ jobs:
           pip-compile --generate-hashes --extra dev --constraint legacy_policy_engine/requirements.lock --output-file generated-locks/legacy-policy-engine-base.txt legacy_policy_engine/pyproject.toml
           printf '%s\n' '-r generated-locks/legacy-policy-engine-base.txt' '-r legacy_policy_engine/build-requirements.txt' '-r legacy_policy_engine/test-requirements.txt' > legacy-policy-engine.in
           pip-compile --allow-unsafe --generate-hashes --constraint legacy_policy_engine/requirements.lock --output-file generated-locks/legacy-policy-engine.txt legacy-policy-engine.in
-          # Keep the portable source-distribution digest for regex. This avoids
-          # accepting platform wheels whose publisher provenance is unavailable.
+          # Pin the provenance-verified CPython 3.12 manylinux x86_64 wheel.
+          # The CI lock is intentionally scoped to its Linux x86_64 runner.
           python - <<'PY'
           from pathlib import Path
           import re
@@ -60,10 +60,10 @@ jobs:
               i for i in range(start + 1, len(lines))
               if lines[i].startswith("    # via")
           )
-          if not lines[start].startswith("regex==2026.12.10 ") or not lines[start].endswith(chr(92)):
+          if not lines[start].startswith("google-re2==1.1.20261208 ") or not lines[start].endswith(chr(92)):
               raise SystemExit("unexpected regex lock version/format")
           lines[start + 1:end] = [
-              "    --hash=sha256:85c33bab61df950b78b0084d72bd1ef636da68aaab453bd7a9852d3cbdb98c0f"
+              "    --hash=sha256:6c1e8adc9b88dde70075e20bcfef28f422f39238c906317e2d3f626e17e68f63"
           ]
           lock.write_text("\n".join(lines) + "\n", encoding="utf-8")
           PY
