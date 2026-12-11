@@ -500,9 +500,15 @@ class IdentityScopedLangGraph(Runnable[Any, Any]):
         material = f"paca-langgraph-checkpoint-v1\0{tenant_id}\0{principal_id}\0{owned_thread_id}"
         scoped = dict(config)
         scoped_configurable = dict(configurable)
-        # Caller-selected snapshot IDs/namespaces must not select another checkpoint.
-        for key in ("checkpoint_ns", "checkpoint_id", "checkpoint_map"):
-            scoped_configurable.pop(key, None)
+        # Caller-selected checkpoint coordinates and private LangGraph/PACA keys
+        # must never reach the compiled graph. Internal keys can alter runtime behavior
+        # or checkpoint access even when the thread ID itself is correctly scoped.
+        for key in tuple(scoped_configurable):
+            if (
+                key in {"checkpoint_ns", "checkpoint_id", "checkpoint_map"}
+                or key.startswith("_")
+            ):
+                scoped_configurable.pop(key, None)
         scoped_configurable.update({
             "thread_id": "paca-lg-" + _digest_text(material),
             "_paca_verified_tenant_id": tenant_id,
