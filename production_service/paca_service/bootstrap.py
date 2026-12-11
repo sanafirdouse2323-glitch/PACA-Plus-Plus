@@ -26,6 +26,7 @@ if not any(getattr(handler, "_paca_json_handler", False) for handler in _root_lo
     _json_handler._paca_json_handler = True
     _root_logger.addHandler(_json_handler)
 _root_logger.setLevel(logging.INFO)
+suppress_sensitive_access_logs()
 
 settings = Settings.from_env()
 store = PostgresStore(
