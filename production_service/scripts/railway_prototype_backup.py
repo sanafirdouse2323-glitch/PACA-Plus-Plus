@@ -991,6 +991,19 @@ def snapshot_object_count(connection) -> int:
     ).fetchone()[0])
 
 
+def hash_copy_rows(copy, digest) -> None:
+    """Hash COPY output one parsed row at a time, without buffering a whole table."""
+    while True:
+        row = copy.read_row()
+        if row is None:
+            break
+        payload = json.dumps(
+            row, ensure_ascii=False, separators=(",", ":"),
+        ).encode("utf-8")
+        digest.update(len(payload).to_bytes(8, "big"))
+        digest.update(payload)
+
+
 def fingerprint_database(connection) -> dict[str, object]:
     """Stream a deterministic logical data fingerprint from the active snapshot.
 
@@ -1060,13 +1073,7 @@ def fingerprint_database(connection) -> dict[str, object]:
                 'ORDER BY (to_jsonb(t)::text) COLLATE "C") TO STDOUT'
             ).format(relation)
             with cursor.copy(copy_query) as copy:
-                while True:
-                    chunk = copy.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    if isinstance(chunk, str):
-                        chunk = chunk.encode("utf-8")
-                    digest.update(chunk)
+                hash_copy_rows(copy, digest)
             relation_digests.append({
                 "schema": schema_name,
                 "name": relation_name,
@@ -1114,11 +1121,7 @@ def fingerprint_database(connection) -> dict[str, object]:
             "FROM pg_largeobject_metadata ORDER BY oid) TO STDOUT"
         )
         with cursor.copy(metadata_query) as copy:
-            while True:
-                chunk = copy.read(1024 * 1024)
-                if not chunk:
-                    break
-                digest.update(chunk.encode("utf-8") if isinstance(chunk, str) else chunk)
+            hash_copy_rows(copy, digest)
 
         digest.update(b"LARGE-OBJECT-PAGES\\x00")
         pages_query = (
@@ -1126,11 +1129,7 @@ def fingerprint_database(connection) -> dict[str, object]:
             "FROM pg_largeobject ORDER BY loid, pageno) TO STDOUT"
         )
         with cursor.copy(pages_query) as copy:
-            while True:
-                chunk = copy.read(1024 * 1024)
-                if not chunk:
-                    break
-                digest.update(chunk.encode("utf-8") if isinstance(chunk, str) else chunk)
+            hash_copy_rows(copy, digest)
 
     return {
         "algorithm": "sha256-paca-postgres-logical-dataset-v1",
