@@ -59,6 +59,21 @@ def _not_found(exc: Exception) -> bool:
     return isinstance(exc, KeyError)
 
 
+def _is_current_delete_marker(exc: Exception) -> bool:
+    """Distinguish a hidden retained object from a genuinely absent S3 key."""
+    response = getattr(exc, "response", None)
+    if not isinstance(response, dict):
+        return False
+    metadata = response.get("ResponseMetadata", {})
+    headers = metadata.get("HTTPHeaders", {})
+    if not isinstance(headers, dict):
+        return False
+    return any(
+        str(name).lower() == "x-amz-delete-marker" and str(value).lower() == "true"
+        for name, value in headers.items()
+    )
+
+
 def _as_iso(value: Any) -> str | None:
     if value is None:
         return None
@@ -188,6 +203,10 @@ class S3ObjectLockSink:
             )
         except Exception as exc:
             if _not_found(exc):
+                if _is_current_delete_marker(exc):
+                    raise AuditExportError(
+                        "audit_s3_current_version_is_delete_marker"
+                    ) from exc
                 return None
             raise AuditExportError("audit_s3_head_object_failed") from exc
 
