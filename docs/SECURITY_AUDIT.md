@@ -466,7 +466,7 @@ A read-only backup audit recorded on 10 December 2026 reported one encrypted bac
 
 `paca-prototype/postgres-20261208T064518Z.pacaenc`
 
-This is a historical observation from that audit run; the current bucket inventory has not been re-read as part of this PR. Preserve the object. Do not delete it, infer that it is valid, or treat it as a verified recovery point. Before any remediation, re-list the current bucket and object versions, determine whether a matching evidence object exists under another version/key, and authenticate/decrypt/restore the backup in isolation. Record the result separately. The backup helper's audit mode is read-only and does not delete orphan objects.
+This is a historical observation from that audit run. At that time the bucket inventory had not been re-read; the later 11 December read-only bucket audit and fresh verified backup are recorded in the current snapshot above. Preserve the object. Do not delete it, infer that it is valid, or treat it as a verified recovery point. Before any remediation, re-list the current bucket and object versions, determine whether a matching evidence object exists under another version/key, and authenticate/decrypt/restore the backup in isolation. Record the result separately. The backup helper's audit mode is read-only and does not delete orphan objects.
 
 
 ## Historical operational revalidation — 11 December 2026 (superseded)
