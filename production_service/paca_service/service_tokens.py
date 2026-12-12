@@ -46,6 +46,7 @@ class ClientCredentialsTokenProvider:
         *,
         scope: str | None = None,
         resource: str | None = None,
+        audience: str | None = None,
         timeout_seconds: float = 5.0,
         refresh_skew_seconds: float = 30.0,
         max_response_bytes: int = 65_536,
@@ -73,24 +74,27 @@ class ClientCredentialsTokenProvider:
             or len(scope) > 1024
         ):
             raise ValueError("oauth_scope_invalid")
-        if resource is not None:
-            if (
-                not isinstance(resource, str)
-                or not resource
-                or resource.strip() != resource
-                or any(ch.isspace() for ch in resource)
-            ):
-                raise ValueError("oauth_resource_indicator_invalid")
-            resource_parts = urlsplit(resource)
-            if (
-                resource_parts.scheme != "https"
-                or not resource_parts.hostname
-                or resource_parts.query
-                or resource_parts.fragment
-                or resource_parts.username
-                or resource_parts.password
-            ):
-                raise ValueError("oauth_resource_indicator_invalid")
+        if resource is not None and audience is not None:
+            raise ValueError("oauth_resource_and_audience_are_mutually_exclusive")
+        for parameter_name, target in (("resource", resource), ("audience", audience)):
+            if target is not None:
+                if (
+                    not isinstance(target, str)
+                    or not target
+                    or target.strip() != target
+                    or any(ch.isspace() for ch in target)
+                ):
+                    raise ValueError(f"oauth_{parameter_name}_invalid")
+                target_parts = urlsplit(target)
+                if (
+                    target_parts.scheme != "https"
+                    or not target_parts.hostname
+                    or target_parts.query
+                    or target_parts.fragment
+                    or target_parts.username
+                    or target_parts.password
+                ):
+                    raise ValueError(f"oauth_{parameter_name}_invalid")
         if (
             not isinstance(timeout_seconds, (int, float))
             or isinstance(timeout_seconds, bool)
@@ -120,6 +124,7 @@ class ClientCredentialsTokenProvider:
         self.client_secret = client_secret
         self.scope = scope
         self.resource = resource
+        self.audience = audience
         self.refresh_skew_seconds = float(refresh_skew_seconds)
         self.max_response_bytes = max_response_bytes
         self._clock = clock
@@ -141,6 +146,8 @@ class ClientCredentialsTokenProvider:
             form["scope"] = self.scope
         if self.resource:
             form["resource"] = self.resource
+        if self.audience:
+            form["audience"] = self.audience
         # RFC 6749 client_secret_basic form-encodes each credential before
         # joining with ':' and Base64 encoding the result.
         encoded_id = quote_plus(self.client_id, safe="")
