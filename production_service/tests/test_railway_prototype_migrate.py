@@ -919,7 +919,9 @@ def test_registry_routine_inventory_rejects_signature_drift_and_dependents() -> 
         match="legacy_registry_routine_dependents_review_required",
     ):
         migration._validate_legacy_routine_inventory([dependent], legacy_shape)
-\n\ndef test_environment_allowlist_excludes_unrelated_secrets(
+
+
+def test_environment_allowlist_excludes_unrelated_secrets(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     parsed = migration._parse_database_url(ADMIN_URL, expected_user="postgres")
