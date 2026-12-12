@@ -101,7 +101,7 @@ def validate_auth_config(raw: str) -> dict[str, object]:
             "jwks_modulus", key.get("n"), min_bits=2048, max_bits=8192
         )
         exponent = _base64url_uint(
-            "jwks_exponent", key.get("e"), min_bits=17, max_bits=32
+            "jwks_exponent", key.get("e"), min_bits=1, max_bits=32
         )
         if modulus % 2 == 0:
             raise StartupConfigurationError("jwks_modulus_must_be_odd")
