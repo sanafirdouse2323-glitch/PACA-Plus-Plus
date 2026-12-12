@@ -28,6 +28,21 @@ Re-run the read-only migration preflight only after the final migration code has
 
 ## 2. Deployed and offline consumer inventory
 
+### Preliminary in-repository reference scan (not an attestation)
+
+A static search of GitHub `main` at `f7278e916134e541fb2ec89ff209fa4c9e7bbcab` found the following references. These are **review leads**, not proof that this is the full production consumer set or that the live database objects have the same definitions:
+
+| Component | Observed reference | Why it matters |
+|---|---|---|
+| `production_service/paca_service/store.py` | Calls `paca_register_ai_application`, `paca_review_ai_application`, and `paca_lock_ai_application_for_execution` | Active gateway store code uses all three routines for registration, review, execution-time approval locks and workload status checks. |
+| `production_service/paca_service/schema.sql` | Defines `paca_guard_ai_application_update` and `paca_reject_ai_application_review_mutation`, and binds them to registry triggers | These are database enforcement hooks, not optional helpers. Review trigger bindings and all dependents before replacement. |
+| `production_service/paca_service/incident_management.sql` | Calls `paca_review_ai_application` during incident containment | Review routine replacement must remain compatible with the incident transaction and owner guard. |
+| `production_service/paca_service/runtime_grants.sql` | Sets owners, revokes PUBLIC/runtime execution, then grants only the reviewed runtime calls | Owner identity and exact ACLs must be compared with the live preflight and postflight, not inferred from source alone. |
+| `production_service/tests/test_postgres_store.py` | Asserts the three routines' privileges, SECURITY DEFINER status, ownership, search path and trigger-function exposure | CI is a useful contract test, but it is synthetic and does not attest the production catalogue. |
+| `production_service/scripts/railway_prototype_migrate.py`, `production_service/scripts/railway_prototype_backup.py`, `production_service/scripts/test_backup_restore_upgrade.sh` | Inventory, backup and migration code references legacy registry/risk and operational relation names | These are migration/backup implementation paths; verify the exact deployed runner revision and every operator invocation. |
+
+The GitHub search also surfaced `incidents`, `policy_assignments` and `policy_versions` in the migration/backup inventory and preservation tests. Do not treat the absence of an ordinary API query in this static scan as proof that no external or offline client uses them. Search every deployed service image, scheduled job, integration and operator tool, and record the exact revisions in the table below.
+
 Inspect the complete Railway project/environment inventory, not just the API and runner. Include the API, OPA, migration/backup runner, database-side jobs, any additional worker service, external systems and integration scripts.
 
 | Consumer / system | Owner | Source revision or artifact | Connection identity / application_name | Uses legacy relation or routine? | Evidence checked | Disposition |
