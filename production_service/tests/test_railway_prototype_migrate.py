@@ -975,7 +975,6 @@ def test_registry_routine_inventory_rejects_signature_drift_and_dependents() -> 
     }
     migration._validate_legacy_routine_inventory(routines, legacy_shape)
 
-    register = next(row for row in routines if row["routine_name"] == "paca_register_ai_application")
     drifted = [
         {**row, "identity_arguments": "p_tenant_id uuid"}
         if row["routine_name"] == "paca_register_ai_application"
