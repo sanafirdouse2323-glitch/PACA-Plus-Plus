@@ -35,8 +35,8 @@ def is_trusted_private_opa_url(value: str) -> bool:
         ):
             return False
         if host in _LOOPBACK_HOSTS | {"opa"}:
-            return True
-        if parts.scheme != "http" or host != "opa.railway.internal":
+            return parts.scheme in {"http", "https"}
+        if parts.scheme != "https" or host != "opa.railway.internal":
             return False
         return parts.port == _RAILWAY_PRIVATE_OPA_PORT
     except ValueError:
@@ -126,18 +126,21 @@ def _oauth_client_configuration(
     prefix: str,
     *,
     static_token: str | None,
+    request_parameter: str = "resource",
 ) -> tuple[str | None, str | None, str | None, str | None, str | None]:
+    if request_parameter not in {"resource", "audience"}:
+        raise ValueError("unsupported_oauth_target_parameter")
     token_url_name = f"{prefix}_OAUTH_TOKEN_URL"
     client_id_name = f"{prefix}_OAUTH_CLIENT_ID"
     client_secret_name = f"{prefix}_OAUTH_CLIENT_SECRET"
     scope_name = f"{prefix}_OAUTH_SCOPE"
-    resource_name = f"{prefix}_OAUTH_RESOURCE"
+    target_name = f"{prefix}_OAUTH_{request_parameter.upper()}"
     raw_url = env.get(token_url_name, "").strip()
     raw_client_id = env.get(client_id_name, "")
     raw_client_secret = env.get(client_secret_name, "")
     raw_scope = env.get(scope_name, "")
-    raw_resource = env.get(resource_name, "").strip()
-    configured = any((raw_url, raw_client_id, raw_client_secret, raw_scope, raw_resource))
+    raw_target = env.get(target_name, "").strip()
+    configured = any((raw_url, raw_client_id, raw_client_secret, raw_scope, raw_target))
     if not configured:
         return None, None, None, None, None
     if static_token:
@@ -165,23 +168,23 @@ def _oauth_client_configuration(
         or len(raw_scope) > 1024
     ):
         raise ConfigurationError(f"{scope_name} is invalid.")
-    resource = None
-    if raw_resource:
-        resource_parts = urlsplit(raw_resource)
+    target = None
+    if raw_target:
+        target_parts = urlsplit(raw_target)
         if (
-            any(ch.isspace() for ch in raw_resource)
-            or resource_parts.scheme != "https"
-            or not resource_parts.hostname
-            or resource_parts.query
-            or resource_parts.fragment
-            or resource_parts.username
-            or resource_parts.password
+            any(ch.isspace() for ch in raw_target)
+            or target_parts.scheme != "https"
+            or not target_parts.hostname
+            or target_parts.query
+            or target_parts.fragment
+            or target_parts.username
+            or target_parts.password
         ):
             raise ConfigurationError(
-                f"{resource_name} must be an absolute HTTPS resource URI without credentials, query or fragment."
+                f"{target_name} must be an absolute HTTPS {request_parameter} URI without credentials, query or fragment."
             )
-        resource = raw_resource
-    return token_url, raw_client_id, raw_client_secret, raw_scope or None, resource
+        target = raw_target
+    return token_url, raw_client_id, raw_client_secret, raw_scope or None, target
 
 
 @dataclass(frozen=True)
@@ -204,6 +207,7 @@ class Settings:
     api_bearer_token: str | None = field(repr=False)
     file_root: str | None
     database_sslrootcert_pem: str = field(default="", repr=False)
+    opa_tls_ca_pem: str | None = field(default=None, repr=False)
     jwt_token_use_claim: str = "token_use"
     jwt_expected_token_use: str = "access"
     jwt_claim_namespace: str | None = None
@@ -212,7 +216,7 @@ class Settings:
     opa_oauth_client_id: str | None = None
     opa_oauth_client_secret: str | None = field(default=None, repr=False)
     opa_oauth_scope: str | None = None
-    opa_oauth_resource: str | None = None
+    opa_oauth_audience: str | None = None
     api_oauth_token_url: str | None = None
     api_oauth_client_id: str | None = None
     api_oauth_client_secret: str | None = field(default=None, repr=False)
@@ -309,13 +313,53 @@ class Settings:
             opa_oauth_client_id,
             opa_oauth_client_secret,
             opa_oauth_scope,
-            opa_oauth_resource,
+            opa_oauth_audience,
         ) = _oauth_client_configuration(
-            env, "PACA_OPA", static_token=opa_bearer_token
+            env,
+            "PACA_OPA",
+            static_token=opa_bearer_token,
+            request_parameter="audience",
         )
         opa_parts = urlsplit(opa_url)
         opa_host = (opa_parts.hostname or "").lower().rstrip(".")
+        raw_opa_tls_ca_pem = env.get("PACA_OPA_TLS_CA_PEM", "").strip()
+        opa_tls_ca_pem = raw_opa_tls_ca_pem or None
+        if opa_tls_ca_pem is not None:
+            if (
+                not opa_tls_ca_pem.startswith("-----BEGIN CERTIFICATE-----")
+                or not opa_tls_ca_pem.endswith("-----END CERTIFICATE-----")
+                or opa_tls_ca_pem.count("-----BEGIN CERTIFICATE-----") != 1
+                or opa_tls_ca_pem.count("-----END CERTIFICATE-----") != 1
+                or "PRIVATE KEY" in opa_tls_ca_pem
+            ):
+                raise ConfigurationError(
+                    "PACA_OPA_TLS_CA_PEM must contain exactly one public CA certificate."
+                )
+            try:
+                ssl.create_default_context(cadata=opa_tls_ca_pem)
+            except (ValueError, ssl.SSLError) as exc:
+                raise ConfigurationError(
+                    "PACA_OPA_TLS_CA_PEM must contain a valid CA certificate."
+                ) from exc
         is_private_opa = is_trusted_private_opa_url(opa_url)
+        if opa_host == "opa.railway.internal" and opa_parts.scheme != "https":
+            raise ConfigurationError(
+                "PACA_OPA_URL for opa.railway.internal must use HTTPS with OPA token authentication."
+            )
+        if opa_host == "opa.railway.internal" and opa_tls_ca_pem is None:
+            raise ConfigurationError(
+                "PACA_OPA_TLS_CA_PEM is required for the Railway private OPA endpoint."
+            )
+        if opa_host == "opa.railway.internal" and (
+            opa_oauth_token_url is None
+            or opa_oauth_audience is None
+            or opa_oauth_scope is None
+            or "opa.decide" not in opa_oauth_scope.split()
+        ):
+            raise ConfigurationError(
+                "Railway private OPA requires PACA_OPA_OAUTH_* client credentials, "
+                "an audience-bound access token and the opa.decide scope."
+            )
         try:
             opa_port = opa_parts.port
         except ValueError as exc:
@@ -324,9 +368,9 @@ class Settings:
             raise ConfigurationError(
                 "PACA_OPA_URL for opa.railway.internal must use port 8080."
             )
-        if not is_private_opa and opa_oauth_token_url and not opa_oauth_resource:
+        if not is_private_opa and opa_oauth_token_url and not opa_oauth_audience:
             raise ConfigurationError(
-                "Remote OPA OAuth credentials require PACA_OPA_OAUTH_RESOURCE for audience restriction."
+                "Remote OPA OAuth credentials require PACA_OPA_OAUTH_AUDIENCE for audience restriction."
             )
         if (
             not is_private_opa
@@ -430,12 +474,12 @@ class Settings:
 
         # OPA and downstream APIs are separate service identities. Refuse
         # accidental credential reuse rather than relying only on documentation.
-        if opa_oauth_resource and api_oauth_resource and hmac.compare_digest(
-            opa_oauth_resource.encode("utf-8"),
+        if opa_oauth_audience and api_oauth_resource and hmac.compare_digest(
+            opa_oauth_audience.encode("utf-8"),
             api_oauth_resource.encode("utf-8"),
         ):
             raise ConfigurationError(
-                "OPA and downstream API OAuth resource indicators must be different."
+                "OPA audience and downstream API resource identifier must be different."
             )
         if opa_oauth_client_id and api_oauth_client_id:
             if opa_oauth_client_id == api_oauth_client_id:
@@ -546,6 +590,7 @@ class Settings:
             api_bearer_token=api_bearer_token,
             file_root=env.get("PACA_FILE_ROOT", "").strip() or None,
             database_sslrootcert_pem=database_sslrootcert_pem,
+            opa_tls_ca_pem=opa_tls_ca_pem,
             jwt_token_use_claim=token_use_claim,
             jwt_expected_token_use=expected_token_use,
             jwt_claim_namespace=claim_namespace,
@@ -554,7 +599,7 @@ class Settings:
             opa_oauth_client_id=opa_oauth_client_id,
             opa_oauth_client_secret=opa_oauth_client_secret,
             opa_oauth_scope=opa_oauth_scope,
-            opa_oauth_resource=opa_oauth_resource,
+            opa_oauth_audience=opa_oauth_audience,
             api_oauth_token_url=api_oauth_token_url,
             api_oauth_client_id=api_oauth_client_id,
             api_oauth_client_secret=api_oauth_client_secret,

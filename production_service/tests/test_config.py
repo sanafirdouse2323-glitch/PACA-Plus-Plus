@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 
 from paca_service.config import ConfigurationError, Settings
+from paca_service.opa import OPAClient
 
 
 def base_env(**overrides: str) -> dict[str, str]:
@@ -48,21 +49,91 @@ def test_compose_internal_database_and_opa_urls_are_accepted():
     assert settings.opa_url == "http://opa:8181"
 
 
-def test_railway_private_opa_fqdn_is_allowed_over_http():
+TEST_OPA_CA_CERTIFICATE = "-----BEGIN CERTIFICATE-----\nMIIDKTCCAhGgAwIBAgIUFo2L8EJp5rL2pSahkmABVfAM9Q0wDQYJKoZIhvcNAQEL\nBQAwHDEaMBgGA1UEAwwRUEFDQSBUZXN0IFJvb3QgQ0EwHhcNMjYxMjEyMDYwMzU5\nWhcNMzYxMjA5MDYwMzU5WjAcMRowGAYDVQQDDBFQQUNBIFRlc3QgUm9vdCBDQTCC\nASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEBANlka4uSzX1hQP8QJ9z1mDy5\nL2Id1hlWHVsRacbbSHmqfue4+gKeZLqdsd48mURgjd4gN0wE8h/Qb8K0sflVohZv\nmGQh0G7oCOIRz2slqHOVGTCp+r2DCUVsf7tUZqh9rEXkMy6aqfwaEBDiDb7QMqbE\nX3HpDpSiaDFjookl9V2BlP9nQb1/kbe/yhnmm6oSzi4Jt08FOZTiFwRXXyrAdMXb\nflf7zafVWCy46xddqeiltrgNJoV1cd6bzSr7mnEcgxAlUHpfBXwd3Cmsl5QzwbQH\n2sgD6uwOY/4SRhpU/wlFOd54FnKZvVBCypvbEQs8KkJzoThp1sPXMG9OqQ/Py48C\nAwEAAaNjMGEwHQYDVR0OBBYEFMKunkW4fkLL9etg36KF2iEi6WNtMB8GA1UdIwQY\nMBaAFMKunkW4fkLL9etg36KF2iEi6WNtMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0P\nAQH/BAQDAgEGMA0GCSqGSIb3DQEBCwUAA4IBAQBCoTRZOoIeQpLc9Ww0f1Ly9pNg\nQSYll/XeGfvG1ZTXTAqZCORPQ7VYCuQ5fHB3+4/eAaViNflgmiMz719PtOCn/P0p\ngvnlD+u5eBjtwHTD5hTTI9yuINtaHSvLBirBeAX4Bg0HL3JJe7HAjC+cBM4KX0ji\naC29GqF3odar30j0c03xgzski3fWDHisw42yWR/keo3jVHeRXU4bY2D/chubhjim\nMq3NA0MTivvBA5VZdaXHEO/UGFujAQbPWlvb9xth7Se/0+AEWeJApyNVroLyQAIL\nHHIhZ5ZkSkg3Mi90jumQ+mxJCDlbmkYMRtmRUDzQ8ki0xyU4Pyr7cZoGsOGf\n-----END CERTIFICATE-----"
+
+
+def test_railway_private_opa_requires_https_and_a_trusted_ca():
+    with pytest.raises(ConfigurationError, match="must use HTTPS"):
+        Settings.from_env(
+            base_env(
+                PACA_OPA_URL="http://opa.railway.internal:8080",
+                PACA_OPA_TLS_CA_PEM=TEST_OPA_CA_CERTIFICATE,
+            )
+        )
+    with pytest.raises(ConfigurationError, match="TLS_CA_PEM is required"):
+        Settings.from_env(
+            base_env(
+                PACA_OPA_URL="https://opa.railway.internal:8080",
+                PACA_OPA_OAUTH_TOKEN_URL="https://identity.example.org/oauth/token",
+                PACA_OPA_OAUTH_CLIENT_ID="paca-opa-client",
+                PACA_OPA_OAUTH_CLIENT_SECRET="test-only-secret",
+                PACA_OPA_OAUTH_SCOPE="opa.decide",
+                PACA_OPA_OAUTH_AUDIENCE="https://opa.example.org/",
+            )
+        )
+    with pytest.raises(ConfigurationError, match="client credentials"):
+        Settings.from_env(
+            base_env(
+                PACA_OPA_URL="https://opa.railway.internal:8080",
+                PACA_OPA_TLS_CA_PEM=TEST_OPA_CA_CERTIFICATE,
+            )
+        )
     settings = Settings.from_env(
-        base_env(PACA_OPA_URL="http://opa.railway.internal:8080")
+        base_env(
+            PACA_OPA_URL="https://opa.railway.internal:8080",
+            PACA_OPA_TLS_CA_PEM=TEST_OPA_CA_CERTIFICATE,
+            PACA_OPA_OAUTH_TOKEN_URL="https://identity.example.org/oauth/token",
+            PACA_OPA_OAUTH_CLIENT_ID="paca-opa-client",
+            PACA_OPA_OAUTH_CLIENT_SECRET="test-only-secret",
+            PACA_OPA_OAUTH_SCOPE="opa.decide",
+            PACA_OPA_OAUTH_AUDIENCE="https://opa.example.org/",
+        )
     )
-    assert settings.opa_url == "http://opa.railway.internal:8080"
+    assert settings.opa_url == "https://opa.railway.internal:8080"
+    assert settings.opa_tls_ca_pem == TEST_OPA_CA_CERTIFICATE
+    assert settings.opa_oauth_token_url == "https://identity.example.org/oauth/token"
+    assert settings.opa_oauth_scope == "opa.decide"
+    assert settings.opa_oauth_audience == "https://opa.example.org/"
     assert settings.opa_bearer_token is None
-    assert settings.opa_oauth_token_url is None
+
+
+def test_opa_client_builds_a_tls_verifying_transport_for_railway_private_opa():
+    client = OPAClient(
+        base_url="https://opa.railway.internal:8080",
+        decision_path="/v1/data/paca/authz/decision",
+        expected_policy_revision="sha256:" + "a" * 64,
+        tls_ca_pem=TEST_OPA_CA_CERTIFICATE,
+    )
+    client.client.close()
+    with pytest.raises(ValueError, match="only be configured with HTTPS"):
+        OPAClient(
+            base_url="http://opa:8181",
+            decision_path="/v1/data/paca/authz/decision",
+            expected_policy_revision="sha256:" + "a" * 64,
+            tls_ca_pem=TEST_OPA_CA_CERTIFICATE,
+        )
+    with pytest.raises(ValueError, match="TLS CA certificate is invalid"):
+        OPAClient(
+            base_url="https://opa.railway.internal:8080",
+            decision_path="/v1/data/paca/authz/decision",
+            expected_policy_revision="sha256:" + "a" * 64,
+            tls_ca_pem="not-a-certificate",
+        )
 
 
 def test_railway_private_opa_fqdn_requires_its_configured_port():
     with pytest.raises(ConfigurationError, match="must use port 8080"):
         Settings.from_env(
-            base_env(PACA_OPA_URL="http://opa.railway.internal:8181")
+            base_env(
+                PACA_OPA_URL="https://opa.railway.internal:8181",
+                PACA_OPA_TLS_CA_PEM=TEST_OPA_CA_CERTIFICATE,
+                PACA_OPA_OAUTH_TOKEN_URL="https://identity.example.org/oauth/token",
+                PACA_OPA_OAUTH_CLIENT_ID="paca-opa-client",
+                PACA_OPA_OAUTH_CLIENT_SECRET="test-only-secret",
+                PACA_OPA_OAUTH_SCOPE="opa.decide",
+                PACA_OPA_OAUTH_AUDIENCE="https://opa.example.org/",
+            )
         )
-
 
 @pytest.mark.parametrize(
     "url",
@@ -266,7 +337,7 @@ def test_remote_opa_accepts_oauth_client_credentials_instead_of_static_token():
             PACA_OPA_OAUTH_CLIENT_ID="paca-opa-client",
             PACA_OPA_OAUTH_CLIENT_SECRET="opa-secret",
             PACA_OPA_OAUTH_SCOPE="opa.decide",
-            PACA_OPA_OAUTH_RESOURCE="https://opa.example.org/",
+            PACA_OPA_OAUTH_AUDIENCE="https://opa.example.org/",
         )
     )
     assert settings.opa_bearer_token is None
@@ -274,7 +345,7 @@ def test_remote_opa_accepts_oauth_client_credentials_instead_of_static_token():
     assert settings.opa_oauth_client_id == "paca-opa-client"
     assert settings.opa_oauth_client_secret == "opa-secret"
     assert settings.opa_oauth_scope == "opa.decide"
-    assert settings.opa_oauth_resource == "https://opa.example.org/"
+    assert settings.opa_oauth_audience == "https://opa.example.org/"
 
 
 def test_remote_downstream_route_accepts_independent_oauth_client_credentials():
@@ -361,7 +432,7 @@ def test_opa_and_api_oauth_clients_must_have_distinct_client_ids():
                 PACA_OPA_OAUTH_TOKEN_URL="https://identity.example.org/token",
                 PACA_OPA_OAUTH_CLIENT_ID="shared-client",
                 PACA_OPA_OAUTH_CLIENT_SECRET="opa-secret",
-                PACA_OPA_OAUTH_RESOURCE="https://opa.example.org/",
+                PACA_OPA_OAUTH_AUDIENCE="https://opa.example.org/",
                 PACA_API_BASE_URL="https://api.example.org",
                 PACA_API_ROUTES_JSON=routes,
                 PACA_API_OAUTH_TOKEN_URL="https://identity.example.org/token",
@@ -381,7 +452,7 @@ def test_opa_and_api_oauth_clients_must_have_distinct_client_secrets():
                 PACA_OPA_OAUTH_TOKEN_URL="https://identity.example.org/token",
                 PACA_OPA_OAUTH_CLIENT_ID="paca-opa-client",
                 PACA_OPA_OAUTH_CLIENT_SECRET="shared-secret",
-                PACA_OPA_OAUTH_RESOURCE="https://opa.example.org/",
+                PACA_OPA_OAUTH_AUDIENCE="https://opa.example.org/",
                 PACA_API_BASE_URL="https://api.example.org",
                 PACA_API_ROUTES_JSON=routes,
                 PACA_API_OAUTH_TOKEN_URL="https://identity.example.org/token",
@@ -416,7 +487,7 @@ def test_settings_repr_does_not_expose_database_or_service_credentials():
             PACA_OPA_OAUTH_TOKEN_URL="https://identity.example.org/oauth/token",
             PACA_OPA_OAUTH_CLIENT_ID="paca-opa-client",
             PACA_OPA_OAUTH_CLIENT_SECRET="opa-secret-not-for-repr",
-            PACA_OPA_OAUTH_RESOURCE="https://opa.example.org/",
+            PACA_OPA_OAUTH_AUDIENCE="https://opa.example.org/",
             PACA_API_BASE_URL="https://api.example.org",
             PACA_API_ROUTES_JSON=routes,
             PACA_API_OAUTH_TOKEN_URL="https://identity.example.org/oauth/token",
@@ -436,8 +507,8 @@ def test_settings_repr_does_not_expose_database_or_service_credentials():
 
 
 
-def test_remote_oauth_credentials_require_a_resource_indicator():
-    with pytest.raises(ConfigurationError, match="RESOURCE"):
+def test_remote_oauth_credentials_require_an_audience():
+    with pytest.raises(ConfigurationError, match="AUDIENCE"):
         Settings.from_env(
             base_env(
                 PACA_OPA_URL="https://opa.example.org",
@@ -461,30 +532,30 @@ def test_remote_oauth_credentials_require_a_resource_indicator():
         )
 
 
-def test_oauth_resource_indicator_must_be_an_absolute_uri_without_fragment():
-    with pytest.raises(ConfigurationError, match="absolute HTTPS resource URI"):
+def test_opa_oauth_audience_must_be_an_absolute_uri_without_fragment():
+    with pytest.raises(ConfigurationError, match="absolute HTTPS audience URI"):
         Settings.from_env(
             base_env(
                 PACA_OPA_URL="https://opa.example.org",
                 PACA_OPA_OAUTH_TOKEN_URL="https://identity.example.org/oauth/token",
                 PACA_OPA_OAUTH_CLIENT_ID="paca-opa-client",
                 PACA_OPA_OAUTH_CLIENT_SECRET="opa-secret",
-                PACA_OPA_OAUTH_RESOURCE="https://opa.example.org/#bad",
+                PACA_OPA_OAUTH_AUDIENCE="https://opa.example.org/#bad",
             )
         )
 
 
 
-def test_opa_and_api_oauth_resource_indicators_must_be_distinct():
+def test_opa_audience_and_downstream_api_resource_must_be_distinct():
     routes = '{"document.update":{"method":"PATCH","path":"/v1/documents/{resource_id}","args_mode":"json"}}'
-    with pytest.raises(ConfigurationError, match="resource indicators must be different"):
+    with pytest.raises(ConfigurationError, match="OPA audience and downstream API resource identifier"):
         Settings.from_env(
             base_env(
                 PACA_OPA_URL="https://opa.example.org",
                 PACA_OPA_OAUTH_TOKEN_URL="https://identity.example.org/oauth/token",
                 PACA_OPA_OAUTH_CLIENT_ID="paca-opa-client",
                 PACA_OPA_OAUTH_CLIENT_SECRET="opa-secret",
-                PACA_OPA_OAUTH_RESOURCE="https://shared.example.org/",
+                PACA_OPA_OAUTH_AUDIENCE="https://shared.example.org/",
                 PACA_API_BASE_URL="https://api.example.org",
                 PACA_API_ROUTES_JSON=routes,
                 PACA_API_OAUTH_TOKEN_URL="https://identity.example.org/oauth/token",

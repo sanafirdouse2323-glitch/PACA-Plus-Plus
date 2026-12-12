@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import ssl
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
@@ -41,6 +42,7 @@ class OPAClient:
         bearer_token: str | None = None,
         max_response_bytes: int = 1_000_000,
         token_provider: ClientCredentialsTokenProvider | None = None,
+        tls_ca_pem: str | None = None,
     ) -> None:
         parts = urlsplit(base_url)
         if parts.scheme not in {"http", "https"} or not parts.hostname:
@@ -83,10 +85,23 @@ class OPAClient:
         self.bearer_token = bearer_token
         self.token_provider = token_provider
         self.max_response_bytes = max_response_bytes
+        if tls_ca_pem is not None and parts.scheme != "https":
+            raise ValueError("OPA TLS CA can only be configured with HTTPS.")
+        if tls_ca_pem is not None and client is not None:
+            raise ValueError("provide tls_ca_pem only when OPAClient creates its own HTTP client.")
+        try:
+            verify: ssl.SSLContext | bool = (
+                ssl.create_default_context(cadata=tls_ca_pem)
+                if tls_ca_pem is not None
+                else True
+            )
+        except (ValueError, ssl.SSLError) as exc:
+            raise ValueError("OPA TLS CA certificate is invalid.") from exc
         self.client = client or httpx.Client(
             timeout=httpx.Timeout(timeout_seconds),
             follow_redirects=False,
             trust_env=False,
+            verify=verify,
         )
 
     def evaluate(self, input_document: dict[str, Any]) -> PolicyDecision:

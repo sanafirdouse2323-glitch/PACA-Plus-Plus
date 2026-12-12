@@ -1,0 +1,28 @@
+# syntax=docker/dockerfile:1.7
+# Authenticated Railway OPA runtime. This is a separate image from the
+# unauthenticated local-development OPA image and must not be substituted
+# without the required runtime identity, TLS and API-client configuration.
+FROM scratch AS opa-amd64
+ADD --checksum=sha256:287fd4055e516c612d6beaf04d29413cdea2c3bcbac57d8e0b385f83ec025c5b https://github.com/open-policy-agent/opa/releases/download/v1.23.2/opa_linux_amd64_static /opa
+
+FROM scratch AS opa-arm64
+ADD --checksum=sha256:180f52928b6463ea98c00888bcc2b099cfe2a0bbe1ba167d30c3fe9a1ea050cb https://github.com/open-policy-agent/opa/releases/download/v1.23.2/opa_linux_arm64_static /opa
+
+FROM opa-${TARGETARCH} AS selected-opa
+
+FROM python:3.13-slim@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90 AS runtime
+
+RUN groupadd --system --gid 10001 opa \
+    && useradd --system --uid 10001 --gid opa --home-dir /nonexistent --shell /usr/sbin/nologin opa \
+    && mkdir -p /bundle /run/opa \
+    && chown -R 10001:10001 /bundle /run/opa
+
+COPY --from=selected-opa --chown=10001:10001 --chmod=0555 /opa /usr/local/bin/opa
+COPY --chown=10001:10001 production_service/opa/data.json /bundle/data.json
+COPY --chown=10001:10001 production_service/opa/policies /bundle/policies
+COPY --chown=10001:10001 production_service/opa/remote_auth/system_authz.rego /bundle/system.authz.rego
+COPY --chown=10001:10001 production_service/opa/remote_auth/railway_entrypoint.py /usr/local/bin/opa-entrypoint.py
+
+USER 10001:10001
+EXPOSE 8080
+ENTRYPOINT ["python", "/usr/local/bin/opa-entrypoint.py"]

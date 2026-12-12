@@ -40,7 +40,7 @@ opa_token_provider = (
         settings.opa_oauth_client_id or "",
         settings.opa_oauth_client_secret or "",
         scope=settings.opa_oauth_scope,
-        resource=settings.opa_oauth_resource,
+        audience=settings.opa_oauth_audience,
         timeout_seconds=settings.opa_timeout_seconds,
     )
     if settings.opa_oauth_token_url
@@ -53,6 +53,7 @@ opa = OPAClient(
     settings.opa_timeout_seconds,
     bearer_token=settings.opa_bearer_token,
     token_provider=opa_token_provider,
+    tls_ca_pem=settings.opa_tls_ca_pem,
 )
 authenticator = JWTAuthenticator(
     settings.jwt_issuer,

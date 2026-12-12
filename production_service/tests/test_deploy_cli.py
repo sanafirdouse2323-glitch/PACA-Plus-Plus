@@ -229,7 +229,7 @@ def test_down_command_preserves_named_volumes(monkeypatch):
 def test_compose_forwards_oauth_resource_indicators():
     compose_text = (paca_deploy.SERVICE_DIR / "compose.yaml").read_text(encoding="utf-8")
 
-    assert "PACA_OPA_OAUTH_RESOURCE: ${PACA_OPA_OAUTH_RESOURCE:-}" in compose_text
+    assert "PACA_OPA_OAUTH_AUDIENCE: ${PACA_OPA_OAUTH_AUDIENCE:-}" in compose_text
     assert "PACA_API_OAUTH_RESOURCE: ${PACA_API_OAUTH_RESOURCE:-}" in compose_text
 
 
