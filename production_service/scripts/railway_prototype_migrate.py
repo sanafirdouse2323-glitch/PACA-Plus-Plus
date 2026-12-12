@@ -135,6 +135,23 @@ WITH routine_rows AS (
           lower(COALESCE(proc.prosrc, '')) ~
               '(ai_applications|ai_application_reviews|ai_risks|ai_risk_history|incidents|policy_assignments|policy_versions)'
           OR return_relation.relname IN ('ai_applications', 'ai_application_reviews')
+          OR EXISTS (
+              SELECT 1
+              FROM pg_depend AS routine_dependency
+              JOIN pg_class AS legacy_relation
+                ON legacy_relation.oid = routine_dependency.refobjid
+              JOIN pg_namespace AS legacy_namespace
+                ON legacy_namespace.oid = legacy_relation.relnamespace
+              WHERE routine_dependency.classid = 'pg_proc'::regclass
+                AND routine_dependency.objid = proc.oid
+                AND routine_dependency.refclassid = 'pg_class'::regclass
+                AND legacy_namespace.nspname = 'public'
+                AND legacy_relation.relname IN (
+                    'ai_applications', 'ai_application_reviews', 'ai_risks',
+                    'ai_risk_history', 'incidents', 'policy_assignments',
+                    'policy_versions'
+                )
+          )
       )
 )
 SELECT COALESCE(
