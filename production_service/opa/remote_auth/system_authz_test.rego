@@ -4,6 +4,7 @@ import rego.v1
 import data.system.authz as authz
 
 mock_decode(token) := [{"typ": "at+jwt", "alg": "RS256"}, {
+    "iss": "https://identity.example.org/",
     "client_id": "paca-opa-client",
     "sub": "paca-opa-client@clients",
     "aud": "https://opa.example.org/",
@@ -16,6 +17,7 @@ mock_decode(token) := [{"typ": "at+jwt", "alg": "RS256"}, {
 }
 
 mock_decode(token) := [{"typ": "at+jwt", "alg": "RS256"}, {
+    "iss": "https://identity.example.org/",
     "client_id": "unapproved-client",
     "sub": "unapproved-client@clients",
     "aud": "https://opa.example.org/",
@@ -28,6 +30,7 @@ mock_decode(token) := [{"typ": "at+jwt", "alg": "RS256"}, {
 }
 
 mock_decode(token) := [{"typ": "at+jwt", "alg": "RS256"}, {
+    "iss": "https://identity.example.org/",
     "client_id": "paca-opa-client",
     "sub": "paca-opa-client@clients",
     "aud": "https://opa.example.org/",
@@ -40,6 +43,7 @@ mock_decode(token) := [{"typ": "at+jwt", "alg": "RS256"}, {
 }
 
 mock_decode(token) := [{"typ": "application/at+jwt", "alg": "RS256"}, {
+    "iss": "https://identity.example.org/",
     "client_id": "paca-opa-client",
     "sub": "paca-opa-client@clients",
     "aud": ["https://opa.example.org/", "https://tenant.auth0.com/userinfo"],
@@ -52,6 +56,7 @@ mock_decode(token) := [{"typ": "application/at+jwt", "alg": "RS256"}, {
 }
 
 mock_decode(token) := [{"typ": "JWT", "alg": "RS256"}, {
+    "iss": "https://identity.example.org/",
     "client_id": "paca-opa-client",
     "sub": "paca-opa-client@clients",
     "aud": "https://opa.example.org/",
@@ -64,6 +69,7 @@ mock_decode(token) := [{"typ": "JWT", "alg": "RS256"}, {
 }
 
 mock_decode(token) := [{"typ": "at+jwt", "alg": "RS256"}, {
+    "iss": "https://identity.example.org/",
     "client_id": "paca-opa-client",
     "sub": "other-subject@clients",
     "aud": "https://opa.example.org/",
@@ -76,6 +82,7 @@ mock_decode(token) := [{"typ": "at+jwt", "alg": "RS256"}, {
 }
 
 mock_decode(token) := [{"typ": "at+jwt", "alg": "RS256"}, {
+    "iss": "https://identity.example.org/",
     "client_id": "paca-opa-client",
     "sub": "paca-opa-client@clients",
     "aud": "https://wrong.example.org/",
@@ -87,6 +94,7 @@ mock_decode(token) := [{"typ": "at+jwt", "alg": "RS256"}, {
 
 
 mock_decode(token) := [{"typ": "at+jwt", "alg": "RS256"}, {
+    "iss": "https://identity.example.org/",
     "client_id": "paca-opa-client",
     "sub": "paca-opa-client@clients",
     "aud": "https://opa.example.org/",
