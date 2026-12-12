@@ -12,7 +12,7 @@ In Auth0 Dashboard:
 4. Configure the API signing algorithm as **RS256**.
 5. Set the API's access-token profile to **IETF RFC 9068**. The default Auth0 token profile emits `azp` instead of `client_id`; this OPA policy requires the RFC 9068 `client_id` claim.
 6. In the API Settings, set **Token Expiration (Seconds)** to **600** (10 minutes) as the starting lifetime for this service token; the client refreshes before expiry. Do not leave an unnecessarily long default lifetime for a bearer token.
-7. Keep Auth0 **Agent Subject Claims disabled** for this ordinary M2M-to-OPA integration. When that feature is enabled for an API, Auth0 can issue a non-agent M2M token with `sub` equal to the Client ID without the `@clients` suffix; the current OPA policy intentionally requires the standard `<client_id>@clients` subject. Do not enable the feature unless the token contract and OPA policy are deliberately changed and retested. See [Auth0's Client Credentials token documentation](https://auth0.com/docs/api/authentication/client-credential-flow/get-token#agent-access-tokens).
+7. Leave the OPA API resource server's `agent_subject_claims` setting unset/disabled (do not set it to `auth0-v1`). Auth0 documents this as an opt-in per-resource-server setting. When Agents as Principal is enabled for the tenant and this API setting is enabled, a non-agent M2M token can have `sub` equal to the Client ID without the `@clients` suffix; the current OPA policy intentionally requires the standard `<client_id>@clients` subject. Do not enable this API setting unless the token contract and OPA policy are deliberately changed and retested. See [Auth0's Agents as Principal documentation](https://auth0.com/docs/ai-agents-mcp/agents-as-principal), [Access Token Profiles](https://auth0.com/docs/secure/tokens/access-tokens/access-token-profiles), and [Client Credentials token documentation](https://auth0.com/docs/api/authentication/client-credential-flow/get-token#agent-access-tokens).
 8. Save the API and record its exact Identifier.
 
 Auth0 supports the RFC 9068 access-token profile per API. Use the profile on this OPA API only; changing a tenant-wide profile can affect unrelated applications. See [Auth0's RFC 9068 profile guide](https://auth0.com/blog/jwt-access-tokens-profiles-now-in-ga/).
@@ -83,7 +83,7 @@ The authorization policy checks all of the following before permitting the OPA D
 - Exact Auth0 issuer and the configured OPA API audience. The audience check accepts either a string or an array containing the exact API identifier.
 - RFC 9068 access-token type: `at+jwt` or `application/at+jwt` (case-insensitive media-type comparison). A normal ID token or an Auth0-profile token is not accepted.
 - `client_id` exactly matches the dedicated M2M application's Client ID.
-- `sub` exactly matches the standard Auth0 M2M subject form `<client_id>@clients`; Agent Subject Claims must remain disabled for this API.
+- `sub` exactly matches the standard Auth0 M2M subject form `<client_id>@clients`; the API resource server's `agent_subject_claims` setting must remain unset/disabled.
 - Required RFC 9068 `jti` is present and non-empty.
 - `iat` and `exp` time checks pass; an optional `nbf` must also pass.
 - The space-delimited `scope` claim contains `opa.decide`.
