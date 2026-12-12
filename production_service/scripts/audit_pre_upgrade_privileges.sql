@@ -375,6 +375,11 @@ ORDER BY target.relname, attribute.attnum, sequence_ns.nspname, sequence_relatio
 SELECT ns.nspname AS routine_schema,
        proc.proname AS routine_name,
        pg_get_function_identity_arguments(proc.oid) AS identity_arguments,
+       pg_get_function_result(proc.oid) AS return_type,
+       proc.prorettype::regtype::text AS return_type_name,
+       proc.proretset AS returns_set,
+       proc.prokind::text AS routine_kind,
+       language.lanname AS language,
        pg_get_userbyid(proc.proowner) AS routine_owner,
        proc.prosecdef AS security_definer,
        array_remove(ARRAY[
@@ -392,6 +397,7 @@ SELECT ns.nspname AS routine_schema,
        ], NULL) AS referenced_names
 FROM pg_proc AS proc
 JOIN pg_namespace AS ns ON ns.oid = proc.pronamespace
+JOIN pg_language AS language ON language.oid = proc.prolang
 WHERE ns.nspname NOT LIKE 'pg_%'
   AND ns.nspname <> 'information_schema'
   AND (

@@ -452,6 +452,39 @@ CREATE TRIGGER audit_events_no_update
     FOR EACH ROW EXECUTE FUNCTION paca_reject_audit_mutation();
 
 
+-- The old registry row type is about to be renamed to its legacy archive name.
+-- Three routines have return signatures tied to that row type (or an OUT-record
+-- shape that changed from TEXT to UUID). DROP without CASCADE so dependent
+-- database objects stop the transaction for explicit review; recreate the
+-- routines below only after the new UUID-backed table exists.
+DO $paca_replace_legacy_registry_routines$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'ai_applications'
+          AND column_name = 'application_id'
+          AND udt_name = 'text'
+    ) OR EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'ai_application_reviews'
+          AND (
+              (column_name = 'application_id' AND udt_name = 'text')
+              OR column_name = 'reviewer_id'
+          )
+    ) THEN
+        DROP FUNCTION IF EXISTS public.paca_register_ai_application(
+            text, text, uuid, text, text, text, text, text, text, text, text, jsonb
+        );
+        DROP FUNCTION IF EXISTS public.paca_review_ai_application(
+            text, text, uuid, text, text, jsonb
+        );
+        DROP FUNCTION IF EXISTS public.paca_lock_ai_application_for_execution(text, uuid);
+    END IF;
+END
+$paca_replace_legacy_registry_routines$;
+
 -- Preserve the older enterprise inventory schema before creating the new
 -- UUID-backed gateway registry. The legacy schema uses TEXT application IDs
 -- and different review columns; CREATE TABLE IF NOT EXISTS alone would leave

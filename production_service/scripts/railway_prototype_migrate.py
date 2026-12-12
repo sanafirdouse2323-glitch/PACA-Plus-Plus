@@ -1078,7 +1078,7 @@ def _routine_definition_report(value: str) -> list[dict]:
             or not isinstance(row.get("definition"), str)
             or not isinstance(row.get("identity_arguments"), str)
             or not isinstance(row.get("routine_name"), str)
-            or not isinstance(row.get("return_type"), str)
+            or (row.get("return_type") is not None and not isinstance(row.get("return_type"), str))
             or not isinstance(row.get("dependent_objects"), list)
         ):
             raise MigrationError("legacy_routine_definition_preflight_invalid")
