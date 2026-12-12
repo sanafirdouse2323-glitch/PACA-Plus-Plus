@@ -26,7 +26,7 @@ def b64url(value: bytes) -> str:
 def signed_token(private_key: pathlib.Path, modulus: str, audience: str) -> str:
     now = int(time.time())
     header = b64url(json.dumps(
-        {"alg": "RS256", "typ": "at+JWT", "kid": "paca-ci-key"},
+        {"alg": "RS256", "typ": "at+jwt", "kid": "paca-ci-key"},
         separators=(",", ":"),
     ).encode())
     payload = b64url(json.dumps(
@@ -34,7 +34,7 @@ def signed_token(private_key: pathlib.Path, modulus: str, audience: str) -> str:
             "iss": ISSUER,
             "aud": audience,
             "client_id": CLIENT_ID,
-            "sub": CLIENT_ID,
+            "sub": CLIENT_ID + "@clients",
             "scope": "opa.decide",
             "iat": now - 2,
             "exp": now + 300,
