@@ -17,19 +17,29 @@ verified_claims := claims if {
     })
     valid == true
     header.alg == "RS256"
-    header.typ in {"at+JWT", "application/at+JWT"}
+    is_string(header.typ)
+    lower(header.typ) in {"at+jwt", "application/at+jwt"}
     is_number(claims.iat)
     claims.iat <= (time.now_ns() / 1000000000)
     is_number(claims.exp)
+}
+
+audience_matches(claims) if {
+    claims.aud == data.paca_opa_auth.audience
+}
+
+audience_matches(claims) if {
+    is_array(claims.aud)
+    data.paca_opa_auth.audience in claims.aud
 }
 
 allow if {
     input.method == "POST"
     input.path == ["v1", "data", "paca", "authz", "decision"]
     claims := verified_claims
-    claims.aud == data.paca_opa_auth.audience
+    audience_matches(claims)
     claims.client_id == data.paca_opa_auth.client_id
-    claims.sub == data.paca_opa_auth.client_id
+    claims.sub == sprintf("%s@clients", [data.paca_opa_auth.client_id])
     is_string(claims.scope)
     data.paca_opa_auth.required_scope in split(claims.scope, " ")
 }
