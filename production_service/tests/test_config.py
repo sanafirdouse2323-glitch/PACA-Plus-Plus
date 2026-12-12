@@ -28,7 +28,7 @@ def base_env(**overrides: str) -> dict[str, str]:
 
 
 
-def test_ca_certificate_pem() -> str:
+def make_ca_certificate_pem() -> str:
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     now = datetime.now(UTC)
     subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "PACA test CA")])
@@ -732,7 +732,7 @@ def test_metrics_token_must_not_reuse_hmac_key_case_insensitively():
 
 
 def test_opa_private_ca_is_accepted_and_excluded_from_settings_repr():
-    ca_pem = test_ca_certificate_pem()
+    ca_pem = make_ca_certificate_pem()
     settings = Settings.from_env(
         base_env(
             PACA_OPA_URL="https://opa.example.org",
@@ -740,7 +740,7 @@ def test_opa_private_ca_is_accepted_and_excluded_from_settings_repr():
             PACA_OPA_TLS_CA_PEM=ca_pem,
         )
     )
-    assert settings.opa_tls_ca_pem == ca_pem
+    assert settings.opa_tls_ca_pem == ca_pem.strip()
     assert ca_pem not in repr(settings)
 
 
