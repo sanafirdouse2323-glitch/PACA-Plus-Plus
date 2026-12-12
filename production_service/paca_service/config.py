@@ -358,7 +358,7 @@ class Settings:
         ):
             raise ConfigurationError(
                 "Railway private OPA requires PACA_OPA_OAUTH_* client credentials, "
-                "an audience-bound resource, and the opa.decide scope."
+                "an audience-bound access token and the opa.decide scope."
             )
         try:
             opa_port = opa_parts.port
@@ -479,7 +479,7 @@ class Settings:
             api_oauth_resource.encode("utf-8"),
         ):
             raise ConfigurationError(
-                 "OPA audience and downstream API resource identifier must be different."
+                "OPA audience and downstream API resource identifier must be different."
             )
         if opa_oauth_client_id and api_oauth_client_id:
             if opa_oauth_client_id == api_oauth_client_id:
