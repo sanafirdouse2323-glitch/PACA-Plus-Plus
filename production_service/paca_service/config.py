@@ -479,7 +479,7 @@ class Settings:
             api_oauth_resource.encode("utf-8"),
         ):
             raise ConfigurationError(
-                "OPA and downstream API OAuth audiences must be different."
+                 "OPA audience and downstream API resource identifier must be different."
             )
         if opa_oauth_client_id and api_oauth_client_id:
             if opa_oauth_client_id == api_oauth_client_id:
