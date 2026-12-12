@@ -508,7 +508,7 @@ def test_settings_repr_does_not_expose_database_or_service_credentials():
 
 
 def test_remote_oauth_credentials_require_an_audience():
-    with pytest.raises(ConfigurationError, match="RESOURCE"):
+    with pytest.raises(ConfigurationError, match="AUDIENCE"):
         Settings.from_env(
             base_env(
                 PACA_OPA_URL="https://opa.example.org",
@@ -532,7 +532,7 @@ def test_remote_oauth_credentials_require_an_audience():
         )
 
 
-def test_oauth_resource_indicator_must_be_an_absolute_uri_without_fragment():
+def test_opa_oauth_audience_must_be_an_absolute_uri_without_fragment():
     with pytest.raises(ConfigurationError, match="absolute HTTPS audience URI"):
         Settings.from_env(
             base_env(
