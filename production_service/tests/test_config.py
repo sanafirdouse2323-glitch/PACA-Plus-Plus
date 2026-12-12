@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 
 from paca_service.config import ConfigurationError, Settings
+from paca_service.opa import OPAClient
 
 
 def base_env(**overrides: str) -> dict[str, str]:
@@ -94,6 +95,30 @@ def test_railway_private_opa_requires_https_and_a_trusted_ca():
     assert settings.opa_oauth_scope == "opa.decide"
     assert settings.opa_oauth_resource == "https://opa.example.org/"
     assert settings.opa_bearer_token is None
+
+
+def test_opa_client_builds_a_tls_verifying_transport_for_railway_private_opa():
+    client = OPAClient(
+        base_url="https://opa.railway.internal:8080",
+        decision_path="/v1/data/paca/authz/decision",
+        expected_policy_revision="sha256:" + "a" * 64,
+        tls_ca_pem=TEST_OPA_CA_CERTIFICATE,
+    )
+    client.client.close()
+    with pytest.raises(ValueError, match="only be configured with HTTPS"):
+        OPAClient(
+            base_url="http://opa:8181",
+            decision_path="/v1/data/paca/authz/decision",
+            expected_policy_revision="sha256:" + "a" * 64,
+            tls_ca_pem=TEST_OPA_CA_CERTIFICATE,
+        )
+    with pytest.raises(ValueError, match="TLS CA certificate is invalid"):
+        OPAClient(
+            base_url="https://opa.railway.internal:8080",
+            decision_path="/v1/data/paca/authz/decision",
+            expected_policy_revision="sha256:" + "a" * 64,
+            tls_ca_pem="not-a-certificate",
+        )
 
 
 def test_railway_private_opa_fqdn_requires_its_configured_port():
