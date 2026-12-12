@@ -2,22 +2,22 @@
 
 **Repository:** `sanafirdouse2323-glitch/PACA-Plus-Plus` (PACA++ Enterprise AI Security only). Do not mix with `PACA-Plus-Plus-New`.
 
-## Inventory snapshot — 11 December 2026
+## Inventory snapshot — 12 December 2026
 
-GitHub currently returns 174 branch refs and one open pull request (#166, this reconciliation). Before creating the reconciliation branch, the inventory was 173 refs and zero open pull requests. Counts below include the new maintenance branch.
+A fresh paginated GitHub branch listing returned **176 refs** and the pull-request listing returned **three open PRs (#166, #167 and #168)**. The counts below describe branch names, not their ancestry or current deployment use.
 
 | Prefix | Branches |
 |---|---:|
 | docs | 32 |
 | fix | 22 |
-| security | 19 |
+| security | 20 |
 | audit | 11 |
 | codex | 11 |
 | dependabot | 9 |
 | feature | 9 |
 | integration | 8 |
-| feat | 7 |
 | maintenance | 8 |
+| feat | 7 |
 | hardening | 4 |
 | review | 4 |
 | test | 4 |
@@ -25,9 +25,9 @@ GitHub currently returns 174 branch refs and one open pull request (#166, this r
 | chore | 2 |
 | deployment | 2 |
 | ops | 2 |
-| assessment, benchmark, ci, cleanup, combine-paca-plus-plus-new-archive, evaluation, identity, main, portfolio, prototype, railway-opa | 1 each |
 | production, reconcile, refactor | 2 each |
-| **Total** | **174** |
+| assessment, benchmark, ci, cleanup, combine-paca-plus-plus-new-archive, evaluation, identity, main, migration, portfolio, prototype, railway-opa | 1 each |
+| **Total** | **176** |
 
 The repository has substantial branch sprawl. The names alone do not prove that a branch is obsolete, merged, or safe to delete.
 
