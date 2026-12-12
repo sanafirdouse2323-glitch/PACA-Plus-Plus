@@ -84,7 +84,12 @@ class ClientCredentialsTokenProvider:
                     or target.strip() != target
                     or any(ch.isspace() for ch in target)
                 ):
-                    raise ValueError(f"oauth_{parameter_name}_invalid")
+                    error_code = (
+                        "oauth_resource_indicator_invalid"
+                        if parameter_name == "resource"
+                        else "oauth_audience_invalid"
+                    )
+                    raise ValueError(error_code)
                 target_parts = urlsplit(target)
                 if (
                     target_parts.scheme != "https"
@@ -94,7 +99,12 @@ class ClientCredentialsTokenProvider:
                     or target_parts.username
                     or target_parts.password
                 ):
-                    raise ValueError(f"oauth_{parameter_name}_invalid")
+                    error_code = (
+                        "oauth_resource_indicator_invalid"
+                        if parameter_name == "resource"
+                        else "oauth_audience_invalid"
+                    )
+                    raise ValueError(error_code)
         if (
             not isinstance(timeout_seconds, (int, float))
             or isinstance(timeout_seconds, bool)
