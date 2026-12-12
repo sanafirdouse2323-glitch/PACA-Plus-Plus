@@ -687,7 +687,7 @@ if admin_psql "$RESTORE_DB" --file production_service/paca_service/schema.sql \
   echo "dependent legacy registry routine was unexpectedly dropped" >&2
   exit 1
 fi
-grep -q "cannot drop function public.paca_register_ai_application" \
+grep -q "cannot drop function paca_register_ai_application" \
   "$WORK_DIR/legacy-routine-dependency-rejection.txt"
 admin_psql "$RESTORE_DB" --tuples-only --no-align \
   -c "SELECT to_regclass('public.ai_applications') IS NOT NULL
