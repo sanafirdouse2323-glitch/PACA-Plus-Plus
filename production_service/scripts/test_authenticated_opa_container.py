@@ -13,7 +13,6 @@ import time
 import urllib.error
 import urllib.request
 
-
 IMAGE = "paca-opa-auth:ci"
 ISSUER = "https://identity.example.org/"
 AUDIENCE = "https://opa.example.org/"
@@ -133,7 +132,7 @@ def main() -> None:
             listener.bind(("127.0.0.1", 0))
             port = listener.getsockname()[1]
         name = f"paca-opa-auth-ci-{os.getpid()}"
-        container_id = subprocess.check_output(
+        subprocess.check_output(
             [
                 "docker", "run", "--detach", "--name", name,
                 "--publish", f"127.0.0.1:{port}:8080",
