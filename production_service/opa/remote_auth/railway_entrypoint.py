@@ -44,6 +44,28 @@ def _https_identifier(name: str, value: object) -> str:
     return value
 
 
+
+
+def _base64url_uint(name: str, value: object, *, min_bits: int, max_bits: int) -> int:
+    if not isinstance(value, str) or not _B64URL.fullmatch(value):
+        raise StartupConfigurationError(f"{name}_base64url_invalid")
+    try:
+        decoded = base64.b64decode(
+            value + "=" * (-len(value) % 4), altchars=b"-_", validate=True
+        )
+    except (ValueError, TypeError) as exc:
+        raise StartupConfigurationError(f"{name}_base64url_invalid") from exc
+    if (
+        not decoded
+        or decoded[0] == 0
+        or base64.urlsafe_b64encode(decoded).rstrip(b"=").decode("ascii") != value
+    ):
+        raise StartupConfigurationError(f"{name}_base64url_noncanonical")
+    number = int.from_bytes(decoded, "big")
+    if not min_bits <= number.bit_length() <= max_bits:
+        raise StartupConfigurationError(f"{name}_size_invalid")
+    return number
+
 def validate_auth_config(raw: str) -> dict[str, object]:
     try:
         value = json.loads(raw, object_pairs_hook=_unique_object)
@@ -75,6 +97,16 @@ def validate_auth_config(raw: str) -> dict[str, object]:
     for key in keys:
         if not isinstance(key, dict) or _PRIVATE_JWK_MEMBERS.intersection(key):
             raise StartupConfigurationError("jwks_private_or_invalid_key")
+        modulus = _base64url_uint(
+            "jwks_modulus", key.get("n"), min_bits=2048, max_bits=8192
+        )
+        exponent = _base64url_uint(
+            "jwks_exponent", key.get("e"), min_bits=17, max_bits=32
+        )
+        if modulus % 2 == 0:
+            raise StartupConfigurationError("jwks_modulus_must_be_odd")
+        if exponent < 65537 or exponent % 2 == 0:
+            raise StartupConfigurationError("jwks_exponent_invalid")
         if (
             key.get("kty") != "RSA"
             or key.get("alg") != "RS256"
@@ -82,10 +114,6 @@ def validate_auth_config(raw: str) -> dict[str, object]:
             or not isinstance(key.get("kid"), str)
             or not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", key["kid"])
             or key["kid"] in seen
-            or not isinstance(key.get("n"), str)
-            or not _B64URL.fullmatch(key["n"])
-            or not isinstance(key.get("e"), str)
-            or not _B64URL.fullmatch(key["e"])
             or set(key).difference({"kty", "kid", "alg", "use", "n", "e", "key_ops", "x5t", "x5c"})
         ):
             raise StartupConfigurationError("jwks_public_rs256_key_invalid")
