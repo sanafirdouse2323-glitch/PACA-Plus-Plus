@@ -4,7 +4,7 @@
 
 The current main baseline is `f7278e916134e541fb2ec89ff209fa4c9e7bbcab`; all five push workflow suites passed on that exact commit. PR #166 was rechecked on 12 December 2026 at exact head `25c6df79d8f5a14a0584d459d58e81f5e27c3815`: it is 40 commits ahead of `main` and zero behind. All 18 check runs (16 GitHub Actions and two GitHub Advanced Security) completed successfully on that exact head. The PR is the only open pull request; 174 branch refs exist. See `docs/SECURITY_AUDIT.md` for exact run IDs and `docs/BRANCH_HYGIENE.md` for branch-retention rules.
 
-PR #166 remains open, non-draft and mergeable, with no submitted reviews or inline review threads at the time of this check. All 18 check runs completed successfully on its exact current head `25c6df79d8f5a14a0584d459d58e81f5e27c3815`; this does not establish remote required-check enforcement.
+PR #166 remains open, non-draft and mergeable, with no submitted reviews or inline review threads at the time of this check. Its last fully checked head on 12 December was `25c6df79d8f5a14a0584d459d58e81f5e27c3815`, where all 18 check runs completed successfully. Subsequent documentation-only commits advanced the PR head; the earlier green results do not validate that later head, which must complete its own checks before merge. None of these results establishes remote required-check enforcement.
 
 The GitHub branch metadata reports `main.protected=false`, protection disabled, and required-status-check enforcement off; the repository-rulesets collection is empty. The connected GitHub integration does not expose a branch-protection/ruleset write operation. Therefore **main is not protected and green CI is not an enforced merge gate**. A repository owner/admin must configure and verify the remote ruleset in GitHub Settings. This file and CODEOWNERS do not enforce anything remotely.
 
@@ -20,7 +20,7 @@ Enable:
 - Restrict bypass privileges to the minimum number of repository administrators; record emergency bypasses.
 - Require one independent approval only when a second trusted reviewer exists. Do not create a self-approval deadlock in a single-maintainer repository.
 
-Exact check-run contexts observed on PR #166's current verified head `25c6df79d8f5a14a0584d459d58e81f5e27c3815` (select these names as displayed by GitHub; do not prepend workflow titles):
+Exact check-run contexts observed on PR #166's last fully checked head `25c6df79d8f5a14a0584d459d58e81f5e27c3815` (select these names as displayed by GitHub; do not prepend workflow titles):
 - `compiler-regressions` (GitHub Actions)
 - `langgraph-adapter` (GitHub Actions)
 - `python-and-postgres` (GitHub Actions)
@@ -40,9 +40,9 @@ Exact check-run contexts observed on PR #166's current verified head `25c6df79d8
 - `CodeQL` (GitHub Advanced Security)
 - `Trivy` (GitHub Advanced Security)
 
-The GitHub API reported all 18 of these check runs as `completed` with conclusion `success` on the exact current head SHA above (16 from GitHub Actions and two from GitHub Advanced Security). Where the ruleset UI offers an expected-app selector, keep each check tied to its observed originating app. Trivy is currently report-only (`exit-code: 0`, unfixed findings excluded): requiring its status enforces that the scan ran, not a vulnerability-severity threshold.
+The GitHub API reported all 18 of these check runs as `completed` with conclusion `success` on the last fully checked head SHA above (16 from GitHub Actions and two from GitHub Advanced Security). Revalidate the exact current PR head after any later commit. Where the ruleset UI offers an expected-app selector, keep each check tied to its observed originating app. Trivy is currently report-only (`exit-code: 0`, unfixed findings excluded): requiring its status enforces that the scan ran, not a vulnerability-severity threshold.
 
-The interactive-demo workflow now runs on every pull request targeting `main` and every push to `main`. Its exact check-run context on the verified PR #166 head `25c6df79d8f5a14a0584d459d58e81f5e27c3815` is `test` (GitHub Actions). The workflow no longer depends on path filters, so this context was present and successful on the exact PR head.
+The interactive-demo workflow now runs on every pull request targeting `main` and every push to `main`. Its exact check-run context on the last fully checked PR #166 head `25c6df79d8f5a14a0584d459d58e81f5e27c3815` is `test` (GitHub Actions). The workflow no longer depends on path filters, so this context was present and successful on the exact PR head.
 
 The detailed classic branch-protection endpoint is unavailable to this integration. Do not claim a ruleset has been enabled until the owner/admin verifies it in GitHub and a deliberately failing test branch demonstrates that required checks block merging.
 
