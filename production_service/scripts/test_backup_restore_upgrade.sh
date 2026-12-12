@@ -179,12 +179,12 @@ AS 'SELECT application.application_id, application.status
 CREATE FUNCTION public.paca_guard_ai_application_update()
 RETURNS trigger
 LANGUAGE plpgsql
-AS 'BEGIN PERFORM 1 FROM public.ai_applications WHERE false; RETURN NEW; END';
+AS 'BEGIN PERFORM 1 FROM public.ai_applications WHERE false; RETURN NEW; END;';
 
 CREATE FUNCTION public.paca_reject_ai_application_review_mutation()
 RETURNS trigger
 LANGUAGE plpgsql
-AS 'BEGIN PERFORM 1 FROM public.ai_application_reviews WHERE false; RAISE EXCEPTION ''legacy review is immutable''; END';
+AS 'BEGIN PERFORM 1 FROM public.ai_application_reviews WHERE false; RAISE EXCEPTION ''legacy review is immutable''; END;';
 
 CREATE TRIGGER legacy_ai_applications_guard
   BEFORE UPDATE ON public.ai_applications
