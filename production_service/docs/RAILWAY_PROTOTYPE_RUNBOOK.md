@@ -18,6 +18,8 @@ The backend Railway project `paca-plus-plus-prototype` has four services:
 The separate public `PACA-Plus-Plus-Demo` website belongs to another Railway project and is not part of this backend request path.
 
 ### Current staged candidate — 11 December 2026
+**Recheck — 12 December 2026:** Railway still reports all four backend services online with zero recent failures or active warnings, but the API remains in maintenance mode and OPA remains 1.21.3. The API deployment is `c60146c1-1f09-4f8f-9dc6-0b2707247d34`, OPA deployment is `b3651328-14e2-452b-9d2b-1937583ba47b`, and runner deployment is `9d808639-512c-4cca-b62e-7e7a8dd97c16`. The 16-change patch remains staged. The latest database read-only audit shows PostgreSQL 18.7, 112.03 MB of 500 MB volume used, one `railway-audit` connection, 99.95% cache hit rate, no blocked queries/deadlocks, and no invalid/unused indexes reported. `pg_stat_statements` is not installed, so query-level performance diagnosis remains limited.
+
 
 Patch `6367146b-1492-4438-bb30-4c919892c18d` is still `STAGED`, 16 field changes, non-destructive according to Railway's patch metadata. The source pins for API, OPA and runner have been corrected to exact current repository `main` commit `f7278e916134e541fb2ec89ff209fa4c9e7bbcab`. This updates source references only; it does not deploy.
 
@@ -62,9 +64,11 @@ The one-shot runner created and verified this fresh backup after the earlier rea
 
 The pre-backup bucket audit found four pairs and one orphan. Three older pairs had only object-inventory verification and one passed full data-integrity verification. The orphan and older backups remain untouched. A bucket-wide audit after the new backup has not been run; do not call the bucket fully clean or fully verified.
 
-The final read-only migration preflight ran after the new backup and emitted `PACA_MIGRATION_PREFLIGHT_PASS` with digest `7efd1935e416c3e919fcfb1c437a9614e70eb98b4e59bd34b95187c71095277f` and migration-bundle digest `ab3593d7ea02b1210e122380abf98896a046543cf2eeb0401063d617cdebe470`. It reported zero active sessions, zero runtime memberships, least-privilege runtime role, and zero rows in the seven reported legacy/operational tables. It also identified the live UUID-keyed legacy risk tables and five stored routines. The preflight reported five stored routines with source references to legacy AI application/review relation names. The structured report did not expose the routine names or full definitions, so this audit does not guess them. Retrieve and inspect each exact database function definition and map its callers/dependencies before migration. The preflight also detected the legacy risk relations in the migration inventory; preserve their UUID-keyed data and constraints until the exact schema/dependency review is complete. Zero row counts do not prove that stored routines or offline clients are unused. All external/offline consumers require review before any apply-mode attestation. No DDL was executed.
+The final read-only migration preflight ran after the new backup and emitted `PACA_MIGRATION_PREFLIGHT_PASS` with digest `7efd1935e416c3e919fcfb1c437a9614e70eb98b4e59bd34b95187c71095277f` and migration-bundle digest `ab3593d7ea02b1210e122380abf98896a046543cf2eeb0401063d617cdebe470`. It reported zero active sessions, zero runtime memberships, least-privilege runtime role, and zero rows in the seven reported legacy/operational tables. It also identified the live UUID-keyed legacy risk tables and five stored routines. The pre-upgrade SQL log explicitly listed these five routines and their identity arguments: `paca_guard_ai_application_update()`; `paca_lock_ai_application_for_execution(p_tenant_id text, p_application_id uuid)`; `paca_register_ai_application(p_tenant_id text, p_actor_subject text, p_application_id uuid, p_workload_subject text, p_name text, p_owner_subject text, p_department_id text, p_provider text, p_model text, p_purpose text, p_environment text, p_data_scopes jsonb)`; `paca_reject_ai_application_review_mutation()`; and `paca_review_ai_application(p_tenant_id text, p_reviewer_subject text, p_application_id uuid, p_new_status text, p_rationale text, p_conditions jsonb)`. The inventory exposes names, input identities, owners, `SECURITY DEFINER` and source-text references, but not full `pg_get_functiondef` text or `pg_get_function_result` return types. Retrieve those exact definitions/return types and map callers/dependencies before migration; do not infer the missing parts. The preflight also detected the legacy risk relations in the migration inventory; preserve their UUID-keyed data and constraints until the exact schema/dependency review is complete. Zero row counts do not prove that stored routines or offline clients are unused. All external/offline consumers require review before any apply-mode attestation. No DDL was executed.
 
 The runner's start command is restored to the backup helper. Its next manual invocation is configured for read-only backup audit; the migration mode remains `preflight`. No apply acknowledgement or digest is configured for DDL.
+
+The 11 December preflight digest must not be treated as a standing approval. The migration bundle consists of 14 exact files (helper, runner Dockerfile, inventory SQL, two bootstrap scripts and nine migrations). Their Git blob SHAs were compared between the runner's deployed source `1bd935d8e7f50175035b3a6e271d29bf467b8f97` and staged source `f7278e916134e541fb2ec89ff209fa4c9e7bbcab`; all 14 files are byte-identical across those revisions. Therefore, the source-commit change alone does not alter the migration-bundle manifest. The database inventory component is separate and can change; apply mode recomputes it and must stop before DDL if the supplied preflight digest no longer matches. No apply acknowledgement or operational approval exists.
 
 ## OPA bundle and API revision must match
 
@@ -218,9 +222,16 @@ expand this HTTP hostname allowlist or expose the current unauthenticated OPA
 listener publicly.
 
 The API service must define `PORT=8000`, matching its Uvicorn listener and
-Railway domain target port. Its `/healthz` health check confirms process
-availability; `/readyz` must additionally prove PostgreSQL and OPA are
-reachable before the prototype is considered ready.
+Railway domain target port. In the normal FastAPI application (`uvicorn
+paca_service.app:create_app --factory`), `/healthz` reports process liveness
+and `/readyz` calls both `store.ping()` and `opa.health()`, returning 503 if
+either dependency check fails. The separate maintenance listener deliberately
+returns 200 for `GET`/`HEAD /readyz` without connecting to PostgreSQL or OPA,
+so Railway's current `/readyz` health check proves only that the maintenance
+process is running. Do not interpret the current Railway `Online` state or
+maintenance `/readyz` response as application readiness. After the normal
+FastAPI command is restored, verify dependency-backed `/readyz` and the
+synthetic authorization/execution smoke tests.
 
 ## Required acceptance evidence
 
