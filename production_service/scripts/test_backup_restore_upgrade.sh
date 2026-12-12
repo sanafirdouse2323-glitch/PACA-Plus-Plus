@@ -612,16 +612,48 @@ import sys
 with open(sys.argv[1], encoding="utf-8") as report_file:
     rows = json.load(report_file)
 expected = {
-    "paca_guard_ai_application_update",
-    "paca_lock_ai_application_for_execution",
-    "paca_register_ai_application",
-    "paca_reject_ai_application_review_mutation",
-    "paca_review_ai_application",
+    "paca_guard_ai_application_update": {
+        "identity_arguments": "",
+        "return_type": "trigger",
+        "returns_set": False,
+        "return_type_relation": None,
+    },
+    "paca_lock_ai_application_for_execution": {
+        "identity_arguments": "p_tenant_id text, p_application_id uuid",
+        "return_type": "TABLE(application_id text, status text)",
+        "returns_set": True,
+        "return_type_relation": None,
+    },
+    "paca_register_ai_application": {
+        "identity_arguments": "p_tenant_id text, p_actor_subject text, p_application_id uuid, p_workload_subject text, p_name text, p_owner_subject text, p_department_id text, p_provider text, p_model text, p_purpose text, p_environment text, p_data_scopes jsonb",
+        "return_type": "SETOF ai_applications",
+        "returns_set": True,
+        "return_type_relation": "public.ai_applications",
+    },
+    "paca_reject_ai_application_review_mutation": {
+        "identity_arguments": "",
+        "return_type": "trigger",
+        "returns_set": False,
+        "return_type_relation": None,
+    },
+    "paca_review_ai_application": {
+        "identity_arguments": "p_tenant_id text, p_reviewer_subject text, p_application_id uuid, p_new_status text, p_rationale text, p_conditions jsonb",
+        "return_type": "SETOF ai_applications",
+        "returns_set": True,
+        "return_type_relation": "public.ai_applications",
+    },
 }
-observed = {row["routine_name"] for row in rows}
-assert expected.issubset(observed), (expected - observed)
+for name, expected_fields in expected.items():
+    matches = [row for row in rows if row.get("routine_name") == name]
+    assert len(matches) == 1, (name, len(matches))
+    row = matches[0]
+    assert row.get("routine_schema") == "public", (name, row)
+    assert row.get("routine_kind") == "f", (name, row)
+    assert row.get("definition"), name
+    for field, expected_value in expected_fields.items():
+        assert row.get(field) == expected_value, (name, field, row.get(field))
 assert all(row.get("definition") and row.get("return_type") for row in rows)
-print("read-only routine definition inventory verified")
+print("read-only routine signatures, return shapes and definitions verified")
 PY
 for routine in \
   paca_guard_ai_application_update \
