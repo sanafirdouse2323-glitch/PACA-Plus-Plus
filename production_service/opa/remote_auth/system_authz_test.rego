@@ -10,9 +10,10 @@ mock_decode(token) := [{"typ": "at+jwt", "alg": "RS256"}, {
     "scope": "opa.decide",
     "iat": 2000000000,
     "exp": 2100000000,
+    "jti": "test-token-id",
 }, "signature"] if {
     token == "valid-token"
-    not constraints.aud
+
 }
 
 mock_decode(token) := [{"typ": "at+jwt", "alg": "RS256"}, {
@@ -22,6 +23,7 @@ mock_decode(token) := [{"typ": "at+jwt", "alg": "RS256"}, {
     "scope": "opa.decide",
     "iat": 2000000000,
     "exp": 2100000000,
+    "jti": "test-token-id",
 }, "signature"] if {
     token == "wrong-client-token"
 }
@@ -33,6 +35,7 @@ mock_decode(token) := [{"typ": "at+jwt", "alg": "RS256"}, {
     "scope": "documents.write",
     "iat": 2000000000,
     "exp": 2100000000,
+    "jti": "test-token-id",
 }, "signature"] if {
     token == "wrong-scope-token"
 }
@@ -44,6 +47,7 @@ mock_decode(token) := [{"typ": "application/at+jwt", "alg": "RS256"}, {
     "scope": "opa.decide",
     "iat": 2000000000,
     "exp": 2100000000,
+    "jti": "test-token-id",
 }, "signature"] if {
     token == "multi-audience-token"
 }
@@ -55,6 +59,7 @@ mock_decode(token) := [{"typ": "JWT", "alg": "RS256"}, {
     "scope": "opa.decide",
     "iat": 2000000000,
     "exp": 2100000000,
+    "jti": "test-token-id",
 }, "signature"] if {
     token == "wrong-typ-token"
 }
@@ -66,6 +71,7 @@ mock_decode(token) := [{"typ": "at+jwt", "alg": "RS256"}, {
     "scope": "opa.decide",
     "iat": 2000000000,
     "exp": 2100000000,
+    "jti": "test-token-id",
 }, "signature"] if {
     token == "wrong-subject-token"
 }
@@ -77,8 +83,19 @@ mock_decode(token) := [{"typ": "at+jwt", "alg": "RS256"}, {
     "scope": "opa.decide",
     "iat": 2000000000,
     "exp": 2100000000,
+    "jti": "test-token-id",
 }, "signature"] if token == "wrong-audience-token"
 
+
+mock_decode(token) := [{"typ": "at+jwt", "alg": "RS256"}, {
+    "client_id": "paca-opa-client",
+    "sub": "paca-opa-client@clients",
+    "aud": "https://opa.example.org/",
+    "scope": "opa.decide",
+    "iat": 2000000000,
+    "exp": 2100000000,
+    "jti": "test-token-id",
+}, "signature"] if token == "invalid-signature-token"
 
 mock_verify(token, _) := true if {
     token in {
