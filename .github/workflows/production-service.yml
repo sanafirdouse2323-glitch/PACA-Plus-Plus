@@ -911,6 +911,10 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6 (Node 24)
       - name: Build pinned OPA 1.23.2 policy image
         run: docker build --file production_service/opa/Dockerfile --tag paca-opa:ci .
+      - name: Build authenticated Railway OPA runtime image
+        run: docker build --file production_service/opa/Dockerfile.railway-authenticated --tag paca-opa-auth:ci .
+      - name: Exercise authenticated Railway OPA runtime
+        run: python production_service/scripts/test_authenticated_opa_container.py
       - name: Verify content-addressed application OPA policy revision
         run: python production_service/paca_deploy.py policy-check
       - name: Check and test Rego policy with pinned OPA

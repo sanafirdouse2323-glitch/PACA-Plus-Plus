@@ -35,8 +35,8 @@ def is_trusted_private_opa_url(value: str) -> bool:
         ):
             return False
         if host in _LOOPBACK_HOSTS | {"opa"}:
-            return True
-        if parts.scheme != "http" or host != "opa.railway.internal":
+            return parts.scheme in {"http", "https"}
+        if parts.scheme != "https" or host != "opa.railway.internal":
             return False
         return parts.port == _RAILWAY_PRIVATE_OPA_PORT
     except ValueError:
@@ -204,6 +204,7 @@ class Settings:
     api_bearer_token: str | None = field(repr=False)
     file_root: str | None
     database_sslrootcert_pem: str = field(default="", repr=False)
+    opa_tls_ca_pem: str | None = field(default=None, repr=False)
     jwt_token_use_claim: str = "token_use"
     jwt_expected_token_use: str = "access"
     jwt_claim_namespace: str | None = None
@@ -315,7 +316,34 @@ class Settings:
         )
         opa_parts = urlsplit(opa_url)
         opa_host = (opa_parts.hostname or "").lower().rstrip(".")
+        raw_opa_tls_ca_pem = env.get("PACA_OPA_TLS_CA_PEM", "").strip()
+        opa_tls_ca_pem = raw_opa_tls_ca_pem or None
+        if opa_tls_ca_pem is not None:
+            if (
+                not opa_tls_ca_pem.startswith("-----BEGIN CERTIFICATE-----")
+                or not opa_tls_ca_pem.endswith("-----END CERTIFICATE-----")
+                or opa_tls_ca_pem.count("-----BEGIN CERTIFICATE-----") != 1
+                or opa_tls_ca_pem.count("-----END CERTIFICATE-----") != 1
+                or "PRIVATE KEY" in opa_tls_ca_pem
+            ):
+                raise ConfigurationError(
+                    "PACA_OPA_TLS_CA_PEM must contain exactly one public CA certificate."
+                )
+            try:
+                ssl.create_default_context(cadata=opa_tls_ca_pem)
+            except (ValueError, ssl.SSLError) as exc:
+                raise ConfigurationError(
+                    "PACA_OPA_TLS_CA_PEM must contain a valid CA certificate."
+                ) from exc
         is_private_opa = is_trusted_private_opa_url(opa_url)
+        if opa_host == "opa.railway.internal" and opa_parts.scheme != "https":
+            raise ConfigurationError(
+                "PACA_OPA_URL for opa.railway.internal must use HTTPS with OPA token authentication."
+            )
+        if opa_host == "opa.railway.internal" and opa_tls_ca_pem is None:
+            raise ConfigurationError(
+                "PACA_OPA_TLS_CA_PEM is required for the Railway private OPA endpoint."
+            )
         try:
             opa_port = opa_parts.port
         except ValueError as exc:
@@ -546,6 +574,7 @@ class Settings:
             api_bearer_token=api_bearer_token,
             file_root=env.get("PACA_FILE_ROOT", "").strip() or None,
             database_sslrootcert_pem=database_sslrootcert_pem,
+            opa_tls_ca_pem=opa_tls_ca_pem,
             jwt_token_use_claim=token_use_claim,
             jwt_expected_token_use=expected_token_use,
             jwt_claim_namespace=claim_namespace,
