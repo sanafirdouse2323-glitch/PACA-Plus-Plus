@@ -50,6 +50,7 @@ def test_remote_opa_authenticates_resource_bound_service_jwt_and_denies_bypasses
     valid_token = (auth_dir / "valid.jwt").read_text(encoding="utf-8").strip()
     wrong_audience = (auth_dir / "wrong-audience.jwt").read_text(encoding="utf-8").strip()
     wrong_client = (auth_dir / "wrong-client.jwt").read_text(encoding="utf-8").strip()
+    wrong_subject = (auth_dir / "wrong-subject.jwt").read_text(encoding="utf-8").strip()
     wrong_scope = (auth_dir / "wrong-scope.jwt").read_text(encoding="utf-8").strip()
 
     ca_file = os.environ["PACA_TEST_REMOTE_OPA_CA_FILE"]
@@ -67,7 +68,7 @@ def test_remote_opa_authenticates_resource_bound_service_jwt_and_denies_bypasses
         )
         assert anonymous.status_code == 401, anonymous.text
 
-        for token in (wrong_audience, wrong_client, wrong_scope):
+        for token in (wrong_audience, wrong_client, wrong_subject, wrong_scope):
             denied = raw_client.post(
                 base_url + DECISION_PATH,
                 headers={"Authorization": f"Bearer {token}"},
