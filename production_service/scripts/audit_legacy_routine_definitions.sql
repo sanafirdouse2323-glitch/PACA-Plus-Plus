@@ -40,6 +40,20 @@ WITH routine_rows AS (
           lower(COALESCE(proc.prosrc, '')) ~
               '(ai_applications|ai_application_reviews|ai_risks|ai_risk_history|incidents|policy_assignments|policy_versions)'
           OR return_relation.relname IN ('ai_applications', 'ai_application_reviews')
+          -- Always inventory every public overload of the five known legacy
+          -- registry/trigger routines, even if an overload's body does not
+          -- contain a literal legacy relation reference. The Python validator
+          -- requires each known routine exactly once and fails closed on extras.
+          OR (
+              ns.nspname = 'public'
+              AND proc.proname IN (
+                  'paca_register_ai_application',
+                  'paca_review_ai_application',
+                  'paca_lock_ai_application_for_execution',
+                  'paca_guard_ai_application_update',
+                  'paca_reject_ai_application_review_mutation'
+              )
+          )
           OR EXISTS (
               SELECT 1
               FROM pg_depend AS routine_dependency
