@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1.7
 # Authenticated Railway OPA runtime. This is a separate image from the
 # unauthenticated local-development OPA image and must not be substituted
 # without the required runtime identity, TLS and API-client configuration.

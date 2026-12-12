@@ -91,7 +91,7 @@ def main() -> None:
                 "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
                 "-keyout", str(tls_key), "-out", str(cert), "-days", "2",
                 "-subj", "/CN=opa.railway.internal",
-                "-addext", "subjectAltName=DNS:opa.railway.internal",
+                "-addext", "subjectAltName=DNS:opa.railway.internal,IP:127.0.0.1",
                 "-addext", "basicConstraints=critical,CA:TRUE",
             ],
             check=True,
