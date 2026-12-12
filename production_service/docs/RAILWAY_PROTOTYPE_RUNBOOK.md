@@ -31,6 +31,28 @@ Patch `6367146b-1492-4438-bb30-4c919892c18d` is still `STAGED`, 16 field changes
 
 The staged candidate is not accepted. Do not deploy it as a cutover until recovery evidence, migration prerequisites, OPA trust-boundary review, exact policy-revision smoke tests, and the matched API/OPA release/rollback plan are complete.
 
+## Authenticated OPA runtime — deployment prerequisites (12 December 2026)
+
+PR #167's authenticated runtime is a separate image: `production_service/opa/Dockerfile.railway-authenticated`. It must not be combined with the standard `production_service/opa/Dockerfile` or a direct `/opa run` start command. The current 16-change Railway patch still uses the standard image and has no authenticated OPA entrypoint.
+
+The authenticated OPA service requires all of these service variables, sourced from a real identity provider and certificate authority:
+- `PACA_OPA_AUTH_CONFIG_JSON`: exact issuer, OPA audience/resource URI, client ID, `opa.decide` scope and the provider's public RSA/RS256 signing JWKS.
+- `PACA_OPA_TLS_CERT_PEM_B64`: base64-encoded server certificate with DNS SAN `opa.railway.internal`.
+- `PACA_OPA_TLS_KEY_PEM_B64`: matching private key, injected securely and never committed or logged.
+
+The API requires a matching HTTPS client configuration:
+- `PACA_OPA_URL=https://opa.railway.internal:8080`
+- `PACA_OPA_TLS_CA_PEM`: the public CA certificate that validates the OPA certificate and hostname.
+- `PACA_OPA_OAUTH_TOKEN_URL`, `PACA_OPA_OAUTH_CLIENT_ID`, `PACA_OPA_OAUTH_CLIENT_SECRET`, `PACA_OPA_OAUTH_SCOPE=opa.decide`, and `PACA_OPA_OAUTH_RESOURCE`.
+
+The API OAuth client ID must match OPA's configured client ID; the OAuth resource must exactly match OPA's expected audience; the token endpoint must issue an RS256 JWT access token with the required issuer, audience, client identity, subject, scope, issued-at and expiry claims. The certificate and CA must form a valid chain for the private service hostname. Provision and review these values in the actual IdP/CA first. Existing end-user `PACA_JWT_*` settings are not sufficient proof that a machine-to-machine client exists.
+
+At the 12 December inspection the live API variable inventory contained only the existing `PACA_OPA_URL`, decision path and timeout settings; it did not contain the new OAuth client settings or `PACA_OPA_TLS_CA_PEM`. The live OPA service had no authenticated-runtime variables. Railway returned variable names only, so no secret values were read. Do not add placeholders, use a self-signed untrusted certificate, or apply the staged standard-image patch as though it were authenticated. Keep the API in maintenance mode and OPA private until the real identity inputs are provisioned, the matched image/start-command/service variables are reviewed together, and the policy-revision/authenticated-decision smoke tests pass.
+
+## Migration-consumer attestation — not inferred from an empty session list
+
+The latest database audit saw only the audit connection at that instant. That is not the same as proving all database consumers are known. The migration's `PACA_MIGRATION_LEGACY_CONSUMERS_REVIEWED=true` and `PACA_MIGRATION_STORED_ROUTINES_REVIEWED=true` settings are human attestations. Do not set either until the exact live routine definitions, return types, owners, ACLs, dependencies and source references have been reviewed, and every deployed/offline job, external integration and operator script has been checked for old relation names. The PR #168 inventory helper improves the preflight but its new code has not yet been run against Railway. The 11 December digest predates that code and is not reusable. No apply digest or operator acknowledgement is currently authorized.
+
 ### Historical dedicated-branch OPA layout
 
 The former `railway-opa` and `codex/paca-plus-plus-opa-ai-security` branches used a root-level `Dockerfile`, `data.json` and `policies/` bundle. Do not merge those dedicated branches into `main`; they are historical deployment sources, not the source for the current staged candidate. Their root-level policy files are not used by the current nested Dockerfile at `production_service/opa/Dockerfile`. The current candidate builds the bundle from `production_service/opa/data.json` and `production_service/opa/policies/` on the exact reviewed `main` commit.
