@@ -7,7 +7,7 @@ This deployment uses a dedicated Auth0 Machine-to-Machine (M2M) application to a
 In Auth0 Dashboard:
 
 1. Open **Applications → APIs** and create a custom API for the OPA decision service.
-2. Give it a unique HTTPS API Identifier, for example `https://paca-opa.example.org/`. This exact string becomes the OAuth `audience` request parameter and the JWT `aud` value. Do not use the Auth0 Management API as this audience.
+2. Use the exact HTTPS API Identifier you created for this tenant: `https://paca-plus-plus-prototype/api` (no trailing slash). This exact string becomes both the OAuth `audience` request parameter and the JWT `aud` value; do not add or remove characters. Do not use the Auth0 Management API as this audience.
 3. Add the least-privilege permission/scope `opa.decide`; do not grant management or administrative scopes.
 4. Configure the API signing algorithm as **RS256**.
 5. Set the API's access-token profile to **IETF RFC 9068**. The default Auth0 token profile emits `azp` instead of `client_id`; this OPA policy requires the RFC 9068 `client_id` claim.
@@ -44,7 +44,7 @@ PACA_OPA_OAUTH_TOKEN_URL=https://<auth0-tenant-domain>/oauth/token
 PACA_OPA_OAUTH_CLIENT_ID=<dedicated-m2m-client-id>
 PACA_OPA_OAUTH_CLIENT_SECRET=<secret-injected-from-secret-manager>
 PACA_OPA_OAUTH_SCOPE=opa.decide
-PACA_OPA_OAUTH_AUDIENCE=https://<exact-opa-api-identifier>/
+PACA_OPA_OAUTH_AUDIENCE=https://paca-plus-plus-prototype/api
 ```
 
 The Auth0 API identifier is an audience, not an RFC 8707 `resource` parameter. The downstream HTTP API integration remains separate and continues to use `PACA_API_OAUTH_RESOURCE`. Do not set both an audience and a resource on a single service-token provider.
@@ -56,7 +56,7 @@ The OPA runtime receives a reviewed, public-key-only authentication configuratio
 ```json
 {
   "issuer": "https://<auth0-tenant-domain>/",
-  "audience": "https://<exact-opa-api-identifier>/",
+  "audience": "https://paca-plus-plus-prototype/api",
   "client_id": "<dedicated-m2m-client-id>",
   "required_scope": "opa.decide",
   "jwks": {
