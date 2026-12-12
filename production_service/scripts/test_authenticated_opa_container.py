@@ -37,6 +37,7 @@ def signed_token(private_key: pathlib.Path, modulus: str, audience: str) -> str:
             "sub": CLIENT_ID + "@clients",
             "scope": "opa.decide",
             "iat": now - 2,
+            "jti": "paca-ci-token-" + str(now),
             "exp": now + 300,
         },
         separators=(",", ":"),
