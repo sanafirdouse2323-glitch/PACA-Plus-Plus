@@ -344,16 +344,6 @@ class Settings:
             raise ConfigurationError(
                 "PACA_OPA_TLS_CA_PEM is required for the Railway private OPA endpoint."
             )
-        if opa_host == "opa.railway.internal" and (
-            opa_oauth_token_url is None
-            or opa_oauth_resource is None
-            or opa_oauth_scope is None
-            or "opa.decide" not in opa_oauth_scope.split()
-        ):
-            raise ConfigurationError(
-                "Railway private OPA requires PACA_OPA_OAUTH_* client credentials, "
-                "an audience-bound resource, and the opa.decide scope."
-            )
         try:
             opa_port = opa_parts.port
         except ValueError as exc:
