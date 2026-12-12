@@ -397,7 +397,7 @@ SELECT ns.nspname AS routine_schema,
        ], NULL) AS referenced_names
 FROM pg_proc AS proc
 JOIN pg_namespace AS ns ON ns.oid = proc.pronamespace
-JOIN pg_language AS proc_language ON language.oid = proc.prolang
+JOIN pg_language AS proc_language ON proc_language.oid = proc.prolang
 WHERE ns.nspname NOT LIKE 'pg_%'
   AND ns.nspname <> 'information_schema'
   AND (
