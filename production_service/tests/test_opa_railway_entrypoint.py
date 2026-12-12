@@ -82,8 +82,8 @@ def test_railway_auth_config_rejects_duplicate_json_keys():
 def test_runtime_data_preserves_application_policy_revision():
     base = {"paca": {"meta": {"revision": "sha256:" + "a" * 64}}}
     merged = entrypoint.build_runtime_data(base, valid_config())
-    assert merged["paca"] == base["paca"]
-    assert merged["paca_opa_auth"] == valid_config()
+    assert "paca" not in merged
+    assert merged == {"paca_opa_auth": valid_config()}
     assert "paca_opa_auth" not in base
 
 

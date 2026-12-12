@@ -107,9 +107,9 @@ def build_runtime_data(base_data: dict[str, object], auth_config: dict[str, obje
     revision = meta.get("revision") if isinstance(meta, dict) else None
     if not isinstance(revision, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", revision):
         raise StartupConfigurationError("application_policy_revision_invalid")
-    result = dict(base_data)
-    result["paca_opa_auth"] = auth_config
-    return result
+    # /bundle/data.json is already loaded by OPA. Write only the separate
+    # authentication subtree to avoid duplicate/conflicting policy metadata.
+    return {"paca_opa_auth": auth_config}
 
 
 def _decode_pem(name: str, value: str, expected_header: str) -> bytes:
