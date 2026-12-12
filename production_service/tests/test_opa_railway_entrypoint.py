@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import importlib.util
 import pathlib
 
@@ -17,6 +18,11 @@ entrypoint = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(entrypoint)
 
 
+def base64url_uint(value: int) -> str:
+    raw = value.to_bytes((value.bit_length() + 7) // 8, "big")
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
 def valid_config() -> dict:
     return {
         "issuer": "https://identity.example.org/",
@@ -29,8 +35,8 @@ def valid_config() -> dict:
                 "kid": "paca-key-1",
                 "alg": "RS256",
                 "use": "sig",
-                "n": "uQ",
-                "e": "AQAB",
+                "n": base64url_uint((1 << 2047) | 0x1B),
+                "e": base64url_uint(65537),
             }]
         },
     }
@@ -39,6 +45,32 @@ def valid_config() -> dict:
 def test_railway_auth_config_accepts_public_rs256_jwks():
     result = entrypoint.validate_auth_config(__import__("json").dumps(valid_config()))
     assert result == valid_config()
+
+
+@pytest.mark.parametrize(
+    ("modulus", "error"),
+    [
+        (1 << 1023 | 1, "jwks_modulus_size_invalid"),
+        ((1 << 2047) | 0x1A, "jwks_modulus_must_be_odd"),
+        ((1 << 8192) | 1, "jwks_modulus_size_invalid"),
+    ],
+)
+def test_railway_auth_config_rejects_weak_or_invalid_rsa_modulus(modulus, error):
+    config = valid_config()
+    config["jwks"]["keys"][0]["n"] = base64url_uint(modulus)
+    with pytest.raises(entrypoint.StartupConfigurationError, match=error):
+        entrypoint.validate_auth_config(__import__("json").dumps(config))
+
+
+def test_railway_auth_config_rejects_noncanonical_modulus_and_weak_exponent():
+    config = valid_config()
+    config["jwks"]["keys"][0]["n"] = "***"
+    with pytest.raises(entrypoint.StartupConfigurationError, match="jwks_modulus_base64url_invalid"):
+        entrypoint.validate_auth_config(__import__("json").dumps(config))
+    config = valid_config()
+    config["jwks"]["keys"][0]["e"] = base64url_uint(3)
+    with pytest.raises(entrypoint.StartupConfigurationError, match="jwks_exponent_invalid"):
+        entrypoint.validate_auth_config(__import__("json").dumps(config))
 
 
 def test_railway_auth_config_rejects_missing_jwks_keys():
