@@ -902,19 +902,23 @@ def test_registry_routine_inventory_rejects_signature_drift_and_dependents() -> 
         "return_type_relation": "public.ai_applications",
         "dependent_objects": [],
     }
-    migration._validate_legacy_routine_inventory([register])
+    legacy_shape = {
+        "ai_applications_old_shape": True,
+        "ai_application_reviews_old_shape": True,
+    }
+    migration._validate_legacy_routine_inventory([register], legacy_shape)
     drifted = {**register, "identity_arguments": "p_tenant_id uuid"}
     with pytest.raises(
         migration.MigrationError,
         match="legacy_registry_routine_signature_review_required",
     ):
-        migration._validate_legacy_routine_inventory([drifted])
+        migration._validate_legacy_routine_inventory([drifted], legacy_shape)
     dependent = {**register, "dependent_objects": ["view public.legacy_consumer"]}
     with pytest.raises(
         migration.MigrationError,
         match="legacy_registry_routine_dependents_review_required",
     ):
-        migration._validate_legacy_routine_inventory([dependent])
+        migration._validate_legacy_routine_inventory([dependent], legacy_shape)
 \n\ndef test_environment_allowlist_excludes_unrelated_secrets(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
