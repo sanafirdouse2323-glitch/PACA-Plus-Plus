@@ -10,7 +10,7 @@ ADD --checksum=sha256:180f52928b6463ea98c00888bcc2b099cfe2a0bbe1ba167d30c3fe9a1e
 
 FROM opa-${TARGETARCH} AS selected-opa
 
-FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS runtime
+FROM python:3.13-slim@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90 AS runtime
 
 RUN groupadd --system --gid 10001 opa \
     && useradd --system --uid 10001 --gid opa --home-dir /nonexistent --shell /usr/sbin/nologin opa \
