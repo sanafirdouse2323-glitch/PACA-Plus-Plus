@@ -156,7 +156,7 @@ CREATE FUNCTION public.paca_register_ai_application(
 RETURNS SETOF public.ai_applications
 LANGUAGE sql
 SECURITY DEFINER
-AS $ SELECT * FROM public.ai_applications WHERE false $;
+AS 'SELECT * FROM public.ai_applications WHERE false';
 
 CREATE FUNCTION public.paca_review_ai_application(
   p_tenant_id text, p_reviewer_subject text, p_application_id uuid,
@@ -165,7 +165,7 @@ CREATE FUNCTION public.paca_review_ai_application(
 RETURNS SETOF public.ai_applications
 LANGUAGE sql
 SECURITY DEFINER
-AS $ SELECT * FROM public.ai_applications WHERE false $;
+AS 'SELECT * FROM public.ai_applications WHERE false';
 
 CREATE FUNCTION public.paca_lock_ai_application_for_execution(
   p_tenant_id text, p_application_id uuid
@@ -173,18 +173,18 @@ CREATE FUNCTION public.paca_lock_ai_application_for_execution(
 RETURNS TABLE (application_id text, status text)
 LANGUAGE sql
 SECURITY DEFINER
-AS $ SELECT application.application_id, application.status
-      FROM public.ai_applications AS application WHERE false $;
+AS 'SELECT application.application_id, application.status
+      FROM public.ai_applications AS application WHERE false';
 
 CREATE FUNCTION public.paca_guard_ai_application_update()
 RETURNS trigger
 LANGUAGE plpgsql
-AS $ BEGIN PERFORM 1 FROM public.ai_applications WHERE false; RETURN NEW; END $;
+AS 'BEGIN PERFORM 1 FROM public.ai_applications WHERE false; RETURN NEW; END';
 
 CREATE FUNCTION public.paca_reject_ai_application_review_mutation()
 RETURNS trigger
 LANGUAGE plpgsql
-AS $ BEGIN PERFORM 1 FROM public.ai_application_reviews WHERE false; RAISE EXCEPTION 'legacy review is immutable'; END $;
+AS 'BEGIN PERFORM 1 FROM public.ai_application_reviews WHERE false; RAISE EXCEPTION ''legacy review is immutable''; END';
 
 CREATE TRIGGER legacy_ai_applications_guard
   BEFORE UPDATE ON public.ai_applications
