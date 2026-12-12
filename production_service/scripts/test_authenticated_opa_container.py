@@ -185,6 +185,29 @@ def main() -> None:
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
+            decoded_token = subprocess.run(
+                [
+                    "docker", "exec", name, "/usr/local/bin/opa", "eval",
+                    "--format=json",
+                    "--input", "/tmp/authz-input.json",
+                    "io.jwt.decode(input.identity)",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+            signature_valid = subprocess.run(
+                [
+                    "docker", "exec", name, "/usr/local/bin/opa", "eval",
+                    "--format=json",
+                    "--data", "/run/opa/data.json",
+                    "--input", "/tmp/authz-input.json",
+                    'io.jwt.verify_rs256(input.identity, json.marshal(data.paca_opa_auth.jwks))',
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
             verified_claims = subprocess.run(
                 [
                     "docker", "exec", name, "/usr/local/bin/opa", "eval",
@@ -218,7 +241,8 @@ def main() -> None:
             if valid_status != 200:
                 raise SystemExit(
                     "OPA rejected a valid RFC 9068 test JWT "
-                    f"(status={valid_status}); verified_claims={verified_claims}; "
+                    f"(status={valid_status}); decoded_token={decoded_token}; "
+                    f"signature_valid={signature_valid}; verified_claims={verified_claims}; "
                     f"allow_decision={authz_decision}; body={response[:2048]!r}"
                 )
             payload = json.loads(response)
