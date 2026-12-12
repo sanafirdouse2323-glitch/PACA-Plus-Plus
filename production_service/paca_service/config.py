@@ -204,6 +204,7 @@ class Settings:
     api_bearer_token: str | None = field(repr=False)
     file_root: str | None
     database_sslrootcert_pem: str = field(default="", repr=False)
+    opa_tls_ca_pem: str | None = field(default=None, repr=False)
     jwt_token_use_claim: str = "token_use"
     jwt_expected_token_use: str = "access"
     jwt_claim_namespace: str | None = None
@@ -313,6 +314,24 @@ class Settings:
         ) = _oauth_client_configuration(
             env, "PACA_OPA", static_token=opa_bearer_token
         )
+        opa_tls_ca_pem = env.get("PACA_OPA_TLS_CA_PEM", "").strip() or None
+        if opa_tls_ca_pem:
+            if (
+                "-----BEGIN CERTIFICATE-----" not in opa_tls_ca_pem
+                or "PRIVATE KEY" in opa_tls_ca_pem
+            ):
+                raise ConfigurationError(
+                    "PACA_OPA_TLS_CA_PEM must contain CA certificates only, not a private key."
+                )
+            if urlsplit(opa_url).scheme != "https":
+                raise ConfigurationError("PACA_OPA_TLS_CA_PEM requires an HTTPS OPA URL.")
+            try:
+                ca_context = ssl.create_default_context()
+                ca_context.load_verify_locations(cadata=opa_tls_ca_pem)
+            except (ssl.SSLError, ValueError, TypeError) as exc:
+                raise ConfigurationError(
+                    "PACA_OPA_TLS_CA_PEM must contain valid PEM-encoded CA certificates."
+                ) from exc
         opa_parts = urlsplit(opa_url)
         opa_host = (opa_parts.hostname or "").lower().rstrip(".")
         is_private_opa = is_trusted_private_opa_url(opa_url)
@@ -546,6 +565,7 @@ class Settings:
             api_bearer_token=api_bearer_token,
             file_root=env.get("PACA_FILE_ROOT", "").strip() or None,
             database_sslrootcert_pem=database_sslrootcert_pem,
+            opa_tls_ca_pem=opa_tls_ca_pem,
             jwt_token_use_claim=token_use_claim,
             jwt_expected_token_use=expected_token_use,
             jwt_claim_namespace=claim_namespace,

@@ -45,11 +45,22 @@ PACA_OPA_OAUTH_CLIENT_ID=paca-opa-client
 PACA_OPA_OAUTH_CLIENT_SECRET=<injected-from-secret-manager>
 PACA_OPA_OAUTH_SCOPE=opa.decide
 PACA_OPA_OAUTH_RESOURCE=https://opa.example.org/
+# Optional only for a private CA-signed OPA endpoint; public CA trust is used otherwise.
+# Paste the PEM-encoded CA certificate bundle, never a private key.
+PACA_OPA_TLS_CA_PEM=<PEM-encoded-CA-certificate-bundle>
 ```
+
+The API client keeps TLS hostname and certificate verification enabled. When
+`PACA_OPA_TLS_CA_PEM` is set, its public CA certificates are added to the
+system trust store for this OPA client; environment-provided CA overrides are
+not read. The certificate presented by OPA must contain the exact hostname in
+`PACA_OPA_URL` in its Subject Alternative Name (SAN). This setting is for
+server trust only; it does not enable client-certificate authentication or
+mTLS. Do not include a private key in this variable.
 
 The OAuth client sends the RFC 8707 `resource` parameter to the token endpoint. The authorization server must be configured to issue a JWT access token whose `aud` matches the resource indicator; the OPA policy validates the actual signed token claims rather than trusting the request parameter. Configure a separate client ID, client secret, scope and resource indicator for downstream APIs (`PACA_API_OAUTH_*`).
 
-Use one resource indicator per token. This example expects an RFC 9068-style JWT access token with `typ=at+JWT` (or `application/at+JWT`), RS256, issuer, audience, `client_id`, `sub`, `iat`, `exp` and a space-delimited `scope` claim. Opaque access tokens and providers that do not issue this profile need a separately reviewed introspection-based policy; do not silently decode an unverified JWT or accept a missing audience.
+Use one resource indicator per token. This example expects an RFC 9068-style JWT access token with `typ=at+jwt` (or `application/at+jwt`), RS256, issuer, audience, `client_id`, `sub`, `iat`, `exp` and a space-delimited `scope` claim. Opaque access tokens and providers that do not issue this profile need a separately reviewed introspection-based policy; do not silently decode an unverified JWT or accept a missing audience.
 
 This example does not implement token introspection/revocation, DPoP, mTLS-bound OAuth tokens or automatic JWKS retrieval. TLS protects the OPA endpoint; the OAuth/JWT policy authenticates the caller. A static `PACA_OPA_BEARER_TOKEN` requires a separate administrator-managed static-token policy and is not validated by this JWT profile example.
 

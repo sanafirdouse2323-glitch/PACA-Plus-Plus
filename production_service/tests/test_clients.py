@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 import json
+import ssl
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import httpx
 import jwt
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import NameOID
 from jwt.exceptions import PyJWKClientConnectionError
 
 from paca_service.auth import (
@@ -421,3 +425,62 @@ def test_opa_client_uses_automatically_refreshed_oauth_service_tokens():
         ]
     finally:
         client.close()
+
+
+
+def test_opa_client_loads_private_ca_without_disabling_hostname_or_chain_verification():
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    now = datetime.now(UTC)
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "PACA test CA")])
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(subject)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(minutes=1))
+        .not_valid_after(now + timedelta(days=365))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .sign(key, hashes.SHA256())
+    )
+    ca_pem = certificate.public_bytes(serialization.Encoding.PEM).decode("ascii")
+    client = OPAClient(
+        "https://opa.example.org",
+        "/v1/data/paca/authz/decision",
+        POLICY_REVISION,
+        bearer_token="test-opaque-service-token",
+        tls_ca_pem=ca_pem,
+    )
+    try:
+        assert client.tls_context is not None
+        assert client.tls_context.check_hostname is True
+        assert client.tls_context.verify_mode == ssl.CERT_REQUIRED
+    finally:
+        client.close()
+
+
+def test_opa_client_rejects_invalid_private_ca_and_ambiguous_injected_client():
+    invalid_pem = "-----BEGIN CERTIFICATE-----\\nYWJj\\n-----END CERTIFICATE-----"
+    with pytest.raises(ValueError, match="valid PEM certificates"):
+        OPAClient(
+            "https://opa.example.org",
+            "/v1/data/paca/authz/decision",
+            POLICY_REVISION,
+            bearer_token="test-opaque-service-token",
+            tls_ca_pem=invalid_pem,
+        )
+    injected = httpx.Client(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200))
+    )
+    try:
+        with pytest.raises(ValueError, match="TLS verification context directly"):
+            OPAClient(
+                "https://opa.example.org",
+                "/v1/data/paca/authz/decision",
+                POLICY_REVISION,
+                client=injected,
+                bearer_token="test-opaque-service-token",
+                tls_ca_pem=invalid_pem,
+            )
+    finally:
+        injected.close()

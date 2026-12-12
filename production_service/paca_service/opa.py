@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import ssl
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
@@ -41,6 +42,7 @@ class OPAClient:
         bearer_token: str | None = None,
         max_response_bytes: int = 1_000_000,
         token_provider: ClientCredentialsTokenProvider | None = None,
+        tls_ca_pem: str | None = None,
     ) -> None:
         parts = urlsplit(base_url)
         if parts.scheme not in {"http", "https"} or not parts.hostname:
@@ -74,6 +76,25 @@ class OPAClient:
             raise ValueError("OPA bearer token must be a non-whitespace string.")
         if not decision_path.startswith("/v1/data/") or "?" in decision_path or "#" in decision_path:
             raise ValueError("OPA decision path must use the OPA Data API without query or fragment.")
+        self.tls_context: ssl.SSLContext | None = None
+        if tls_ca_pem is not None:
+            if not isinstance(tls_ca_pem, str) or not tls_ca_pem.strip():
+                raise ValueError("OPA TLS CA bundle must be a non-empty PEM certificate bundle.")
+            if (
+                parts.scheme != "https"
+                or "-----BEGIN CERTIFICATE-----" not in tls_ca_pem
+                or "PRIVATE KEY" in tls_ca_pem
+            ):
+                raise ValueError("OPA TLS CA bundle requires HTTPS and certificate-only PEM.")
+            if client is not None:
+                raise ValueError(
+                    "configure the injected OPA HTTP client's TLS verification context directly."
+                )
+            try:
+                self.tls_context = ssl.create_default_context()
+                self.tls_context.load_verify_locations(cadata=tls_ca_pem)
+            except (ssl.SSLError, ValueError, TypeError) as exc:
+                raise ValueError("OPA TLS CA bundle must contain valid PEM certificates.") from exc
         if client is not None and client.follow_redirects:
             raise ValueError("OPA HTTP client must disable redirects.")
         if not isinstance(max_response_bytes, int) or isinstance(max_response_bytes, bool) or max_response_bytes < 1:
@@ -85,6 +106,7 @@ class OPAClient:
         self.max_response_bytes = max_response_bytes
         self.client = client or httpx.Client(
             timeout=httpx.Timeout(timeout_seconds),
+            verify=self.tls_context if self.tls_context is not None else True,
             follow_redirects=False,
             trust_env=False,
         )
