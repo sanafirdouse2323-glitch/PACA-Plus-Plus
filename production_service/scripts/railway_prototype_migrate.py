@@ -124,7 +124,7 @@ WITH routine_rows AS (
         ), '[]'::jsonb) AS dependent_objects
     FROM pg_proc AS proc
     JOIN pg_namespace AS ns ON ns.oid = proc.pronamespace
-    JOIN pg_language AS proc_language ON language.oid = proc.prolang
+    JOIN pg_language AS proc_language ON proc_language.oid = proc.prolang
     LEFT JOIN pg_type AS return_type ON return_type.oid = proc.prorettype
     LEFT JOIN pg_class AS return_relation ON return_relation.oid = return_type.typrelid
     LEFT JOIN pg_namespace AS return_ns ON return_ns.oid = return_relation.relnamespace
