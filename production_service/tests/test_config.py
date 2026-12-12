@@ -1,6 +1,12 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
+
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import NameOID
 
 from paca_service.config import ConfigurationError, Settings
 
@@ -19,6 +25,25 @@ def base_env(**overrides: str) -> dict[str, str]:
     }
     env.update(overrides)
     return env
+
+
+
+def make_ca_certificate_pem() -> str:
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    now = datetime.now(UTC)
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "PACA test CA")])
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(subject)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(minutes=1))
+        .not_valid_after(now + timedelta(days=365))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .sign(key, hashes.SHA256())
+    )
+    return certificate.public_bytes(serialization.Encoding.PEM).decode("ascii")
 
 
 def test_ai_application_registry_enforcement_defaults_to_legacy_compatible_false():
@@ -702,5 +727,38 @@ def test_metrics_token_must_not_reuse_hmac_key_case_insensitively():
                 PACA_METRICS_ENABLED="true",
                 PACA_METRICS_BEARER_TOKEN=token,
                 PACA_TENANT_CONTEXT_HMAC_KEY=("ab" * 32),
+            )
+        )
+
+
+def test_opa_private_ca_is_accepted_and_excluded_from_settings_repr():
+    ca_pem = make_ca_certificate_pem()
+    settings = Settings.from_env(
+        base_env(
+            PACA_OPA_URL="https://opa.example.org",
+            PACA_OPA_BEARER_TOKEN="test-opaque-service-token",
+            PACA_OPA_TLS_CA_PEM=ca_pem,
+        )
+    )
+    assert settings.opa_tls_ca_pem == ca_pem.strip()
+    assert ca_pem not in repr(settings)
+
+
+@pytest.mark.parametrize(
+    ("opa_url", "ca_pem", "message"),
+    [
+        ("http://opa:8181", "-----BEGIN CERTIFICATE-----\\nYWJj\\n-----END CERTIFICATE-----", "requires an HTTPS OPA URL"),
+        ("https://opa.example.org", "not-a-certificate", "CA certificates only"),
+        ("https://opa.example.org", "-----BEGIN CERTIFICATE-----\\nYWJj\\n-----END CERTIFICATE-----", "valid PEM-encoded CA certificates"),
+        ("https://opa.example.org", "-----BEGIN PRIVATE KEY-----\\nYWJj\\n-----END PRIVATE KEY-----", "CA certificates only"),
+    ],
+)
+def test_opa_tls_ca_rejects_insecure_or_invalid_material(opa_url, ca_pem, message):
+    with pytest.raises(ConfigurationError, match=message):
+        Settings.from_env(
+            base_env(
+                PACA_OPA_URL=opa_url,
+                PACA_OPA_BEARER_TOKEN="test-opaque-service-token",
+                PACA_OPA_TLS_CA_PEM=ca_pem,
             )
         )
