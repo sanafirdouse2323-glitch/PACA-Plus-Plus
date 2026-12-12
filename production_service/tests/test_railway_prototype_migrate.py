@@ -749,6 +749,7 @@ def test_migration_bundle_manifest_fails_closed_on_missing_file(tmp_path: pathli
         "railway_prototype_migrate.py",
         "Dockerfile.backup-runner",
         "audit_pre_upgrade_privileges.sql",
+        "audit_legacy_routine_definitions.sql",
         "000-runtime-role.sh",
         "003-tenant-context-key.sh",
     ):
