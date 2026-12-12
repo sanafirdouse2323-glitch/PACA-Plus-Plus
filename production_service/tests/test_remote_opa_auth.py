@@ -16,7 +16,7 @@ pytestmark = pytest.mark.skipif(
     os.getenv("PACA_RUN_REMOTE_OPA_AUTH_INTEGRATION") != "1",
     reason="explicit authenticated remote OPA integration stage only",
 )
-OPA_RESOURCE = "https://opa.example.org/"
+OPA_AUDIENCE = "https://opa.example.org/"
 POLICY_REVISION = json.loads(
     (Path(__file__).resolve().parents[1] / "opa" / "data.json").read_text(encoding="utf-8")
 )["paca"]["meta"]["revision"]
@@ -102,7 +102,7 @@ def test_remote_opa_authenticates_resource_bound_service_jwt_and_denies_bypasses
         "paca-opa-client",
         "integration-test-only-secret",
         scope="opa.decide",
-        resource=OPA_RESOURCE,
+        audience=OPA_AUDIENCE,
         client=oauth_http,
     )
     opa_http = httpx.Client(
@@ -127,7 +127,7 @@ def test_remote_opa_authenticates_resource_bound_service_jwt_and_denies_bypasses
             {
                 "grant_type": "client_credentials",
                 "scope": "opa.decide",
-                "resource": OPA_RESOURCE,
+                "audience": OPA_AUDIENCE,
             }
         ]
     finally:
