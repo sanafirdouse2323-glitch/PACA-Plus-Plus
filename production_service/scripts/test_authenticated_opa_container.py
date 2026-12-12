@@ -170,12 +170,57 @@ def main() -> None:
                     f"sanitized startup log follows:\\n{logs}"
                 )
             good = signed_token(signing_key, modulus, AUDIENCE)
+            diagnostic_input = root / "authz-input.json"
+            diagnostic_input.write_text(
+                json.dumps({
+                    "identity": good,
+                    "method": "POST",
+                    "path": ["v1", "data", "paca", "authz", "decision"],
+                }),
+                encoding="utf-8",
+            )
+            subprocess.run(
+                ["docker", "cp", str(diagnostic_input), f"{name}:/tmp/authz-input.json"],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            verified_claims = subprocess.run(
+                [
+                    "docker", "exec", name, "/usr/local/bin/opa", "eval",
+                    "--format=json",
+                    "--data", "/bundle/system.authz.rego",
+                    "--data", "/run/opa/data.json",
+                    "--input", "/tmp/authz-input.json",
+                    "data.system.authz.verified_claims",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+            authz_decision = subprocess.run(
+                [
+                    "docker", "exec", name, "/usr/local/bin/opa", "eval",
+                    "--format=json",
+                    "--data", "/bundle/system.authz.rego",
+                    "--data", "/run/opa/data.json",
+                    "--input", "/tmp/authz-input.json",
+                    "data.system.authz.allow",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
             bad_audience = signed_token(signing_key, modulus, "https://wrong.example.org/")
             if http_status(endpoint, context, bad_audience)[0] != 401:
                 raise SystemExit("OPA accepted a JWT with the wrong audience")
             valid_status, response = http_status(endpoint, context, good)
             if valid_status != 200:
-                raise SystemExit(f"OPA rejected a valid resource-bound JWT (status={valid_status})")
+                raise SystemExit(
+                    "OPA rejected a valid RFC 9068 test JWT "
+                    f"(status={valid_status}); verified_claims={verified_claims}; "
+                    f"allow_decision={authz_decision}; body={response[:2048]!r}"
+                )
             payload = json.loads(response)
             result = payload.get("result")
             if not isinstance(result, dict) or not isinstance(result.get("allow"), bool):
