@@ -2,7 +2,7 @@
 
 **Review scope:** `sanafirdouse2323-glitch/PACA-Plus-Plus` only.  
 
-**12 December follow-up:** PR #166 now has exact head `25c6df79d8f5a14a0584d459d58e81f5e27c3815` and all 18 check runs are complete/successful (16 GitHub Actions and two GitHub Advanced Security); it remains open, unmerged, and without submitted reviews. The Railway backend still has four online services and the same 16-change staged patch. The live API remains maintenance-only, OPA remains 1.21.3, and no API/OPA cutover or database migration was performed. The live database read-only audit reported one audit connection, no blocked queries/deadlocks, no invalid/unused indexes and no `pg_stat_statements` extension; query-level diagnostics are therefore limited. The separate demo project remains online and unchanged.
+**12 December follow-up:** At the time of the 12 December check, PR #166 was at head `25c6df79d8f5a14a0584d459d58e81f5e27c3815` and all 18 check runs were complete/successful (16 GitHub Actions and two GitHub Advanced Security). Later documentation-only commits advanced its head; the earlier green results do not validate the later head. PR #166 remains open, unmerged, and without submitted reviews. The Railway backend still has four online services and the same 16-change staged patch. The live API remains maintenance-only, OPA remains 1.21.3, and no API/OPA cutover or database migration was performed. The live database read-only audit reported one audit connection, no blocked queries/deadlocks, no invalid/unused indexes and no `pg_stat_statements` extension; query-level diagnostics are therefore limited. The separate demo project remains online and unchanged.
 
 
 ## Current verification snapshot — 11 December 2026 (main f7278e9)
