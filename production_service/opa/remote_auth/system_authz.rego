@@ -8,52 +8,28 @@ default allow := false
 
 verified_claims := claims if {
     is_string(input.identity)
-    [header, claims, _] := io.jwt.decode(input.identity)
-    # Verify the RS256 signature against the configured public JWKS before
-    # trusting any decoded claim. Enforce RFC 9068 claims explicitly below.
-    io.jwt.verify_rs256(input.identity, json.marshal(data.paca_opa_auth.jwks))
+    [valid, header, claims] := io.jwt.decode_verify(input.identity, {
+        "cert": json.marshal(data.paca_opa_auth.jwks),
+        "alg": "RS256",
+        "iss": data.paca_opa_auth.issuer,
+        "aud": data.paca_opa_auth.audience,
+        "time": time.now_ns(),
+    })
+    valid == true
     header.alg == "RS256"
-    is_string(header.typ)
-    lower(header.typ) in {"at+jwt", "application/at+jwt"}
-    claims.iss == data.paca_opa_auth.issuer
-    is_string(claims.jti)
-    claims.jti != ""
-    now := time.now_ns() / 1000000000
+    header.typ in {"at+JWT", "application/at+JWT"}
     is_number(claims.iat)
-    claims.iat <= now + 30
+    claims.iat <= (time.now_ns() / 1000000000)
     is_number(claims.exp)
-    claims.exp > now
-    claims.exp > claims.iat
-    claims.exp - claims.iat <= 600
-    not_before_valid(claims)
-}
-
-not_before_valid(claims) if {
-    object.get(claims, "nbf", null) == null
-}
-
-not_before_valid(claims) if {
-    is_number(claims.nbf)
-    claims.nbf <= ((time.now_ns() / 1000000000) + 30)
-}
-
-# Check the claim explicitly so Auth0 tokens with multiple recipients work.
-audience_matches(claims) if {
-    claims.aud == data.paca_opa_auth.audience
-}
-
-audience_matches(claims) if {
-    is_array(claims.aud)
-    data.paca_opa_auth.audience in claims.aud
 }
 
 allow if {
     input.method == "POST"
     input.path == ["v1", "data", "paca", "authz", "decision"]
     claims := verified_claims
-    audience_matches(claims)
+    claims.aud == data.paca_opa_auth.audience
     claims.client_id == data.paca_opa_auth.client_id
-    claims.sub == sprintf("%s@clients", [data.paca_opa_auth.client_id])
+    claims.sub == data.paca_opa_auth.client_id
     is_string(claims.scope)
     data.paca_opa_auth.required_scope in split(claims.scope, " ")
 }

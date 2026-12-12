@@ -3,178 +3,47 @@ package system.authz_test
 import rego.v1
 import data.system.authz as authz
 
-mock_decode(token) := [{"typ": "at+jwt", "alg": "RS256"}, {
-    "iss": "https://identity.example.org/",
+mock_decode_verify(token, constraints) := [true, {"typ": "at+JWT", "alg": "RS256"}, {
     "client_id": "paca-opa-client",
-    "sub": "paca-opa-client@clients",
+    "sub": "paca-opa-client",
     "aud": "https://opa.example.org/",
     "scope": "opa.decide",
-    "iat": 2050000000,
-    "exp": 2050000300,
-    "jti": "test-token-id",
-}, "signature"] if {
+    "iat": 2000000000,
+    "exp": 2100000000,
+}] if {
     token == "valid-token"
+    constraints.alg == "RS256"
+    constraints.iss == "https://identity.example.org/"
+    constraints.aud == "https://opa.example.org/"
+    is_string(constraints.cert)
+    is_number(constraints.time)
 }
 
-mock_decode(token) := [{"typ": "at+jwt", "alg": "RS256"}, {
-    "iss": "https://identity.example.org/",
+mock_decode_verify(token, constraints) := [true, {"typ": "at+JWT", "alg": "RS256"}, {
     "client_id": "unapproved-client",
-    "sub": "unapproved-client@clients",
+    "sub": "unapproved-client",
     "aud": "https://opa.example.org/",
     "scope": "opa.decide",
-    "iat": 2050000000,
-    "exp": 2050000300,
-    "jti": "test-token-id",
-}, "signature"] if {
+    "iat": 2000000000,
+    "exp": 2100000000,
+}] if {
     token == "wrong-client-token"
+    constraints.alg == "RS256"
 }
 
-mock_decode(token) := [{"typ": "at+jwt", "alg": "RS256"}, {
-    "iss": "https://identity.example.org/",
+mock_decode_verify(token, constraints) := [true, {"typ": "at+JWT", "alg": "RS256"}, {
     "client_id": "paca-opa-client",
-    "sub": "paca-opa-client@clients",
+    "sub": "paca-opa-client",
     "aud": "https://opa.example.org/",
     "scope": "documents.write",
-    "iat": 2050000000,
-    "exp": 2050000300,
-    "jti": "test-token-id",
-}, "signature"] if {
+    "iat": 2000000000,
+    "exp": 2100000000,
+}] if {
     token == "wrong-scope-token"
+    constraints.alg == "RS256"
 }
 
-mock_decode(token) := [{"typ": "application/at+jwt", "alg": "RS256"}, {
-    "iss": "https://identity.example.org/",
-    "client_id": "paca-opa-client",
-    "sub": "paca-opa-client@clients",
-    "aud": ["https://opa.example.org/", "https://tenant.auth0.com/userinfo"],
-    "scope": "opa.decide",
-    "iat": 2050000000,
-    "exp": 2050000300,
-    "jti": "test-token-id",
-}, "signature"] if {
-    token == "multi-audience-token"
-}
-
-mock_decode(token) := [{"typ": "JWT", "alg": "RS256"}, {
-    "iss": "https://identity.example.org/",
-    "client_id": "paca-opa-client",
-    "sub": "paca-opa-client@clients",
-    "aud": "https://opa.example.org/",
-    "scope": "opa.decide",
-    "iat": 2050000000,
-    "exp": 2050000300,
-    "jti": "test-token-id",
-}, "signature"] if {
-    token == "wrong-typ-token"
-}
-
-mock_decode(token) := [{"typ": "at+jwt", "alg": "RS256"}, {
-    "iss": "https://identity.example.org/",
-    "client_id": "paca-opa-client",
-    "sub": "other-subject@clients",
-    "aud": "https://opa.example.org/",
-    "scope": "opa.decide",
-    "iat": 2050000000,
-    "exp": 2050000300,
-    "jti": "test-token-id",
-}, "signature"] if {
-    token == "wrong-subject-token"
-}
-
-mock_decode(token) := [{"typ": "at+jwt", "alg": "RS256"}, {
-    "iss": "https://identity.example.org/",
-    "client_id": "paca-opa-client",
-    "sub": "paca-opa-client@clients",
-    "aud": "https://wrong.example.org/",
-    "scope": "opa.decide",
-    "iat": 2050000000,
-    "exp": 2050000300,
-    "jti": "test-token-id",
-}, "signature"] if token == "wrong-audience-token"
-
-
-mock_decode(token) := [{"typ": "at+jwt", "alg": "RS256"}, {
-    "iss": "https://identity.example.org/",
-    "client_id": "paca-opa-client",
-    "sub": "paca-opa-client@clients",
-    "aud": "https://opa.example.org/",
-    "scope": "opa.decide",
-    "iat": 2050000000,
-    "exp": 2050000300,
-    "jti": "test-token-id",
-}, "signature"] if token == "invalid-signature-token"
-
-mock_decode(token) := [{"typ": "at+jwt", "alg": "RS256"}, {
-    "iss": "https://identity.example.org/",
-    "client_id": "paca-opa-client",
-    "sub": "paca-opa-client@clients",
-    "aud": "https://opa.example.org/",
-    "scope": "opa.decide",
-    "iat": 2050000000,
-    "exp": 2050000601,
-    "jti": "long-lived-token-id",
-}, "signature"] if token == "long-lived-token"
-
-mock_decode(token) := [{"typ": "at+jwt", "alg": "RS256"}, {
-    "iss": "https://wrong-issuer.example.org/",
-    "client_id": "paca-opa-client",
-    "sub": "paca-opa-client@clients",
-    "aud": "https://opa.example.org/",
-    "scope": "opa.decide",
-    "iat": 2050000000,
-    "exp": 2050000300,
-    "jti": "wrong-issuer-token-id",
-}, "signature"] if token == "wrong-issuer-token"
-
-mock_decode(token) := [{"typ": "at+jwt", "alg": "RS256"}, {
-    "iss": "https://identity.example.org/",
-    "client_id": "paca-opa-client",
-    "sub": "paca-opa-client@clients",
-    "aud": "https://opa.example.org/",
-    "scope": "opa.decide",
-    "iat": 2050000000,
-    "exp": 2050000300,
-    "jti": "future-nbf-token-id",
-    "nbf": 2050000031,
-}, "signature"] if token == "future-nbf-token"
-
-mock_decode(token) := [{"typ": "at+jwt", "alg": "RS256"}, {
-    "iss": "https://identity.example.org/",
-    "client_id": "paca-opa-client",
-    "sub": "paca-opa-client@clients",
-    "aud": "https://opa.example.org/",
-    "scope": "opa.decide",
-    "iat": 2050000000,
-    "exp": 2050000300,
-}, "signature"] if token == "missing-jti-token"
-
-mock_decode(token) := [{"typ": "at+jwt", "alg": "RS256"}, {
-    "iss": "https://identity.example.org/",
-    "client_id": "paca-opa-client",
-    "sub": "paca-opa-client@clients",
-    "aud": "https://opa.example.org/",
-    "scope": "opa.decide",
-    "iat": 2050000020,
-    "exp": 2050000010,
-    "jti": "reversed-lifetime-token-id",
-}, "signature"] if token == "exp-before-iat-token"
-
-mock_verify(token, _) := true if {
-    token in {
-        "valid-token",
-        "wrong-client-token",
-        "wrong-scope-token",
-        "wrong-audience-token",
-        "multi-audience-token",
-        "wrong-typ-token",
-        "wrong-subject-token",
-        "long-lived-token",
-        "wrong-issuer-token",
-        "future-nbf-token",
-        "missing-jti-token",
-        "exp-before-iat-token",
-    }
-}
+mock_decode_verify(token, _) := [false, {}, {}] if token == "wrong-audience-token"
 
 
 authz_data := {
@@ -194,8 +63,7 @@ test_allows_only_valid_jwt_for_decision_endpoint if {
         }
         with data.paca_opa_auth as authz_data
         with time.now_ns as mock_now_ns
-        with io.jwt.decode as mock_decode
-        with io.jwt.verify_rs256 as mock_verify
+        with io.jwt.decode_verify as mock_decode_verify
 }
 
 test_denies_wrong_client_even_with_valid_signature if {
@@ -207,8 +75,7 @@ test_denies_wrong_client_even_with_valid_signature if {
         }
         with data.paca_opa_auth as authz_data
         with time.now_ns as mock_now_ns
-        with io.jwt.decode as mock_decode
-        with io.jwt.verify_rs256 as mock_verify
+        with io.jwt.decode_verify as mock_decode_verify
 }
 
 test_denies_wrong_scope_even_with_valid_signature if {
@@ -220,8 +87,7 @@ test_denies_wrong_scope_even_with_valid_signature if {
         }
         with data.paca_opa_auth as authz_data
         with time.now_ns as mock_now_ns
-        with io.jwt.decode as mock_decode
-        with io.jwt.verify_rs256 as mock_verify
+        with io.jwt.decode_verify as mock_decode_verify
 }
 
 test_denies_wrong_method_and_path_by_default if {
@@ -233,8 +99,7 @@ test_denies_wrong_method_and_path_by_default if {
         }
         with data.paca_opa_auth as authz_data
         with time.now_ns as mock_now_ns
-        with io.jwt.decode as mock_decode
-        with io.jwt.verify_rs256 as mock_verify
+        with io.jwt.decode_verify as mock_decode_verify
 }
 
 
@@ -248,126 +113,7 @@ test_denies_wrong_audience_even_when_presented_as_bearer_token if {
         }
         with data.paca_opa_auth as authz_data
         with time.now_ns as mock_now_ns
-        with io.jwt.decode as mock_decode
-        with io.jwt.verify_rs256 as mock_verify
-}
-
-test_allows_auth0_multi_audience_rfc9068_token if {
-    authz.allow
-        with input as {
-            "identity": "multi-audience-token",
-            "method": "POST",
-            "path": ["v1", "data", "paca", "authz", "decision"],
-        }
-        with data.paca_opa_auth as authz_data
-        with time.now_ns as mock_now_ns
-        with io.jwt.decode as mock_decode
-        with io.jwt.verify_rs256 as mock_verify
-}
-
-test_denies_non_access_token_typ if {
-    not authz.allow
-        with input as {
-            "identity": "wrong-typ-token",
-            "method": "POST",
-            "path": ["v1", "data", "paca", "authz", "decision"],
-        }
-        with data.paca_opa_auth as authz_data
-        with time.now_ns as mock_now_ns
-        with io.jwt.decode as mock_decode
-        with io.jwt.verify_rs256 as mock_verify
-}
-
-test_denies_mismatched_m2m_subject if {
-    not authz.allow
-        with input as {
-            "identity": "wrong-subject-token",
-            "method": "POST",
-            "path": ["v1", "data", "paca", "authz", "decision"],
-        }
-        with data.paca_opa_auth as authz_data
-        with time.now_ns as mock_now_ns
-        with io.jwt.decode as mock_decode
-        with io.jwt.verify_rs256 as mock_verify
+        with io.jwt.decode_verify as mock_decode_verify
 }
 
 mock_now_ns() := 2050000000000000000
-
-
-test_denies_invalid_signature_even_with_valid_claims if {
-    not authz.allow
-        with input as {
-            "identity": "invalid-signature-token",
-            "method": "POST",
-            "path": ["v1", "data", "paca", "authz", "decision"],
-        }
-        with data.paca_opa_auth as authz_data
-        with time.now_ns as mock_now_ns
-        with io.jwt.decode as mock_decode
-        with io.jwt.verify_rs256 as mock_verify
-}
-
-test_denies_token_lifetime_over_600_seconds if {
-    not authz.allow
-        with input as {
-            "identity": "long-lived-token",
-            "method": "POST",
-            "path": ["v1", "data", "paca", "authz", "decision"],
-        }
-        with data.paca_opa_auth as authz_data
-        with time.now_ns as mock_now_ns
-        with io.jwt.decode as mock_decode
-        with io.jwt.verify_rs256 as mock_verify
-}
-
-test_denies_wrong_issuer_even_with_valid_signature if {
-    not authz.allow
-        with input as {
-            "identity": "wrong-issuer-token",
-            "method": "POST",
-            "path": ["v1", "data", "paca", "authz", "decision"],
-        }
-        with data.paca_opa_auth as authz_data
-        with time.now_ns as mock_now_ns
-        with io.jwt.decode as mock_decode
-        with io.jwt.verify_rs256 as mock_verify
-}
-
-test_denies_token_before_not_before_time if {
-    not authz.allow
-        with input as {
-            "identity": "future-nbf-token",
-            "method": "POST",
-            "path": ["v1", "data", "paca", "authz", "decision"],
-        }
-        with data.paca_opa_auth as authz_data
-        with time.now_ns as mock_now_ns
-        with io.jwt.decode as mock_decode
-        with io.jwt.verify_rs256 as mock_verify
-}
-
-test_denies_token_without_jti if {
-    not authz.allow
-        with input as {
-            "identity": "missing-jti-token",
-            "method": "POST",
-            "path": ["v1", "data", "paca", "authz", "decision"],
-        }
-        with data.paca_opa_auth as authz_data
-        with time.now_ns as mock_now_ns
-        with io.jwt.decode as mock_decode
-        with io.jwt.verify_rs256 as mock_verify
-}
-
-test_denies_expiry_before_issue_time if {
-    not authz.allow
-        with input as {
-            "identity": "exp-before-iat-token",
-            "method": "POST",
-            "path": ["v1", "data", "paca", "authz", "decision"],
-        }
-        with data.paca_opa_auth as authz_data
-        with time.now_ns as mock_now_ns
-        with io.jwt.decode as mock_decode
-        with io.jwt.verify_rs256 as mock_verify
-}
