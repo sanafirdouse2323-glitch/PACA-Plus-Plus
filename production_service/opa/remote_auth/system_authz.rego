@@ -10,16 +10,16 @@ verified_claims := claims if {
     is_string(input.identity)
     [header, claims, _] := io.jwt.decode(input.identity)
     # Verify the RS256 signature against the configured public JWKS before
-    # trusting any decoded claim. Keep issuer and temporal checks explicit
-    # because decode_verify rejects a valid test token with this supported
-    # JWKS form even though verify_rs256 accepts the same JWKS and signature.
+    # trusting any decoded claim. Enforce RFC 9068 claims explicitly below.
     io.jwt.verify_rs256(input.identity, json.marshal(data.paca_opa_auth.jwks))
     header.alg == "RS256"
     is_string(header.typ)
     lower(header.typ) in {"at+jwt", "application/at+jwt"}
     claims.iss == data.paca_opa_auth.issuer
+    is_string(claims.jti)
+    claims.jti != ""
     is_number(claims.iat)
-    claims.iat <= (time.now_ns() / 1000000000)
+    claims.iat <= ((time.now_ns() / 1000000000) + 30)
     is_number(claims.exp)
     claims.exp > (time.now_ns() / 1000000000)
     not_before_valid(claims)
@@ -31,7 +31,7 @@ not_before_valid(claims) if {
 
 not_before_valid(claims) if {
     is_number(claims.nbf)
-    claims.nbf <= (time.now_ns() / 1000000000)
+    claims.nbf <= ((time.now_ns() / 1000000000) + 30)
 }
 
 # Check the claim explicitly so Auth0 tokens with multiple recipients work.
