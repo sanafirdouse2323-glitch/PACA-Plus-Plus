@@ -82,7 +82,8 @@ The authorization policy checks all of the following before permitting the OPA D
 - RFC 9068 access-token type: `at+jwt` or `application/at+jwt` (case-insensitive media-type comparison). A normal ID token or an Auth0-profile token is not accepted.
 - `client_id` exactly matches the dedicated M2M application's Client ID.
 - `sub` exactly matches Auth0's client-credentials subject form `<client_id>@clients`.
-- `iat` and `exp` time checks pass.
+- Required RFC 9068 `jti` is present and non-empty.
+- `iat` and `exp` time checks pass; an optional `nbf` must also pass.
 - The space-delimited `scope` claim contains `opa.decide`.
 - The HTTP request is `POST /v1/data/paca/authz/decision`. Every other OPA API route is denied by default.
 
