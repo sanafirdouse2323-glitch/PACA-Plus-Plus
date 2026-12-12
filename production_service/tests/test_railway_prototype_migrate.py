@@ -777,7 +777,21 @@ def test_preflight_is_the_default_and_never_runs_migrations(
         if label == "read_only_privilege_inventory":
             return "=== inventory ===\\nrole=paca_runtime\\n"
         if label == "legacy_routine_definition_preflight":
-            return json.dumps([{"routine_schema":"public","routine_name":"paca_register_ai_application","identity_arguments":"p_tenant_id text, p_actor_subject text, p_application_id uuid, p_workload_subject text, p_name text, p_owner_subject text, p_department_id text, p_provider text, p_model text, p_purpose text, p_environment text, p_data_scopes jsonb","return_type":"SETOF ai_applications","return_type_oid":12345,"return_type_relation":"public.ai_applications","returns_set":true,"routine_kind":"f","language":"plpgsql","routine_owner":"postgres","security_definer":true,"dependent_objects":[],"definition":"CREATE FUNCTION paca_register_ai_application() RETURNS SETOF public.ai_applications AS $ SELECT 1 $ LANGUAGE SQL"}]) + "\n"
+            return json.dumps([{
+                "routine_schema": "public",
+                "routine_name": "paca_register_ai_application",
+                "identity_arguments": "p_tenant_id text, p_actor_subject text, p_application_id uuid, p_workload_subject text, p_name text, p_owner_subject text, p_department_id text, p_provider text, p_model text, p_purpose text, p_environment text, p_data_scopes jsonb",
+                "return_type": "SETOF ai_applications",
+                "return_type_oid": 12345,
+                "return_type_relation": "public.ai_applications",
+                "returns_set": True,
+                "routine_kind": "f",
+                "language": "plpgsql",
+                "routine_owner": "postgres",
+                "security_definer": True,
+                "dependent_objects": [],
+                "definition": "CREATE FUNCTION paca_register_ai_application() RETURNS SETOF public.ai_applications AS $ SELECT 1 $ LANGUAGE SQL",
+            }]) + "\\n"
         if label == "legacy_row_count_preflight":
             return json.dumps({
                 "incidents": 4,
@@ -857,7 +871,7 @@ def test_preflight_is_the_default_and_never_runs_migrations(
     assert result["stored_routine_inventory"][0]["routine_name"] == "paca_register_ai_application"
     assert "definition" not in result["stored_routine_inventory"][0]
     assert result["stored_routine_inventory"][0]["definition_sha256"] == hashlib.sha256(
-        "CREATE FUNCTION paca_register_ai_application() RETURNS SETOF public.ai_applications AS $ SELECT 1 $ LANGUAGE SQL".encode("utf-8")
+        b"CREATE FUNCTION paca_register_ai_application() RETURNS SETOF public.ai_applications AS $ SELECT 1 $ LANGUAGE SQL"
     ).hexdigest()
     assert len(result["preflight_sha256"]) == 64
     assert len(result["migration_bundle_sha256"]) == 64
