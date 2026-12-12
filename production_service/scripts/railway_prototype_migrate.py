@@ -1018,9 +1018,11 @@ def _routine_definition_report(value: str) -> list[dict]:
     for row in rows:
         if (
             not required_fields.issubset(row)
-            or not isinstance(row.get("definition"), str)
-            or not isinstance(row.get("identity_arguments"), str)
+            or not isinstance(row.get("routine_schema"), str)
             or not isinstance(row.get("routine_name"), str)
+            or not isinstance(row.get("definition"), str)
+            or not row.get("definition")
+            or not isinstance(row.get("identity_arguments"), str)
             or (row.get("return_type") is not None and not isinstance(row.get("return_type"), str))
             or not isinstance(row.get("dependent_objects"), list)
         ):
@@ -1044,6 +1046,10 @@ def _validate_legacy_routine_inventory(rows: list[dict], registry_shape: dict) -
         or registry_shape.get("ai_application_reviews_old_shape")
     ):
         return
+
+    # The legacy upgrade has a known five-routine contract. A partial catalogue
+    # result or an overload outside the reviewed signatures is not a safe basis
+    # for dropping/replacing functions, even when every row returned is valid.
     expected_signatures = {
         "paca_register_ai_application": (
             "p_tenant_id text, p_actor_subject text, p_application_id uuid, "
@@ -1058,29 +1064,58 @@ def _validate_legacy_routine_inventory(rows: list[dict], registry_shape: dict) -
         "paca_lock_ai_application_for_execution": (
             "p_tenant_id text, p_application_id uuid"
         ),
+        "paca_guard_ai_application_update": "",
+        "paca_reject_ai_application_review_mutation": "",
     }
-    replaceable = set(expected_signatures)
+    expected_names = set(expected_signatures)
+    observed: dict[str, list[dict]] = {}
     for row in rows:
-        name = row["routine_name"]
-        if name in expected_signatures:
-            if row["identity_arguments"] != expected_signatures[name]:
-                raise MigrationError("legacy_registry_routine_signature_review_required")
-            if name in replaceable and row["dependent_objects"]:
-                raise MigrationError("legacy_registry_routine_dependents_review_required")
-            if name in {
-                "paca_register_ai_application",
-                "paca_review_ai_application",
-            } and row["return_type_relation"] != "public.ai_applications":
-                raise MigrationError("legacy_registry_routine_return_type_review_required")
-            if name == "paca_lock_ai_application_for_execution" and row["return_type"] not in {
-                "TABLE(application_id text, status text)",
-                "TABLE(application_id uuid, status text)",
-            }:
-                raise MigrationError("legacy_registry_routine_return_type_review_required")
+        name = row.get("routine_name")
+        if name in expected_names:
+            observed.setdefault(name, []).append(row)
+    if set(observed) != expected_names:
+        raise MigrationError("legacy_registry_routine_inventory_incomplete")
+    if any(len(matches) != 1 for matches in observed.values()):
+        raise MigrationError("legacy_registry_routine_inventory_ambiguous")
+
+    replaceable = {
+        "paca_register_ai_application",
+        "paca_review_ai_application",
+        "paca_lock_ai_application_for_execution",
+    }
+    for name, matches in observed.items():
+        row = matches[0]
+        if row.get("routine_schema") != "public" or row.get("routine_kind") != "f":
+            raise MigrationError("legacy_registry_routine_identity_review_required")
+        if row["identity_arguments"] != expected_signatures[name]:
+            raise MigrationError("legacy_registry_routine_signature_review_required")
+        if (
+            not isinstance(row.get("definition_bytes"), int)
+            or row["definition_bytes"] <= 0
+            or not re.fullmatch(r"[0-9a-f]{64}", str(row.get("definition_sha256", "")))
+        ):
+            raise MigrationError("legacy_registry_routine_definition_fingerprint_required")
+        if name in replaceable and row["dependent_objects"]:
+            raise MigrationError("legacy_registry_routine_dependents_review_required")
         if name in {
-            "paca_guard_ai_application_update",
-            "paca_reject_ai_application_review_mutation",
-        } and row["return_type"] != "trigger":
+            "paca_register_ai_application",
+            "paca_review_ai_application",
+        }:
+            if (
+                row["return_type_relation"] != "public.ai_applications"
+                or row["returns_set"] is not True
+            ):
+                raise MigrationError("legacy_registry_routine_return_type_review_required")
+        elif name == "paca_lock_ai_application_for_execution":
+            if (
+                row["return_type"] not in {
+                    "TABLE(application_id text, status text)",
+                    "TABLE(application_id uuid, status text)",
+                }
+                or row["returns_set"] is not True
+            ):
+                raise MigrationError("legacy_registry_routine_return_type_review_required")
+        elif row["return_type"] != "trigger" or row["returns_set"] is not False:
             raise MigrationError("legacy_registry_trigger_routine_return_type_review_required")
 
 
