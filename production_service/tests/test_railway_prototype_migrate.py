@@ -709,6 +709,7 @@ def test_migration_bundle_manifest_binds_all_execution_inputs(tmp_path: pathlib.
     (tmp_path / "railway_prototype_migrate.py").write_text("helper-v1", encoding="utf-8")
     (tmp_path / "Dockerfile.backup-runner").write_text("docker-v1", encoding="utf-8")
     (tmp_path / "audit_pre_upgrade_privileges.sql").write_text("inventory-v1", encoding="utf-8")
+    (tmp_path / "audit_legacy_routine_definitions.sql").write_text("routine-inventory-v1", encoding="utf-8")
     (tmp_path / "000-runtime-role.sh").write_text("role-v1", encoding="utf-8")
     (tmp_path / "003-tenant-context-key.sh").write_text("key-v1", encoding="utf-8")
     for name, _path in migration.MIGRATIONS:
@@ -718,7 +719,8 @@ def test_migration_bundle_manifest_binds_all_execution_inputs(tmp_path: pathlib.
     helper_path = tmp_path / "railway_prototype_migrate.py"
     manifest, digest, contents = migration._migration_bundle_manifest(tmp_path, helper_path)
     assert contents["migrations/schema.sql"] == b"schema-v1"
-    assert len(manifest) == 14
+    assert contents["preflight/audit_legacy_routine_definitions.sql"] == b"routine-inventory-v1"
+    assert len(manifest) == 15
     assert len(digest) == 64
     assert manifest[0]["path"] == "helper/railway_prototype_migrate.py"
     assert manifest[1]["path"] == "image/Dockerfile.backup-runner"
@@ -728,6 +730,7 @@ def test_migration_bundle_manifest_binds_all_execution_inputs(tmp_path: pathlib.
         "railway_prototype_migrate.py",
         "Dockerfile.backup-runner",
         "audit_pre_upgrade_privileges.sql",
+        "audit_legacy_routine_definitions.sql",
         "000-runtime-role.sh",
         "003-tenant-context-key.sh",
         f"migrations/{pathlib.Path(migration.MIGRATIONS[0][1]).name}",

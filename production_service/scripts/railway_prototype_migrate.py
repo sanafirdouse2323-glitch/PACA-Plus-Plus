@@ -89,80 +89,6 @@ SELECT jsonb_build_object(
 COMMIT;
 """
 
-# Capture complete definitions in memory for hashing, but never emit function
-# source into Railway logs. The preflight report contains signatures, return
-# types, dependencies and SHA-256 digests only.
-LEGACY_ROUTINE_DEFINITIONS_SQL = r"""
-BEGIN READ ONLY;
-SET LOCAL statement_timeout = '20s';
-WITH routine_rows AS (
-    SELECT
-        ns.nspname AS routine_schema,
-        proc.proname AS routine_name,
-        pg_get_function_identity_arguments(proc.oid) AS identity_arguments,
-        pg_get_function_result(proc.oid) AS return_type,
-        proc.prorettype::oid AS return_type_oid,
-        CASE
-            WHEN return_relation.oid IS NOT NULL
-            THEN return_ns.nspname || '.' || return_relation.relname
-            ELSE NULL
-        END AS return_type_relation,
-        proc.proretset AS returns_set,
-        proc.prokind::text AS routine_kind,
-        proc_language.lanname AS language,
-        pg_get_userbyid(proc.proowner) AS routine_owner,
-        proc.prosecdef AS security_definer,
-        pg_get_functiondef(proc.oid) AS definition,
-        COALESCE((
-            SELECT jsonb_agg(
-                pg_describe_object(dependent.classid, dependent.objid, dependent.objsubid)
-                ORDER BY dependent.classid::text, dependent.objid, dependent.objsubid
-            )
-            FROM pg_depend AS dependent
-            WHERE dependent.refclassid = 'pg_proc'::regclass
-              AND dependent.refobjid = proc.oid
-        ), '[]'::jsonb) AS dependent_objects
-    FROM pg_proc AS proc
-    JOIN pg_namespace AS ns ON ns.oid = proc.pronamespace
-    JOIN pg_language AS proc_language ON proc_language.oid = proc.prolang
-    LEFT JOIN pg_type AS return_type ON return_type.oid = proc.prorettype
-    LEFT JOIN pg_class AS return_relation ON return_relation.oid = return_type.typrelid
-    LEFT JOIN pg_namespace AS return_ns ON return_ns.oid = return_relation.relnamespace
-    WHERE ns.nspname NOT LIKE 'pg_%'
-      AND ns.nspname <> 'information_schema'
-      AND proc.prokind IN ('f', 'p')
-      AND (
-          lower(COALESCE(proc.prosrc, '')) ~
-              '(ai_applications|ai_application_reviews|ai_risks|ai_risk_history|incidents|policy_assignments|policy_versions)'
-          OR return_relation.relname IN ('ai_applications', 'ai_application_reviews')
-          OR EXISTS (
-              SELECT 1
-              FROM pg_depend AS routine_dependency
-              JOIN pg_class AS legacy_relation
-                ON legacy_relation.oid = routine_dependency.refobjid
-              JOIN pg_namespace AS legacy_namespace
-                ON legacy_namespace.oid = legacy_relation.relnamespace
-              WHERE routine_dependency.classid = 'pg_proc'::regclass
-                AND routine_dependency.objid = proc.oid
-                AND routine_dependency.refclassid = 'pg_class'::regclass
-                AND legacy_namespace.nspname = 'public'
-                AND legacy_relation.relname IN (
-                    'ai_applications', 'ai_application_reviews', 'ai_risks',
-                    'ai_risk_history', 'incidents', 'policy_assignments',
-                    'policy_versions'
-                )
-          )
-      )
-)
-SELECT COALESCE(
-    jsonb_agg(to_jsonb(routine_rows)
-              ORDER BY routine_schema, routine_name, identity_arguments),
-    '[]'::jsonb
-)::text
-FROM routine_rows;
-COMMIT;
-"""
-
 # Detect the historical text-ID registry shape before schema.sql renames it.
 # These checks are catalogue-only and never infer a table's shape from its name.
 LEGACY_REGISTRY_SHAPE_SQL = r"""
@@ -1389,11 +1315,13 @@ def _migration_bundle_manifest(
     if (root / "migrations").is_dir():
         migration_dir = root / "migrations"
         inventory_path = root / "audit_pre_upgrade_privileges.sql"
+        routine_inventory_path = root / "audit_legacy_routine_definitions.sql"
         role_bootstrap = root / "000-runtime-role.sh"
         key_bootstrap = root / "003-tenant-context-key.sh"
     else:
         migration_dir = root / "paca_service"
         inventory_path = root / "scripts" / "audit_pre_upgrade_privileges.sql"
+        routine_inventory_path = root / "scripts" / "audit_legacy_routine_definitions.sql"
         role_bootstrap = root / "db-init" / "000-runtime-role.sh"
         key_bootstrap = root / "db-init" / "003-tenant-context-key.sh"
 
@@ -1401,6 +1329,7 @@ def _migration_bundle_manifest(
         ("helper/railway_prototype_migrate.py", helper),
         ("image/Dockerfile.backup-runner", root / "Dockerfile.backup-runner"),
         ("preflight/audit_pre_upgrade_privileges.sql", inventory_path),
+        ("preflight/audit_legacy_routine_definitions.sql", routine_inventory_path),
         ("bootstrap/000-runtime-role.sh", role_bootstrap),
         ("bootstrap/003-tenant-context-key.sh", key_bootstrap),
     ]
@@ -1451,10 +1380,11 @@ def _preflight(
     identity = _json_report(identity_output, "database_identity_preflight")
     _check_identity_report(identity, expected_database)
 
+    routine_sql = bundle_contents["preflight/audit_legacy_routine_definitions.sql"].decode("utf-8")
     routine_output = _run(
         _psql_args(
             admin_database,
-            sql=LEGACY_ROUTINE_DEFINITIONS_SQL,
+            sql=routine_sql,
             tuples_only=True,
         ),
         child_env,

@@ -602,6 +602,27 @@ dropdb --host "$PGHOST" --port "$PGPORT" --username "$PGUSER" "$NEGATIVE_DB"
 admin_psql "$SOURCE_DB" --file production_service/scripts/audit_pre_upgrade_privileges.sql \
   > "$WORK_DIR/pre-upgrade-privileges.txt"
 test -s "$WORK_DIR/pre-upgrade-privileges.txt"
+admin_psql "$SOURCE_DB" --tuples-only --no-align \
+  --file production_service/scripts/audit_legacy_routine_definitions.sql \
+  > "$WORK_DIR/legacy-routine-definitions.json"
+python - "$WORK_DIR/legacy-routine-definitions.json" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as report_file:
+    rows = json.load(report_file)
+expected = {
+    "paca_guard_ai_application_update",
+    "paca_lock_ai_application_for_execution",
+    "paca_register_ai_application",
+    "paca_reject_ai_application_review_mutation",
+    "paca_review_ai_application",
+}
+observed = {row["routine_name"] for row in rows}
+assert expected.issubset(observed), (expected - observed)
+assert all(row.get("definition") and row.get("return_type") for row in rows)
+print("read-only routine definition inventory verified")
+PY
 for routine in \
   paca_guard_ai_application_update \
   paca_lock_ai_application_for_execution \
