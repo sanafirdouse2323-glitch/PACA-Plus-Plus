@@ -230,6 +230,8 @@ jobs:
         run: docker build --file Dockerfile --tag paca-api-railway:ci .
       - name: Build OPA policy image
         run: docker build --file production_service/opa/Dockerfile --tag paca-opa:ci .
+      - name: Build authenticated Railway OPA image
+        run: docker build --file production_service/opa/Dockerfile.railway-authenticated --tag paca-opa-authenticated:ci .
       - name: Build PostgreSQL backup runner image
         run: docker build --file production_service/Dockerfile.backup-runner --tag paca-backup-runner:ci .
       - name: Build production LangGraph agent image
@@ -279,6 +281,21 @@ jobs:
         with:
           sarif_file: trivy-opa.sarif
           category: trivy-opa-image
+      - name: Scan authenticated Railway OPA image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: paca-opa-authenticated:ci
+          format: sarif
+          output: trivy-opa-authenticated.sarif
+          vuln-type: os,library
+          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "0"
+      - name: Upload authenticated OPA image findings
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: trivy-opa-authenticated.sarif
+          category: trivy-opa-authenticated-image
       - name: Scan backup runner image
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
@@ -327,6 +344,12 @@ jobs:
           image: paca-opa:ci
           format: spdx-json
           output-file: sbom-opa.spdx.json
+      - name: Generate authenticated Railway OPA SBOM
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: paca-opa-authenticated:ci
+          format: spdx-json
+          output-file: sbom-opa-authenticated.spdx.json
       - name: Generate backup runner SBOM
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
