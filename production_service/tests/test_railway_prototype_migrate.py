@@ -912,31 +912,116 @@ def test_routine_definition_report_hashes_source_without_emitting_it() -> None:
     assert report[0]["return_type"] == "trigger"
 
 
-def test_registry_routine_inventory_rejects_signature_drift_and_dependents() -> None:
-    register = {
-        "routine_name": "paca_register_ai_application",
-        "identity_arguments": "p_tenant_id text, p_actor_subject text, p_application_id uuid, p_workload_subject text, p_name text, p_owner_subject text, p_department_id text, p_provider text, p_model text, p_purpose text, p_environment text, p_data_scopes jsonb",
-        "return_type": "SETOF ai_applications",
-        "return_type_relation": "public.ai_applications",
+def _legacy_routine_inventory_fixture() -> list[dict]:
+    common = {
+        "routine_schema": "public",
+        "routine_kind": "f",
+        "language": "plpgsql",
+        "routine_owner": "postgres",
+        "security_definer": True,
+        "definition_bytes": 256,
+        "definition_sha256": "a" * 64,
         "dependent_objects": [],
     }
+    return [
+        {
+            **common,
+            "routine_name": "paca_register_ai_application",
+            "identity_arguments": "p_tenant_id text, p_actor_subject text, p_application_id uuid, p_workload_subject text, p_name text, p_owner_subject text, p_department_id text, p_provider text, p_model text, p_purpose text, p_environment text, p_data_scopes jsonb",
+            "return_type": "SETOF ai_applications",
+            "return_type_relation": "public.ai_applications",
+            "returns_set": True,
+        },
+        {
+            **common,
+            "routine_name": "paca_review_ai_application",
+            "identity_arguments": "p_tenant_id text, p_reviewer_subject text, p_application_id uuid, p_new_status text, p_rationale text, p_conditions jsonb",
+            "return_type": "SETOF ai_applications",
+            "return_type_relation": "public.ai_applications",
+            "returns_set": True,
+        },
+        {
+            **common,
+            "routine_name": "paca_lock_ai_application_for_execution",
+            "identity_arguments": "p_tenant_id text, p_application_id uuid",
+            "return_type": "TABLE(application_id text, status text)",
+            "return_type_relation": None,
+            "returns_set": True,
+        },
+        {
+            **common,
+            "routine_name": "paca_guard_ai_application_update",
+            "identity_arguments": "",
+            "return_type": "trigger",
+            "return_type_relation": None,
+            "returns_set": False,
+        },
+        {
+            **common,
+            "routine_name": "paca_reject_ai_application_review_mutation",
+            "identity_arguments": "",
+            "return_type": "trigger",
+            "return_type_relation": None,
+            "returns_set": False,
+        },
+    ]
+
+
+def test_registry_routine_inventory_rejects_signature_drift_and_dependents() -> None:
+    routines = _legacy_routine_inventory_fixture()
     legacy_shape = {
         "ai_applications_old_shape": True,
         "ai_application_reviews_old_shape": True,
     }
-    migration._validate_legacy_routine_inventory([register], legacy_shape)
-    drifted = {**register, "identity_arguments": "p_tenant_id uuid"}
+    migration._validate_legacy_routine_inventory(routines, legacy_shape)
+
+    register = next(row for row in routines if row["routine_name"] == "paca_register_ai_application")
+    drifted = [
+        {**row, "identity_arguments": "p_tenant_id uuid"}
+        if row["routine_name"] == "paca_register_ai_application"
+        else row
+        for row in routines
+    ]
     with pytest.raises(
         migration.MigrationError,
         match="legacy_registry_routine_signature_review_required",
     ):
-        migration._validate_legacy_routine_inventory([drifted], legacy_shape)
-    dependent = {**register, "dependent_objects": ["view public.legacy_consumer"]}
+        migration._validate_legacy_routine_inventory(drifted, legacy_shape)
+
+    dependent = [
+        {**row, "dependent_objects": ["view public.legacy_consumer"]}
+        if row["routine_name"] == "paca_register_ai_application"
+        else row
+        for row in routines
+    ]
     with pytest.raises(
         migration.MigrationError,
         match="legacy_registry_routine_dependents_review_required",
     ):
-        migration._validate_legacy_routine_inventory([dependent], legacy_shape)
+        migration._validate_legacy_routine_inventory(dependent, legacy_shape)
+
+
+def test_registry_routine_inventory_rejects_missing_routines_and_unexpected_overloads() -> None:
+    routines = _legacy_routine_inventory_fixture()
+    legacy_shape = {
+        "ai_applications_old_shape": True,
+        "ai_application_reviews_old_shape": True,
+    }
+    with pytest.raises(
+        migration.MigrationError,
+        match="legacy_registry_routine_inventory_incomplete",
+    ):
+        migration._validate_legacy_routine_inventory(routines[:-1], legacy_shape)
+
+    overloaded = routines + [{
+        **routines[0],
+        "identity_arguments": "p_tenant_id uuid",
+    }]
+    with pytest.raises(
+        migration.MigrationError,
+        match="legacy_registry_routine_inventory_ambiguous",
+    ):
+        migration._validate_legacy_routine_inventory(overloaded, legacy_shape)
 
 
 def test_environment_allowlist_excludes_unrelated_secrets(
