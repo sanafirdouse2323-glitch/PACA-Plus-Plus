@@ -1,5 +1,6 @@
 """Tests for the controlled Railway PostgreSQL migration utility."""
 
+import hashlib
 import importlib.util
 import json
 import pathlib
@@ -581,6 +582,7 @@ def test_apply_mode_requires_explicit_legacy_consumer_review() -> None:
         "PACA_MIGRATION_BACKUP_VERIFIED": "true",
         "PACA_MIGRATION_MAINTENANCE_CONFIRMED": "true",
         "PACA_MIGRATION_LEGACY_CONSUMERS_REVIEWED": "false",
+        "PACA_MIGRATION_STORED_ROUTINES_REVIEWED": "false",
         "PACA_MIGRATION_APPLY_CONFIRMATION": migration.APPLY_CONFIRMATION,
         "PACA_MIGRATION_PREFLIGHT_SHA256": "c" * 64,
     }
@@ -591,6 +593,12 @@ def test_apply_mode_requires_explicit_legacy_consumer_review() -> None:
         migration._require_apply_acknowledgements(env)
 
     env["PACA_MIGRATION_LEGACY_CONSUMERS_REVIEWED"] = "true"
+    with pytest.raises(
+        migration.MigrationError,
+        match="stored_routine_review_acknowledgement_required",
+    ):
+        migration._require_apply_acknowledgements(env)
+    env["PACA_MIGRATION_STORED_ROUTINES_REVIEWED"] = "true"
     assert migration._require_apply_acknowledgements(env) == "c" * 64
 
 
@@ -615,6 +623,7 @@ def test_apply_mode_requires_exact_confirmation_and_digest() -> None:
         "PACA_MIGRATION_BACKUP_VERIFIED": "true",
         "PACA_MIGRATION_MAINTENANCE_CONFIRMED": "true",
         "PACA_MIGRATION_LEGACY_CONSUMERS_REVIEWED": "true",
+        "PACA_MIGRATION_STORED_ROUTINES_REVIEWED": "true",
         "PACA_MIGRATION_APPLY_CONFIRMATION": "yes",
         "PACA_MIGRATION_PREFLIGHT_SHA256": "c" * 64,
     }
@@ -737,7 +746,9 @@ def test_preflight_is_the_default_and_never_runs_migrations(
         if label == "database_identity_preflight":
             return identity_json + "\n"
         if label == "read_only_privilege_inventory":
-            return "=== inventory ===\nrole=paca_runtime\n"
+            return "=== inventory ===\\nrole=paca_runtime\\n"
+        if label == "legacy_routine_definition_preflight":
+            return json.dumps([{"routine_schema":"public","routine_name":"paca_register_ai_application","identity_arguments":"p_tenant_id text, p_actor_subject text, p_application_id uuid, p_workload_subject text, p_name text, p_owner_subject text, p_department_id text, p_provider text, p_model text, p_purpose text, p_environment text, p_data_scopes jsonb","return_type":"SETOF ai_applications","return_type_oid":12345,"return_type_relation":"public.ai_applications","returns_set":true,"routine_kind":"f","language":"plpgsql","routine_owner":"postgres","security_definer":true,"dependent_objects":[],"definition":"CREATE FUNCTION paca_register_ai_application() RETURNS SETOF public.ai_applications AS $ SELECT 1 $ LANGUAGE SQL"}]) + "\\n"
         if label == "legacy_row_count_preflight":
             return json.dumps({
                 "incidents": 4,
@@ -813,10 +824,17 @@ def test_preflight_is_the_default_and_never_runs_migrations(
     assert "Legacy AI registry/risk archive count sources" in captured
     assert "Legacy AI registry/risk archive row counts" in captured
     assert "Migration bundle SHA-256 manifest" in captured
+    assert "Legacy stored-routine signatures, return types and definition SHA-256" in captured
+    assert result["stored_routine_inventory"][0]["routine_name"] == "paca_register_ai_application"
+    assert "definition" not in result["stored_routine_inventory"][0]
+    assert result["stored_routine_inventory"][0]["definition_sha256"] == hashlib.sha256(
+        "CREATE FUNCTION paca_register_ai_application() RETURNS SETOF public.ai_applications AS $ SELECT 1 $ LANGUAGE SQL".encode("utf-8")
+    ).hexdigest()
     assert len(result["preflight_sha256"]) == 64
     assert len(result["migration_bundle_sha256"]) == 64
     assert calls == [
         "database_identity_preflight",
+        "legacy_routine_definition_preflight",
         "read_only_privilege_inventory",
         "legacy_row_count_preflight",
         "legacy_registry_shape_preflight",
@@ -826,7 +844,51 @@ def test_preflight_is_the_default_and_never_runs_migrations(
     assert not any(label.startswith("migration_") for label in calls)
 
 
-def test_environment_allowlist_excludes_unrelated_secrets(
+
+
+def test_routine_definition_report_hashes_source_without_emitting_it() -> None:
+    definition = "CREATE FUNCTION public.paca_example() RETURNS trigger AS $ BEGIN RETURN NEW; END $ LANGUAGE plpgsql"
+    report = migration._routine_definition_report(json.dumps([{
+        "routine_schema": "public",
+        "routine_name": "paca_example",
+        "identity_arguments": "",
+        "return_type": "trigger",
+        "return_type_oid": 2279,
+        "return_type_relation": None,
+        "returns_set": False,
+        "routine_kind": "f",
+        "language": "plpgsql",
+        "routine_owner": "postgres",
+        "security_definer": False,
+        "dependent_objects": [],
+        "definition": definition,
+    }]))
+    assert len(report) == 1
+    assert report[0]["definition_sha256"] == hashlib.sha256(definition.encode()).hexdigest()
+    assert "definition" not in report[0]
+    assert report[0]["return_type"] == "trigger"
+
+
+def test_registry_routine_inventory_rejects_signature_drift_and_dependents() -> None:
+    register = {
+        "routine_name": "paca_register_ai_application",
+        "identity_arguments": "p_tenant_id text, p_actor_subject text, p_application_id uuid, p_workload_subject text, p_name text, p_owner_subject text, p_department_id text, p_provider text, p_model text, p_purpose text, p_environment text, p_data_scopes jsonb",
+        "dependent_objects": [],
+    }
+    migration._validate_legacy_routine_inventory([register])
+    drifted = {**register, "identity_arguments": "p_tenant_id uuid"}
+    with pytest.raises(
+        migration.MigrationError,
+        match="legacy_registry_routine_signature_review_required",
+    ):
+        migration._validate_legacy_routine_inventory([drifted])
+    dependent = {**register, "dependent_objects": ["view public.legacy_consumer"]}
+    with pytest.raises(
+        migration.MigrationError,
+        match="legacy_registry_routine_dependents_review_required",
+    ):
+        migration._validate_legacy_routine_inventory([dependent])
+\n\ndef test_environment_allowlist_excludes_unrelated_secrets(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     parsed = migration._parse_database_url(ADMIN_URL, expected_user="postgres")
