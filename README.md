@@ -43,9 +43,9 @@ The backend demonstration uses three synthetic applications: Synthetic Customer 
 
 **Start here:** [Repository/component guide](REPOSITORY_GUIDE.md) · [Seven-layer architecture diagrams](docs/ARCHITECTURE_DIAGRAMS.md) · [HTTP API reference](docs/API_REFERENCE.md) · [Adapter development](docs/ADAPTER_DEVELOPMENT.md) · [Policy authoring](docs/POLICY_AUTHORING.md) · [Repository governance](docs/REPOSITORY_GOVERNANCE.md) · [Three-workload reviewer runbook](docs/THREE_WORKLOAD_DEMO.md) · [Production deployment](production_service/DEPLOYMENT.md) · [Security review](docs/SECURITY_AUDIT.md).
 
-## Current verification and deployment state — 11 December 2026
+## Current verification and deployment state — 12 December 2026
 
-Current GitHub `main` is `f7278e916134e541fb2ec89ff209fa4c9e7bbcab`; all five main push workflow suites passed on that exact commit. PR #134, #158 and #165 are merged; PR #166 is the only open reconciliation PR. This is CI evidence only, not a live production approval.
+Current GitHub `main` is `f7278e916134e541fb2ec89ff209fa4c9e7bbcab`; all five main push workflow suites passed on that exact commit. PR #134, #158 and #165 are merged; PR #166 is the only open reconciliation PR. Its exact head `25c6df79d8f5a14a0584d459d58e81f5e27c3815` passed all 18 reported checks on 12 December (16 GitHub Actions and two GitHub Advanced Security). PR #166 remains unmerged and has no submitted reviews. This is CI evidence only, not a live production approval.
 
 The Railway backend remains restricted: the API is intentionally in maintenance mode and normal protected-action routes return 503; live OPA is 1.21.3 on the private `opa` endpoint; PostgreSQL 18.7 is online. The 16-change Railway candidate has its API, OPA and runner source pins refreshed to exact current main, but it remains staged and has not been deployed. One fresh live encrypted backup and isolated restore have succeeded, and a read-only migration preflight has passed; however, the bucket-wide audit remains incomplete and legacy-consumer review is outstanding. No migration approval is established. See the [current security evidence](docs/SECURITY_AUDIT.md) and [Railway runbook](production_service/docs/RAILWAY_PROTOTYPE_RUNBOOK.md) before any operational change.
 
