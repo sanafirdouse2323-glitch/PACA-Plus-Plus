@@ -340,6 +340,27 @@ def test_oauth_resource_indicator_rejects_invalid_uri(resource):
         )
 
 
+@pytest.mark.parametrize(
+    "audience",
+    [
+        "",
+        "not-a-uri",
+        "http://opa.example.org/",
+        "https://opa.example.org/?query=bad",
+        "https://opa.example.org/#fragment",
+        "https://u:p@opa.example.org/",
+    ],
+)
+def test_oauth_audience_rejects_invalid_uri(audience):
+    with pytest.raises(ValueError, match="oauth_audience_invalid"):
+        ClientCredentialsTokenProvider(
+            "https://identity.example.org/oauth/token",
+            "paca-opa",
+            "opa-secret",
+            audience=audience,
+        )
+
+
 
 def test_auth0_client_credentials_sends_audience_not_rfc8707_resource():
     observed = []
