@@ -43,15 +43,23 @@ The helper `production_service/scripts/railway_prototype_migrate.py` is packaged
 
 **Stored-routine compatibility gate:** the read-only preflight captures each non-system routine definition in process memory, computes a SHA-256 digest, and emits only the signature, return type, return-type relation, owner, security-definer flag, dependencies, definition byte length and definition digest. It does not print routine source text to Railway logs. The routine metadata and definition digests are included in `preflight_sha256`; any change between review and apply invalidates the digest. Apply additionally requires `PACA_MIGRATION_STORED_ROUTINES_REVIEWED=true`. The helper validates the known registry routine signatures and blocks if the three routines being replaced have dependent database objects. The schema transaction drops `paca_register_ai_application`, `paca_review_ai_application` and `paca_lock_ai_application_for_execution` with default RESTRICT behaviour before renaming the old registry table, then recreates them against the new UUID-backed schema. No `CASCADE` is used. A dependency causes the entire schema transaction to roll back.
 
-The digest-only preflight output is not a substitute for reviewing routine source. Before setting the stored-routine review acknowledgement, retrieve the complete definitions through a separate trusted administrator session and save them to a locally encrypted file (not terminal scrollback, Railway logs, GitHub issues or chat). For the five observed routines, a read-only query is:
+The digest-only preflight output is not a substitute for reviewing routine source. Before setting the stored-routine review acknowledgement, retrieve the complete definitions through a separate trusted administrator session and save them to a locally encrypted file (not terminal scrollback, Railway logs, GitHub issues or chat). Use an unaligned, tuples-only JSON result so the exact function text can be hashed without table-formatting changes:
 
 ```sql
-SELECT
-    ns.nspname AS routine_schema,
-    proc.proname AS routine_name,
-    pg_get_function_identity_arguments(proc.oid) AS identity_arguments,
-    pg_get_function_result(proc.oid) AS return_type,
-    pg_get_functiondef(proc.oid) AS definition
+SELECT COALESCE(
+    jsonb_agg(
+        jsonb_build_object(
+            'routine_schema', ns.nspname,
+            'routine_name', proc.proname,
+            'identity_arguments', pg_get_function_identity_arguments(proc.oid),
+            'return_type', pg_get_function_result(proc.oid),
+            'definition', pg_get_functiondef(proc.oid)
+        )
+        ORDER BY ns.nspname, proc.proname,
+                 pg_get_function_identity_arguments(proc.oid)
+    ),
+    '[]'::jsonb
+)::text
 FROM pg_proc AS proc
 JOIN pg_namespace AS ns ON ns.oid = proc.pronamespace
 WHERE ns.nspname = 'public'
@@ -61,11 +69,24 @@ WHERE ns.nspname = 'public'
       'paca_register_ai_application',
       'paca_reject_ai_application_review_mutation',
       'paca_review_ai_application'
-  )
-ORDER BY proc.proname, pg_get_function_identity_arguments(proc.oid);
+  );
 ```
 
-Include any additional routine names reported by preflight. Compare each exact definition's SHA-256 digest with the corresponding `definition_sha256` in that same preflight report; review return types, SECURITY DEFINER/search-path behaviour, trigger bindings and dependent objects. The review acknowledgement is valid only after this source-level review and the legacy/offline consumer review are complete.
+Run that query with `psql -X -A -t -v ON_ERROR_STOP=1` and redirect standard output to a file on encrypted local storage; do not tee it to a terminal or log. Include any additional routine names reported by preflight. Compute the hashes from the JSON file without printing the definitions:
+
+```python
+import hashlib
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as report_file:
+    rows = json.load(report_file)
+for row in rows:
+    digest = hashlib.sha256(row["definition"].encode("utf-8")).hexdigest()
+    print(row["routine_schema"], row["routine_name"], digest)
+```
+
+Compare each digest with the corresponding `definition_sha256` in that same preflight report; review return types, SECURITY DEFINER/search-path behaviour, trigger bindings and dependent objects. The review acknowledgement is valid only after this source-level review and the legacy/offline consumer review are complete.Include any additional routine names reported by preflight. Compare each exact definition's SHA-256 digest with the corresponding `definition_sha256` in that same preflight report; review return types, SECURITY DEFINER/search-path behaviour, trigger bindings and dependent objects. The review acknowledgement is valid only after this source-level review and the legacy/offline consumer review are complete.
 
 Use this procedure only after a new encrypted backup and authenticated recovery-evidence sidecar have been verified by a successful isolated restore. Retain older backups; do not delete an orphaned or unverified historical object to make the inventory look clean.
 
