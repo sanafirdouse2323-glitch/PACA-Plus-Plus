@@ -135,7 +135,7 @@ def main() -> None:
         name = f"paca-opa-auth-ci-{os.getpid()}"
         container_id = subprocess.check_output(
             [
-                "docker", "run", "--detach", "--rm", "--name", name,
+                "docker", "run", "--detach", "--name", name,
                 "--publish", f"127.0.0.1:{port}:8080",
                 "--tmpfs", "/run/opa:rw,noexec,nosuid,nodev,size=2m,uid=10001,gid=10001,mode=0700",
                 "--env", f"PACA_OPA_AUTH_CONFIG_JSON={environment['PACA_OPA_AUTH_CONFIG_JSON']}",
@@ -157,7 +157,19 @@ def main() -> None:
                 except (urllib.error.URLError, TimeoutError, ConnectionError):
                     time.sleep(0.5)
             if anonymous_status != 401:
-                raise SystemExit(f"anonymous OPA request was not rejected with 401 (status={anonymous_status})")
+                state = subprocess.run(
+                    ["docker", "inspect", "--format", "{{.State.Status}} {{.State.ExitCode}} {{.State.Error}}", name],
+                    check=False, capture_output=True, text=True,
+                ).stdout.strip()
+                logs = subprocess.run(
+                    ["docker", "logs", name],
+                    check=False, capture_output=True, text=True,
+                ).stdout[-6000:]
+                raise SystemExit(
+                    "anonymous OPA request was not rejected with 401 "
+                    f"(status={anonymous_status}, container={state}); "
+                    f"sanitized startup log follows:\\n{logs}"
+                )
             good = signed_token(signing_key, modulus, AUDIENCE)
             bad_audience = signed_token(signing_key, modulus, "https://wrong.example.org/")
             if http_status(endpoint, context, bad_audience)[0] != 401:
@@ -177,7 +189,7 @@ def main() -> None:
                 raise SystemExit("OPA accepted an authenticated request to a forbidden API path")
             print("authenticated OPA runtime: anonymous, wrong-audience and forbidden-path requests denied; valid JWT accepted")
         finally:
-            subprocess.run(["docker", "stop", name], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(["docker", "rm", "--force", name], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 if __name__ == "__main__":
