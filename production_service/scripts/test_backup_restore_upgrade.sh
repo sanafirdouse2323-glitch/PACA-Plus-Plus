@@ -710,18 +710,18 @@ admin_psql "$RESTORE_DB" --file production_service/paca_service/schema.sql
 # registry, not the renamed legacy composite type.
 admin_psql "$RESTORE_DB" --tuples-only --no-align <<'SQL' | grep -qx t
 SELECT
-  register.prorettype = 'public.ai_applications'::regtype
-  AND review.prorettype = 'public.ai_applications'::regtype
-  AND register.prorettype <> 'public.ai_applications_legacy'::regtype
-  AND review.prorettype <> 'public.ai_applications_legacy'::regtype
-  AND lock_result.prorettype = 'record'::regtype
-  AND pg_get_function_result(lock_result.oid) = 'TABLE(application_id uuid, status text)'
-FROM pg_proc AS register
-JOIN pg_proc AS review
-  ON review.oid = 'public.paca_review_ai_application(text,text,uuid,text,text,jsonb)'::regprocedure
-JOIN pg_proc AS lock_result
-  ON lock_result.oid = 'public.paca_lock_ai_application_for_execution(text,uuid)'::regprocedure
-WHERE register.oid =
+  register_function.prorettype = 'public.ai_applications'::regtype
+  AND review_function.prorettype = 'public.ai_applications'::regtype
+  AND register_function.prorettype <> 'public.ai_applications_legacy'::regtype
+  AND review_function.prorettype <> 'public.ai_applications_legacy'::regtype
+  AND lock_function.prorettype = 'record'::regtype
+  AND pg_get_function_result(lock_function.oid) = 'TABLE(application_id uuid, status text)'
+FROM pg_proc AS register_function
+JOIN pg_proc AS review_function
+  ON review_function.oid = 'public.paca_review_ai_application(text,text,uuid,text,text,jsonb)'::regprocedure
+JOIN pg_proc AS lock_function
+  ON lock_function.oid = 'public.paca_lock_ai_application_for_execution(text,uuid)'::regprocedure
+WHERE register_function.oid =
   'public.paca_register_ai_application(text,text,uuid,text,text,text,text,text,text,text,text,jsonb)'::regprocedure;
 SQL
 
