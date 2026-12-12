@@ -599,6 +599,15 @@ dropdb --host "$PGHOST" --port "$PGPORT" --username "$PGUSER" "$NEGATIVE_DB"
 admin_psql "$SOURCE_DB" --file production_service/scripts/audit_pre_upgrade_privileges.sql \
   > "$WORK_DIR/pre-upgrade-privileges.txt"
 test -s "$WORK_DIR/pre-upgrade-privileges.txt"
+for routine in \
+  paca_guard_ai_application_update \
+  paca_lock_ai_application_for_execution \
+  paca_register_ai_application \
+  paca_reject_ai_application_review_mutation \
+  paca_review_ai_application; do
+  grep -q "$routine" "$WORK_DIR/pre-upgrade-privileges.txt"
+done
+grep -q "return_type" "$WORK_DIR/pre-upgrade-privileges.txt"
 
 # Create and inspect a custom-format backup, then restore to an empty database.
 pg_dump --host "$PGHOST" --port "$PGPORT" --username "$PGUSER" \
