@@ -4,7 +4,7 @@ The PACA service's `OPAClient` sends its service credential in an HTTP Bearer he
 
 ## Required OPA-side controls
 
-Deploy `remote_auth/system.authz.rego` in the same OPA bundle as `policies/authz.rego`. Start remote OPA with:
+Deploy `remote_auth/system_authz.rego` in the same OPA bundle as `policies/authz.rego`. Start remote OPA with:
 
 ```sh
 opa run --server \

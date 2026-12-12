@@ -25,7 +25,7 @@
 !production_service/opa/policies/
 !production_service/opa/policies/authz.rego
 !production_service/opa/remote_auth/
-!production_service/opa/remote_auth/system.authz.rego
+!production_service/opa/remote_auth/system_authz.rego
 !production_service/opa/remote_auth/railway_entrypoint.py
 
 !agent/
