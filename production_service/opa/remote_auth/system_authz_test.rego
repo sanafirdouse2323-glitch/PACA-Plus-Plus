@@ -13,7 +13,6 @@ mock_decode(token) := [{"typ": "at+jwt", "alg": "RS256"}, {
     "jti": "test-token-id",
 }, "signature"] if {
     token == "valid-token"
-
 }
 
 mock_decode(token) := [{"typ": "at+jwt", "alg": "RS256"}, {
@@ -225,3 +224,17 @@ test_denies_mismatched_m2m_subject if {
 }
 
 mock_now_ns() := 2050000000000000000
+
+
+test_denies_invalid_signature_even_with_valid_claims if {
+    not authz.allow
+        with input as {
+            "identity": "invalid-signature-token",
+            "method": "POST",
+            "path": ["v1", "data", "paca", "authz", "decision"],
+        }
+        with data.paca_opa_auth as authz_data
+        with time.now_ns as mock_now_ns
+        with io.jwt.decode as mock_decode
+        with io.jwt.verify_rs256 as mock_verify
+}
