@@ -1095,7 +1095,12 @@ def _routine_definition_report(value: str) -> list[dict]:
     )
 
 
-def _validate_legacy_routine_inventory(rows: list[dict]) -> None:
+def _validate_legacy_routine_inventory(rows: list[dict], registry_shape: dict) -> None:
+    if not (
+        registry_shape.get("ai_applications_old_shape")
+        or registry_shape.get("ai_application_reviews_old_shape")
+    ):
+        return
     expected_signatures = {
         "paca_register_ai_application": (
             "p_tenant_id text, p_actor_subject text, p_application_id uuid, "
@@ -1418,7 +1423,7 @@ def _preflight(
     ca_path: str,
     child_env: dict[str, str],
     expected_database: str,
-) -> tuple[str, str, dict[str, int | None], str, dict[str, bytes], list[dict]]:
+) -> tuple[str, str, dict[str, int | None], str, dict[str, bytes], list[dict], dict]:
     bundle_manifest, bundle_digest, bundle_contents = _migration_bundle_manifest()
     identity_output = _run(
         _psql_args(admin_database, sql=ADMIN_IDENTITY_SQL, tuples_only=True),
@@ -1589,6 +1594,7 @@ def _preflight(
         bundle_digest,
         bundle_contents,
         routine_report,
+        registry_shape,
     )
 
 
@@ -1763,6 +1769,7 @@ def migrate(env: dict[str, str]) -> dict:
             bundle_digest,
             bundle_contents,
             routine_report,
+            registry_shape,
         ) = _preflight(
             admin_database,
             str(ca_path),
@@ -1803,7 +1810,7 @@ def migrate(env: dict[str, str]) -> dict:
 
         if expected_digest != digest:
             raise MigrationError("preflight_inventory_changed_review_required")
-        _validate_legacy_routine_inventory(routine_report)
+        _validate_legacy_routine_inventory(routine_report, registry_shape)
 
         runtime_password = _required(env, "PACA_RUNTIME_PASSWORD")
         runtime_url = _required(env, "PACA_RUNTIME_DATABASE_URL")
