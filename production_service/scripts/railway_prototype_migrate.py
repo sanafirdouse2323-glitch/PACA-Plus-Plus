@@ -89,6 +89,63 @@ SELECT jsonb_build_object(
 COMMIT;
 """
 
+# Capture complete definitions in memory for hashing, but never emit function
+# source into Railway logs. The preflight report contains signatures, return
+# types, dependencies and SHA-256 digests only.
+LEGACY_ROUTINE_DEFINITIONS_SQL = r"""
+BEGIN READ ONLY;
+SET LOCAL statement_timeout = '20s';
+WITH routine_rows AS (
+    SELECT
+        ns.nspname AS routine_schema,
+        proc.proname AS routine_name,
+        pg_get_function_identity_arguments(proc.oid) AS identity_arguments,
+        pg_get_function_result(proc.oid) AS return_type,
+        proc.prorettype::oid AS return_type_oid,
+        CASE
+            WHEN return_relation.oid IS NOT NULL
+            THEN return_ns.nspname || '.' || return_relation.relname
+            ELSE NULL
+        END AS return_type_relation,
+        proc.proretset AS returns_set,
+        proc.prokind::text AS routine_kind,
+        language.lanname AS language,
+        pg_get_userbyid(proc.proowner) AS routine_owner,
+        proc.prosecdef AS security_definer,
+        pg_get_functiondef(proc.oid) AS definition,
+        COALESCE((
+            SELECT jsonb_agg(
+                pg_describe_object(dependent.classid, dependent.objid, dependent.objsubid)
+                ORDER BY dependent.classid::text, dependent.objid, dependent.objsubid
+            )
+            FROM pg_depend AS dependent
+            WHERE dependent.refclassid = 'pg_proc'::regclass
+              AND dependent.refobjid = proc.oid
+        ), '[]'::jsonb) AS dependent_objects
+    FROM pg_proc AS proc
+    JOIN pg_namespace AS ns ON ns.oid = proc.pronamespace
+    JOIN pg_language AS language ON language.oid = proc.prolang
+    LEFT JOIN pg_type AS return_type ON return_type.oid = proc.prorettype
+    LEFT JOIN pg_class AS return_relation ON return_relation.oid = return_type.typrelid
+    LEFT JOIN pg_namespace AS return_ns ON return_ns.oid = return_relation.relnamespace
+    WHERE ns.nspname NOT LIKE 'pg_%'
+      AND ns.nspname <> 'information_schema'
+      AND proc.prokind IN ('f', 'p')
+      AND (
+          lower(COALESCE(proc.prosrc, '')) ~
+              '(ai_applications|ai_application_reviews|ai_risks|ai_risk_history|incidents|policy_assignments|policy_versions)'
+          OR return_relation.relname IN ('ai_applications', 'ai_application_reviews')
+      )
+)
+SELECT COALESCE(
+    jsonb_agg(to_jsonb(routine_rows)
+              ORDER BY routine_schema, routine_name, identity_arguments),
+    '[]'::jsonb
+)::text
+FROM routine_rows;
+COMMIT;
+"""
+
 # Detect the historical text-ID registry shape before schema.sql renames it.
 # These checks are catalogue-only and never infer a table's shape from its name.
 LEGACY_REGISTRY_SHAPE_SQL = r"""
@@ -996,6 +1053,74 @@ def _json_report(value: str, label: str) -> dict:
     return parsed
 
 
+def _json_array_report(value: str, label: str) -> list[dict]:
+    try:
+        parsed = json.loads(value.strip().splitlines()[-1])
+    except (IndexError, TypeError, json.JSONDecodeError) as exc:
+        raise MigrationError(f"{label}_invalid_report") from exc
+    if not isinstance(parsed, list) or any(not isinstance(row, dict) for row in parsed):
+        raise MigrationError(f"{label}_invalid_report")
+    return parsed
+
+
+def _routine_definition_report(value: str) -> list[dict]:
+    rows = _json_array_report(value, "legacy_routine_definition_preflight")
+    report: list[dict] = []
+    required_fields = {
+        "routine_schema", "routine_name", "identity_arguments", "return_type",
+        "return_type_oid", "return_type_relation", "returns_set", "routine_kind",
+        "language", "routine_owner", "security_definer", "definition",
+        "dependent_objects",
+    }
+    for row in rows:
+        if (
+            not required_fields.issubset(row)
+            or not isinstance(row.get("definition"), str)
+            or not isinstance(row.get("identity_arguments"), str)
+            or not isinstance(row.get("routine_name"), str)
+            or not isinstance(row.get("return_type"), str)
+            or not isinstance(row.get("dependent_objects"), list)
+        ):
+            raise MigrationError("legacy_routine_definition_preflight_invalid")
+        definition = row["definition"].encode("utf-8")
+        safe_row = {key: value for key, value in row.items() if key != "definition"}
+        safe_row["definition_bytes"] = len(definition)
+        safe_row["definition_sha256"] = hashlib.sha256(definition).hexdigest()
+        report.append(safe_row)
+    return sorted(
+        report,
+        key=lambda row: (
+            row["routine_schema"], row["routine_name"], row["identity_arguments"]
+        ),
+    )
+
+
+def _validate_legacy_routine_inventory(rows: list[dict]) -> None:
+    expected_signatures = {
+        "paca_register_ai_application": (
+            "p_tenant_id text, p_actor_subject text, p_application_id uuid, "
+            "p_workload_subject text, p_name text, p_owner_subject text, "
+            "p_department_id text, p_provider text, p_model text, p_purpose text, "
+            "p_environment text, p_data_scopes jsonb"
+        ),
+        "paca_review_ai_application": (
+            "p_tenant_id text, p_reviewer_subject text, p_application_id uuid, "
+            "p_new_status text, p_rationale text, p_conditions jsonb"
+        ),
+        "paca_lock_ai_application_for_execution": (
+            "p_tenant_id text, p_application_id uuid"
+        ),
+    }
+    replaceable = set(expected_signatures)
+    for row in rows:
+        name = row["routine_name"]
+        if name in expected_signatures:
+            if row["identity_arguments"] != expected_signatures[name]:
+                raise MigrationError("legacy_registry_routine_signature_review_required")
+            if name in replaceable and row["dependent_objects"]:
+                raise MigrationError("legacy_registry_routine_dependents_review_required")
+
+
 def _check_identity_report(report: dict, expected_database: str) -> None:
     role = report.get("runtime_role")
     if (
@@ -1289,6 +1414,18 @@ def _preflight(
     identity = _json_report(identity_output, "database_identity_preflight")
     _check_identity_report(identity, expected_database)
 
+    routine_output = _run(
+        _psql_args(
+            admin_database,
+            sql=LEGACY_ROUTINE_DEFINITIONS_SQL,
+            tuples_only=True,
+        ),
+        child_env,
+        label="legacy_routine_definition_preflight",
+        timeout=30,
+    )
+    routine_report = _routine_definition_report(routine_output)
+
     with tempfile.TemporaryDirectory(prefix="paca-migration-inventory-") as inventory_temp:
         inventory_file = pathlib.Path(inventory_temp) / "audit_pre_upgrade_privileges.sql"
         inventory_file.write_bytes(
@@ -1396,6 +1533,10 @@ def _preflight(
     inventory_output = (
         inventory_output.rstrip()
         + chr(10)
+        + "=== Legacy stored-routine signatures, return types and definition SHA-256 ==="
+        + chr(10)
+        + json.dumps(routine_report, sort_keys=True, separators=(",", ":"))
+        + chr(10)
         + "=== Legacy AI registry/risk table shape ==="
         + chr(10)
         + json.dumps(registry_shape, sort_keys=True, separators=(",", ":"))
@@ -1432,6 +1573,7 @@ def _preflight(
         legacy_row_counts,
         bundle_digest,
         bundle_contents,
+        routine_report,
     )
 
 
@@ -1563,6 +1705,8 @@ def _require_apply_acknowledgements(env: dict[str, str]) -> str:
         raise MigrationError("maintenance_mode_acknowledgement_required")
     if env.get("PACA_MIGRATION_LEGACY_CONSUMERS_REVIEWED", "").strip().lower() != "true":
         raise MigrationError("legacy_consumer_review_acknowledgement_required")
+    if env.get("PACA_MIGRATION_STORED_ROUTINES_REVIEWED", "").strip().lower() != "true":
+        raise MigrationError("stored_routine_review_acknowledgement_required")
     if env.get("PACA_MIGRATION_APPLY_CONFIRMATION", "") != APPLY_CONFIRMATION:
         raise MigrationError("explicit_migration_confirmation_required")
     expected_digest = env.get("PACA_MIGRATION_PREFLIGHT_SHA256", "").strip().lower()
@@ -1597,7 +1741,14 @@ def migrate(env: dict[str, str]) -> dict:
         os.chmod(ca_path, 0o600)
 
         admin_env = _child_environment(admin_database, str(ca_path))
-        inventory, digest, legacy_row_counts, bundle_digest, bundle_contents = _preflight(
+        (
+            inventory,
+            digest,
+            legacy_row_counts,
+            bundle_digest,
+            bundle_contents,
+            routine_report,
+        ) = _preflight(
             admin_database,
             str(ca_path),
             admin_env,
@@ -1616,6 +1767,7 @@ def migrate(env: dict[str, str]) -> dict:
                         "preflight_sha256": digest,
                         "migration_bundle_sha256": bundle_digest,
                         "legacy_row_counts": legacy_row_counts,
+                        "stored_routine_inventory_count": len(routine_report),
                         "apply_mode": False,
                     },
                     separators=(",", ":"),
@@ -1631,10 +1783,12 @@ def migrate(env: dict[str, str]) -> dict:
                 "preflight_sha256": digest,
                 "migration_bundle_sha256": bundle_digest,
                 "legacy_row_counts": legacy_row_counts,
+                "stored_routine_inventory": routine_report,
             }
 
         if expected_digest != digest:
             raise MigrationError("preflight_inventory_changed_review_required")
+        _validate_legacy_routine_inventory(routine_report)
 
         runtime_password = _required(env, "PACA_RUNTIME_PASSWORD")
         runtime_url = _required(env, "PACA_RUNTIME_DATABASE_URL")
