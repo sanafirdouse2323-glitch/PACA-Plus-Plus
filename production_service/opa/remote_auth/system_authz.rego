@@ -8,19 +8,30 @@ default allow := false
 
 verified_claims := claims if {
     is_string(input.identity)
-    [valid, header, claims] := io.jwt.decode_verify(input.identity, {
-        "cert": json.marshal(data.paca_opa_auth.jwks),
-        "alg": "RS256",
-        "iss": data.paca_opa_auth.issuer,
-        "time": time.now_ns(),
-    })
-    valid == true
+    [header, claims, _] := io.jwt.decode(input.identity)
+    # Verify the RS256 signature against the configured public JWKS before
+    # trusting any decoded claim. Keep issuer and temporal checks explicit
+    # because decode_verify rejects a valid test token with this supported
+    # JWKS form even though verify_rs256 accepts the same JWKS and signature.
+    io.jwt.verify_rs256(input.identity, json.marshal(data.paca_opa_auth.jwks))
     header.alg == "RS256"
     is_string(header.typ)
     lower(header.typ) in {"at+jwt", "application/at+jwt"}
+    claims.iss == data.paca_opa_auth.issuer
     is_number(claims.iat)
     claims.iat <= (time.now_ns() / 1000000000)
     is_number(claims.exp)
+    claims.exp > (time.now_ns() / 1000000000)
+    not_before_valid(claims)
+}
+
+not_before_valid(claims) if {
+    object.get(claims, "nbf", null) == null
+}
+
+not_before_valid(claims) if {
+    is_number(claims.nbf)
+    claims.nbf <= (time.now_ns() / 1000000000)
 }
 
 # Check the claim explicitly so Auth0 tokens with multiple recipients work.
