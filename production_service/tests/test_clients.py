@@ -210,21 +210,19 @@ def test_opa_named_decision_result_is_parsed_with_decision_id():
     client.close()
 
 
-def test_opa_client_allows_exact_railway_private_endpoint_without_service_credential():
-    client = opa_client(
-        lambda req: httpx.Response(
-            200,
-            json={"result": {
-                "allow": False,
-                "reason": "default_deny",
-                "policy_revision": POLICY_REVISION,
-            }},
-        ),
-        base_url="http://opa.railway.internal:8080",
-    )
-    decision = client.evaluate({"action": "document.read"})
-    assert decision.allowed is False
-    client.close()
+def test_opa_client_rejects_http_for_exact_railway_private_endpoint():
+    with pytest.raises(ValueError, match="remote OPA must use HTTPS"):
+        opa_client(
+            lambda req: httpx.Response(
+                200,
+                json={"result": {
+                    "allow": False,
+                    "reason": "default_deny",
+                    "policy_revision": POLICY_REVISION,
+                }},
+            ),
+            base_url="http://opa.railway.internal:8080",
+        )
 
 
 @pytest.mark.parametrize(
