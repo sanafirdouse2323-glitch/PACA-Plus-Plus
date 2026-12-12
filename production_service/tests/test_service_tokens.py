@@ -338,3 +338,44 @@ def test_oauth_resource_indicator_rejects_invalid_uri(resource):
             "opa-secret",
             resource=resource,
         )
+
+
+
+def test_auth0_client_credentials_sends_audience_not_rfc8707_resource():
+    observed = []
+    client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda request: observed.append(request) or token_response("auth0-audience-token")
+        )
+    )
+    provider = ClientCredentialsTokenProvider(
+        "https://tenant.example.auth0.com/oauth/token",
+        "paca-opa-m2m-client",
+        "test-only-secret",
+        scope="opa.decide",
+        audience="https://paca-opa.example.org/",
+        client=client,
+    )
+    try:
+        assert provider.get_token() == "auth0-audience-token"
+        form = dict(httpx.QueryParams(observed[0].content.decode()))
+        assert form == {
+            "grant_type": "client_credentials",
+            "scope": "opa.decide",
+            "audience": "https://paca-opa.example.org/",
+        }
+        assert "resource" not in form
+    finally:
+        provider.close()
+        client.close()
+
+
+def test_oauth_provider_rejects_simultaneous_resource_and_audience():
+    with pytest.raises(ValueError, match="mutually_exclusive"):
+        ClientCredentialsTokenProvider(
+            "https://identity.example.org/oauth/token",
+            "client",
+            "secret",
+            resource="https://api.example.org/",
+            audience="https://opa.example.org/",
+        )
