@@ -20,7 +20,7 @@ Enable:
 - Restrict bypass privileges to the minimum number of repository administrators; record emergency bypasses.
 - Require one independent approval only when a second trusted reviewer exists. Do not create a self-approval deadlock in a single-maintainer repository.
 
-Exact check-run contexts observed on PR #166's current verified head `b7d1897aa8d023d20d9afe20598a0210d6f3a600` (select these names as displayed by GitHub; do not prepend workflow titles):
+Exact check-run contexts observed on PR #166's pre-follow-up reviewed head `b7d1897aa8d023d20d9afe20598a0210d6f3a600` (select these names as displayed by GitHub; do not prepend workflow titles):
 - `compiler-regressions` (GitHub Actions)
 - `langgraph-adapter` (GitHub Actions)
 - `python-and-postgres` (GitHub Actions)
