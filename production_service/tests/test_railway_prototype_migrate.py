@@ -554,6 +554,26 @@ def test_preupgrade_inventory_captures_legacy_column_and_consumer_dependencies()
     assert "legacy PACA relation names" in inventory
 
 
+def test_legacy_routine_inventory_includes_all_public_overloads_by_name() -> None:
+    inventory_path = (
+        pathlib.Path(__file__).resolve().parents[1]
+        / "scripts"
+        / "audit_legacy_routine_definitions.sql"
+    )
+    inventory = inventory_path.read_text(encoding="utf-8")
+    required_names = (
+        "paca_register_ai_application",
+        "paca_review_ai_application",
+        "paca_lock_ai_application_for_execution",
+        "paca_guard_ai_application_update",
+        "paca_reject_ai_application_review_mutation",
+    )
+    assert "ns.nspname = 'public'" in inventory
+    assert "proc.proname IN (" in inventory
+    for name in required_names:
+        assert f"'{name}'" in inventory
+
+
 def test_legacy_registry_routine_result_types_are_replaced_without_cascade() -> None:
     schema_path = (
         pathlib.Path(__file__).resolve().parents[1]
