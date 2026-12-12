@@ -873,6 +873,8 @@ def test_registry_routine_inventory_rejects_signature_drift_and_dependents() -> 
     register = {
         "routine_name": "paca_register_ai_application",
         "identity_arguments": "p_tenant_id text, p_actor_subject text, p_application_id uuid, p_workload_subject text, p_name text, p_owner_subject text, p_department_id text, p_provider text, p_model text, p_purpose text, p_environment text, p_data_scopes jsonb",
+        "return_type": "SETOF ai_applications",
+        "return_type_relation": "public.ai_applications",
         "dependent_objects": [],
     }
     migration._validate_legacy_routine_inventory([register])
