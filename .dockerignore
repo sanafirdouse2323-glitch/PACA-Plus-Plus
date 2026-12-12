@@ -20,9 +20,13 @@
 !production_service/db-init/003-tenant-context-key.sh
 !production_service/opa/
 !production_service/opa/Dockerfile
+!production_service/opa/Dockerfile.railway-authenticated
 !production_service/opa/data.json
 !production_service/opa/policies/
 !production_service/opa/policies/authz.rego
+!production_service/opa/remote_auth/
+!production_service/opa/remote_auth/system.authz.rego
+!production_service/opa/remote_auth/railway_entrypoint.py
 
 !agent/
 !agent/paca_client.py
