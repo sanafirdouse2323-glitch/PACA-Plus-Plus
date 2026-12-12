@@ -2,9 +2,11 @@
 
 ## Current repository state
 
-As of 11 December 2026, the GitHub branch metadata for `main` explicitly reports `protected=false`, `protection.enabled=false`, and required-status-check enforcement `off` with no contexts; the repository-rulesets collection is empty. The separate classic branch-protection details endpoint returns HTTP 403 through this connection, but the readable branch metadata is sufficient to conclude that **no active `main` branch protection or required-check enforcement is configured**. Do not rely on CI as a merge gate until an owner/admin creates and verifies a ruleset or branch-protection policy. The CODEOWNERS file routes review requests but does not enforce them.
+The current main baseline is `f7278e916134e541fb2ec89ff209fa4c9e7bbcab`; all five push workflow suites passed on that exact commit. The 12 December branch listing returned 176 refs. Three pull requests are open and unmerged: #166 (repository/Railway reconciliation), #167 (authenticated TLS OPA runtime) and #168 (stored-routine migration guard); #167 and #168 are ready for independent review; all five workflow suites and all 17 checks passed on each exact PR head. See `docs/SECURITY_AUDIT.md` for the latest CI and Railway snapshot, `docs/BRANCH_HYGIENE.md` for the exact prefix inventory, and `docs/GITHUB_BRANCH_PROTECTION.md` for the owner action needed to protect main.
 
-The connected GitHub integration cannot verify or change the classic branch-protection settings. A repository owner/admin must inspect GitHub **Settings → Rules → Rulesets** and **Settings → Branches** directly, then configure the controls below. Do not treat a checked-in document, CODEOWNERS file, or green workflow run as merge enforcement.
+A previous PR #166 head `25c6df79d8f5a14a0584d459d58e81f5e27c3815` had 18 successful check runs, but subsequent commits changed its head, so those results are historical only. On the latest code-review check, PR #166's workflow runs were still in progress on production-service and security/supply-chain; PR #167 has since completed all exact-head workflow suites successfully and is ready for review; PR #168 is still running CI on its newest head. No submitted reviews or inline review threads were present on #166, #167 or #168 at the latest review. Recheck exact-head status immediately before review or merge. Earlier green checks do not establish remote required-check enforcement.
+
+The GitHub branch metadata reports `main.protected=false`, protection disabled, and required-status-check enforcement off; the repository-rulesets collection is empty. The connected GitHub integration does not expose a branch-protection/ruleset write operation. Therefore **main is not protected and green CI is not an enforced merge gate**. A repository owner/admin must configure and verify the remote ruleset in GitHub Settings. This file and CODEOWNERS do not enforce anything remotely.
 
 ## Recommended `main` ruleset
 
@@ -12,30 +14,38 @@ Target branch: `main`.
 
 Enable:
 - Require a pull request before merging.
-- Require the required status checks listed below.
+- Require the successful functional and security workflow checks listed below.
 - Require branches to be up to date before merging.
 - Block force pushes and branch deletion.
-- Require linear history if the repository's selected merge strategy is compatible.
-- Restrict bypass privileges to the minimum number of repository administrators; record any emergency bypass.
+- Restrict bypass privileges to the minimum number of repository administrators; record emergency bypasses.
+- Require one independent approval only when a second trusted reviewer exists. Do not create a self-approval deadlock in a single-maintainer repository.
 
-Required check names from the current workflows:
-- `PACA++ interactive demo checks / test`
-- `PACA++ compiler regression checks / compiler-regressions`
-- `PACA++ LangGraph adapter checks / langgraph-adapter`
-- `PACA++ production-service checks / python-and-postgres`
-- `PACA++ production-service checks / opa-policy`
-- `PACA++ production-service checks / containerized-agent-host-demo`
-- `PACA++ production-service checks / local-e2e-demo`
-- `PACA++ prototype and hardening checks / test-prototype`
-- `PACA++ security and supply-chain analysis / CodeQL Python analysis`
-- `PACA++ security and supply-chain analysis / Generate hash-locked dependency manifests`
-- `PACA++ security and supply-chain analysis / Container vulnerability inventory and SBOM`
-- `PACA++ security and supply-chain analysis / Python dependency audit (production-service)`
-- `PACA++ security and supply-chain analysis / Python dependency audit (backup-runner)`
-- `PACA++ security and supply-chain analysis / Python dependency audit (agent-runtime)`
-- `PACA++ security and supply-chain analysis / Python dependency audit (prototype)`
+Exact check-run contexts observed on PR #166's last fully checked head `25c6df79d8f5a14a0584d459d58e81f5e27c3815` (select these names as displayed by GitHub; do not prepend workflow titles):
+- `compiler-regressions` (GitHub Actions)
+- `langgraph-adapter` (GitHub Actions)
+- `python-and-postgres` (GitHub Actions)
+- `opa-policy` (GitHub Actions)
+- `containerized-agent-host-demo` (GitHub Actions)
+- `local-e2e-demo` (GitHub Actions)
+- `test-prototype` (GitHub Actions)
+- `CodeQL Python analysis` (GitHub Actions)
+- `Generate hash-locked dependency manifests` (GitHub Actions)
+- `Container vulnerability inventory and SBOM` (GitHub Actions)
+- `Python dependency audit (production-service)` (GitHub Actions)
+- `Python dependency audit (backup-runner)` (GitHub Actions)
+- `Python dependency audit (agent-runtime)` (GitHub Actions)
+- `Python dependency audit (prototype)` (GitHub Actions)
+- `Python dependency audit (legacy-policy-engine)` (GitHub Actions)
+- `test` (GitHub Actions)
+- `CodeQL` (GitHub Advanced Security)
+- `Trivy` (GitHub Advanced Security)
 
-Select these exact contexts from successful PR runs when configuring the ruleset. The connected integration cannot enforce them. Require the security/supply-chain checks as well as functional tests; do not treat a workflow suite as complete when any child job is skipped or still running.
+The GitHub API reported all 18 of these check runs as `completed` with conclusion `success` on the last fully checked head SHA above (16 from GitHub Actions and two from GitHub Advanced Security). Revalidate the exact current PR head after any later commit. Where the ruleset UI offers an expected-app selector, keep each check tied to its observed originating app. Trivy is currently report-only (`exit-code: 0`, unfixed findings excluded): requiring its status enforces that the scan ran, not a vulnerability-severity threshold.
+
+The interactive-demo workflow now runs on every pull request targeting `main` and every push to `main`. Its exact check-run context on the last fully checked PR #166 head `25c6df79d8f5a14a0584d459d58e81f5e27c3815` is `test` (GitHub Actions). The workflow no longer depends on path filters, so this context was present and successful on the exact PR head.
+
+The detailed classic branch-protection endpoint is unavailable to this integration. Do not claim a ruleset has been enabled until the owner/admin verifies it in GitHub and a deliberately failing test branch demonstrates that required checks block merging.
+
 ## Review policy
 
 `.github/CODEOWNERS` routes ownership review requests to the repository maintainer. In a single-maintainer repository this does not create independent review. Require an additional approval only when a second trusted maintainer/reviewer is available; do not configure a self-approval requirement that makes the repository impossible to merge. Security-sensitive changes should be reviewed by someone other than the author whenever feasible.
