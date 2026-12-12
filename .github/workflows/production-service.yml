@@ -702,7 +702,7 @@ jobs:
           base_claims = {
               "iss": "https://identity.example.org/",
               "aud": "https://opa.example.org/",
-              "sub": "paca-opa-client",
+              "sub": "paca-opa-client@clients",
               "client_id": "paca-opa-client",
               "scope": "opa.decide",
               "iat": now,
@@ -716,16 +716,17 @@ jobs:
                   claims,
                   private_pem,
                   algorithm="RS256",
-                  headers={"kid": key_id, "typ": "at+JWT"},
+                  headers={"kid": key_id, "typ": "at+jwt"},
               )
               (tokens / name).write_text(token, encoding="utf-8")
 
           issue("valid.jwt", {})
           issue("wrong-audience.jwt", {"aud": "https://api.example.org/"})
           issue("wrong-client.jwt", {"client_id": "unapproved-client"})
+          issue("wrong-subject.jwt", {"sub": "other-client@clients"})
           issue("wrong-scope.jwt", {"scope": "documents.write"})
           PY
-      - name: Start remote OPA with bearer JWT authentication and default-deny API authorization
+      - name: Start remote OPA with Auth0 RFC 9068 M2M claims and default-deny API authorization
         env:
           PACA_REMOTE_OPA_AUTH_ROOT: ${{ runner.temp }}/paca-remote-opa-auth
         run: |
