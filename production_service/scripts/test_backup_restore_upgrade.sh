@@ -602,7 +602,7 @@ dropdb --host "$PGHOST" --port "$PGPORT" --username "$PGUSER" "$NEGATIVE_DB"
 admin_psql "$SOURCE_DB" --file production_service/scripts/audit_pre_upgrade_privileges.sql \
   > "$WORK_DIR/pre-upgrade-privileges.txt"
 test -s "$WORK_DIR/pre-upgrade-privileges.txt"
-admin_psql "$SOURCE_DB" --tuples-only --no-align \
+admin_psql "$SOURCE_DB" --quiet --tuples-only --no-align \
   --file production_service/scripts/audit_legacy_routine_definitions.sql \
   > "$WORK_DIR/legacy-routine-definitions.json"
 python - "$WORK_DIR/legacy-routine-definitions.json" <<'PY'
