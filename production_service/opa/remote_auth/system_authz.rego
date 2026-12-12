@@ -18,10 +18,13 @@ verified_claims := claims if {
     claims.iss == data.paca_opa_auth.issuer
     is_string(claims.jti)
     claims.jti != ""
+    now := time.now_ns() / 1000000000
     is_number(claims.iat)
-    claims.iat <= ((time.now_ns() / 1000000000) + 30)
+    claims.iat <= now + 30
     is_number(claims.exp)
-    claims.exp > (time.now_ns() / 1000000000)
+    claims.exp > now
+    claims.exp > claims.iat
+    claims.exp - claims.iat <= 600
     not_before_valid(claims)
 }
 
