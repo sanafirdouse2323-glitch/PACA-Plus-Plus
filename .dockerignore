@@ -15,6 +15,7 @@
 !production_service/scripts/railway_prototype_migrate.py
 !production_service/scripts/rotate_runtime_role_password.py
 !production_service/scripts/audit_pre_upgrade_privileges.sql
+!production_service/scripts/audit_legacy_routine_definitions.sql
 !production_service/db-init/
 !production_service/db-init/000-runtime-role.sh
 !production_service/db-init/003-tenant-context-key.sh

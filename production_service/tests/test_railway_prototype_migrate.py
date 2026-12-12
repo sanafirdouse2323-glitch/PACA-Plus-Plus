@@ -1,5 +1,6 @@
 """Tests for the controlled Railway PostgreSQL migration utility."""
 
+import hashlib
 import importlib.util
 import json
 import pathlib
@@ -534,6 +535,9 @@ def test_preupgrade_inventory_captures_legacy_column_and_consumer_dependencies()
     assert "ai_risks_legacy" in inventory
     assert "ai_risk_history_legacy" in inventory
     assert "Stored routines with source-text references" in inventory
+    assert "pg_get_function_result(proc.oid)" in inventory
+    assert "return_type_name" in inventory
+    assert "proc.proretset AS returns_set" in inventory
     assert "Stored routines with source-text references to sequences used by legacy PACA tables" in inventory
 
     legacy_names = (
@@ -548,6 +552,48 @@ def test_preupgrade_inventory_captures_legacy_column_and_consumer_dependencies()
     for relation_name in legacy_names:
         assert relation_name in inventory
     assert "legacy PACA relation names" in inventory
+
+
+def test_legacy_routine_inventory_includes_all_public_overloads_by_name() -> None:
+    inventory_path = (
+        pathlib.Path(__file__).resolve().parents[1]
+        / "scripts"
+        / "audit_legacy_routine_definitions.sql"
+    )
+    inventory = inventory_path.read_text(encoding="utf-8")
+    required_names = (
+        "paca_register_ai_application",
+        "paca_review_ai_application",
+        "paca_lock_ai_application_for_execution",
+        "paca_guard_ai_application_update",
+        "paca_reject_ai_application_review_mutation",
+    )
+    assert "ns.nspname = 'public'" in inventory
+    assert "proc.proname IN (" in inventory
+    for name in required_names:
+        assert f"'{name}'" in inventory
+
+
+def test_legacy_registry_routine_result_types_are_replaced_without_cascade() -> None:
+    schema_path = (
+        pathlib.Path(__file__).resolve().parents[1]
+        / "paca_service"
+        / "schema.sql"
+    )
+    schema = schema_path.read_text(encoding="utf-8")
+    drop_block = schema.split(
+        "DO $paca_replace_legacy_registry_routines$", 1
+    )[1].split("$paca_replace_legacy_registry_routines$;", 1)[0]
+    for signature in (
+        "public.paca_register_ai_application(",
+        "public.paca_review_ai_application(",
+        "public.paca_lock_ai_application_for_execution(text, uuid)",
+    ):
+        assert f"DROP FUNCTION IF EXISTS {signature}" in drop_block
+    assert "CASCADE" not in drop_block
+    assert schema.index("DO $paca_replace_legacy_registry_routines$") < schema.index(
+        "DO $paca_preserve_legacy_ai_registry$"
+    )
 
 
 def test_legacy_quarantine_revokes_column_access_and_preserves_relations() -> None:
@@ -581,6 +627,7 @@ def test_apply_mode_requires_explicit_legacy_consumer_review() -> None:
         "PACA_MIGRATION_BACKUP_VERIFIED": "true",
         "PACA_MIGRATION_MAINTENANCE_CONFIRMED": "true",
         "PACA_MIGRATION_LEGACY_CONSUMERS_REVIEWED": "false",
+        "PACA_MIGRATION_STORED_ROUTINES_REVIEWED": "false",
         "PACA_MIGRATION_APPLY_CONFIRMATION": migration.APPLY_CONFIRMATION,
         "PACA_MIGRATION_PREFLIGHT_SHA256": "c" * 64,
     }
@@ -591,6 +638,12 @@ def test_apply_mode_requires_explicit_legacy_consumer_review() -> None:
         migration._require_apply_acknowledgements(env)
 
     env["PACA_MIGRATION_LEGACY_CONSUMERS_REVIEWED"] = "true"
+    with pytest.raises(
+        migration.MigrationError,
+        match="stored_routine_review_acknowledgement_required",
+    ):
+        migration._require_apply_acknowledgements(env)
+    env["PACA_MIGRATION_STORED_ROUTINES_REVIEWED"] = "true"
     assert migration._require_apply_acknowledgements(env) == "c" * 64
 
 
@@ -615,6 +668,7 @@ def test_apply_mode_requires_exact_confirmation_and_digest() -> None:
         "PACA_MIGRATION_BACKUP_VERIFIED": "true",
         "PACA_MIGRATION_MAINTENANCE_CONFIRMED": "true",
         "PACA_MIGRATION_LEGACY_CONSUMERS_REVIEWED": "true",
+        "PACA_MIGRATION_STORED_ROUTINES_REVIEWED": "true",
         "PACA_MIGRATION_APPLY_CONFIRMATION": "yes",
         "PACA_MIGRATION_PREFLIGHT_SHA256": "c" * 64,
     }
@@ -675,6 +729,7 @@ def test_migration_bundle_manifest_binds_all_execution_inputs(tmp_path: pathlib.
     (tmp_path / "railway_prototype_migrate.py").write_text("helper-v1", encoding="utf-8")
     (tmp_path / "Dockerfile.backup-runner").write_text("docker-v1", encoding="utf-8")
     (tmp_path / "audit_pre_upgrade_privileges.sql").write_text("inventory-v1", encoding="utf-8")
+    (tmp_path / "audit_legacy_routine_definitions.sql").write_text("routine-inventory-v1", encoding="utf-8")
     (tmp_path / "000-runtime-role.sh").write_text("role-v1", encoding="utf-8")
     (tmp_path / "003-tenant-context-key.sh").write_text("key-v1", encoding="utf-8")
     for name, _path in migration.MIGRATIONS:
@@ -684,7 +739,8 @@ def test_migration_bundle_manifest_binds_all_execution_inputs(tmp_path: pathlib.
     helper_path = tmp_path / "railway_prototype_migrate.py"
     manifest, digest, contents = migration._migration_bundle_manifest(tmp_path, helper_path)
     assert contents["migrations/schema.sql"] == b"schema-v1"
-    assert len(manifest) == 14
+    assert contents["preflight/audit_legacy_routine_definitions.sql"] == b"routine-inventory-v1"
+    assert len(manifest) == 15
     assert len(digest) == 64
     assert manifest[0]["path"] == "helper/railway_prototype_migrate.py"
     assert manifest[1]["path"] == "image/Dockerfile.backup-runner"
@@ -694,6 +750,7 @@ def test_migration_bundle_manifest_binds_all_execution_inputs(tmp_path: pathlib.
         "railway_prototype_migrate.py",
         "Dockerfile.backup-runner",
         "audit_pre_upgrade_privileges.sql",
+        "audit_legacy_routine_definitions.sql",
         "000-runtime-role.sh",
         "003-tenant-context-key.sh",
         f"migrations/{pathlib.Path(migration.MIGRATIONS[0][1]).name}",
@@ -712,6 +769,7 @@ def test_migration_bundle_manifest_fails_closed_on_missing_file(tmp_path: pathli
         "railway_prototype_migrate.py",
         "Dockerfile.backup-runner",
         "audit_pre_upgrade_privileges.sql",
+        "audit_legacy_routine_definitions.sql",
         "000-runtime-role.sh",
         "003-tenant-context-key.sh",
     ):
@@ -737,7 +795,23 @@ def test_preflight_is_the_default_and_never_runs_migrations(
         if label == "database_identity_preflight":
             return identity_json + "\n"
         if label == "read_only_privilege_inventory":
-            return "=== inventory ===\nrole=paca_runtime\n"
+            return "=== inventory ===\\nrole=paca_runtime\\n"
+        if label == "legacy_routine_definition_preflight":
+            return json.dumps([{
+                "routine_schema": "public",
+                "routine_name": "paca_register_ai_application",
+                "identity_arguments": "p_tenant_id text, p_actor_subject text, p_application_id uuid, p_workload_subject text, p_name text, p_owner_subject text, p_department_id text, p_provider text, p_model text, p_purpose text, p_environment text, p_data_scopes jsonb",
+                "return_type": "SETOF ai_applications",
+                "return_type_oid": 12345,
+                "return_type_relation": "public.ai_applications",
+                "returns_set": True,
+                "routine_kind": "f",
+                "language": "plpgsql",
+                "routine_owner": "postgres",
+                "security_definer": True,
+                "dependent_objects": [],
+                "definition": "CREATE FUNCTION paca_register_ai_application() RETURNS SETOF public.ai_applications AS $ SELECT 1 $ LANGUAGE SQL",
+            }]) + "\n"
         if label == "legacy_row_count_preflight":
             return json.dumps({
                 "incidents": 4,
@@ -813,10 +887,17 @@ def test_preflight_is_the_default_and_never_runs_migrations(
     assert "Legacy AI registry/risk archive count sources" in captured
     assert "Legacy AI registry/risk archive row counts" in captured
     assert "Migration bundle SHA-256 manifest" in captured
+    assert "Legacy stored-routine signatures, return types and definition SHA-256" in captured
+    assert result["stored_routine_inventory"][0]["routine_name"] == "paca_register_ai_application"
+    assert "definition" not in result["stored_routine_inventory"][0]
+    assert result["stored_routine_inventory"][0]["definition_sha256"] == hashlib.sha256(
+        b"CREATE FUNCTION paca_register_ai_application() RETURNS SETOF public.ai_applications AS $ SELECT 1 $ LANGUAGE SQL"
+    ).hexdigest()
     assert len(result["preflight_sha256"]) == 64
     assert len(result["migration_bundle_sha256"]) == 64
     assert calls == [
         "database_identity_preflight",
+        "legacy_routine_definition_preflight",
         "read_only_privilege_inventory",
         "legacy_row_count_preflight",
         "legacy_registry_shape_preflight",
@@ -824,6 +905,142 @@ def test_preflight_is_the_default_and_never_runs_migrations(
         "legacy_registry_row_count_preflight",
     ]
     assert not any(label.startswith("migration_") for label in calls)
+
+
+
+
+def test_routine_definition_report_hashes_source_without_emitting_it() -> None:
+    definition = "CREATE FUNCTION public.paca_example() RETURNS trigger AS $ BEGIN RETURN NEW; END $ LANGUAGE plpgsql"
+    report = migration._routine_definition_report(json.dumps([{
+        "routine_schema": "public",
+        "routine_name": "paca_example",
+        "identity_arguments": "",
+        "return_type": "trigger",
+        "return_type_oid": 2279,
+        "return_type_relation": None,
+        "returns_set": False,
+        "routine_kind": "f",
+        "language": "plpgsql",
+        "routine_owner": "postgres",
+        "security_definer": False,
+        "dependent_objects": [],
+        "definition": definition,
+    }]))
+    assert len(report) == 1
+    assert report[0]["definition_sha256"] == hashlib.sha256(definition.encode()).hexdigest()
+    assert "definition" not in report[0]
+    assert report[0]["return_type"] == "trigger"
+
+
+def _legacy_routine_inventory_fixture() -> list[dict]:
+    common = {
+        "routine_schema": "public",
+        "routine_kind": "f",
+        "language": "plpgsql",
+        "routine_owner": "postgres",
+        "security_definer": True,
+        "definition_bytes": 256,
+        "definition_sha256": "a" * 64,
+        "dependent_objects": [],
+    }
+    return [
+        {
+            **common,
+            "routine_name": "paca_register_ai_application",
+            "identity_arguments": "p_tenant_id text, p_actor_subject text, p_application_id uuid, p_workload_subject text, p_name text, p_owner_subject text, p_department_id text, p_provider text, p_model text, p_purpose text, p_environment text, p_data_scopes jsonb",
+            "return_type": "SETOF ai_applications",
+            "return_type_relation": "public.ai_applications",
+            "returns_set": True,
+        },
+        {
+            **common,
+            "routine_name": "paca_review_ai_application",
+            "identity_arguments": "p_tenant_id text, p_reviewer_subject text, p_application_id uuid, p_new_status text, p_rationale text, p_conditions jsonb",
+            "return_type": "SETOF ai_applications",
+            "return_type_relation": "public.ai_applications",
+            "returns_set": True,
+        },
+        {
+            **common,
+            "routine_name": "paca_lock_ai_application_for_execution",
+            "identity_arguments": "p_tenant_id text, p_application_id uuid",
+            "return_type": "TABLE(application_id text, status text)",
+            "return_type_relation": None,
+            "returns_set": True,
+        },
+        {
+            **common,
+            "routine_name": "paca_guard_ai_application_update",
+            "identity_arguments": "",
+            "return_type": "trigger",
+            "return_type_relation": None,
+            "returns_set": False,
+        },
+        {
+            **common,
+            "routine_name": "paca_reject_ai_application_review_mutation",
+            "identity_arguments": "",
+            "return_type": "trigger",
+            "return_type_relation": None,
+            "returns_set": False,
+        },
+    ]
+
+
+def test_registry_routine_inventory_rejects_signature_drift_and_dependents() -> None:
+    routines = _legacy_routine_inventory_fixture()
+    legacy_shape = {
+        "ai_applications_old_shape": True,
+        "ai_application_reviews_old_shape": True,
+    }
+    migration._validate_legacy_routine_inventory(routines, legacy_shape)
+
+    drifted = [
+        {**row, "identity_arguments": "p_tenant_id uuid"}
+        if row["routine_name"] == "paca_register_ai_application"
+        else row
+        for row in routines
+    ]
+    with pytest.raises(
+        migration.MigrationError,
+        match="legacy_registry_routine_signature_review_required",
+    ):
+        migration._validate_legacy_routine_inventory(drifted, legacy_shape)
+
+    dependent = [
+        {**row, "dependent_objects": ["view public.legacy_consumer"]}
+        if row["routine_name"] == "paca_register_ai_application"
+        else row
+        for row in routines
+    ]
+    with pytest.raises(
+        migration.MigrationError,
+        match="legacy_registry_routine_dependents_review_required",
+    ):
+        migration._validate_legacy_routine_inventory(dependent, legacy_shape)
+
+
+def test_registry_routine_inventory_rejects_missing_routines_and_unexpected_overloads() -> None:
+    routines = _legacy_routine_inventory_fixture()
+    legacy_shape = {
+        "ai_applications_old_shape": True,
+        "ai_application_reviews_old_shape": True,
+    }
+    with pytest.raises(
+        migration.MigrationError,
+        match="legacy_registry_routine_inventory_incomplete",
+    ):
+        migration._validate_legacy_routine_inventory(routines[:-1], legacy_shape)
+
+    overloaded = routines + [{
+        **routines[0],
+        "identity_arguments": "p_tenant_id uuid",
+    }]
+    with pytest.raises(
+        migration.MigrationError,
+        match="legacy_registry_routine_inventory_ambiguous",
+    ):
+        migration._validate_legacy_routine_inventory(overloaded, legacy_shape)
 
 
 def test_environment_allowlist_excludes_unrelated_secrets(
