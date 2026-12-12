@@ -791,7 +791,7 @@ def test_preflight_is_the_default_and_never_runs_migrations(
                 "security_definer": True,
                 "dependent_objects": [],
                 "definition": "CREATE FUNCTION paca_register_ai_application() RETURNS SETOF public.ai_applications AS $ SELECT 1 $ LANGUAGE SQL",
-            }]) + "\\n"
+            }]) + "\n"
         if label == "legacy_row_count_preflight":
             return json.dumps({
                 "incidents": 4,
