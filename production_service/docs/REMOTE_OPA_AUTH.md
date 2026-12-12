@@ -11,7 +11,8 @@ In Auth0 Dashboard:
 3. Add the least-privilege permission/scope `opa.decide`; do not grant management or administrative scopes.
 4. Configure the API signing algorithm as **RS256**.
 5. Set the API's access-token profile to **IETF RFC 9068**. The default Auth0 token profile emits `azp` instead of `client_id`; this OPA policy requires the RFC 9068 `client_id` claim.
-6. Save the API and record its exact Identifier.
+6. In the API Settings, set **Token Expiration (Seconds)** to **600** (10 minutes) as the starting lifetime for this service token; the client refreshes before expiry. Do not leave an unnecessarily long default lifetime for a bearer token.
+7. Save the API and record its exact Identifier.
 
 Auth0 supports the RFC 9068 access-token profile per API. Use the profile on this OPA API only; changing a tenant-wide profile can affect unrelated applications. See [Auth0's RFC 9068 profile guide](https://auth0.com/blog/jwt-access-tokens-profiles-now-in-ga/).
 
