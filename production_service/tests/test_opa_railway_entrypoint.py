@@ -5,7 +5,6 @@ import pathlib
 
 import pytest
 
-
 ENTRYPOINT_PATH = (
     pathlib.Path(__file__).resolve().parents[1]
     / "opa"
