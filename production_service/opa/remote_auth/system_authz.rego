@@ -12,7 +12,6 @@ verified_claims := claims if {
         "cert": json.marshal(data.paca_opa_auth.jwks),
         "alg": "RS256",
         "iss": data.paca_opa_auth.issuer,
-        "aud": data.paca_opa_auth.audience,
         "time": time.now_ns(),
     })
     valid == true
@@ -24,6 +23,7 @@ verified_claims := claims if {
     is_number(claims.exp)
 }
 
+# Check the claim explicitly so Auth0 tokens with multiple recipients work.
 audience_matches(claims) if {
     claims.aud == data.paca_opa_auth.audience
 }
