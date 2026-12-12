@@ -208,6 +208,34 @@ def main() -> None:
                 capture_output=True,
                 text=True,
             ).stdout.strip()
+            verification_stages = subprocess.run(
+                [
+                    "docker", "exec", name, "/usr/local/bin/opa", "eval",
+                    "--format=json",
+                    "--data", "/run/opa/data.json",
+                    "--input", "/tmp/authz-input.json",
+                    (
+                        '{'
+                        '"base": io.jwt.decode_verify(input.identity, '
+                        '{"cert": json.marshal(data.paca_opa_auth.jwks), "alg": "RS256"}),'
+                        '"issuer": io.jwt.decode_verify(input.identity, '
+                        '{"cert": json.marshal(data.paca_opa_auth.jwks), "alg": "RS256", '
+                        '"iss": data.paca_opa_auth.issuer}),'
+                        '"time": io.jwt.decode_verify(input.identity, '
+                        '{"cert": json.marshal(data.paca_opa_auth.jwks), "alg": "RS256", '
+                        '"time": time.now_ns()}),'
+                        '"issuer_time": io.jwt.decode_verify(input.identity, '
+                        '{"cert": json.marshal(data.paca_opa_auth.jwks), "alg": "RS256", '
+                        '"iss": data.paca_opa_auth.issuer, "time": time.now_ns()}),'
+                        '"expected_issuer": data.paca_opa_auth.issuer,'
+                        '"expected_jwks_kids": [key.kid | key := data.paca_opa_auth.jwks.keys[_]]'
+                        '}'
+                    ),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
             verified_claims = subprocess.run(
                 [
                     "docker", "exec", name, "/usr/local/bin/opa", "eval",
@@ -242,7 +270,8 @@ def main() -> None:
                 raise SystemExit(
                     "OPA rejected a valid RFC 9068 test JWT "
                     f"(status={valid_status}); decoded_token={decoded_token}; "
-                    f"signature_valid={signature_valid}; verified_claims={verified_claims}; "
+                    f"signature_valid={signature_valid}; verification_stages={verification_stages}; "
+                    f"verified_claims={verified_claims}; "
                     f"allow_decision={authz_decision}; body={response[:2048]!r}"
                 )
             payload = json.loads(response)
