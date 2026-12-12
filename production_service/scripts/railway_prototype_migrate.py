@@ -1119,6 +1119,21 @@ def _validate_legacy_routine_inventory(rows: list[dict]) -> None:
                 raise MigrationError("legacy_registry_routine_signature_review_required")
             if name in replaceable and row["dependent_objects"]:
                 raise MigrationError("legacy_registry_routine_dependents_review_required")
+            if name in {
+                "paca_register_ai_application",
+                "paca_review_ai_application",
+            } and row["return_type_relation"] != "public.ai_applications":
+                raise MigrationError("legacy_registry_routine_return_type_review_required")
+            if name == "paca_lock_ai_application_for_execution" and row["return_type"] not in {
+                "TABLE(application_id text, status text)",
+                "TABLE(application_id uuid, status text)",
+            }:
+                raise MigrationError("legacy_registry_routine_return_type_review_required")
+        if name in {
+            "paca_guard_ai_application_update",
+            "paca_reject_ai_application_review_mutation",
+        } and row["return_type"] != "trigger":
+            raise MigrationError("legacy_registry_trigger_routine_return_type_review_required")
 
 
 def _check_identity_report(report: dict, expected_database: str) -> None:
@@ -1403,7 +1418,7 @@ def _preflight(
     ca_path: str,
     child_env: dict[str, str],
     expected_database: str,
-) -> tuple[str, str, dict[str, int | None], str, dict[str, bytes]]:
+) -> tuple[str, str, dict[str, int | None], str, dict[str, bytes], list[dict]]:
     bundle_manifest, bundle_digest, bundle_contents = _migration_bundle_manifest()
     identity_output = _run(
         _psql_args(admin_database, sql=ADMIN_IDENTITY_SQL, tuples_only=True),
