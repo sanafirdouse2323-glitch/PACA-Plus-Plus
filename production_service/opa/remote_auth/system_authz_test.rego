@@ -14,7 +14,7 @@ mock_decode_verify(token, constraints) := [true, {"typ": "at+jwt", "alg": "RS256
     token == "valid-token"
     constraints.alg == "RS256"
     constraints.iss == "https://identity.example.org/"
-    constraints.aud == "https://opa.example.org/"
+    not constraints.aud
     is_string(constraints.cert)
     is_number(constraints.time)
 }
