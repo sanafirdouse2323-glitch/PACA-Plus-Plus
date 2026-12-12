@@ -144,6 +144,52 @@ VALUES
    'legacy-reviewer-ci', 'Legacy reviewer history must survive dump and restore.',
    'legacy-condition');
 
+-- Reproduce the five legacy stored routines observed by the read-only Railway
+-- inventory. Three have return shapes that must be dropped/recreated when the
+-- old application row type is renamed; the two trigger functions are retained.
+CREATE FUNCTION public.paca_register_ai_application(
+  p_tenant_id text, p_actor_subject text, p_application_id uuid,
+  p_workload_subject text, p_name text, p_owner_subject text,
+  p_department_id text, p_provider text, p_model text, p_purpose text,
+  p_environment text, p_data_scopes jsonb
+)
+RETURNS SETOF public.ai_applications
+LANGUAGE sql
+AS $ SELECT * FROM public.ai_applications WHERE false $;
+
+CREATE FUNCTION public.paca_review_ai_application(
+  p_tenant_id text, p_reviewer_subject text, p_application_id uuid,
+  p_new_status text, p_rationale text, p_conditions jsonb
+)
+RETURNS SETOF public.ai_applications
+LANGUAGE sql
+AS $ SELECT * FROM public.ai_applications WHERE false $;
+
+CREATE FUNCTION public.paca_lock_ai_application_for_execution(
+  p_tenant_id text, p_application_id uuid
+)
+RETURNS TABLE (application_id text, status text)
+LANGUAGE sql
+AS $ SELECT application.application_id, application.status
+      FROM public.ai_applications AS application WHERE false $;
+
+CREATE FUNCTION public.paca_guard_ai_application_update()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $ BEGIN RETURN NEW; END $;
+
+CREATE FUNCTION public.paca_reject_ai_application_review_mutation()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $ BEGIN RAISE EXCEPTION 'legacy review is immutable'; END $;
+
+CREATE TRIGGER legacy_ai_applications_guard
+  BEFORE UPDATE ON public.ai_applications
+  FOR EACH ROW EXECUTE FUNCTION public.paca_guard_ai_application_update();
+CREATE TRIGGER legacy_ai_application_reviews_guard
+  BEFORE UPDATE OR DELETE ON public.ai_application_reviews
+  FOR EACH ROW EXECUTE FUNCTION public.paca_reject_ai_application_review_mutation();
+
 -- Reproduce the deployed pre-gateway risk register and its history FK. These
 -- legacy rows must remain intact under archive names after the UUID schema runs.
 CREATE TABLE public.ai_risks (
@@ -612,6 +658,32 @@ echo "Legacy review sequence before migration: oid=$AI_APPLICATION_REVIEWS_SEQUE
 [[ "$AI_RISKS_ROWS_BEFORE" =~ ^[0-9]+$ ]]
 [[ "$AI_RISK_HISTORY_ROWS_BEFORE" =~ ^[0-9]+$ ]]
 
+# A database view depending on a registry routine must block DROP FUNCTION
+# RESTRICT before any table rename. Verify the transaction rolls back intact.
+admin_psql "$RESTORE_DB" <<'SQL'
+CREATE VIEW public.paca_legacy_routine_dependency_fixture AS
+SELECT *
+FROM public.paca_register_ai_application(
+  'legacy-tenant-ci', 'legacy-actor-ci',
+  '00000000-0000-4000-8000-000000000111'::uuid,
+  'legacy-workload-dependency-ci', 'Legacy dependency', 'legacy-owner-ci',
+  NULL, 'provider', 'model', 'purpose', 'environment', '[]'::jsonb
+);
+SQL
+if admin_psql "$RESTORE_DB" --file production_service/paca_service/schema.sql \
+  > "$WORK_DIR/legacy-routine-dependency-rejection.txt" 2>&1; then
+  echo "dependent legacy registry routine was unexpectedly dropped" >&2
+  exit 1
+fi
+grep -q "cannot drop function public.paca_register_ai_application" \
+  "$WORK_DIR/legacy-routine-dependency-rejection.txt"
+admin_psql "$RESTORE_DB" --tuples-only --no-align \
+  -c "SELECT to_regclass('public.ai_applications') IS NOT NULL
+      AND to_regclass('public.ai_applications_legacy') IS NULL
+      AND to_regclass('public.paca_legacy_routine_dependency_fixture') IS NOT NULL
+      AND (SELECT count(*)=1 FROM public.ai_applications)" | grep -qx t
+admin_psql "$RESTORE_DB" -c "DROP VIEW public.paca_legacy_routine_dependency_fixture;"
+
 # A shared legacy review sequence must block schema migration before any DDL
 # commits. Verify transaction rollback, remove only the disposable external
 # consumer fixture, then repeat against the isolated restored database.
@@ -633,6 +705,25 @@ admin_psql "$RESTORE_DB" -c "DROP TABLE public.paca_legacy_review_sequence_consu
 
 # Apply the candidate migrations to the restored copy as the trusted administrator.
 admin_psql "$RESTORE_DB" --file production_service/paca_service/schema.sql
+
+# The three changed result signatures must now point at the new UUID-backed
+# registry, not the renamed legacy composite type.
+admin_psql "$RESTORE_DB" --tuples-only --no-align <<'SQL' | grep -qx t
+SELECT
+  register.prorettype = 'public.ai_applications'::regtype
+  AND review.prorettype = 'public.ai_applications'::regtype
+  AND register.prorettype <> 'public.ai_applications_legacy'::regtype
+  AND review.prorettype <> 'public.ai_applications_legacy'::regtype
+  AND lock_result.prorettype = 'record'::regtype
+  AND pg_get_function_result(lock_result.oid) = 'TABLE(application_id uuid, status text)'
+FROM pg_proc AS register
+JOIN pg_proc AS review
+  ON review.oid = 'public.paca_review_ai_application(text,text,uuid,text,text,jsonb)'::regprocedure
+JOIN pg_proc AS lock_result
+  ON lock_result.oid = 'public.paca_lock_ai_application_for_execution(text,uuid)'::regprocedure
+WHERE register.oid =
+  'public.paca_register_ai_application(text,text,uuid,text,text,text,text,text,text,text,text,jsonb)'::regprocedure;
+SQL
 
 # Validate the already-current risk schema as well as the legacy upgrade path.
 # These disposable clones prove that a broken current primary/foreign key is
