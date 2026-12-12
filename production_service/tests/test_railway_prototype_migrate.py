@@ -535,6 +535,9 @@ def test_preupgrade_inventory_captures_legacy_column_and_consumer_dependencies()
     assert "ai_risks_legacy" in inventory
     assert "ai_risk_history_legacy" in inventory
     assert "Stored routines with source-text references" in inventory
+    assert "pg_get_function_result(proc.oid)" in inventory
+    assert "return_type_name" in inventory
+    assert "proc.proretset AS returns_set" in inventory
     assert "Stored routines with source-text references to sequences used by legacy PACA tables" in inventory
 
     legacy_names = (
@@ -549,6 +552,28 @@ def test_preupgrade_inventory_captures_legacy_column_and_consumer_dependencies()
     for relation_name in legacy_names:
         assert relation_name in inventory
     assert "legacy PACA relation names" in inventory
+
+
+def test_legacy_registry_routine_result_types_are_replaced_without_cascade() -> None:
+    schema_path = (
+        pathlib.Path(__file__).resolve().parents[1]
+        / "paca_service"
+        / "schema.sql"
+    )
+    schema = schema_path.read_text(encoding="utf-8")
+    drop_block = schema.split(
+        "DO $paca_replace_legacy_registry_routines$", 1
+    )[1].split("$paca_replace_legacy_registry_routines$;", 1)[0]
+    for signature in (
+        "public.paca_register_ai_application(",
+        "public.paca_review_ai_application(",
+        "public.paca_lock_ai_application_for_execution(text, uuid)",
+    ):
+        assert f"DROP FUNCTION IF EXISTS {signature}" in drop_block
+    assert "CASCADE" not in drop_block
+    assert schema.index("DO $paca_replace_legacy_registry_routines$") < schema.index(
+        "DO $paca_preserve_legacy_ai_registry$"
+    )
 
 
 def test_legacy_quarantine_revokes_column_access_and_preserves_relations() -> None:
