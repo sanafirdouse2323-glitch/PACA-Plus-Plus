@@ -3,83 +3,94 @@ package system.authz_test
 import rego.v1
 import data.system.authz as authz
 
-mock_decode_verify(token, constraints) := [true, {"typ": "at+jwt", "alg": "RS256"}, {
+mock_decode(token) := [{"typ": "at+jwt", "alg": "RS256"}, {
     "client_id": "paca-opa-client",
     "sub": "paca-opa-client@clients",
     "aud": "https://opa.example.org/",
     "scope": "opa.decide",
     "iat": 2000000000,
     "exp": 2100000000,
-}] if {
+}, "signature"] if {
     token == "valid-token"
-    constraints.alg == "RS256"
-    constraints.iss == "https://identity.example.org/"
     not constraints.aud
-    is_string(constraints.cert)
-    is_number(constraints.time)
 }
 
-mock_decode_verify(token, constraints) := [true, {"typ": "at+jwt", "alg": "RS256"}, {
+mock_decode(token) := [{"typ": "at+jwt", "alg": "RS256"}, {
     "client_id": "unapproved-client",
     "sub": "unapproved-client@clients",
     "aud": "https://opa.example.org/",
     "scope": "opa.decide",
     "iat": 2000000000,
     "exp": 2100000000,
-}] if {
+}, "signature"] if {
     token == "wrong-client-token"
-    constraints.alg == "RS256"
 }
 
-mock_decode_verify(token, constraints) := [true, {"typ": "at+jwt", "alg": "RS256"}, {
+mock_decode(token) := [{"typ": "at+jwt", "alg": "RS256"}, {
     "client_id": "paca-opa-client",
     "sub": "paca-opa-client@clients",
     "aud": "https://opa.example.org/",
     "scope": "documents.write",
     "iat": 2000000000,
     "exp": 2100000000,
-}] if {
+}, "signature"] if {
     token == "wrong-scope-token"
-    constraints.alg == "RS256"
 }
 
-mock_decode_verify(token, constraints) := [true, {"typ": "application/at+jwt", "alg": "RS256"}, {
+mock_decode(token) := [{"typ": "application/at+jwt", "alg": "RS256"}, {
     "client_id": "paca-opa-client",
     "sub": "paca-opa-client@clients",
     "aud": ["https://opa.example.org/", "https://tenant.auth0.com/userinfo"],
     "scope": "opa.decide",
     "iat": 2000000000,
     "exp": 2100000000,
-}] if {
+}, "signature"] if {
     token == "multi-audience-token"
-    constraints.alg == "RS256"
 }
 
-mock_decode_verify(token, constraints) := [true, {"typ": "JWT", "alg": "RS256"}, {
+mock_decode(token) := [{"typ": "JWT", "alg": "RS256"}, {
     "client_id": "paca-opa-client",
     "sub": "paca-opa-client@clients",
     "aud": "https://opa.example.org/",
     "scope": "opa.decide",
     "iat": 2000000000,
     "exp": 2100000000,
-}] if {
+}, "signature"] if {
     token == "wrong-typ-token"
-    constraints.alg == "RS256"
 }
 
-mock_decode_verify(token, constraints) := [true, {"typ": "at+jwt", "alg": "RS256"}, {
+mock_decode(token) := [{"typ": "at+jwt", "alg": "RS256"}, {
     "client_id": "paca-opa-client",
     "sub": "other-subject@clients",
     "aud": "https://opa.example.org/",
     "scope": "opa.decide",
     "iat": 2000000000,
     "exp": 2100000000,
-}] if {
+}, "signature"] if {
     token == "wrong-subject-token"
-    constraints.alg == "RS256"
 }
 
-mock_decode_verify(token, _) := [false, {}, {}] if token == "wrong-audience-token"
+mock_decode(token) := [{"typ": "at+jwt", "alg": "RS256"}, {
+    "client_id": "paca-opa-client",
+    "sub": "paca-opa-client@clients",
+    "aud": "https://wrong.example.org/",
+    "scope": "opa.decide",
+    "iat": 2000000000,
+    "exp": 2100000000,
+}, "signature"] if token == "wrong-audience-token"
+
+
+mock_verify(token, _) := true if {
+    token in {
+        "valid-token",
+        "wrong-client-token",
+        "wrong-scope-token",
+        "wrong-audience-token",
+        "multi-audience-token",
+        "wrong-typ-token",
+        "wrong-subject-token",
+    }
+}
 
 
 authz_data := {
@@ -99,7 +110,8 @@ test_allows_only_valid_jwt_for_decision_endpoint if {
         }
         with data.paca_opa_auth as authz_data
         with time.now_ns as mock_now_ns
-        with io.jwt.decode_verify as mock_decode_verify
+        with io.jwt.decode as mock_decode
+        with io.jwt.verify_rs256 as mock_verify
 }
 
 test_denies_wrong_client_even_with_valid_signature if {
@@ -111,7 +123,8 @@ test_denies_wrong_client_even_with_valid_signature if {
         }
         with data.paca_opa_auth as authz_data
         with time.now_ns as mock_now_ns
-        with io.jwt.decode_verify as mock_decode_verify
+        with io.jwt.decode as mock_decode
+        with io.jwt.verify_rs256 as mock_verify
 }
 
 test_denies_wrong_scope_even_with_valid_signature if {
@@ -123,7 +136,8 @@ test_denies_wrong_scope_even_with_valid_signature if {
         }
         with data.paca_opa_auth as authz_data
         with time.now_ns as mock_now_ns
-        with io.jwt.decode_verify as mock_decode_verify
+        with io.jwt.decode as mock_decode
+        with io.jwt.verify_rs256 as mock_verify
 }
 
 test_denies_wrong_method_and_path_by_default if {
@@ -135,7 +149,8 @@ test_denies_wrong_method_and_path_by_default if {
         }
         with data.paca_opa_auth as authz_data
         with time.now_ns as mock_now_ns
-        with io.jwt.decode_verify as mock_decode_verify
+        with io.jwt.decode as mock_decode
+        with io.jwt.verify_rs256 as mock_verify
 }
 
 
@@ -149,7 +164,8 @@ test_denies_wrong_audience_even_when_presented_as_bearer_token if {
         }
         with data.paca_opa_auth as authz_data
         with time.now_ns as mock_now_ns
-        with io.jwt.decode_verify as mock_decode_verify
+        with io.jwt.decode as mock_decode
+        with io.jwt.verify_rs256 as mock_verify
 }
 
 test_allows_auth0_multi_audience_rfc9068_token if {
@@ -161,7 +177,8 @@ test_allows_auth0_multi_audience_rfc9068_token if {
         }
         with data.paca_opa_auth as authz_data
         with time.now_ns as mock_now_ns
-        with io.jwt.decode_verify as mock_decode_verify
+        with io.jwt.decode as mock_decode
+        with io.jwt.verify_rs256 as mock_verify
 }
 
 test_denies_non_access_token_typ if {
@@ -173,7 +190,8 @@ test_denies_non_access_token_typ if {
         }
         with data.paca_opa_auth as authz_data
         with time.now_ns as mock_now_ns
-        with io.jwt.decode_verify as mock_decode_verify
+        with io.jwt.decode as mock_decode
+        with io.jwt.verify_rs256 as mock_verify
 }
 
 test_denies_mismatched_m2m_subject if {
@@ -185,7 +203,8 @@ test_denies_mismatched_m2m_subject if {
         }
         with data.paca_opa_auth as authz_data
         with time.now_ns as mock_now_ns
-        with io.jwt.decode_verify as mock_decode_verify
+        with io.jwt.decode as mock_decode
+        with io.jwt.verify_rs256 as mock_verify
 }
 
 mock_now_ns() := 2050000000000000000
