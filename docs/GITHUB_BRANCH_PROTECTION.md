@@ -14,7 +14,7 @@
 
 Create one active ruleset targeting the default branch `main` with these controls:
 
-1. **Require a pull request before merging.** Require at least one approving review from someone other than the author; dismiss stale approvals after new commits; require approval of the most recent reviewable push; require code-owner review once a meaningful `CODEOWNERS` file and independent owners are in place.
+1. **Require a pull request before merging.** Require an independent approval where a trusted non-author reviewer is available; dismiss stale approvals after new commits; require approval of the most recent reviewable push; require code-owner review once a meaningful `CODEOWNERS` file and independent owners are in place. Do not require an approval that only the PR author could provide; add an independent reviewer before turning that requirement on.
 2. **Require relevant CI checks.** Use the exact job/check names returned by GitHub's Checks API for the current PR heads. At minimum, require the compiler regression, prototype/hardening, production-service, LangGraph adapter, OPA policy, interactive-demo and security/supply-chain checks that apply to the PR. Do not guess display names; rulesets match exact check contexts.
 3. **Require the branch to be up to date before merging** so checks run against the latest base.
 4. **Require all review conversations to be resolved.**
