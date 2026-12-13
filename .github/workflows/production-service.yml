@@ -975,8 +975,8 @@ jobs:
           wrong_revision="sha256:$(printf '0%.0s' {1..64})"
           PACA_EXPECTED_POLICY_REVISION="$wrong_revision" "${compose[@]}" up \
             --detach --no-deps --no-build --force-recreate api
-          curl --fail --silent --show-error --max-time 5 --retry 10 \
-            --retry-connrefused --retry-delay 2 http://127.0.0.1:8000/healthz
+          curl --fail --silent --show-error --max-time 5 --retry 20 \
+            --retry-all-errors --retry-max-time 60 --retry-delay 2 http://127.0.0.1:8000/healthz
           readiness="$(curl --silent --show-error --max-time 5 --output /dev/null \
             --write-out '%{http_code}' http://127.0.0.1:8000/readyz)"
           test "$readiness" = 503
