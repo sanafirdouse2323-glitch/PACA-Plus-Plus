@@ -77,6 +77,10 @@ Set the inbound API audience to a **different Auth0 API Identifier** from the OP
 - `PACA_JWT_EXPECTED_TOKEN_USE=access`.
 - `PACA_JWT_CLAIM_NAMESPACE`: the exact HTTPS namespace used for the custom claims below, without a trailing slash.
 
+For the API settings you supplied, the immutable Identifier is `https://paca-plus-plus-prototype/api`; set `PACA_JWT_AUDIENCE` to that exact value. The Auth0 API object ID (`6b1237247505b28c72c6e067`) is only the Management API resource-server record ID; it is not an access-token audience.
+
+For this PACA API resource server, enable **RBAC** and **Add Permissions in the Access Token**. Auth0 then emits its standard `permissions` array; PACA maps that verified array to the effective scopes sent to OPA. Do not rely on `event.authorization.permissions` in a Post-Login Action. The Action below adds only the roles exposed by `event.authorization.roles`, plus the tenant and access-token-purpose claims required by PACA.
+
 For interactive user access tokens, use an Auth0 Post-Login Action to add PACA's namespaced claims. Source tenant membership and privileged roles from administrator-controlled `app_metadata` or another trusted entitlement source, never `user_metadata` or user-editable profile fields. A starting pattern is:
 
 ```javascript
@@ -97,9 +101,7 @@ exports.onExecutePostLogin = async (event, api) => {
   api.accessToken.setCustomClaim(`${namespace}/token_use`, "access");
 
   const roles = event.authorization?.roles ?? [];
-  const permissions = event.authorization?.permissions ?? [];
   api.accessToken.setCustomClaim(`${namespace}/roles`, roles);
-  api.accessToken.setCustomClaim(`${namespace}/scopes`, permissions);
 };
 ```
 
@@ -115,7 +117,7 @@ For an isolated Development environment:
 2. Request a real M2M token using the dedicated client, `opa.decide`, and the exact OPA API Identifier as `audience`.
 3. Inspect the token header and claims locally without publishing the token. Confirm RS256, RFC 9068 `typ`, exact `iss`, expected `aud`, `client_id`, `sub=<client-id>@clients`, `jti`, short `iat`/`exp`, and `scope` containing `opa.decide`.
 4. Confirm OPA rejects a missing token, expired token, wrong issuer/audience/client/scope, invalid signature, wrong token type and disallowed API path.
-5. Confirm the API validates a real user access token and rejects a wrong audience, missing/incorrect tenant claim, missing token-purpose marker and cross-tenant access.
+5. Confirm the API validates a real user access token and rejects a wrong audience, missing/incorrect tenant claim, missing token-purpose marker and cross-tenant access. Confirm the token's `permissions` array is mapped to the PACA principal's effective scopes.
 6. Validate the OPA certificate chain and hostname from the API service before sending authorization traffic.
 
 Do not copy tokens, client secrets, private keys or full production environment values into logs, GitHub or chat. The development tenant's successful test does not authorize the Production Railway patch, database migration or production cutover.
