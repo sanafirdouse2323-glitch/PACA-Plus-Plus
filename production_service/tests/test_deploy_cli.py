@@ -243,3 +243,11 @@ def test_compose_forwards_optional_ai_analyst_jwt_namespace_and_demo_console_set
     assert "PACA_SECURITY_ANALYST_API_KEY: ${PACA_SECURITY_ANALYST_API_KEY:-}" in compose_text
     assert "PACA_SECURITY_ANALYST_TIMEOUT_SECONDS: ${PACA_SECURITY_ANALYST_TIMEOUT_SECONDS:-8}" in compose_text
 
+
+
+
+def test_compose_forwards_oauth_audience_indicators():
+    compose_text = (paca_deploy.SERVICE_DIR / "compose.yaml").read_text(encoding="utf-8")
+
+    assert "PACA_OPA_OAUTH_AUDIENCE: ${PACA_OPA_OAUTH_AUDIENCE:-}" in compose_text
+    assert "PACA_API_OAUTH_AUDIENCE: ${PACA_API_OAUTH_AUDIENCE:-}" in compose_text
