@@ -87,7 +87,7 @@ def test_authenticated_opa_config_rejects_duplicate_json_keys() -> None:
 def test_authenticated_opa_config_rejects_private_jwk_material() -> None:
     config = _valid_auth_config()
     config["jwks"]["keys"][0]["d"] = "private-key-material"
-    with pytest.raises(StartupConfigurationError, match="public_rs256_key_invalid"):
+    with pytest.raises(StartupConfigurationError, match="jwks_private_or_invalid_key"):
         validate_auth_config(json.dumps(config))
 
 
