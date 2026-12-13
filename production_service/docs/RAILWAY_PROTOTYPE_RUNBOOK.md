@@ -14,15 +14,49 @@ database administrator, identity-provider, or incident-response controls.
 
 ## Current services
 
-The backend Railway project has three core runtime services:
+The following is the **13 December 2026 observed state**, separated from the
+pending Railway patch and from the proposed configuration in
+[RAILWAY_GITHUB_RECONCILIATION.md](RAILWAY_GITHUB_RECONCILIATION.md).
 
-- `paca-api`: PACA FastAPI authorization and protected-action gateway, rooted at `production_service/`.
-- `paca-opa`: the live deployment remains branch `railway-opa`, commit `4565c8b62e745703076cd2dee8b7ae6f98c3b1fa`, running OPA 1.21.3. The current staged patch `6367146b-1492-4438-bb30-4c919892c18d` is pinned to candidate source commit `91984d558ec544867232aef251bed18e3ba26c2b`, not current main `1bd935d8e7f50175035b3a6e271d29bf467b8f97`; it points to `production_service/opa/Dockerfile` and explicitly starts `/opa run --server --addr=0.0.0.0:8080 --log-format=json /bundle`, preserving the private `opa` endpoint and API port. The OPA image is the checksum-verified static OPA 1.23.2 build. The API's staged `PACA_EXPECTED_POLICY_REVISION` is `sha256:2c2a091a5826671d36938e7c800d1aa84bd3491316fe23e0103cb328d763062d`, which the exact-main CI policy job verified. The staged candidate is not deployed. It deliberately keeps OPA on the private same-environment trust boundary; the image does not enable OPA server-side token authentication or package the remote-auth policy. Do not expose it publicly or admit untrusted services to this Railway environment. The image's default entrypoint is `/opa` and its default port is 8181; the staged 8080 override is intentional to match the existing API URL. Validate the command, private endpoint, policy revision and API maintenance/readiness behavior as one matched cutover.
-- `Postgres`: Railway PostgreSQL with the persistent application data volume.
+- `paca-api`: the live start command is still
+  `python -m paca_service.maintenance`, with `/readyz` as the Railway
+  healthcheck. Maintenance mode intentionally returns 200 only for
+  `GET/HEAD /readyz`; it does not serve authorization or protected-action
+  business routes. Recent HTTP records show `/healthz` and
+  `/v1/authorizations` returning 503. Do not describe this service as a live
+  business API until the normal application startup and authenticated
+  end-to-end checks have been completed.
+- `paca-opa`: the live deployment still uses branch `railway-opa`, commit
+  `4565c8b62e745703076cd2dee8b7ae6f98c3b1fa`, and OPA 1.21.3. Its live command
+  starts the standard OPA server on the private `opa` endpoint over HTTP at
+  port 8080. This is not the authenticated HTTPS Railway OPA runtime. The
+  authenticated image in the PR is a proposed target only; its live identity,
+  JWKS and TLS configuration have not been provisioned or verified.
+- `paca-migration-runner`: the live start command is
+  `/opt/paca-venv/bin/python /app/railway_prototype_migrate.py`, using the
+  pre-PR combined image at `production_service/Dockerfile.backup-runner`.
+  The live service has both migration- and backup-related variable names. It
+  is a manually invoked one-shot service with restart policy `NEVER`. The PR
+  separates the migration image from a backup-only image, but neither new
+  image nor a separate backup service has been deployed.
+- `Postgres`: the existing Railway-managed PostgreSQL 18.7 service remains
+  online with its persistent volume. The latest volume-backup listing
+  returned no Railway backups and no schedules; PITR is disabled. CI's
+  synthetic backup/restore rehearsal is not evidence of a production backup
+  or isolated restore.
 
-The Railway project also has a separate one-shot utility service currently named `paca-migration-runner`. Its normal entrypoint runs `production_service/scripts/railway_prototype_backup.py` for database/backup audits, encrypted backups and isolated restore verification. A separate, preflight-gated entrypoint, `production_service/scripts/railway_prototype_migrate.py`, applies the nine SQL schema migrations only after a read-only privilege inventory has been reviewed and explicit backup/maintenance/apply acknowledgements have been supplied. **The service is a manually invoked one-shot utility, not a continuously running API service or a scheduled worker.** Its historical name does not describe its default backup/audit mode. It has no scheduled execution unless a schedule is explicitly configured.
+The pending Railway patch `6367146b-1492-4438-bb30-4c919892c18d` remains
+**STAGED and unaccepted**, with 16 changes. It is not the PR's proposed target:
+its runner start-command change would make `paca-migration-runner` execute the
+backup helper, and its OPA Dockerfile selection is the standard unauthenticated
+image rather than `Dockerfile.railway-authenticated`. Do not accept that patch
+as a release or use it as the deployment plan. The corrected target mapping
+and required external prerequisites are documented in
+[RAILWAY_GITHUB_RECONCILIATION.md](RAILWAY_GITHUB_RECONCILIATION.md).
 
-The public `PACA-Plus-Plus-Demo` website is in a different Railway project. It is intentionally isolated and is not part of this backend project or its live request path.
+The public `PACA-Plus-Plus-Demo` website is in a different Railway project. It
+is intentionally isolated and is not part of this backend project or its live
+request path.
 
 ### Historical dedicated-branch OPA layout
 
