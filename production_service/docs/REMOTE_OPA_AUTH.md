@@ -44,7 +44,10 @@ PACA_OPA_OAUTH_TOKEN_URL=https://identity.example.org/oauth/token
 PACA_OPA_OAUTH_CLIENT_ID=paca-opa-client
 PACA_OPA_OAUTH_CLIENT_SECRET=<injected-from-secret-manager>
 PACA_OPA_OAUTH_SCOPE=opa.decide
-PACA_OPA_OAUTH_RESOURCE=https://opa.example.org/
+# For Auth0, use the API Identifier as audience (leave RESOURCE unset).
+PACA_OPA_OAUTH_AUDIENCE=https://paca-opa-api.example/
+# For an RFC 8707 authorization server instead, use RESOURCE and leave AUDIENCE unset.
+# PACA_OPA_OAUTH_RESOURCE=https://opa.example.org/
 # Optional only for a private CA-signed OPA endpoint; public CA trust is used otherwise.
 # Paste the PEM-encoded CA certificate bundle, never a private key.
 PACA_OPA_TLS_CA_PEM=<PEM-encoded-CA-certificate-bundle>
@@ -58,7 +61,9 @@ not read. The certificate presented by OPA must contain the exact hostname in
 server trust only; it does not enable client-certificate authentication or
 mTLS. Do not include a private key in this variable.
 
-The OAuth client sends the RFC 8707 `resource` parameter to the token endpoint. The authorization server must be configured to issue a JWT access token whose `aud` matches the resource indicator; the OPA policy validates the actual signed token claims rather than trusting the request parameter. Configure a separate client ID, client secret, scope and resource indicator for downstream APIs (`PACA_API_OAUTH_*`).
+The OAuth client sends exactly one audience selector: `PACA_OPA_OAUTH_AUDIENCE` is transmitted as the OAuth `audience` form parameter (required by the standard Auth0 client-credentials flow), while `PACA_OPA_OAUTH_RESOURCE` is transmitted as the RFC 8707 `resource` parameter. They are mutually exclusive. The authorization server must issue a JWT access token whose signed `aud` claim matches that selector; the OPA policy validates the actual token rather than trusting the request parameter. Configure a separate client ID, client secret, scope and audience/resource indicator for downstream APIs (`PACA_API_OAUTH_*`).
+
+For the supplied UK Development tenant, see [AUTH0_INTEGRATION.md](../AUTH0_INTEGRATION.md). The guide defines the Auth0 RFC 9068 profile and the distinct inbound API claim requirements. The Auth0 tenant is not approved for the Railway Production environment.
 
 Use one resource indicator per token. This example expects an RFC 9068-style JWT access token with `typ=at+jwt` (or `application/at+jwt`), RS256, issuer, audience, `client_id`, `sub`, `iat`, `exp` and a space-delimited `scope` claim. Opaque access tokens and providers that do not issue this profile need a separately reviewed introspection-based policy; do not silently decode an unverified JWT or accept a missing audience.
 
