@@ -1,5 +1,8 @@
 # PACA++ Railway prototype runbook
 
+> **Current status — 14 December 2026:** this runbook's operational snapshots below are historical where they conflict with the current release-gate record in [RELEASE_GATE_STATUS_2026-12-14.md](../../docs/RELEASE_GATE_STATUS_2026-12-14.md). The current five-service Railway inventory, staged 23-change patch, PR #175 candidate and six-stage blockers are recorded there. Do not use older dated service counts, source pins, staged change counts or runner descriptions as current operational state. The staged patch remains unaccepted; no deployment or migration is authorized by this document.
+
+
 This runbook is for the Railway prototype project only. It does not turn the
 prototype into a production deployment and it never replaces the separate
 database administrator, identity-provider, or incident-response controls.
