@@ -57,16 +57,30 @@ volume backups, schedules or PITR.
 The migration-only image was deployed from the PR's code-bearing commit
 `4b376735669c8acbaa6fe6fa38447c081de69287`; the live runner remains pinned
 to that commit while the latest PR branch commits update documentation only.
-A read-only inventory run emitted the pre-upgrade privilege inventory.
-However, the complete retrievable deployment log did not contain a recoverable
-`PACA_MIGRATION_PREFLIGHT_PASS` event or matching `preflight_sha256`.
-Therefore the current preflight digest is not accepted as a verified Stage 1
-artifact. The prior 10 December digest was generated from older source and
-is not reusable. A fresh read-only invocation must retain its success event
-and digest in a secure operator-controlled record. Full live stored-routine
-definitions are intentionally not printed to Railway logs and still require
-separate secure DBA retrieval/review; external legacy consumers also require
-independent confirmation.
+A fresh read-only preflight completed on deployment
+`613f3e52-ece1-48e4-b3be-aedf5a1b2a3c` and emitted
+`PACA_MIGRATION_PREFLIGHT_PASS` with `apply_mode=false`. It targeted
+database `railway` as `postgres`; reported five stored routines,
+zero runtime-role memberships, least-privilege status `true`, and zero
+rows in each of the seven legacy/operational relations. The preflight digest
+is `f60ad4db13c65a219863bc0af5372785b45fac056e0ea7b4d4ba903294f466c7`;
+the separate migration-bundle digest is
+`b679e7960727b7dd7e357f4fa68d446571147a1daf2db315a5f29c8b4105d98b`.
+The bundle hash is not the apply-mode preflight acknowledgement.
+
+The same deployment diagnosed the existing legacy risk shape: the text
+`ai_risks.application_id` is linked to
+`ai_applications_legacy(tenant_id, application_id)`, and
+`ai_risk_history` retains its FK to `ai_risks(risk_id)`; both constraints
+were validated. The migration source checks this legacy shape and is designed
+to preserve both tables under their `*_legacy` names. This diagnostic does
+not approve migration apply.
+
+The preflight run is complete, but source-level review of the five exact live
+stored-routine definitions and external legacy-consumer/dependency review
+remain outstanding. The helper intentionally omits routine source text from
+Railway logs; an authorized DBA must retrieve it securely and match its
+definition hashes to this preflight before review acknowledgements can be set.
 
 The staged Railway patch
 `6367146b-1492-4438-bb30-4c919892c18d` remains **STAGED and unaccepted** with
