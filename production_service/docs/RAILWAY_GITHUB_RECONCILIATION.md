@@ -306,8 +306,11 @@ Do not consider the deployment ready until these are independently evidenced:
 
 - [ ] Review and merge this PR only after all required CI checks pass.
 - [ ] Enable and verify `main` branch protection or a ruleset requiring review
-      and the production-service/security CI checks. The 13 December read
-      returned `protected=false` and no repository rulesets.
+      and the production-service/security CI checks. The 13 December branch
+      metadata reported `protected=false`, and the repository ruleset listing
+      returned no rulesets. The detailed branch-protection endpoint returned
+      HTTP 403 to the connected GitHub integration, so required-review and
+      required-check settings were not independently retrievable.
 - [ ] Verify API inbound JWT issuer, JWKS, audience and administrator-controlled
       tenant/role claims against the real identity provider.
 - [ ] Provision a dedicated OPA M2M client that actually issues the required
