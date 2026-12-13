@@ -338,3 +338,65 @@ def test_oauth_resource_indicator_rejects_invalid_uri(resource):
             "opa-secret",
             resource=resource,
         )
+
+
+
+def test_auth0_client_credentials_sends_audience_parameter_not_resource():
+    observed = []
+    client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda request: observed.append(request) or token_response("auth0-access-token")
+        )
+    )
+    provider = ClientCredentialsTokenProvider(
+        "https://tenant.uk.auth0.com/oauth/token",
+        "paca-opa-client",
+        "test-secret",
+        scope="opa.decide",
+        audience="https://paca-opa.example.test/",
+        client=client,
+    )
+    try:
+        assert provider.get_token() == "auth0-access-token"
+        form = dict(httpx.QueryParams(observed[0].content.decode()))
+        assert form == {
+            "grant_type": "client_credentials",
+            "scope": "opa.decide",
+            "audience": "https://paca-opa.example.test/",
+        }
+    finally:
+        provider.close()
+        client.close()
+
+
+def test_oauth_audience_and_resource_cannot_be_sent_together():
+    with pytest.raises(ValueError, match="mutually_exclusive"):
+        ClientCredentialsTokenProvider(
+            "https://identity.example.org/oauth/token",
+            "paca-opa-client",
+            "test-secret",
+            resource="https://opa.example.org/",
+            audience="https://opa.example.org/",
+        )
+
+
+@pytest.mark.parametrize(
+    "audience",
+    [
+        "",
+        "not-a-uri",
+        "http://opa.example.org/",
+        "https://opa.example.org/?query=1",
+        "https://opa.example.org/#fragment",
+        "https://user@opa.example.org/",
+        "https://opa.example.org/with space",
+    ],
+)
+def test_invalid_oauth_audience_is_rejected(audience):
+    with pytest.raises(ValueError, match="oauth_audience_indicator_invalid"):
+        ClientCredentialsTokenProvider(
+            "https://identity.example.org/oauth/token",
+            "paca-opa-client",
+            "test-secret",
+            audience=audience,
+        )
