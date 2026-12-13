@@ -126,20 +126,22 @@ def _oauth_client_configuration(
     prefix: str,
     *,
     static_token: str | None,
-) -> tuple[str | None, str | None, str | None, str | None, str | None]:
+) -> tuple[str | None, str | None, str | None, str | None, str | None, str | None]:
     token_url_name = f"{prefix}_OAUTH_TOKEN_URL"
     client_id_name = f"{prefix}_OAUTH_CLIENT_ID"
     client_secret_name = f"{prefix}_OAUTH_CLIENT_SECRET"
     scope_name = f"{prefix}_OAUTH_SCOPE"
     resource_name = f"{prefix}_OAUTH_RESOURCE"
+    audience_name = f"{prefix}_OAUTH_AUDIENCE"
     raw_url = env.get(token_url_name, "").strip()
     raw_client_id = env.get(client_id_name, "")
     raw_client_secret = env.get(client_secret_name, "")
     raw_scope = env.get(scope_name, "")
     raw_resource = env.get(resource_name, "").strip()
-    configured = any((raw_url, raw_client_id, raw_client_secret, raw_scope, raw_resource))
+    raw_audience = env.get(audience_name, "").strip()
+    configured = any((raw_url, raw_client_id, raw_client_secret, raw_scope, raw_resource, raw_audience))
     if not configured:
-        return None, None, None, None, None
+        return None, None, None, None, None, None
     if static_token:
         raise ConfigurationError(
             f"{prefix}_BEARER_TOKEN and {prefix}_OAUTH_* settings are mutually exclusive."
@@ -165,6 +167,10 @@ def _oauth_client_configuration(
         or len(raw_scope) > 1024
     ):
         raise ConfigurationError(f"{scope_name} is invalid.")
+    if raw_resource and raw_audience:
+        raise ConfigurationError(
+            f"Configure exactly one of {resource_name} or {audience_name}, not both."
+        )
     resource = None
     if raw_resource:
         resource_parts = urlsplit(raw_resource)
@@ -181,7 +187,23 @@ def _oauth_client_configuration(
                 f"{resource_name} must be an absolute HTTPS resource URI without credentials, query or fragment."
             )
         resource = raw_resource
-    return token_url, raw_client_id, raw_client_secret, raw_scope or None, resource
+    audience = None
+    if raw_audience:
+        audience_parts = urlsplit(raw_audience)
+        if (
+            any(ch.isspace() for ch in raw_audience)
+            or audience_parts.scheme != "https"
+            or not audience_parts.hostname
+            or audience_parts.query
+            or audience_parts.fragment
+            or audience_parts.username
+            or audience_parts.password
+        ):
+            raise ConfigurationError(
+                f"{audience_name} must be an absolute HTTPS audience URI without credentials, query or fragment."
+            )
+        audience = raw_audience
+    return token_url, raw_client_id, raw_client_secret, raw_scope or None, resource, audience
 
 
 @dataclass(frozen=True)
@@ -214,11 +236,13 @@ class Settings:
     opa_oauth_client_secret: str | None = field(default=None, repr=False)
     opa_oauth_scope: str | None = None
     opa_oauth_resource: str | None = None
+    opa_oauth_audience: str | None = None
     api_oauth_token_url: str | None = None
     api_oauth_client_id: str | None = None
     api_oauth_client_secret: str | None = field(default=None, repr=False)
     api_oauth_scope: str | None = None
     api_oauth_resource: str | None = None
+    api_oauth_audience: str | None = None
     demo_console_enabled: bool = False
     security_analyst_api_url: str | None = None
     security_analyst_model: str | None = None
@@ -311,6 +335,7 @@ class Settings:
             opa_oauth_client_secret,
             opa_oauth_scope,
             opa_oauth_resource,
+            opa_oauth_audience,
         ) = _oauth_client_configuration(
             env, "PACA_OPA", static_token=opa_bearer_token
         )
@@ -343,9 +368,9 @@ class Settings:
             raise ConfigurationError(
                 "PACA_OPA_URL for opa.railway.internal must use port 8080."
             )
-        if not is_private_opa and opa_oauth_token_url and not opa_oauth_resource:
+        if not is_private_opa and opa_oauth_token_url and not (opa_oauth_resource or opa_oauth_audience):
             raise ConfigurationError(
-                "Remote OPA OAuth credentials require PACA_OPA_OAUTH_RESOURCE for audience restriction."
+                "Remote OPA OAuth credentials require PACA_OPA_OAUTH_RESOURCE or PACA_OPA_OAUTH_AUDIENCE for audience restriction."
             )
         if (
             not is_private_opa
@@ -425,6 +450,7 @@ class Settings:
             api_oauth_client_secret,
             api_oauth_scope,
             api_oauth_resource,
+            api_oauth_audience,
         ) = _oauth_client_configuration(
             env, "PACA_API", static_token=api_bearer_token
         )
@@ -434,9 +460,9 @@ class Settings:
             )
         if base and routes:
             api_host = urlsplit(base).hostname.lower().rstrip(".")
-            if api_host not in _LOOPBACK_HOSTS and api_oauth_token_url and not api_oauth_resource:
+            if api_host not in _LOOPBACK_HOSTS and api_oauth_token_url and not (api_oauth_resource or api_oauth_audience):
                 raise ConfigurationError(
-                    "Remote downstream OAuth credentials require PACA_API_OAUTH_RESOURCE for audience restriction."
+                    "Remote downstream OAuth credentials require PACA_API_OAUTH_RESOURCE or PACA_API_OAUTH_AUDIENCE for audience restriction."
                 )
             if (
                 api_host not in _LOOPBACK_HOSTS
@@ -449,12 +475,14 @@ class Settings:
 
         # OPA and downstream APIs are separate service identities. Refuse
         # accidental credential reuse rather than relying only on documentation.
-        if opa_oauth_resource and api_oauth_resource and hmac.compare_digest(
-            opa_oauth_resource.encode("utf-8"),
-            api_oauth_resource.encode("utf-8"),
+        opa_oauth_target = opa_oauth_audience or opa_oauth_resource
+        api_oauth_target = api_oauth_audience or api_oauth_resource
+        if opa_oauth_target and api_oauth_target and hmac.compare_digest(
+            opa_oauth_target.encode("utf-8"),
+            api_oauth_target.encode("utf-8"),
         ):
             raise ConfigurationError(
-                "OPA and downstream API OAuth resource indicators must be different."
+                "OPA and downstream API OAuth audience/resource indicators must be different."
             )
         if opa_oauth_client_id and api_oauth_client_id:
             if opa_oauth_client_id == api_oauth_client_id:
@@ -575,11 +603,13 @@ class Settings:
             opa_oauth_client_secret=opa_oauth_client_secret,
             opa_oauth_scope=opa_oauth_scope,
             opa_oauth_resource=opa_oauth_resource,
+            opa_oauth_audience=opa_oauth_audience,
             api_oauth_token_url=api_oauth_token_url,
             api_oauth_client_id=api_oauth_client_id,
             api_oauth_client_secret=api_oauth_client_secret,
             api_oauth_scope=api_oauth_scope,
             api_oauth_resource=api_oauth_resource,
+            api_oauth_audience=api_oauth_audience,
             demo_console_enabled=demo_console_enabled,
             security_analyst_api_url=analyst_url,
             security_analyst_model=analyst_model,
