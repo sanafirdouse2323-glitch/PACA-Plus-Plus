@@ -70,7 +70,7 @@ The helper reads public OIDC metadata; it does not create or configure an identi
 
 The audience must match the value used with `init`. Never map tenant membership, scopes or privileged roles from user-editable profile fields. The current policy permits the `admin` role to bypass resource-owner matching, so grant that role only through an administrator-controlled identity assignment.
 
-See [IDENTITY_PROVIDER.md](IDENTITY_PROVIDER.md) for the complete claim contract and Keycloak configuration example.
+See [IDENTITY_PROVIDER.md](IDENTITY_PROVIDER.md) for the generic claim contract and Keycloak test-provider example. See [AUTH0_INTEGRATION.md](AUTH0_INTEGRATION.md) for the supplied UK Development tenant's Auth0 configuration.
 
 ## Provision trusted tenant resources
 
@@ -412,7 +412,7 @@ Do not use `docker compose down -v` or delete the named volumes to solve an upgr
 The supplied Compose stack runs OPA privately and uses the private Compose network for database/control-plane traffic. For a remote OPA endpoint, PACA requires HTTPS and one dedicated service-credential mode:
 
 - **Static bearer token:** set `PACA_OPA_BEARER_TOKEN` to a pre-provisioned service token.
-- **OAuth 2.0 client credentials:** set `PACA_OPA_OAUTH_TOKEN_URL`, `PACA_OPA_OAUTH_CLIENT_ID`, and `PACA_OPA_OAUTH_CLIENT_SECRET`; optionally set `PACA_OPA_OAUTH_SCOPE`, and set `PACA_OPA_OAUTH_RESOURCE` to the OPA resource URI. Remote OAuth configuration requires this resource indicator.
+- **OAuth 2.0 client credentials:** set `PACA_OPA_OAUTH_TOKEN_URL`, `PACA_OPA_OAUTH_CLIENT_ID`, and `PACA_OPA_OAUTH_CLIENT_SECRET`; set `PACA_OPA_OAUTH_SCOPE` as needed, and configure exactly one audience selector: `PACA_OPA_OAUTH_AUDIENCE` for Auth0's `audience` parameter or `PACA_OPA_OAUTH_RESOURCE` for an RFC 8707 `resource` parameter. Remote OAuth configuration requires an audience selector.
 
 Do not configure both modes for the same service. OAuth token endpoints must use HTTPS (HTTP is accepted only for loopback development endpoints). The OAuth client uses `client_secret_basic`, obtains and caches a bearer token, and refreshes it before expiry. If refresh fails, a still-valid cached token may be used only until its expiry; after expiry, requests fail closed. Supply client secrets through a secrets manager. Use a dedicated least-privilege OAuth client for OPA, not an end-user token or the downstream API client.
 
