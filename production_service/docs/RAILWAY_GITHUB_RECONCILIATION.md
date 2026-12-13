@@ -198,6 +198,24 @@ key. Escrow/audit options are enabled only for their explicitly reviewed
 operation. Never add migration apply acknowledgements or tenant-key bootstrap
 material to the backup service.
 
+**Observed Railway secret boundary — 13 December 2026:** the currently deployed
+`paca-migration-runner` service's variable-name inventory still includes
+backup-only names, including `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
+`S3_BUCKET`, `S3_ENDPOINT`, `PACA_BACKUP_ENCRYPTION_KEY_HEX`,
+`PACA_BACKUP_EXPORT_KEY_HEX` and backup escrow settings. It also contains the
+migration-specific database, preflight, runtime-role and tenant-context
+settings. Splitting the Dockerfiles does **not** remove or relocate Railway
+service variables. Before deploying the separated images, provision the
+dedicated backup service under a separately reviewed Railway change, verify
+its backup/restore and key-access contract, and then remove backup-only
+variables from the migration service only after confirming that no approved
+migration or audit-only operation depends on them. Do not copy all variables
+wholesale between services. Keep the migration service's database CA, admin
+connection, runtime-role, HMAC bootstrap and preflight controls limited to the
+specific operations that need them. Variable values were not read or disclosed
+during this inspection.
+
+
 ### Migration runner
 
 `Dockerfile.migration-runner` is a separate PostgreSQL 18.7-based image. It
