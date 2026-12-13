@@ -105,7 +105,7 @@ jobs:
             test -f /app/migrations/runtime_grants.sql
             test ! -e /app/railway_prototype_backup.py
             test ! -e /app/requirements-backup-runner.lock
-            /opt/paca-venv/bin/python -m py_compile /app/railway_prototype_migrate.py
+            /opt/paca-venv/bin/python -c "import ast; p=\"/app/railway_prototype_migrate.py\"; ast.parse(open(p, encoding=\"utf-8\").read(), filename=p)"
           '
       - name: Test the host-side PACA++ client
         run: uv run --project ci --locked --no-sync pytest agent/tests -q
