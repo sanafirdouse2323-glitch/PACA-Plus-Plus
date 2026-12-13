@@ -580,6 +580,15 @@ jobs:
           '
           psql "$PACA_TEST_ADMIN_DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
           CREATE DATABASE railway TEMPLATE paca_test;
+          \connect railway
+          -- The live runner inventories these legacy tables by row count.
+          CREATE TABLE public.incidents (fixture_id integer PRIMARY KEY);
+          CREATE TABLE public.policy_assignments (fixture_id integer PRIMARY KEY);
+          CREATE TABLE public.policy_versions (fixture_id integer PRIMARY KEY);
+          INSERT INTO public.incidents VALUES (1);
+          INSERT INTO public.policy_assignments VALUES (1), (2);
+          INSERT INTO public.policy_versions VALUES (1), (2), (3);
+          \connect paca_test
           ALTER DATABASE railway SET default_transaction_read_only = on;
           ALTER SYSTEM SET ssl_cert_file = '/tmp/paca-ci-preflight.crt';
           ALTER SYSTEM SET ssl_key_file = '/tmp/paca-ci-preflight.key';
@@ -620,6 +629,9 @@ jobs:
           assert report["apply_mode"] is False
           assert report["runtime_role_least_privilege"] is True
           assert report["runtime_memberships"] == 0
+          assert report["legacy_row_counts"]["incidents"] == 1
+          assert report["legacy_row_counts"]["policy_assignments"] == 2
+          assert report["legacy_row_counts"]["policy_versions"] == 3
           for field in ("preflight_sha256", "migration_bundle_sha256"):
               assert re.fullmatch(r"[0-9a-f]{64}", report[field]), field
           print("Non-root, read-only migration preflight passed over verified PostgreSQL TLS.")
