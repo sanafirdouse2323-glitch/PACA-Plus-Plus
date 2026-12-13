@@ -54,8 +54,10 @@ verification passed. This is verified application-level backup/restore
 evidence; no older object was deleted. It does not provide Railway-managed
 volume backups, schedules or PITR.
 
-The migration-only image was deployed from the current PR head and a
-read-only inventory run emitted the pre-upgrade privilege inventory.
+The migration-only image was deployed from the PR's code-bearing commit
+`4b376735669c8acbaa6fe6fa38447c081de69287`; the live runner remains pinned
+to that commit while the latest PR branch commits update documentation only.
+A read-only inventory run emitted the pre-upgrade privilege inventory.
 However, the complete retrievable deployment log did not contain a recoverable
 `PACA_MIGRATION_PREFLIGHT_PASS` event or matching `preflight_sha256`.
 Therefore the current preflight digest is not accepted as a verified Stage 1
@@ -303,21 +305,23 @@ explicit support and separate guarantees from the relevant effect adapter.
 
 ## Railway private OPA trust boundary
 
-For this Railway prototype profile, the API calls OPA only through
-`http://opa.railway.internal:8080`. Keep the OPA service's private endpoint
-named `opa` and do not attach a public `*.up.railway.app` domain to it.
-Railway private networking encrypts same-environment service traffic over
-WireGuard and isolates the network by project and environment.
+**Observed live state:** the current API/OPA pairing uses the private
+`http://opa.railway.internal:8080` endpoint and the live OPA listener has no
+per-service token authentication or TLS. Private networking is not a
+substitute for application-layer authentication. Keep the endpoint private,
+limit project/environment membership and deployment permissions, and do not
+route ordinary business traffic through the current OPA deployment. The API
+remains in maintenance mode.
 
-This is an infrastructure-bound trust decision, not per-service application
-authentication: any service admitted to this same project environment may be
-able to reach the private OPA endpoint. Keep only trusted services in this
-environment, review service additions and deployment permissions, and do not
-connect untrusted workloads to this private network. If OPA must be reachable
-from outside this private trust boundary, use a separate HTTPS deployment with
-OPA token authentication and a default-deny `system.authz` policy; do not
-expand this HTTP hostname allowlist or expose the current unauthenticated OPA
-listener publicly.
+**Stage 1 target:** the authenticated Railway OPA image listens over HTTPS at
+`https://opa.railway.internal:8080`, validates the short-lived OAuth access
+token against the administrator-configured RS256 JWKS, and applies the
+default-deny `system.authz` policy. The API uses a separate M2M client and
+verifies the OPA certificate chain/hostname. The TLS certificate SAN must
+match `opa.railway.internal`. Do not deploy that image until real IdP
+issuer/audience/client/JWKS data, TLS certificate/private key and API CA trust
+are provisioned and independently checked. Keep the service private and do
+not attach a public `*.up.railway.app` domain.
 
 The API service must define `PORT=8000`, matching its Uvicorn listener and
 Railway domain target port. Its `/healthz` health check confirms process
