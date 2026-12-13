@@ -842,3 +842,20 @@ def test_opa_and_api_oauth_targets_must_be_distinct_across_parameter_types():
                 PACA_API_OAUTH_RESOURCE="https://shared.example.org/",
             )
         )
+
+
+def test_auth0_downstream_api_oauth_configuration_uses_audience_indicator():
+    routes = '{"document.update":{"method":"PATCH","path":"/v1/documents/{resource_id}","args_mode":"json"}}'
+    settings = Settings.from_env(
+        base_env(
+            PACA_API_BASE_URL="https://api.example.org",
+            PACA_API_ROUTES_JSON=routes,
+            PACA_API_OAUTH_TOKEN_URL="https://paca-prototype-ai-enterprise.uk.auth0.com/oauth/token",
+            PACA_API_OAUTH_CLIENT_ID="paca-api-client",
+            PACA_API_OAUTH_CLIENT_SECRET="api-secret",
+            PACA_API_OAUTH_SCOPE="documents.write",
+            PACA_API_OAUTH_AUDIENCE="https://paca-api.example.test/",
+        )
+    )
+    assert settings.api_oauth_resource is None
+    assert settings.api_oauth_audience == "https://paca-api.example.test/"
