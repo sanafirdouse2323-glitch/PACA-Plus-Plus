@@ -29,25 +29,49 @@ The Railway staged patch remains:
 - Pending changes: 16
 - Not accepted or deployed.
 
-The read-only service inventory returned:
-| Service | Railway service ID | Current observed/pending issue |
-|---|---|---|
-| `paca-api` | `c9270e9b-dbcc-4b2b-9c39-8ec52b783163` | Start command remains `python -m paca_service.maintenance`; pending source pin is old `f7278e9…`. |
-| `paca-opa` | `dde542ca-28c9-4f00-92aa-dd0dd0424336` | Pending Dockerfile is the standard unauthenticated `production_service/opa/Dockerfile`; pending command directly starts OPA on port 8080. |
-| `paca-migration-runner` | `b40fff4f-1257-45c8-8015-e20fa9a8f031` | Live source is migration branch `d8513a23…`; pending config switches to the old `f7278e9…` and starts the backup helper. |
-| `Postgres` | `157bf444-bfca-4d40-928d-4ca28bb6ce9e` | Existing PostgreSQL service; this change does not alter it. |
+The read-only service inventory and deployment metadata returned:
+| Service | Railway service ID | Verified live state (13 December 2026) | Staged-patch conflict |
+|---|---|---|---|
+| `paca-api` | `c9270e9b-dbcc-4b2b-9c39-8ec52b783163` | Start command remains `python -m paca_service.maintenance`; `/readyz` returned 200, while `/healthz` and business/API routes returned 503. API remains deliberately in maintenance mode. | Staged source pin is old `f7278e9…` and includes a policy-revision variable change. |
+| `paca-opa` | `dde542ca-28c9-4f00-92aa-dd0dd0424336` | Live OPA is 1.21.3 on branch `railway-opa`, commit `4565c8b…`, using the standard unauthenticated HTTP server on private endpoint `opa:8080`. Recent logs repeatedly report that OPA is out of date. | Staged Dockerfile is the standard unauthenticated `production_service/opa/Dockerfile`; it is not the authenticated HTTPS target. |
+| `paca-migration-runner` | `b40fff4f-1257-45c8-8015-e20fa9a8f031` | Live source is this PR branch at `4b376735669c8acbaa6fe6fa38447c081de69287`; Dockerfile is `production_service/Dockerfile.migration-runner`; start command is `/opt/paca-venv/bin/python /app/railway_prototype_migrate.py`; restart policy `NEVER`. The latest one-shot deployment is `831b0c4c-bb12-44d9-8c66-ad8e31d4e386`. | Staged source pin is old `f7278e9…` and start command switches this migration service to the backup helper. |
+| `Postgres` | `157bf444-bfca-4d40-928d-4ca28bb6ce9e` | PostgreSQL 18.7 is online. Railway-managed backups and schedules are empty; PITR is disabled. | No database change is present in the reviewed source target. |
 
 The staged patch is not the desired target configuration. In particular, its
 migration-runner change would make the service named `paca-migration-runner`
-execute the backup helper. Leave that patch unaccepted and unmodified while
-this PR is reviewed.
+execute the backup helper, and its OPA configuration does not select the
+authenticated HTTPS runtime. Leave that patch unaccepted.
 
-The Railway variable-name inventory included no `PACA_OPA_OAUTH_*` or
-`PACA_OPA_TLS_CA_PEM` names on the API service, and the OPA service returned no
-variable names. The API variable values were redacted by the connector. Treat
-the authenticated OPA credentials, JWKS, TLS certificate/key and API trust
-anchor as **unverified external prerequisites** until an operator independently
-confirms their presence and contract in Railway; this PR contains no secrets.
+**Backup and recovery evidence — 13 December 2026:** an encrypted
+application-level PostgreSQL backup was produced using the existing backup
+utility, then decrypted, digest-verified and restored into an isolated
+temporary PostgreSQL instance. The restore verification passed for both
+exported databases. This closes the application-level encrypted-backup and
+isolated-restore check for that run. It does not enable or prove Railway volume
+backups, scheduled snapshots or PITR; Railway's backup/schedule listing remains
+empty and PITR remains disabled. No old backup object was deleted.
+
+**Migration-preflight evidence — 13 December 2026:** the dedicated migration
+image was deployed from the PR head and a read-only inventory run emitted the
+pre-upgrade privilege inventory. However, the complete retrievable deployment
+log did not contain a recoverable `PACA_MIGRATION_PREFLIGHT_PASS` record or
+the corresponding `preflight_sha256`. Do not treat this as a verified
+current-code preflight pass or use a prior digest. A new read-only run must
+produce a securely retained success record/digest before any apply review.
+The helper intentionally omits full stored-routine source text from Railway
+logs; those definitions must be retrieved and reviewed separately by an
+authorized database administrator.
+
+The API variable-name inventory included no `PACA_OPA_OAUTH_*` or
+`PACA_OPA_TLS_CA_PEM` names, and the live OPA variable-name inventory showed
+no OPA authentication or TLS configuration names. Variable values are redacted
+by the connector. The API's inbound JWT names are present, but the actual
+issuer/JWKS/audience contract is not verified against a production identity
+provider. Treat all real IdP/M2M credentials, JWKS and TLS certificate/key
+material as **unverified external prerequisites**. The migration runner still
+has backup-related variable names even though its live image is now migration-
+only; a separately provisioned backup service and secret-boundary cleanup
+remain outstanding.
 
 ## 2. Railway-to-GitHub configuration mapping
 
@@ -322,20 +346,32 @@ Do not consider the deployment ready until these are independently evidenced:
       the API service does not reuse a downstream API identity.
 - [ ] Verify the exact policy-revision digest and policy bundle for the paired
       API and OPA commit.
-- [ ] Build and verify both runner images from the reviewed commit; provision
-      the backup runner as a separate one-shot service only with its own
-      approved configuration.
-- [ ] Run current-code migration preflight in read-only mode; review its
-      routine/dependency inventory and external legacy-consumer attestations.
-- [ ] Verify a fresh encrypted backup and isolated restore without deleting or
-      replacing older objects or orphaned evidence.
-- [ ] Obtain separate explicit authorization before any Railway patch
-      acceptance, deployment/restart, backup run or PostgreSQL apply operation.
+- [ ] Build and verify both runner images from the reviewed commit; the
+      dedicated migration image is now live on the migration service. The
+      backup image passed CI build/content checks, but a separate one-shot
+      backup service has not yet been provisioned. Backup-related variable
+      names are still present on the migration service and must be separated
+      through a separately reviewed Railway change.
+- [ ] Recover a complete current-code read-only preflight success record and
+      `preflight_sha256`; review the routine/dependency inventory and obtain
+      external legacy-consumer attestations. The 13 December deployment log
+      shows inventory output but no recoverable pass marker/digest. The 10
+      December digest belongs to an older source and is stale.
+- [x] An encrypted application-level production backup and isolated restore
+      passed on 13 December 2026. This does not provide Railway-managed
+      snapshots or PITR; those remain unavailable in the current configuration.
+- [ ] Obtain separate explicit authorization before any staged-patch
+      acceptance, API/OPA deployment or restart, production secret change,
+      backup-service provisioning, or PostgreSQL apply operation.
 - [ ] After separately authorized cutover, verify API normal startup,
       authenticated OPA HTTPS, PostgreSQL/RLS isolation, allow/deny cases,
       audit correlation and rollback as a matched API/OPA release.
 
 This PR does not accept or modify Railway patch
-`6367146b-1492-4438-bb30-4c919892c18d`. It does not deploy, restart, alter
-secrets, create a production backup, delete backup objects, run DDL or migrate
-PostgreSQL. Those actions require separate explicit operator authorization.
+`6367146b-1492-4438-bb30-4c919892c18d`. The migration-only runner image from
+this PR head was deployed as a one-shot service. The runner was temporarily
+used to execute the encrypted backup/isolated-restore operation and was then
+returned to the migration-only image and preflight command. The API and OPA
+were not deployed or restarted, no production secrets were changed, no
+PostgreSQL DDL/migration was applied, and no production rows or backup objects
+were deleted. The staged patch remains unaccepted.
