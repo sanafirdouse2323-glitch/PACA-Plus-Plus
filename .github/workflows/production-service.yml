@@ -562,6 +562,68 @@ jobs:
           psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
             -c "SELECT NOT has_function_privilege('paca_runtime', 'public.paca_mark_stale_executions_unknown(integer)', 'EXECUTE') AS runtime_recovery_denied" \
             | grep -qx t
+      - name: Run the non-root migration image in read-only preflight mode over verified TLS
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          fixture="$(mktemp -d)"
+          trap 'rm -rf "$fixture"' EXIT
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+            -subj /CN=localhost -addext "subjectAltName=DNS:localhost" \
+            -keyout "$fixture/server.key" -out "$fixture/server.crt"
+          docker cp "$fixture/server.key" "$POSTGRES_CONTAINER:/tmp/paca-ci-preflight.key"
+          docker cp "$fixture/server.crt" "$POSTGRES_CONTAINER:/tmp/paca-ci-preflight.crt"
+          docker exec --user root "$POSTGRES_CONTAINER" sh -ec '
+            chown postgres:postgres /tmp/paca-ci-preflight.key /tmp/paca-ci-preflight.crt
+            chmod 600 /tmp/paca-ci-preflight.key
+          '
+          psql "$PACA_TEST_ADMIN_DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE DATABASE railway TEMPLATE paca_test;
+          ALTER DATABASE railway SET default_transaction_read_only = on;
+          ALTER SYSTEM SET ssl_cert_file = '/tmp/paca-ci-preflight.crt';
+          ALTER SYSTEM SET ssl_key_file = '/tmp/paca-ci-preflight.key';
+          ALTER SYSTEM SET ssl = 'on';
+          SELECT pg_reload_conf();
+          SQL
+          export DATABASE_URL='postgresql://postgres:postgres@localhost:5432/railway'
+          export DB_CA_PEM
+          DB_CA_PEM="$(cat "$fixture/server.crt")"
+          export PGSSLROOTCERT="$fixture/server.crt"
+          for attempt in {1..10}; do
+            if psql "$DATABASE_URL?sslmode=verify-full" -XAt -v ON_ERROR_STOP=1 \
+              -c 'SHOW transaction_read_only' > "$fixture/read-only"; then
+              break
+            fi
+            sleep 1
+          done
+          grep -qx on "$fixture/read-only"
+          docker run --rm --network host --read-only \
+            --tmpfs /tmp:rw,nosuid,nodev,mode=1777 \
+            -e DATABASE_URL -e DB_CA_PEM -e PACA_MIGRATION_MODE=preflight \
+            paca-migration-runner:ci > "$fixture/report.jsonl"
+          python - "$fixture/report.jsonl" <<'PY'
+          import json
+          import pathlib
+          import re
+          import sys
+
+          reports = []
+          for line in pathlib.Path(sys.argv[1]).read_text().splitlines():
+              if '"event":"PACA_MIGRATION_PREFLIGHT_PASS"' in line:
+                  report = json.loads(line)
+                  if report.get("event") == "PACA_MIGRATION_PREFLIGHT_PASS":
+                      reports.append(report)
+          assert len(reports) == 1, "Expected a single preflight success report"
+          report = reports[0]
+          assert report["database"] == "railway"
+          assert report["apply_mode"] is False
+          assert report["runtime_role_least_privilege"] is True
+          assert report["runtime_memberships"] == 0
+          for field in ("preflight_sha256", "migration_bundle_sha256"):
+              assert re.fullmatch(r"[0-9a-f]{64}", report[field]), field
+          print("Non-root, read-only migration preflight passed over verified PostgreSQL TLS.")
+          PY
       - name: Create isolated LangGraph persistence databases
         env:
           PGPASSWORD: postgres
