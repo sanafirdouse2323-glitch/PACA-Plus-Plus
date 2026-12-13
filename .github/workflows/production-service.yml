@@ -95,6 +95,7 @@ jobs:
         run: |
           set -euo pipefail
           docker run --rm --entrypoint /bin/bash paca-migration-runner:ci -ceu '
+            test "$(id -u)" -ne 0
             command -v psql >/dev/null
             test -x /opt/paca-venv/bin/python
             test -f /app/railway_prototype_migrate.py
