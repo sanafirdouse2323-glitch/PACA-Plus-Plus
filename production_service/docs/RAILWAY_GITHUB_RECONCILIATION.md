@@ -34,7 +34,7 @@ The read-only service inventory and deployment metadata returned:
 |---|---|---|---|
 | `paca-api` | `c9270e9b-dbcc-4b2b-9c39-8ec52b783163` | Start command remains `python -m paca_service.maintenance`; `/readyz` returned 200, while `/healthz` and business/API routes returned 503. API remains deliberately in maintenance mode. | Staged source pin is old `f7278e9…` and includes a policy-revision variable change. |
 | `paca-opa` | `dde542ca-28c9-4f00-92aa-dd0dd0424336` | Live OPA is 1.21.3 on branch `railway-opa`, commit `4565c8b…`, using the standard unauthenticated HTTP server on private endpoint `opa:8080`. Recent logs repeatedly report that OPA is out of date. | Staged Dockerfile is the standard unauthenticated `production_service/opa/Dockerfile`; it is not the authenticated HTTPS target. |
-| `paca-migration-runner` | `b40fff4f-1257-45c8-8015-e20fa9a8f031` | Live source is this PR branch at `4b376735669c8acbaa6fe6fa38447c081de69287`; Dockerfile is `production_service/Dockerfile.migration-runner`; start command is `/opt/paca-venv/bin/python /app/railway_prototype_migrate.py`; restart policy `NEVER`. The latest one-shot deployment is `831b0c4c-bb12-44d9-8c66-ad8e31d4e386`. | Staged source pin is old `f7278e9…` and start command switches this migration service to the backup helper. |
+| `paca-migration-runner` | `b40fff4f-1257-45c8-8015-e20fa9a8f031` | Live source is this PR branch at `4b376735669c8acbaa6fe6fa38447c081de69287`; Dockerfile is `production_service/Dockerfile.migration-runner`; start command is `/opt/paca-venv/bin/python /app/railway_prototype_migrate.py`; restart policy `NEVER`. The latest one-shot preflight deployment is `613f3e52-ece1-48e4-b3be-aedf5a1b2a3c` (SUCCESS); the earlier image deployment was `831b0c4c-bb12-44d9-8c66-ad8e31d4e386`. | Staged source pin is old `f7278e9…` and start command switches this migration service to the backup helper. |
 | `Postgres` | `157bf444-bfca-4d40-928d-4ca28bb6ce9e` | PostgreSQL 18.7 is online. Railway-managed backups and schedules are empty; PITR is disabled. | No database change is present in the reviewed source target. |
 
 The staged patch is not the desired target configuration. In particular, its
@@ -341,7 +341,7 @@ the local Compose stack. This PR adds:
 
 CI uses generated keys, synthetic identities, local containers and a
 deterministic OAuth token endpoint. It does not verify the live external
-identity tenant, real Auth0 M2M grant, production JWKS rotation, live Railway
+identity tenant, real production M2M grant, production JWKS rotation, live Railway
 TLS certificate, actual Railway environment values, production database
 preflight or independent security assessment.
 
