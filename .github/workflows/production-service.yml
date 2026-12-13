@@ -77,8 +77,35 @@ jobs:
           PY
       - name: Syntax-check one-shot encrypted Railway backup runner
         run: python -m py_compile production_service/scripts/railway_prototype_backup.py
-      - name: Build PostgreSQL 18 backup runner image with pinned base digest
+      - name: Build PostgreSQL 18 backup-only runner image with pinned base digest
         run: docker build --file production_service/Dockerfile.backup-runner --tag paca-backup-runner:ci .
+      - name: Verify backup runner image excludes migration tools and SQL
+        run: |
+          set -euo pipefail
+          docker run --rm --entrypoint /bin/bash paca-backup-runner:ci -ceu '
+            test -f /app/railway_prototype_backup.py
+            test -f /app/audit_pre_upgrade_privileges.sql
+            test ! -e /app/railway_prototype_migrate.py
+            test ! -e /app/audit_legacy_routine_definitions.sql
+            test ! -d /app/migrations
+          '
+      - name: Build dedicated PostgreSQL 18 migration runner image
+        run: docker build --file production_service/Dockerfile.migration-runner --tag paca-migration-runner:ci .
+      - name: Verify migration runner image contains the preflight-first migration bundle only
+        run: |
+          set -euo pipefail
+          docker run --rm --entrypoint /bin/bash paca-migration-runner:ci -ceu '
+            command -v psql >/dev/null
+            test -x /opt/paca-venv/bin/python
+            test -f /app/railway_prototype_migrate.py
+            test -f /app/Dockerfile.migration-runner
+            test -f /app/audit_pre_upgrade_privileges.sql
+            test -f /app/audit_legacy_routine_definitions.sql
+            test -f /app/migrations/runtime_grants.sql
+            test ! -e /app/railway_prototype_backup.py
+            test ! -e /app/requirements-backup-runner.lock
+            /opt/paca-venv/bin/python -m py_compile /app/railway_prototype_migrate.py
+          '
       - name: Test the host-side PACA++ client
         run: uv run --project ci --locked --no-sync pytest agent/tests -q
       - name: Validate the self-contained local demo runner
@@ -710,21 +737,38 @@ jobs:
               "jti": str(uuid.uuid4()),
           }
 
-          def issue(name, overrides):
+          def issue(name, overrides, *, token_type="at+jwt", signing_key=private_pem, omit=()):
               claims = {**base_claims, **overrides, "jti": str(uuid.uuid4())}
+              for claim_name in omit:
+                  claims.pop(claim_name, None)
               token = jwt.encode(
                   claims,
-                  private_pem,
+                  signing_key,
                   algorithm="RS256",
-                  headers={"kid": key_id, "typ": "at+jwt"},
+                  headers={"kid": key_id, "typ": token_type},
               )
               (tokens / name).write_text(token, encoding="utf-8")
+
+          invalid_signing_key = rsa.generate_private_key(
+              public_exponent=65537, key_size=2048
+          )
+          invalid_signing_pem = invalid_signing_key.private_bytes(
+              encoding=serialization.Encoding.PEM,
+              format=serialization.PrivateFormat.PKCS8,
+              encryption_algorithm=serialization.NoEncryption(),
+          )
 
           issue("valid.jwt", {})
           issue("wrong-audience.jwt", {"aud": "https://api.example.org/"})
           issue("wrong-client.jwt", {"client_id": "unapproved-client"})
           issue("wrong-subject.jwt", {"sub": "other-client@clients"})
           issue("wrong-scope.jwt", {"scope": "documents.write"})
+          issue("wrong-issuer.jwt", {"iss": "https://wrong-issuer.example.org/"})
+          issue("wrong-typ.jwt", {}, token_type="JWT")
+          issue("long-lived.jwt", {"exp": now + 601})
+          issue("future-nbf.jwt", {"nbf": now + 3600})
+          issue("missing-jti.jwt", {}, omit=("jti",))
+          issue("invalid-signature.jwt", {}, signing_key=invalid_signing_pem)
           PY
       - name: Start remote OPA with Auth0 RFC 9068 M2M claims and default-deny API authorization
         env:

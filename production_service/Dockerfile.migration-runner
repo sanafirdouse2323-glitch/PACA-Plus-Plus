@@ -1,0 +1,36 @@
+# Dedicated one-shot PostgreSQL schema preflight/migration runner.
+# This image intentionally excludes the backup helper, AWS SDK and backup secrets.
+# Keep the PostgreSQL major/minor base aligned with the Railway PostgreSQL service.
+FROM postgres:18.7-bookworm@sha256:e742a2668255221388004f3a42b6150a2103f5054ab3a4a93ae9e4f01e551c35
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends python3 python3-venv ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && python3 -m venv /opt/paca-venv
+
+WORKDIR /app
+# The migration helper hashes this exact Dockerfile as part of its execution bundle.
+COPY production_service/Dockerfile.migration-runner /app/Dockerfile.migration-runner
+COPY production_service/scripts/railway_prototype_migrate.py /app/railway_prototype_migrate.py
+COPY production_service/scripts/audit_pre_upgrade_privileges.sql /app/audit_pre_upgrade_privileges.sql
+COPY production_service/scripts/audit_legacy_routine_definitions.sql /app/audit_legacy_routine_definitions.sql
+COPY production_service/db-init/000-runtime-role.sh /app/000-runtime-role.sh
+COPY production_service/db-init/003-tenant-context-key.sh /app/003-tenant-context-key.sh
+COPY production_service/paca_service/schema.sql /app/migrations/schema.sql
+COPY production_service/paca_service/security_monitoring.sql /app/migrations/security_monitoring.sql
+COPY production_service/paca_service/incident_management.sql /app/migrations/incident_management.sql
+COPY production_service/paca_service/enterprise_policy.sql /app/migrations/enterprise_policy.sql
+COPY production_service/paca_service/policy_inheritance.sql /app/migrations/policy_inheritance.sql
+COPY production_service/paca_service/risk_mitigation.sql /app/migrations/risk_mitigation.sql
+COPY production_service/paca_service/tenant_directory.sql /app/migrations/tenant_directory.sql
+COPY production_service/paca_service/evidence_vault.sql /app/migrations/evidence_vault.sql
+COPY production_service/paca_service/runtime_grants.sql /app/migrations/runtime_grants.sql
+
+# Preflight is the helper default. Apply mode additionally requires reviewed
+# acknowledgements and a fresh matching digest; never configure this as a cron job.
+USER root
+ENTRYPOINT []
+CMD ["/opt/paca-venv/bin/python", "/app/railway_prototype_migrate.py"]

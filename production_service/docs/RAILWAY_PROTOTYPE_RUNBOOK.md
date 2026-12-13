@@ -4,6 +4,14 @@ This runbook is for the Railway prototype project only. It does not turn the
 prototype into a production deployment and it never replaces the separate
 database administrator, identity-provider, or incident-response controls.
 
+> **Current-state pointer — 13 December 2026:** the dated operational snapshots
+> below are historical and are superseded for source pins, service settings,
+> authenticated OPA selection and runner responsibilities by
+> [RAILWAY_GITHUB_RECONCILIATION.md](RAILWAY_GITHUB_RECONCILIATION.md).
+> The pending Railway patch is still unaccepted. This document does not
+> authorize a Railway configuration change, deployment, backup operation or
+> database migration.
+
 ## Current services
 
 The backend Railway project has three core runtime services:
@@ -20,7 +28,7 @@ The public `PACA-Plus-Plus-Demo` website is in a different Railway project. It i
 
 The former `railway-opa` and `codex/paca-plus-plus-opa-ai-security` branches used a root-level `Dockerfile`, `data.json` and `policies/` bundle. Do not merge those dedicated branches into `main`; they are historical deployment sources, not the source for the current staged candidate. Their root-level policy files are not used by the current nested Dockerfile at `production_service/opa/Dockerfile`. The current candidate builds the bundle from `production_service/opa/data.json` and `production_service/opa/policies/` on the exact reviewed `main` commit.
 
-## Observed Railway state and staged candidate — 11 December 2026
+## Historical Railway state snapshot — 11 December 2026 (superseded)
 
 This is a read-only operational snapshot plus a **staged, not deployed** configuration candidate. It supersedes older staged-patch details elsewhere in this runbook.
 
@@ -39,7 +47,7 @@ For the current staged candidate, the exact-main CI policy job verified `sha256:
 
 ## Controlled existing-volume migration using the one-shot runner
 
-The helper `production_service/scripts/railway_prototype_migrate.py` is packaged in the runner image. Its default mode is `preflight`; it performs only read-only identity, catalogue inventory, and legacy row-count queries. It captures exact counts for `incidents`, `policy_assignments`, and `policy_versions`, and uses live column shapes to detect the old AI application/review registry and old risk register/history tables. It snapshots and hashes the exact 15-file migration bundle: migration helper, runner Dockerfile (with its PostgreSQL 18.7-bookworm base pinned by a multi-platform digest), both read-only privilege and stored-routine inventory SQL files, bootstrap scripts and all nine migration SQL files; the same snapshotted SQL and bootstrap bytes are executed during apply, and the manifest is included in the reviewed preflight digest. The expected archives are `ai_applications_legacy`, `ai_application_reviews_legacy`, `ai_risks_legacy`, and `ai_risk_history_legacy`. For every existing or soon-to-be-renamed archive, the exact source row count is captured before DDL and included in the digest. Archive-name collisions, mismatched risk/history shapes and unrecognized table shapes fail closed for manual review. It does not execute any DDL unless `PACA_MIGRATION_MODE=apply` is explicitly set.
+The helper `production_service/scripts/railway_prototype_migrate.py` is packaged in the runner image. Its default mode is `preflight`; it performs only read-only identity, catalogue inventory, and legacy row-count queries. It captures exact counts for `incidents`, `policy_assignments`, and `policy_versions`, and uses live column shapes to detect the old AI application/review registry and old risk register/history tables. It snapshots and hashes the exact 15-file migration bundle: migration helper, dedicated migration-runner Dockerfile (with its PostgreSQL 18.7-bookworm base pinned by a multi-platform digest), both read-only privilege and stored-routine inventory SQL files, bootstrap scripts and all nine migration SQL files; the same snapshotted SQL and bootstrap bytes are executed during apply, and the manifest is included in the reviewed preflight digest. The expected archives are `ai_applications_legacy`, `ai_application_reviews_legacy`, `ai_risks_legacy`, and `ai_risk_history_legacy`. For every existing or soon-to-be-renamed archive, the exact source row count is captured before DDL and included in the digest. Archive-name collisions, mismatched risk/history shapes and unrecognized table shapes fail closed for manual review. It does not execute any DDL unless `PACA_MIGRATION_MODE=apply` is explicitly set.
 
 **Stored-routine compatibility gate:** the read-only preflight captures each non-system routine definition in process memory, computes a SHA-256 digest, and emits only the signature, return type, return-type relation, owner, security-definer flag, dependencies, definition byte length and definition digest. It does not print routine source text to Railway logs. The routine metadata and definition digests are included in `preflight_sha256`; any change between review and apply invalidates the digest. Apply additionally requires `PACA_MIGRATION_STORED_ROUTINES_REVIEWED=true`. The helper validates the known registry routine signatures and blocks if the three routines being replaced have dependent database objects. The schema transaction drops `paca_register_ai_application`, `paca_review_ai_application` and `paca_lock_ai_application_for_execution` with default RESTRICT behaviour before renaming the old registry table, then recreates them against the new UUID-backed schema. No `CASCADE` is used. A dependency causes the entire schema transaction to roll back.
 
