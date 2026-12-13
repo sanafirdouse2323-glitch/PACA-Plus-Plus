@@ -64,6 +64,32 @@ The token provider sends the Auth0-standard `audience` form parameter for `PACA_
 
 The OPA service itself must receive a matching `PACA_OPA_AUTH_CONFIG_JSON` containing the exact issuer, OPA API Identifier audience, M2M client ID, `opa.decide` scope and public JWKS. It also requires `PACA_OPA_TLS_CERT_PEM_B64` and `PACA_OPA_TLS_KEY_PEM_B64`. The TLS certificate must have `DNS:opa.railway.internal` in its Subject Alternative Name when the API connects to `https://opa.railway.internal:8080`. Configure the API's `PACA_OPA_TLS_CA_PEM` only with the public CA certificate chain needed to verify that OPA certificate. Never put the OPA private key in the API service.
 
+## Recommended settings for the supplied PACA API
+
+These settings apply to **PACA++ Prototype API** only, with Identifier `https://paca-plus-plus-prototype/api`. They do not configure the separate OPA M2M resource server.
+
+| Auth0 setting | Development recommendation | Reason |
+|---|---|---|
+| Name | `PACA++ Prototype API` | Display name only. |
+| Identifier | `https://paca-plus-plus-prototype/api` | Exact inbound `aud`; set the same value in `PACA_JWT_AUDIENCE`. The API object ID is not the audience. |
+| Maximum access-token lifetime | `3600` seconds | One-hour Development access tokens instead of the current 24-hour default. |
+| Implicit / Hybrid lifetime | `3600` seconds | Do not use Implicit or Hybrid flows; prefer Authorization Code with PKCE. Keep this value no greater than the maximum lifetime. |
+| JWT profile | **RFC 9068** | Standard JWT access-token profile; the PACA verifier accepts signed RS256 JWT access tokens and checks issuer, audience, subject, expiry and issue time. |
+| JWT signing algorithm | **RS256** | The production verifier pins RS256 and obtains public keys through JWKS. |
+| JWE | **Disabled** | PACA verifies signed JWTs using JWKS and has no JWE decryption path. |
+| Sender-constraining | **Never** for this Development integration | PACA does not yet enforce DPoP or mTLS proof at the FastAPI request boundary. Do not require a sender-constrained token the API cannot validate. Revisit only after end-to-end enforcement and replay protection are implemented. |
+| Enable RBAC | **On** | Evaluate administrator-assigned roles and permissions. |
+| Add Permissions in the Access Token | **On** | Emit Auth0's standard `permissions` array; PACA maps it to the OPA policy scopes. |
+| Allow Offline Access | **Off** initially | Enable only after a refresh-token rotation, storage and revocation design is approved. |
+| Allow Skipping User Consent | **Off** by default | Do not suppress consent for third-party clients. Consider first-party skipping only for an explicitly owned and trusted client. |
+| User-delegated Access | **Per-app authorization** | Authorize only the intended interactive PACA client in Application Access. |
+| Client Access | **Per-app authorization** | Do not grant M2M clients to this PACA API by default. PACA-to-OPA uses a separate OPA resource server and M2M client. |
+| Third-party default permissions | **Empty** | No ambient default permissions for third-party applications. |
+
+The current UI's `86400` seconds is 24 hours. For this Development API, reduce it to 3600 seconds before issuing test tokens. A shorter lifetime does not replace correct issuer, audience, tenant, role and permission validation.
+
+The separate OPA resource server must have a **different Identifier** from this PACA API. The OPA M2M token is issued for that OPA Identifier, not `https://paca-plus-plus-prototype/api`. Configure its dedicated M2M application for only `opa.decide`, use RFC 9068 and RS256, and set its token lifetime to at most 600 seconds to satisfy the OPA policy. The OPA API identifier should be a stable HTTPS URI chosen and created in Auth0; do not reuse the PACA API Identifier or the Railway OPA hostname.
+
 ## Auth0 tokens presented to the PACA API
 
 The API's inbound `JWTAuthenticator` has a separate claim contract from the OPA M2M client. It requires an RS256 token with the exact configured issuer and API audience, `sub`, `exp`, `iat`, a trusted `tenant_id`, and an access-token-only marker (`token_use=access` by default). Optional roles, tools and scopes are parsed only from validated claims.
