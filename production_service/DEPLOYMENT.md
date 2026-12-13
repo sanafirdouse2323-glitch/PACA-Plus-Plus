@@ -449,3 +449,13 @@ The Compose helper is a controlled deployment path, not a complete production pl
 - deployment-specific threat modelling and independent security assessment.
 
 A green readiness check or CI workflow is not a penetration test, formal verification, certification, production approval or benchmark result. See [the repository security baseline](../docs/SECURITY_BASELINE.md) for the implemented controls and remaining gates.
+
+### Verify a release with enterprise controls enabled
+
+After onboarding the synthetic fixtures, monitor GET /readyz/enforcement from a trusted network. HTTP 200 requires both workload registry and enterprise policy enforcement plus the existing database and OPA readiness checks. During maintenance this endpoint returns 503. Keep /readyz for the deployment controller during planned migrations. An enforcement readiness check does not exercise a downstream tool.
+
+Run the existing three-identity file.read verification against the staging candidate with the three test workloads approved in their respective tenants and assigned applicable policies. Give the owner a synthetic file whose content the policy allows. Additionally set PACA_VERIFY_UNAPPROVED_WORKLOAD_TOKEN to a same-tenant short-lived token for a distinct unapproved workload with file:read scope and no admin role. Provide PACA_VERIFY_UNASSIGNED_POLICY_TOKEN for a separate approved workload in the same tenant with file:read, no admin role and no effective policy, including inherited assignments. Set PACA_VERIFY_ENTERPRISE_POLICY_DIGEST to the reviewed definition's lowercase 64-character SHA-256 digest. Supply the expected OPA revision as described above. Use synthetic fixtures and keep tokens in environment variables.
+
+    python paca_deploy.py verify --enterprise
+
+The check requires the distinct API denial codes for an unapproved workload and a missing policy and checks the approved owner's permit against the expected OPA revision and enterprise policy digest before executing the read. It then checks owner retrieval, same-tenant non-owner denial and cross-tenant isolation. Record the result alongside the deployed image and schema revisions. Recovery and audit delivery require separate operating evidence.
