@@ -24,7 +24,7 @@ def _b64(value: bytes) -> str:
 
 def _valid_auth_config() -> dict:
     modulus = base64.urlsafe_b64encode(
-        b"\x80" + (b"\x00" * 255)
+        b"\x80" + (b"\x00" * 254) + b"\x01"
     ).rstrip(b"=").decode("ascii")
     return {
         "issuer": "https://identity.example.org/",

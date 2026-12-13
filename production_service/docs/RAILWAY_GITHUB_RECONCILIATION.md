@@ -42,6 +42,13 @@ migration-runner change would make the service named `paca-migration-runner`
 execute the backup helper. Leave that patch unaccepted and unmodified while
 this PR is reviewed.
 
+The Railway variable-name inventory included no `PACA_OPA_OAUTH_*` or
+`PACA_OPA_TLS_CA_PEM` names on the API service, and the OPA service returned no
+variable names. The API variable values were redacted by the connector. Treat
+the authenticated OPA credentials, JWKS, TLS certificate/key and API trust
+anchor as **unverified external prerequisites** until an operator independently
+confirms their presence and contract in Railway; this PR contains no secrets.
+
 ## 2. Railway-to-GitHub configuration mapping
 
 All GitHub-backed services must use the exact reviewed PR merge commit (or a
@@ -49,17 +56,18 @@ later explicitly reviewed commit), never the old staged source pin.
 
 | Railway service | Repository and build context | Dockerfile | Runtime contract |
 |---|---|---|---|
-| `paca-api` | `sanafirdouse2323-glitch/PACA-Plus-Plus`; root directory `production_service` | `Dockerfile` | Normal application listens on `PORT=8000`; healthcheck `/readyz`. Keep the currently configured maintenance command until every API/OPA/database gate is passed. |
-| `paca-opa` | Same repository; repository root build context | `production_service/opa/Dockerfile.railway-authenticated` | Authenticated Docker entrypoint owns startup; HTTPS on port `8080`; private Railway networking only; no public domain and no start-command override. |
-| `paca-migration-runner` | Same repository; repository root build context | `production_service/Dockerfile.migration-runner` | One-shot; `/opt/paca-venv/bin/python /app/railway_prototype_migrate.py`; restart policy `NEVER`; no schedule or public ingress. |
-| `paca-backup-runner` (new, separately provisioned) | Same repository; repository root build context | `production_service/Dockerfile.backup-runner` | One-shot; `/opt/paca-venv/bin/python /app/railway_prototype_backup.py`; restart policy `NEVER`; no schedule or public ingress. |
+| `paca-api` | `sanafirdouse2323-glitch/PACA-Plus-Plus`; root directory `production_service` | `DOCKERFILE` builder; path `Dockerfile` | Normal application listens on `PORT=8000`; healthcheck `/readyz`. Keep the currently configured maintenance command until every API/OPA/database gate is passed. |
+| `paca-opa` | Same repository; repository root build context | `DOCKERFILE` builder; path `production_service/opa/Dockerfile.railway-authenticated` | Authenticated Docker entrypoint owns startup; HTTPS on port `8080`; private Railway networking only; no public domain and no start-command override. |
+| `paca-migration-runner` | Same repository; repository root build context | `DOCKERFILE` builder; path `production_service/Dockerfile.migration-runner` | One-shot; `/opt/paca-venv/bin/python /app/railway_prototype_migrate.py`; restart policy `NEVER`; no schedule or public ingress. |
+| `paca-backup-runner` (new, separately provisioned) | Same repository; repository root build context | `DOCKERFILE` builder; path `production_service/Dockerfile.backup-runner` | One-shot; `/opt/paca-venv/bin/python /app/railway_prototype_backup.py`; restart policy `NEVER`; no schedule or public ingress. |
 | `Postgres` | Existing Railway-managed database | Managed image | No changes in this PR. |
 
 The API uses a service root directory of `production_service`, so its Dockerfile
-path is relative to that directory. OPA and the utility runners use repository
-root as their build context, so their Dockerfile paths include the
-`production_service/` prefix. Do not copy the API's path convention to those
-root-context services.
+path is relative to that directory. The observed API builder was RAILPACK; the
+proposed mapping explicitly selects the DOCKERFILE builder. OPA and the utility
+runners use repository root as their build context and the DOCKERFILE builder,
+so their Dockerfile paths include the `production_service/` prefix. Do not copy
+the API's path convention to those root-context services.
 
 The existing runner remains the migration runner. A distinct backup runner
 must be provisioned as a separate Railway service only after this PR is
