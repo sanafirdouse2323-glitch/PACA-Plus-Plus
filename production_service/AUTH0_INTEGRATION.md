@@ -86,6 +86,16 @@ These settings apply to **PACA++ Prototype API** only, with Identifier `https://
 | Client Access | **Per-app authorization** | Do not grant M2M clients to this PACA API by default. PACA-to-OPA uses a separate OPA resource server and M2M client. |
 | Third-party default permissions | **Empty** | No ambient default permissions for third-party applications. |
 
+Define only the permissions required by the current Rego policy for this PACA API:
+
+- `document:read`
+- `document:write`
+- `file:read`
+- `file:create`
+- `tool:invoke`
+
+Assign them through Auth0 RBAC roles or explicit per-user grants. The separate `admin` role is a privileged PACA role, not an API permission. Do not give it to ordinary users.
+
 The current UI's `86400` seconds is 24 hours. For this Development API, reduce it to 3600 seconds before issuing test tokens. A shorter lifetime does not replace correct issuer, audience, tenant, role and permission validation.
 
 The separate OPA resource server must have a **different Identifier** from this PACA API. The OPA M2M token is issued for that OPA Identifier, not `https://paca-plus-plus-prototype/api`. Configure its dedicated M2M application for only `opa.decide`, use RFC 9068 and RS256, and set its token lifetime to at most 600 seconds to satisfy the OPA policy. The OPA API identifier should be a stable HTTPS URI chosen and created in Auth0; do not reuse the PACA API Identifier or the Railway OPA hostname.
@@ -127,11 +137,21 @@ exports.onExecutePostLogin = async (event, api) => {
   api.accessToken.setCustomClaim(`${namespace}/token_use`, "access");
 
   const roles = event.authorization?.roles ?? [];
+  const tools = event.user.app_metadata?.paca_tools ?? [];
+  if (!Array.isArray(tools) || tools.some(
+    (tool) => typeof tool !== "string" || tool.length === 0 ||
+      tool !== tool.trim() || tool.length > 128
+  )) {
+    api.access.deny("PACA tool entitlements are invalid.");
+    return;
+  }
+
   api.accessToken.setCustomClaim(`${namespace}/roles`, roles);
+  api.accessToken.setCustomClaim(`${namespace}/tools`, tools);
 };
 ```
 
-Store `PACA_CLAIM_NAMESPACE` as an Action secret and set the same namespace in `PACA_JWT_CLAIM_NAMESPACE`. Enable and verify Auth0 RBAC/permissions so the Action receives the intended roles and permissions. PACA interprets `admin` as a privileged role; do not assign it unless the Auth0 role assignment is administrator-controlled. The application currently accepts one `tenant_id` per access token; users who belong to multiple tenants need an explicit, trusted tenant-selection design, not a client-supplied tenant claim.
+Store `PACA_CLAIM_NAMESPACE` as an Action secret and set the same namespace in `PACA_JWT_CLAIM_NAMESPACE`. Enable Auth0 RBAC and the API's Add Permissions in the Access Token option; the backend maps that standard permission array to PACA scopes. Assign `paca_tools` only through administrator-controlled `app_metadata`; the Action rejects a malformed tool list. PACA interprets `admin` as a privileged role; do not assign it unless the Auth0 role assignment is administrator-controlled. The application currently accepts one `tenant_id` per access token; users who belong to multiple tenants need an explicit, trusted tenant-selection design, not a client-supplied tenant claim.
 
 If M2M clients also call the PACA API directly, design and test a separate Credentials Exchange Action that derives each service's tenant identity from administrator-managed client metadata. Do not assume the interactive Post-Login Action runs for client-credentials grants.
 
