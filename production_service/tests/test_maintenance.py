@@ -38,6 +38,13 @@ def test_maintenance_listener_only_keeps_readiness_alive() -> None:
             assert response.headers["Content-Length"] == str(len(body))
             assert response.read() == b""
 
+        try:
+            urllib.request.urlopen(base + "/readyz/enforcement", timeout=2)
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 503
+        else:
+            raise AssertionError("maintenance passed enterprise enforcement readiness")
+
         options_request = urllib.request.Request(base + "/readyz", method="OPTIONS")
         try:
             urllib.request.urlopen(options_request, timeout=2)
