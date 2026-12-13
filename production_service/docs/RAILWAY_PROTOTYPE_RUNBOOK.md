@@ -1,58 +1,76 @@
 # PACA++ Railway prototype runbook
 
 This runbook is for the Railway prototype project only. It does not turn the
-prototype into a production deployment and it never replaces the separate
-database administrator, identity-provider, or incident-response controls.
+prototype into a production deployment and it never replaces separate
+database-administrator, identity-provider, or incident-response controls.
 
 > **Current-state pointer — 13 December 2026:** the dated operational snapshots
-> below are historical and are superseded for source pins, service settings,
-> authenticated OPA selection and runner responsibilities by
+> below are historical. The live service mapping, PR source pin, authenticated
+> OPA target and runner responsibilities are summarized in
 > [RAILWAY_GITHUB_RECONCILIATION.md](RAILWAY_GITHUB_RECONCILIATION.md).
-> The pending Railway patch is still unaccepted. This document does not
-> authorize a Railway configuration change, deployment, backup operation or
-> database migration.
+> The staged Railway patch remains unaccepted. This runbook does not authorize
+> patch acceptance, API/OPA deployment, secret changes, database DDL or
+> migration apply.
 
-## Current services
+## Current services and Stage 1 status
 
-The following is the **13 December 2026 observed state**, separated from the
-pending Railway patch and from the proposed configuration in
-[RAILWAY_GITHUB_RECONCILIATION.md](RAILWAY_GITHUB_RECONCILIATION.md).
+The following is the latest read-only live snapshot for the
+`paca-plus-plus-prototype` production environment.
 
-- `paca-api`: the live start command is still
-  `python -m paca_service.maintenance`, with `/readyz` as the Railway
-  healthcheck. Maintenance mode intentionally returns 200 only for
-  `GET/HEAD /readyz`; it does not serve authorization or protected-action
-  business routes. Recent HTTP records show `/healthz` and
-  `/v1/authorizations` returning 503. Do not describe this service as a live
-  business API until the normal application startup and authenticated
-  end-to-end checks have been completed.
-- `paca-opa`: the live deployment still uses branch `railway-opa`, commit
-  `4565c8b62e745703076cd2dee8b7ae6f98c3b1fa`, and OPA 1.21.3. Its live command
-  starts the standard OPA server on the private `opa` endpoint over HTTP at
-  port 8080. This is not the authenticated HTTPS Railway OPA runtime. The
-  authenticated image in the PR is a proposed target only; its live identity,
-  JWKS and TLS configuration have not been provisioned or verified.
-- `paca-migration-runner`: the live start command is
-  `/opt/paca-venv/bin/python /app/railway_prototype_migrate.py`, using the
-  pre-PR combined image at `production_service/Dockerfile.backup-runner`.
-  The live service has both migration- and backup-related variable names. It
-  is a manually invoked one-shot service with restart policy `NEVER`. The PR
-  separates the migration image from a backup-only image, but neither new
-  image nor a separate backup service has been deployed.
-- `Postgres`: the existing Railway-managed PostgreSQL 18.7 service remains
-  online with its persistent volume. The latest volume-backup listing
-  returned no Railway backups and no schedules; PITR is disabled. CI's
-  synthetic backup/restore rehearsal is not evidence of a production backup
-  or isolated restore.
+- `paca-api`: the live start command remains
+  `python -m paca_service.maintenance`, with `/readyz` as Railway healthcheck.
+  `/readyz` returned 200, while `/healthz` and business/API requests returned
+  503. The listener is intentionally fail-closed and does not serve business
+  operations. Do not describe it as a functioning authenticated business API.
+- `paca-opa`: the live deployment remains OPA 1.21.3 on branch `railway-opa`,
+  commit `4565c8b62e745703076cd2dee8b7ae6f98c3b1fa`, with the standard
+  unauthenticated HTTP server on private endpoint `opa:8080`. Recent runtime
+  logs repeat the warning `OPA is out of date.` The authenticated HTTPS image
+  in PR #171 is not live; real M2M identity, JWKS and TLS values are not
+  provisioned/verified. Keep this endpoint private and do not route normal API
+  business traffic through it.
+- `paca-migration-runner`: the live source is PR #171 branch
+  `security/railway-opa-migration-runner-reconciliation`, commit
+  `4b376735669c8acbaa6fe6fa38447c081de69287`, with
+  `production_service/Dockerfile.migration-runner` and start command
+  `/opt/paca-venv/bin/python /app/railway_prototype_migrate.py`.
+  It is a one-shot service with restart policy `NEVER`; a successful
+  deployment does not mean a long-running replica is expected. The migration
+  image is now separate from the backup helper, but backup-related variable
+  names are still present on this service. Do not assume the secret boundary
+  has been completed.
+- `Postgres`: the Railway-managed PostgreSQL 18.7 service remains online.
+  The application-level encrypted backup and isolated restore completed on
+  13 December 2026. Railway-managed backups/schedules are still empty and
+  PITR is disabled; the application-level restore does not enable those
+  Railway features.
 
-The pending Railway patch `6367146b-1492-4438-bb30-4c919892c18d` remains
-**STAGED and unaccepted**, with 16 changes. It is not the PR's proposed target:
-its runner start-command change would make `paca-migration-runner` execute the
-backup helper, and its OPA Dockerfile selection is the standard unauthenticated
-image rather than `Dockerfile.railway-authenticated`. Do not accept that patch
-as a release or use it as the deployment plan. The corrected target mapping
-and required external prerequisites are documented in
-[RAILWAY_GITHUB_RECONCILIATION.md](RAILWAY_GITHUB_RECONCILIATION.md).
+### Current backup and migration evidence
+
+On 13 December 2026, the existing encrypted backup utility exported the
+`postgres` and `railway` databases, verified the encrypted/plaintext digests,
+and restored both into an isolated temporary PostgreSQL instance. Integrity
+verification passed. This is verified application-level backup/restore
+evidence; no older object was deleted. It does not provide Railway-managed
+volume backups, schedules or PITR.
+
+The migration-only image was deployed from the current PR head and a
+read-only inventory run emitted the pre-upgrade privilege inventory.
+However, the complete retrievable deployment log did not contain a recoverable
+`PACA_MIGRATION_PREFLIGHT_PASS` event or matching `preflight_sha256`.
+Therefore the current preflight digest is not accepted as a verified Stage 1
+artifact. The prior 10 December digest was generated from older source and
+is not reusable. A fresh read-only invocation must retain its success event
+and digest in a secure operator-controlled record. Full live stored-routine
+definitions are intentionally not printed to Railway logs and still require
+separate secure DBA retrieval/review; external legacy consumers also require
+independent confirmation.
+
+The staged Railway patch
+`6367146b-1492-4438-bb30-4c919892c18d` remains **STAGED and unaccepted** with
+16 changes. Its runner start command switches the migration service to the
+backup helper, and its OPA selection is the standard unauthenticated image.
+Do not accept it as a release or use it as the deployment plan.
 
 The public `PACA-Plus-Plus-Demo` website is in a different Railway project. It
 is intentionally isolated and is not part of this backend project or its live
@@ -60,7 +78,14 @@ request path.
 
 ### Historical dedicated-branch OPA layout
 
-The former `railway-opa` and `codex/paca-plus-plus-opa-ai-security` branches used a root-level `Dockerfile`, `data.json` and `policies/` bundle. Do not merge those dedicated branches into `main`; they are historical deployment sources, not the source for the current staged candidate. Their root-level policy files are not used by the current nested Dockerfile at `production_service/opa/Dockerfile`. The current candidate builds the bundle from `production_service/opa/data.json` and `production_service/opa/policies/` on the exact reviewed `main` commit.
+The former `railway-opa` and `codex/paca-plus-plus-opa-ai-security` branches
+used a root-level `Dockerfile`, `data.json` and `policies/` bundle. Do not
+merge those dedicated branches into `main`; they are historical deployment
+sources. The standard nested `production_service/opa/Dockerfile` remains the
+unauthenticated local/development image. The Stage 1 authenticated Railway
+target is `production_service/opa/Dockerfile.railway-authenticated`, which
+uses the TLS/token-authenticated entrypoint and requires the real OPA M2M,
+JWKS and certificate/key configuration before deployment.
 
 ## Historical Railway state snapshot — 11 December 2026 (superseded)
 
