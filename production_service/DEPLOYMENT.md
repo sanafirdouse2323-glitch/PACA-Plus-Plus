@@ -70,7 +70,7 @@ The helper reads public OIDC metadata; it does not create or configure an identi
 
 The audience must match the value used with `init`. Never map tenant membership, scopes or privileged roles from user-editable profile fields. The current policy permits the `admin` role to bypass resource-owner matching, so grant that role only through an administrator-controlled identity assignment.
 
-See [IDENTITY_PROVIDER.md](IDENTITY_PROVIDER.md) for the complete claim contract and Keycloak configuration example.
+See [IDENTITY_PROVIDER.md](IDENTITY_PROVIDER.md) for the generic claim contract and Keycloak test-provider example. The Auth0-specific setup for the supplied UK Development tenant is documented in [AUTH0_INTEGRATION.md](AUTH0_INTEGRATION.md).
 
 ## Provision trusted tenant resources
 
