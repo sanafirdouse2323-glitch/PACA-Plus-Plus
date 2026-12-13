@@ -51,16 +51,37 @@ isolated-restore check for that run. It does not enable or prove Railway volume
 backups, scheduled snapshots or PITR; Railway's backup/schedule listing remains
 empty and PITR remains disabled. No old backup object was deleted.
 
-**Migration-preflight evidence — 13 December 2026:** the dedicated migration
-image was deployed from the PR head and a read-only inventory run emitted the
-pre-upgrade privilege inventory. However, the complete retrievable deployment
-log did not contain a recoverable `PACA_MIGRATION_PREFLIGHT_PASS` record or
-the corresponding `preflight_sha256`. Do not treat this as a verified
-current-code preflight pass or use a prior digest. A new read-only run must
-produce a securely retained success record/digest before any apply review.
+**Migration-preflight evidence — 13 December 2026:** a fresh one-shot
+read-only preflight completed successfully on deployment
+`613f3e52-ece1-48e4-b3be-aedf5a1b2a3c`, reusing the live dedicated
+migration image pinned to code-bearing commit
+`4b376735669c8acbaa6fe6fa38447c081de69287`. Structured event
+`PACA_MIGRATION_PREFLIGHT_PASS` reported database `railway`, administrator
+`postgres`, `apply_mode=false`, five stored-routine inventory entries,
+zero runtime-role memberships, and `runtime_role_least_privilege=true`.
+Every reported legacy/operational row count was zero:
+`ai_applications_legacy`, `ai_application_reviews_legacy`,
+`ai_risks_legacy`, `ai_risk_history_legacy`, `incidents`,
+`policy_assignments` and `policy_versions`. The reviewed preflight digest
+is `f60ad4db13c65a219863bc0af5372785b45fac056e0ea7b4d4ba903294f466c7`;
+the separate migration-bundle digest is
+`b679e7960727b7dd7e357f4fa68d446571147a1daf2db315a5f29c8b4105d98b`.
+Do not substitute the bundle digest for the preflight digest.
+
+The same run emitted `PACA_MIGRATION_RISK_HISTORY_SCHEMA_DIAGNOSTIC`.
+The live legacy-shaped `ai_risks.application_id` is `text` and its
+validated composite FK points to `ai_applications_legacy(tenant_id,
+application_id)`. `ai_risk_history.history_id` is `uuid`; its validated
+FK points to `ai_risks(risk_id)`. This is the expected legacy risk/history
+shape the SQL migration is designed to preserve under the `*_legacy` names;
+it is not a conversion, deletion, or apply approval.
+
+This closes the **read-only preflight execution and digest-capture** gate only.
 The helper intentionally omits full stored-routine source text from Railway
-logs; those definitions must be retrieved and reviewed separately by an
-authorized database administrator.
+logs. An authorized database administrator must still retrieve and review
+all five exact routine definitions securely, compare their SHA-256 digests,
+and complete the external legacy-consumer/dependency review before either
+review acknowledgement can be truthfully set or any migration can be applied.
 
 The API variable-name inventory included no `PACA_OPA_OAUTH_*` or
 `PACA_OPA_TLS_CA_PEM` names, and the live OPA variable-name inventory showed
@@ -352,11 +373,16 @@ Do not consider the deployment ready until these are independently evidenced:
       backup service has not yet been provisioned. Backup-related variable
       names are still present on the migration service and must be separated
       through a separately reviewed Railway change.
-- [ ] Recover a complete current-code read-only preflight success record and
-      `preflight_sha256`; review the routine/dependency inventory and obtain
-      external legacy-consumer attestations. The 13 December deployment log
-      shows inventory output but no recoverable pass marker/digest. The 10
-      December digest belongs to an older source and is stale.
+- [x] A current-code read-only preflight completed on 13 December
+      deployment `613f3e52-ece1-48e4-b3be-aedf5a1b2a3c`; success event,
+      zero row counts, least-privilege role checks and digest
+      `f60ad4db13c65a219863bc0af5372785b45fac056e0ea7b4d4ba903294f466c7`
+      were recovered. The separate bundle digest is
+      `b679e7960727b7dd7e357f4fa68d446571147a1daf2db315a5f29c8b4105d98b`.
+- [ ] Complete secure source-level review of the five live stored routines,
+      compare their definition hashes to that preflight, and obtain independent
+      external legacy-consumer/dependency attestations. No review acknowledgements
+      have been set; successful inventory is not a substitute for these reviews.
 - [x] An encrypted application-level production backup and isolated restore
       passed on 13 December 2026. This does not provide Railway-managed
       snapshots or PITR; those remain unavailable in the current configuration.
