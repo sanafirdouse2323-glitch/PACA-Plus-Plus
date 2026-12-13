@@ -68,4 +68,4 @@ def test_runner_images_are_separate_one_shot_commands() -> None:
     assert 'CMD ["/opt/paca-venv/bin/python", "/app/railway_prototype_backup.py"]' in backup
     assert 'CMD ["/opt/paca-venv/bin/python", "/app/railway_prototype_migrate.py"]' in migration
     assert "ENTRYPOINT []" in backup
-    assert "ENTRYPOINT []" in migration
+    assert "ENTRYPOINT []" in migration\n    assert "USER postgres" in migration\n    assert "USER root" not in migration
