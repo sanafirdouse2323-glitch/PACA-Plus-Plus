@@ -1588,6 +1588,7 @@ def test_reconcile_orphan_backup_writes_authenticated_inventory_only_sidecar_wit
 
         def put_object(self, *, Bucket: str, Key: str, Body: bytes, Metadata: dict, **kwargs):
             assert Bucket == "test-bucket"
+            assert kwargs.get("IfNoneMatch") == "*"
             assert Key not in self.objects
             self.objects[Key] = {"body": Body, "metadata": Metadata}
 
@@ -1615,6 +1616,12 @@ def test_reconcile_orphan_backup_writes_authenticated_inventory_only_sidecar_wit
     assert evidence["reconciled_orphan"] is True
     assert evidence["data_integrity_verified"] is False
     assert evidence["restore_test"] == restored
+
+    audit = backup.audit_stored_backups(s3, "test-bucket", key)
+    assert audit["orphan_backup_objects_without_evidence"] == []
+    assert audit["full_data_integrity_verified"] is False
+    assert audit["current_recovery_points_verified"] is False
+    assert audit["historical_inventory_only_backup_count"] == 1
 
     with pytest.raises(RuntimeError, match="already exists"):
         backup.reconcile_orphan_backup(s3, "test-bucket", key, object_key)
