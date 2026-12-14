@@ -918,6 +918,7 @@ def reconcile_orphan_backup(s3, bucket: str, key: bytes, object_key: str) -> dic
         Key=evidence_key,
         Body=encrypted_evidence,
         ContentType="application/octet-stream",
+        IfNoneMatch="*",
         Metadata={
             "paca-format": "aes-256-gcm-evidence-v1",
             "sha256": evidence_sha,
@@ -1529,12 +1530,16 @@ def main() -> None:
     bucket, endpoint = required("S3_BUCKET"), required("S3_ENDPOINT")
     access_key, secret_key = required("AWS_ACCESS_KEY_ID"), required("AWS_SECRET_ACCESS_KEY")
     s3 = create_s3_client(bucket, endpoint, access_key, secret_key)
+    audit_only = os.environ.get("PACA_BACKUP_AUDIT_ONLY", "").strip().lower()
+    if audit_only not in {"", "true", "false"}:
+        raise RuntimeError("PACA_BACKUP_AUDIT_ONLY must be true or false")
     reconcile_orphan_key = os.environ.get("PACA_BACKUP_RECONCILE_ORPHAN_KEY", "").strip()
     if reconcile_orphan_key:
+        if audit_only == "true":
+            raise RuntimeError("orphan_reconciliation_conflicts_with_audit_only")
         report = reconcile_orphan_backup(s3, bucket, key, reconcile_orphan_key)
         print(json.dumps(report, separators=(",", ":"), sort_keys=True), flush=True)
         return
-    audit_only = os.environ.get("PACA_BACKUP_AUDIT_ONLY", "").strip().lower()
     if audit_only == "true":
         audit_stored_backups(s3, bucket, key)
         return
