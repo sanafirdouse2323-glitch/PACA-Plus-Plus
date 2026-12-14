@@ -264,6 +264,8 @@ def test_audit_stored_backups_requires_every_backup_object_to_have_verified_evid
     )
     assert report["event"] == expected_event
     assert report["full_data_integrity_verified"] is (not include_orphan)
+    assert report["current_recovery_points_verified"] is (not include_orphan)
+    assert report["historical_inventory_only_backup_count"] == 0
     assert report["audited_backup_count"] == 1
     assert report["audited_backups"][0]["object_key"] == backup_key
     assert report["audited_backups"][0]["restore_test"] == restored
