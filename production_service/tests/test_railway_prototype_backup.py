@@ -1527,3 +1527,95 @@ def test_sequence_state_fence_detects_non_mvcc_advances_during_backup() -> None:
             cleanup.execute(
                 sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(schema_name))
             )
+
+
+def test_reconcile_orphan_backup_writes_authenticated_inventory_only_sidecar_without_overwrite(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    key = bytes.fromhex("ab" * 32)
+    object_key = "paca-prototype/postgres-20261208T064518Z.pacaenc"
+    evidence_key = object_key + ".evidence.pacaenc"
+    manifest = {
+        "format": "paca-postgresql-prototype-backup-v1",
+        "created_at": "2026-12-08T06:45:18+00:00",
+        "server_version": "18.7",
+        "databases": [{
+            "name": "railway",
+            "archive": "database-000.dump",
+            "user_object_count": 17,
+        }],
+        "globals_file": "globals.sql",
+    }
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        for name, payload in (
+            ("manifest.json", json.dumps(manifest).encode("utf-8")),
+            ("globals.sql", b"-- preserved legacy globals"),
+            ("database-000.dump", b"synthetic legacy dump"),
+        ):
+            info = tarfile.TarInfo(name)
+            info.size = len(payload)
+            archive.addfile(info, io.BytesIO(payload))
+    plaintext = buffer.getvalue()
+    nonce = bytes.fromhex("cd" * 12)
+    encrypted = backup.MAGIC + nonce + AESGCM(key).encrypt(
+        nonce, plaintext, backup.AAD_PREFIX + object_key.encode("utf-8")
+    )
+
+    class FakeS3:
+        def __init__(self):
+            self.objects = {
+                object_key: {
+                    "body": encrypted,
+                    "metadata": {"sha256": hashlib.sha256(encrypted).hexdigest()},
+                }
+            }
+
+        def list_objects_v2(self, **kwargs):
+            assert kwargs["Prefix"] == "paca-prototype/"
+            return {
+                "Contents": [{"Key": name} for name in self.objects],
+                "IsTruncated": False,
+            }
+
+        def get_object(self, *, Bucket: str, Key: str):
+            assert Bucket == "test-bucket"
+            item = self.objects[Key]
+            return {
+                "Body": io.BytesIO(item["body"]),
+                "Metadata": item["metadata"],
+            }
+
+        def put_object(self, *, Bucket: str, Key: str, Body: bytes, Metadata: dict, **kwargs):
+            assert Bucket == "test-bucket"
+            assert Key not in self.objects
+            self.objects[Key] = {"body": Body, "metadata": Metadata}
+
+    s3 = FakeS3()
+    restored = {
+        "globals_export_present": True,
+        "restored_databases": [{
+            "database": "railway",
+            "user_objects": 17,
+            "data_integrity_verified": False,
+            "verification_level": "object_inventory_only",
+        }],
+    }
+    monkeypatch.setattr(backup, "restore_test", lambda bundle_dir, checked_manifest: restored)
+
+    report = backup.reconcile_orphan_backup(s3, "test-bucket", key, object_key)
+    assert report["event"] == "PACA_PROTOTYPE_BACKUP_RESTORE_INVENTORY_ONLY"
+    assert report["data_integrity_verified"] is False
+    assert report["verification_level"] == "object_inventory_only"
+    assert report["evidence_object_key"] == evidence_key
+    assert object_key in s3.objects
+    assert evidence_key in s3.objects
+    recovered = backup.decrypt_encrypted_object(s3.objects[evidence_key]["body"], key, evidence_key)
+    evidence = json.loads(recovered)
+    assert evidence["reconciled_orphan"] is True
+    assert evidence["data_integrity_verified"] is False
+    assert evidence["restore_test"] == restored
+
+    with pytest.raises(RuntimeError, match="already exists"):
+        backup.reconcile_orphan_backup(s3, "test-bucket", key, object_key)
+
