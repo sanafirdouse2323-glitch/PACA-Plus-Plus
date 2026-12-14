@@ -295,3 +295,81 @@ fingerprint-bearing recovery point passes isolated restore and no orphan
 remains. Historical inventory-only archives remain visible and retained;
 they keep `full_data_integrity_verified=false`. This is intentional evidence
 preservation, not an audit failure to hide or a reason to delete old objects.
+
+## Production operations snapshot — 15 December 2026
+
+### Recovery point verified
+
+A fresh encrypted backup was created by the dedicated Railway backup runner and
+restored into an isolated temporary PostgreSQL instance. The verified object is
+`paca-prototype/postgres-20261214T235012Z-69914bf129844e948666fff239be12a2.pacaenc`.
+Its encrypted SHA-256 is
+`e553eeacf4731576b0ceb903a78aaa0e332c0e977cfb07b3b85391bc71ed54f7`; its encrypted
+evidence sidecar SHA-256 is
+`d8e5387196f211e8e96b06a6de27a94d18d092d45c642b34a3144d404962c293`.
+Both `postgres` and `railway` restored successfully at
+`snapshot_consistent_logical_data` level, with matching source/restore fingerprints.
+The backup deployment was
+`fb9481f7-c892-4164-9a59-40788abf877c`.
+
+The subsequent audit found eight paired backup/evidence objects, one retained
+orphan object (`paca-prototype/postgres-20261208T064518Z.pacaenc`), and three
+older v1 backups whose restores can only be checked at `object_inventory_only`
+level. The new v2 recovery points passed logical-data integrity validation, but
+the overall audit correctly remains incomplete until the orphan has an
+authenticated sidecar and the historical v1 scope is explicitly accounted for.
+Do not delete or relabel the older objects. Use the explicit orphan-reconciliation
+procedure above after its code change has passed review and is deployed.
+
+### Database migration gate
+
+The candidate migration runner was executed in `preflight` mode against the
+production database. No DDL migration was applied. The read-only inventory
+identified five stored routines, including three `SECURITY DEFINER` routines
+owned by `postgres`, and a legacy default dependency from
+`ai_application_reviews.review_id` to
+`public.ai_application_reviews_review_id_seq` (also owned by `postgres`).
+Routine signatures and definition hashes are not a substitute for reviewing
+the exact live `pg_get_functiondef` source. Before applying DDL, a trusted DBA
+must export and review the exact stored-routine definitions, inspect all
+external legacy consumers and sequence dependencies, and approve the
+migration/rollback plan. Keep the migration apply acknowledgements false until
+those reviews are signed off.
+
+### Authentication and controlled rollout gate
+
+The production API service is intentionally started with
+`python -m paca_service.maintenance`; it is not yet running the protected-action
+gateway. The production OPA service has no configured authentication variables
+in its live variable inventory. The 20-change Railway patch remains staged.
+The candidate's authenticated OPA TLS material is staged, but the live TLS
+handshake and a dedicated production Auth0 API-to-OPA machine-client exchange
+have not been verified. Do not accept the staged patch or remove maintenance
+mode until production issuer, audience, JWKS, machine identity, OPA authorization,
+policy revision and rollback have been tested together.
+
+CI on the enterprise candidate runs disposable PostgreSQL, authenticated remote
+OPA and a real Keycloak OIDC provider. It verifies signed-token discovery and
+audience rejection, cross-tenant and cross-department denial, application
+registration/review, pending-workload denial, incident containment/suspension,
+permit rejection after suspension, and the protected execution path. This is
+strong isolated integration evidence, not a live Auth0 tenant test or a
+production rollback rehearsal.
+
+### Railway observability
+
+The production Observability dashboard is available at:
+https://railway.com/project/27fec568-776a-44aa-b58f-2f1c6f12f9f1/observability?environmentId=067db31f-f9bc-4266-88aa-f3b0f22c42b1
+It contains API HTTP status, CPU by service, memory by service, volume usage,
+and API error-log panels. API edge tracing is enabled; verify deployment health
+and trace arrival before treating it as operational. The API application has
+not yet reported app-level OpenTelemetry spans in the coverage window.
+
+No Railway monitors are configured. Railway's native monitors require a Pro
+workspace; do not upgrade the plan as part of this runbook. No project webhook
+has been configured because no approved alert destination/URL was supplied.
+Application logs remain available in Railway, and the dashboard includes an
+error-log panel. Alert delivery and end-to-end distributed tracing remain open
+operational gates. A recurring backup cadence and object-retention/lifecycle
+policy also require an explicit RPO, retention and cost decision; the verified
+backup above was a one-shot run, not a scheduled backup service.
