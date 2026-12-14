@@ -272,3 +272,26 @@ the 14 acceptance gates and their current partial status.
 ### Snapshot correction — 11 December 2026
 
 A newer read-only check observed current `main` at `1bd935d8e7f50175035b3a6e271d29bf467b8f97`, API deployment `c60146c1-1f09-4f8f-9dc6-0b2707247d34`, and runner deployment `1a54eb8a-eed4-4cea-a9a2-97e41687625f`. The live and staged runner command is `/opt/paca-venv/bin/python /app/railway_prototype_backup.py`, not `/bin/true`. Its staged source pin is `91984d558ec544867232aef251bed18e3ba26c2b`. These precise observations supersede the earlier values in this snapshot. The staged patch remains unaccepted; the API stays in maintenance mode. No database DDL, backup, object-store cleanup, service restart or Railway deployment was performed.
+
+## Reconcile a retained orphan backup object
+
+The backup runner supports one explicit, additive reconciliation operation through
+`PACA_BACKUP_RECONCILE_ORPHAN_KEY`. Set it to the exact object key reported by
+the latest audit, then run the dedicated backup runner once. The helper confirms
+that the backup exists and that its evidence sidecar does not already exist,
+verifies the encrypted object and archive, restores every database into a temporary
+isolated PostgreSQL instance, and writes an encrypted evidence sidecar. It reads
+the object back and authenticates the sidecar before reporting success. It never
+deletes or overwrites either object. Clear the variable after the one-shot run,
+then execute the read-only audit again.
+
+A legacy v1 archive has no source logical-data fingerprint. Its sidecar is
+therefore explicitly marked `PACA_PROTOTYPE_BACKUP_RESTORE_INVENTORY_ONLY`;
+the successful restore proves archive readability and object inventory, not
+full row-level data integrity. Do not relabel it as a full integrity PASS.
+The audit reports `current_recovery_points_verified` separately from
+`full_data_integrity_verified`: the former is true only when every v2
+fingerprint-bearing recovery point passes isolated restore and no orphan
+remains. Historical inventory-only archives remain visible and retained;
+they keep `full_data_integrity_verified=false`. This is intentional evidence
+preservation, not an audit failure to hide or a reason to delete old objects.
