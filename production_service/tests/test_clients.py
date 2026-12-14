@@ -88,7 +88,15 @@ def test_authenticator_verifies_signature_issuer_audience_and_required_claims(rs
         auth.authenticate(signed_token(private, tenant_id=""))
 
 
-def test_authenticator_maps_auth0_rbac_permissions_to_effective_scopes(rsa_keys):
+@pytest.mark.parametrize(
+    ("scope", "expected"),
+    [
+        ("openid profile document:read", ("document:read",)),
+        ("openid profile", ()),
+        ("", ()),
+    ],
+)
+def test_auth0_permissions_are_bounded_by_delegated_scope(rsa_keys, scope, expected):
     private, public = rsa_keys
     auth = JWTAuthenticator(
         ISSUER,
@@ -99,11 +107,11 @@ def test_authenticator_maps_auth0_rbac_permissions_to_effective_scopes(rsa_keys)
     principal = auth.authenticate(
         signed_token(
             private,
-            scope="openid profile",
+            scope=scope,
             permissions=["document:read", "document:write"],
         )
     )
-    assert principal.scopes == ("document:read", "document:write")
+    assert principal.scopes == expected
 
 
 

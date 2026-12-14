@@ -133,16 +133,18 @@ class JWTAuthenticator:
             raise AuthenticationError("invalid_actor_subject_claim")
         raw_scopes = self._claim(claims, "scopes")
         if raw_scopes is None:
-            # Auth0's RBAC resource-server setting emits a standard permissions
-            # array. Treat those granted permissions as effective scopes for
-            # the OPA policy; preserve support for generic OAuth scope strings.
-            raw_scopes = self._claim(claims, "permissions")
-        if raw_scopes is None:
             raw_scopes = claims.get("scope", "")
         if isinstance(raw_scopes, str):
             scopes = tuple(sorted(set(raw_scopes.split())))
         else:
             scopes = self._string_list(raw_scopes, "scopes")
+        permissions = self._claim(claims, "permissions")
+        if permissions is not None:
+            assigned = self._string_list(permissions, "permissions")
+            delegated = claims.get("scope", "")
+            if not isinstance(delegated, str):
+                raise AuthenticationError("invalid_scope_claim")
+            scopes = tuple(sorted(set(scopes).intersection(assigned, delegated.split())))
         return Principal(
             subject=subject,
             tenant_id=tenant_id,
