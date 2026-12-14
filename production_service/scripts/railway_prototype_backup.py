@@ -823,7 +823,7 @@ def reconcile_orphan_backup(s3, bucket: str, key: bytes, object_key: str) -> dic
     full data-integrity PASS and never deletes or overwrites an existing object.
     """
     if not isinstance(object_key, str) or not re.fullmatch(
-        r"paca-prototype/postgres-[0-9]{8}T[0-9]{6}Z(?:-[0-9a-f]{32})?\\.pacaenc",
+        r"paca-prototype/postgres-[0-9]{8}T[0-9]{6}Z(?:-[0-9a-f]{32})?\.pacaenc",
         object_key,
     ):
         raise RuntimeError("orphan backup object key is outside the approved PACA backup namespace")
