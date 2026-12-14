@@ -276,8 +276,10 @@ A newer read-only check observed current `main` at `1bd935d8e7f50175035b3a6e271d
 ## Reconcile a retained orphan backup object
 
 The backup runner supports one explicit, additive reconciliation operation through
-`PACA_BACKUP_RECONCILE_ORPHAN_KEY`. Set it to the exact object key reported by
-the latest audit, then run the dedicated backup runner once. The helper confirms
+`PACA_BACKUP_RECONCILE_ORPHAN_KEY`. Set `PACA_BACKUP_AUDIT_ONLY=false` and set the
+reconciliation variable to the exact object key reported by the latest audit, then
+run the dedicated backup runner once. The helper refuses to run reconciliation
+while audit-only mode is true. It confirms
 that the backup exists and that its evidence sidecar does not already exist,
 verifies the encrypted object and archive, restores every database into a temporary
 isolated PostgreSQL instance, and writes an encrypted evidence sidecar. It reads
