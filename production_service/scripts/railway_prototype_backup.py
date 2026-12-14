@@ -812,6 +812,131 @@ def safe_extract_archive(bundle: tarfile.TarFile, destination: Path) -> None:
         os.chmod(target, 0o600)
 
 
+
+
+def reconcile_orphan_backup(s3, bucket: str, key: bytes, object_key: str) -> dict:
+    """Create an authenticated sidecar for one retained backup that lacks evidence.
+
+    Legacy v1 archives can only be verified at object-inventory level because
+    they do not contain a source data fingerprint. The sidecar records that
+    limitation explicitly; it never upgrades an inventory-only restore into a
+    full data-integrity PASS and never deletes or overwrites an existing object.
+    """
+    if not isinstance(object_key, str) or not re.fullmatch(
+        r"paca-prototype/postgres-[0-9]{8}T[0-9]{6}Z(?:-[0-9a-f]{32})?\\.pacaenc",
+        object_key,
+    ):
+        raise RuntimeError("orphan backup object key is outside the approved PACA backup namespace")
+    evidence_key = object_key + ".evidence.pacaenc"
+    listed_keys: set[str] = set()
+    continuation_token = None
+    while True:
+        request = {"Bucket": bucket, "Prefix": "paca-prototype/"}
+        if continuation_token:
+            request["ContinuationToken"] = continuation_token
+        page = s3.list_objects_v2(**request)
+        listed_keys.update(
+            entry["Key"] for entry in page.get("Contents", [])
+            if isinstance(entry.get("Key"), str)
+        )
+        if not page.get("IsTruncated"):
+            break
+        continuation_token = page.get("NextContinuationToken")
+        if not continuation_token:
+            raise RuntimeError("bucket listing was truncated without a continuation token")
+    if object_key not in listed_keys:
+        raise RuntimeError("requested orphan backup object does not exist")
+    if evidence_key in listed_keys:
+        raise RuntimeError("recovery evidence already exists; refusing to overwrite it")
+
+    backup_response = s3.get_object(Bucket=bucket, Key=object_key)
+    backup_ciphertext = backup_response["Body"].read()
+    encrypted_sha = hashlib.sha256(backup_ciphertext).hexdigest()
+    metadata_sha = backup_response.get("Metadata", {}).get("sha256")
+    if metadata_sha and metadata_sha != encrypted_sha:
+        raise RuntimeError("orphan backup object metadata checksum mismatch")
+    plaintext = decrypt_encrypted_object(backup_ciphertext, key, object_key)
+    plaintext_sha = hashlib.sha256(plaintext).hexdigest()
+
+    with tempfile.TemporaryDirectory(prefix="paca-orphan-reconcile-") as temporary:
+        root = Path(temporary)
+        archive_path = root / "downloaded-backup.tar.gz"
+        archive_path.write_bytes(plaintext)
+        restore_dir = root / "restored"
+        restore_dir.mkdir(mode=0o700)
+        with tarfile.open(archive_path, "r:gz") as archive:
+            safe_extract_archive(archive, restore_dir)
+        manifest_path = restore_dir / "manifest.json"
+        if not manifest_path.is_file():
+            raise RuntimeError("orphan backup archive is missing its manifest")
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        databases = validate_restore_manifest(restore_dir, manifest)
+        restore_result = restore_test(restore_dir, manifest)
+
+    restored_databases = restore_result.get("restored_databases", [])
+    full_integrity = bool(restored_databases) and all(
+        database.get("data_integrity_verified") is True
+        for database in restored_databases
+    )
+    if len(restored_databases) != len(databases):
+        raise RuntimeError("orphan backup restore did not verify every manifest database")
+    evidence_event = (
+        "PACA_PROTOTYPE_BACKUP_RESTORE_PASS"
+        if full_integrity
+        else "PACA_PROTOTYPE_BACKUP_RESTORE_INVENTORY_ONLY"
+    )
+    evidence = {
+        "event": evidence_event,
+        "object_key": object_key,
+        "encrypted_sha256": encrypted_sha,
+        "plaintext_archive_sha256": plaintext_sha,
+        "database_count": len(databases),
+        "databases": [
+            {"name": entry["name"], "user_object_count": entry["user_object_count"]}
+            for entry in databases
+        ],
+        "server_version": manifest.get("server_version"),
+        "downloaded_and_decrypted": True,
+        "restore_test": restore_result,
+        "reconciled_orphan": True,
+        "data_integrity_verified": full_integrity,
+        "verification_level": (
+            "snapshot_consistent_logical_data" if full_integrity else "object_inventory_only"
+        ),
+        "verified_at": datetime.now(UTC).isoformat(),
+    }
+    evidence_plain = json.dumps(
+        evidence, separators=(",", ":"), sort_keys=True,
+    ).encode("utf-8")
+    nonce = os.urandom(12)
+    encrypted_evidence = MAGIC + nonce + AESGCM(key).encrypt(
+        nonce, evidence_plain, AAD_PREFIX + evidence_key.encode("utf-8"),
+    )
+    evidence_sha = hashlib.sha256(encrypted_evidence).hexdigest()
+    s3.put_object(
+        Bucket=bucket,
+        Key=evidence_key,
+        Body=encrypted_evidence,
+        ContentType="application/octet-stream",
+        Metadata={
+            "paca-format": "aes-256-gcm-evidence-v1",
+            "sha256": evidence_sha,
+            "verification-level": evidence["verification_level"],
+        },
+    )
+    downloaded_evidence = s3.get_object(Bucket=bucket, Key=evidence_key)["Body"].read()
+    if hashlib.sha256(downloaded_evidence).hexdigest() != evidence_sha:
+        raise RuntimeError("reconciled recovery evidence checksum mismatch")
+    decrypted_evidence = decrypt_encrypted_object(downloaded_evidence, key, evidence_key)
+    if decrypted_evidence != evidence_plain:
+        raise RuntimeError("reconciled recovery evidence authentication failed")
+    return {
+        **evidence,
+        "evidence_object_key": evidence_key,
+        "evidence_encrypted_sha256": evidence_sha,
+    }
+
+
 def audit_stored_backups(s3, bucket: str, key: bytes) -> dict:
     """Authenticate backup/evidence pairs from the existing bucket and restore them again."""
     object_keys: set[str] = set()
@@ -863,7 +988,10 @@ def audit_stored_backups(s3, bucket: str, key: bytes) -> dict:
         evidence_plaintext = decrypt_encrypted_object(evidence_ciphertext, key, evidence_key)
         evidence = json.loads(evidence_plaintext.decode("utf-8"))
         if (
-            evidence.get("event") != "PACA_PROTOTYPE_BACKUP_RESTORE_PASS"
+            evidence.get("event") not in {
+                "PACA_PROTOTYPE_BACKUP_RESTORE_PASS",
+                "PACA_PROTOTYPE_BACKUP_RESTORE_INVENTORY_ONLY",
+            }
             or evidence.get("object_key") != backup_key
             or evidence.get("downloaded_and_decrypted") is not True
         ):
@@ -922,6 +1050,7 @@ def audit_stored_backups(s3, bucket: str, key: bytes) -> dict:
                 "encrypted_sha256": backup_sha,
                 "evidence_encrypted_sha256": evidence_sha,
                 "database_count": len(manifest["databases"]),
+                "manifest_format": manifest.get("format"),
                 "restore_test": restore_result,
             })
 
@@ -940,12 +1069,39 @@ def audit_stored_backups(s3, bucket: str, key: bytes) -> dict:
         )
         for item in audited
     )
+    current_recovery_points = [
+        item for item in audited
+        if item.get("manifest_format") == "paca-postgresql-prototype-backup-v2"
+    ]
+    current_recovery_points_verified = bool(current_recovery_points) and not orphan_backup_keys and all(
+        item["restore_test"].get("restored_databases")
+        and all(
+            database.get("data_integrity_verified") is True
+            for database in item["restore_test"]["restored_databases"]
+        )
+        for item in current_recovery_points
+    )
+    historical_inventory_only_count = sum(
+        1 for item in audited
+        if item.get("manifest_format") == "paca-postgresql-prototype-backup-v1"
+        or any(
+            database.get("data_integrity_verified") is not True
+            for database in item["restore_test"].get("restored_databases", [])
+        )
+    )
     report = {
         "event": (
-            "PACA_PROTOTYPE_BACKUP_AUDIT_INCOMPLETE"
-            if audit_incomplete else "PACA_PROTOTYPE_BACKUP_AUDIT_PASS"
+            "PACA_PROTOTYPE_BACKUP_AUDIT_PASS"
+            if not audit_incomplete
+            else (
+                "PACA_PROTOTYPE_BACKUP_AUDIT_CURRENT_RECOVERY_POINTS_PASS"
+                if current_recovery_points_verified
+                else "PACA_PROTOTYPE_BACKUP_AUDIT_INCOMPLETE"
+            )
         ),
         "full_data_integrity_verified": not audit_incomplete,
+        "current_recovery_points_verified": current_recovery_points_verified,
+        "historical_inventory_only_backup_count": historical_inventory_only_count,
         "audited_backup_count": len(audited),
         "orphan_backup_objects_without_evidence": orphan_backup_keys,
         "audited_backups": audited,
@@ -1373,6 +1529,11 @@ def main() -> None:
     bucket, endpoint = required("S3_BUCKET"), required("S3_ENDPOINT")
     access_key, secret_key = required("AWS_ACCESS_KEY_ID"), required("AWS_SECRET_ACCESS_KEY")
     s3 = create_s3_client(bucket, endpoint, access_key, secret_key)
+    reconcile_orphan_key = os.environ.get("PACA_BACKUP_RECONCILE_ORPHAN_KEY", "").strip()
+    if reconcile_orphan_key:
+        report = reconcile_orphan_backup(s3, bucket, key, reconcile_orphan_key)
+        print(json.dumps(report, separators=(",", ":"), sort_keys=True), flush=True)
+        return
     audit_only = os.environ.get("PACA_BACKUP_AUDIT_ONLY", "").strip().lower()
     if audit_only == "true":
         audit_stored_backups(s3, bucket, key)
