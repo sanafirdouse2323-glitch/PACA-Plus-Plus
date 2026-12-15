@@ -88,6 +88,32 @@ def test_authenticator_verifies_signature_issuer_audience_and_required_claims(rs
         auth.authenticate(signed_token(private, tenant_id=""))
 
 
+@pytest.mark.parametrize(
+    ("scope", "expected"),
+    [
+        ("openid profile document:read", ("document:read",)),
+        ("openid profile", ()),
+        ("", ()),
+    ],
+)
+def test_auth0_permissions_are_bounded_by_delegated_scope(rsa_keys, scope, expected):
+    private, public = rsa_keys
+    auth = JWTAuthenticator(
+        ISSUER,
+        AUDIENCE,
+        "https://identity.example.org/jwks",
+        jwks_client=FakeJWKS(public),
+    )
+    principal = auth.authenticate(
+        signed_token(
+            private,
+            scope=scope,
+            permissions=["document:read", "document:write"],
+        )
+    )
+    assert principal.scopes == expected
+
+
 
 @pytest.mark.parametrize("missing_claim", ["sub", "exp", "iat", "iss", "aud", "tenant_id"])
 def test_authenticator_requires_identity_claims(rsa_keys, missing_claim):
@@ -113,6 +139,7 @@ def test_authenticator_requires_identity_claims(rsa_keys, missing_claim):
         {"roles": [7]},
         {"tools": [" "]},
         {"scopes": 7},
+        {"permissions": 7},
     ],
 )
 def test_authenticator_rejects_malformed_identity_and_authorization_claims(rsa_keys, claims):

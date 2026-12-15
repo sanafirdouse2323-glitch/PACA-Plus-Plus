@@ -71,7 +71,8 @@ def valid_environment():
     }
 
 
-def test_live_verification_checks_allow_execute_status_and_both_denials(monkeypatch, capsys):
+@pytest.mark.parametrize("enterprise", [False, True])
+def test_live_verification_checks_allow_execute_status_and_both_denials(monkeypatch, capsys, enterprise):
     permit_id = str(uuid.uuid4())
     execution_id = str(uuid.uuid4())
     opener = FakeOpener(
@@ -97,8 +98,25 @@ def test_live_verification_checks_allow_execute_status_and_both_denials(monkeypa
         lambda *_handlers: opener,
     )
 
-    paca_deploy.verify_live_deployment(valid_environment())
-
+    values = valid_environment()
+    if enterprise:
+        values["PACA_VERIFY_ENTERPRISE_POLICY_DIGEST"] = "a" * 64
+        values["PACA_VERIFY_UNAPPROVED_WORKLOAD_TOKEN"] = smoke_token("pending", "tenant-a")
+        opener.responses[0] = FakeResponse(201, {
+            "permit_id": permit_id, "policy_revision": POLICY_REVISION,
+            "enterprise_policy": {"definition_digest": "a" * 64},
+        })
+        values["PACA_VERIFY_UNASSIGNED_POLICY_TOKEN"] = smoke_token("unassigned", "tenant-a")
+        opener.responses[:0] = [
+            FakeResponse(403, {"detail": {"code": "workload_not_approved"}}),
+            FakeResponse(403, {"detail": {"code": "enterprise_policy_not_assigned"}}),
+        ]
+    paca_deploy.verify_live_deployment(values, enterprise=enterprise)
+    if enterprise:
+        request, _ = opener.requests.pop(0)
+        assert request.get_header("Authorization") == "Bearer " + values["PACA_VERIFY_UNAPPROVED_WORKLOAD_TOKEN"]
+        request, _ = opener.requests.pop(0)
+        assert request.get_header("Authorization") == "Bearer " + values["PACA_VERIFY_UNASSIGNED_POLICY_TOKEN"]
     assert len(opener.requests) == 6
     methods = [request.get_method() for request, _timeout in opener.requests]
     assert methods == ["POST", "POST", "GET", "POST", "POST", "GET"]
@@ -189,3 +207,27 @@ def test_live_verification_rejects_wrong_policy_revision(monkeypatch):
 
     with pytest.raises(paca_deploy.DeployError, match="policy revision"):
         paca_deploy.verify_live_deployment(values)
+
+@pytest.mark.parametrize(
+    ("denial", "policy_denial", "returned_digest", "error", "request_count"),
+    [(401, 403, None, "expected HTTP 403", 1), (403, 201, None, "expected HTTP 403", 2),
+     (403, 403, None, "policy definition", 3), (403, 403, "b" * 64, "policy definition", 3)],
+)
+def test_enterprise_verifier_stops_before_execution(monkeypatch, denial, policy_denial, returned_digest, error, request_count):
+    values = valid_environment()
+    values["PACA_VERIFY_UNAPPROVED_WORKLOAD_TOKEN"] = smoke_token("pending", "tenant-a")
+    values["PACA_VERIFY_ENTERPRISE_POLICY_DIGEST"] = "a" * 64
+    values["PACA_VERIFY_UNASSIGNED_POLICY_TOKEN"] = smoke_token("unassigned", "tenant-a")
+    opener = FakeOpener([
+        FakeResponse(denial, {"detail": {"code": "workload_not_approved"}}),
+        FakeResponse(policy_denial, {"detail": {"code": "enterprise_policy_not_assigned"}}),
+        FakeResponse(201, {
+            "permit_id": str(uuid.uuid4()), "policy_revision": POLICY_REVISION,
+            "enterprise_policy": {"definition_digest": returned_digest} if returned_digest else None,
+        }),
+    ])
+    monkeypatch.setattr(paca_deploy.urllib.request, "build_opener", lambda *_: opener)
+    with pytest.raises(paca_deploy.DeployError, match=error):
+        paca_deploy.verify_live_deployment(values, enterprise=True)
+    assert len(opener.requests) == request_count
+    assert all(req.full_url.endswith("/v1/authorizations") for req, _ in opener.requests)

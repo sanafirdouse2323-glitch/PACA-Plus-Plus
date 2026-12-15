@@ -1,26 +1,109 @@
 # PACA++ Railway prototype runbook
 
 This runbook is for the Railway prototype project only. It does not turn the
-prototype into a production deployment and it never replaces the separate
-database administrator, identity-provider, or incident-response controls.
+prototype into a production deployment and it never replaces separate
+database-administrator, identity-provider, or incident-response controls.
 
-## Current services
+> **Current-state pointer — 13 December 2026:** the dated operational snapshots
+> below are historical. The live service mapping, PR source pin, authenticated
+> OPA target and runner responsibilities are summarized in
+> [RAILWAY_GITHUB_RECONCILIATION.md](RAILWAY_GITHUB_RECONCILIATION.md).
+> The staged Railway patch remains unaccepted. This runbook does not authorize
+> patch acceptance, API/OPA deployment, secret changes, database DDL or
+> migration apply.
 
-The backend Railway project has three core runtime services:
+## Current services and Stage 1 status
 
-- `paca-api`: PACA FastAPI authorization and protected-action gateway, rooted at `production_service/`.
-- `paca-opa`: the live deployment remains branch `railway-opa`, commit `4565c8b62e745703076cd2dee8b7ae6f98c3b1fa`, running OPA 1.21.3. The current staged patch `6367146b-1492-4438-bb30-4c919892c18d` is pinned to candidate source commit `91984d558ec544867232aef251bed18e3ba26c2b`, not current main `1bd935d8e7f50175035b3a6e271d29bf467b8f97`; it points to `production_service/opa/Dockerfile` and explicitly starts `/opa run --server --addr=0.0.0.0:8080 --log-format=json /bundle`, preserving the private `opa` endpoint and API port. The OPA image is the checksum-verified static OPA 1.23.2 build. The API's staged `PACA_EXPECTED_POLICY_REVISION` is `sha256:2c2a091a5826671d36938e7c800d1aa84bd3491316fe23e0103cb328d763062d`, which the exact-main CI policy job verified. The staged candidate is not deployed. It deliberately keeps OPA on the private same-environment trust boundary; the image does not enable OPA server-side token authentication or package the remote-auth policy. Do not expose it publicly or admit untrusted services to this Railway environment. The image's default entrypoint is `/opa` and its default port is 8181; the staged 8080 override is intentional to match the existing API URL. Validate the command, private endpoint, policy revision and API maintenance/readiness behavior as one matched cutover.
-- `Postgres`: Railway PostgreSQL with the persistent application data volume.
+The following is the latest read-only live snapshot for the
+`paca-plus-plus-prototype` production environment.
 
-The Railway project also has a separate one-shot utility service currently named `paca-migration-runner`. Its normal entrypoint runs `production_service/scripts/railway_prototype_backup.py` for database/backup audits, encrypted backups and isolated restore verification. A separate, preflight-gated entrypoint, `production_service/scripts/railway_prototype_migrate.py`, applies the nine SQL schema migrations only after a read-only privilege inventory has been reviewed and explicit backup/maintenance/apply acknowledgements have been supplied. **The service is a manually invoked one-shot utility, not a continuously running API service or a scheduled worker.** Its historical name does not describe its default backup/audit mode. It has no scheduled execution unless a schedule is explicitly configured.
+- `paca-api`: the live start command remains
+  `python -m paca_service.maintenance`, with `/readyz` as Railway healthcheck.
+  `/readyz` returned 200, while `/healthz` and business/API requests returned
+  503. The listener is intentionally fail-closed and does not serve business
+  operations. Do not describe it as a functioning authenticated business API.
+- `paca-opa`: the live deployment remains OPA 1.21.3 on branch `railway-opa`,
+  commit `4565c8b62e745703076cd2dee8b7ae6f98c3b1fa`, with the standard
+  unauthenticated HTTP server on private endpoint `opa:8080`. Recent runtime
+  logs repeat the warning `OPA is out of date.` The authenticated HTTPS image
+  in PR #171 is not live; real M2M identity, JWKS and TLS values are not
+  provisioned/verified. Keep this endpoint private and do not route normal API
+  business traffic through it.
+- `paca-migration-runner`: the live source is PR #171 branch
+  `security/railway-opa-migration-runner-reconciliation`, commit
+  `4b376735669c8acbaa6fe6fa38447c081de69287`, with
+  `production_service/Dockerfile.migration-runner` and start command
+  `/opt/paca-venv/bin/python /app/railway_prototype_migrate.py`.
+  It is a one-shot service with restart policy `NEVER`; a successful
+  deployment does not mean a long-running replica is expected. The migration
+  image is now separate from the backup helper, but backup-related variable
+  names are still present on this service. Do not assume the secret boundary
+  has been completed.
+- `Postgres`: the Railway-managed PostgreSQL 18.7 service remains online.
+  The application-level encrypted backup and isolated restore completed on
+  13 December 2026. Railway-managed backups/schedules are still empty and
+  PITR is disabled; the application-level restore does not enable those
+  Railway features.
 
-The public `PACA-Plus-Plus-Demo` website is in a different Railway project. It is intentionally isolated and is not part of this backend project or its live request path.
+### Current backup and migration evidence
+
+On 13 December 2026, the existing encrypted backup utility exported the
+`postgres` and `railway` databases, verified the encrypted/plaintext digests,
+and restored both into an isolated temporary PostgreSQL instance. Integrity
+verification passed. This is verified application-level backup/restore
+evidence; no older object was deleted. It does not provide Railway-managed
+volume backups, schedules or PITR.
+
+The migration-only image was deployed from the PR's code-bearing commit
+`4b376735669c8acbaa6fe6fa38447c081de69287`; the live runner remains pinned
+to that commit while the latest PR branch commits update documentation only.
+A fresh read-only preflight completed on deployment
+`613f3e52-ece1-48e4-b3be-aedf5a1b2a3c` and emitted
+`PACA_MIGRATION_PREFLIGHT_PASS` with `apply_mode=false`. It targeted
+database `railway` as `postgres`; reported five stored routines,
+zero runtime-role memberships, least-privilege status `true`, and zero
+rows in each of the seven legacy/operational relations. The preflight digest
+is `f60ad4db13c65a219863bc0af5372785b45fac056e0ea7b4d4ba903294f466c7`;
+the separate migration-bundle digest is
+`b679e7960727b7dd7e357f4fa68d446571147a1daf2db315a5f29c8b4105d98b`.
+The bundle hash is not the apply-mode preflight acknowledgement.
+
+The same deployment diagnosed the existing legacy risk shape: the text
+`ai_risks.application_id` is linked to
+`ai_applications_legacy(tenant_id, application_id)`, and
+`ai_risk_history` retains its FK to `ai_risks(risk_id)`; both constraints
+were validated. The migration source checks this legacy shape and is designed
+to preserve both tables under their `*_legacy` names. This diagnostic does
+not approve migration apply.
+
+The preflight run is complete, but source-level review of the five exact live
+stored-routine definitions and external legacy-consumer/dependency review
+remain outstanding. The helper intentionally omits routine source text from
+Railway logs; an authorized DBA must retrieve it securely and match its
+definition hashes to this preflight before review acknowledgements can be set.
+
+The staged Railway patch
+`6367146b-1492-4438-bb30-4c919892c18d` remains **STAGED and unaccepted** with
+16 changes. Its runner start command switches the migration service to the
+backup helper, and its OPA selection is the standard unauthenticated image.
+Do not accept it as a release or use it as the deployment plan.
+
+The public `PACA-Plus-Plus-Demo` website is in a different Railway project. It
+is intentionally isolated and is not part of this backend project or its live
+request path.
 
 ### Historical dedicated-branch OPA layout
 
-The former `railway-opa` and `codex/paca-plus-plus-opa-ai-security` branches used a root-level `Dockerfile`, `data.json` and `policies/` bundle. Do not merge those dedicated branches into `main`; they are historical deployment sources, not the source for the current staged candidate. Their root-level policy files are not used by the current nested Dockerfile at `production_service/opa/Dockerfile`. The current candidate builds the bundle from `production_service/opa/data.json` and `production_service/opa/policies/` on the exact reviewed `main` commit.
+The former `railway-opa` and `codex/paca-plus-plus-opa-ai-security` branches
+used a root-level `Dockerfile`, `data.json` and `policies/` bundle. Do not
+merge those dedicated branches into `main`; they are historical deployment
+sources. The standard nested `production_service/opa/Dockerfile` remains the
+unauthenticated local/development image. The Stage 1 authenticated Railway
+target is `production_service/opa/Dockerfile.railway-authenticated`, which
+uses the TLS/token-authenticated entrypoint and requires the real OPA M2M,
+JWKS and certificate/key configuration before deployment.
 
-## Observed Railway state and staged candidate — 11 December 2026
+## Historical Railway state snapshot — 11 December 2026 (superseded)
 
 This is a read-only operational snapshot plus a **staged, not deployed** configuration candidate. It supersedes older staged-patch details elsewhere in this runbook.
 
@@ -33,13 +116,35 @@ This is a read-only operational snapshot plus a **staged, not deployed** configu
 
 ## OPA bundle and API revision must match
 
-The API and OPA are deployed as separate Railway services. The API checks the policy revision returned by OPA against `PACA_EXPECTED_POLICY_REVISION`. For each release, run `python paca_deploy.py policy-check` from the exact candidate `production_service/` tree and record the digest. Build the OPA bundle from `production_service/opa/data.json` and `production_service/opa/policies/` in that same commit. Stage the API source, OPA source/Dockerfile/start command and expected-revision value together; never update the API or its expected-revision value independently. Verify OPA returns the exact digest with a synthetic decision before treating the pair as compatible.
+The API and OPA are deployed as separate Railway services. The API checks the
+policy revision returned by OPA against `PACA_EXPECTED_POLICY_REVISION`. For
+each release, run `python production_service/paca_deploy.py policy-check`
+from the exact reviewed candidate commit and build the OPA bundle from
+`production_service/opa/data.json` and `production_service/opa/policies/`
+from that same commit. Stage the API source, OPA source/Dockerfile/start
+command and expected-revision value together; never update the API or its
+expected-revision value independently.
 
-For the current staged candidate, the exact-main CI policy job verified `sha256:2c2a091a5826671d36938e7c800d1aa84bd3491316fe23e0103cb328d763062d`. The candidate keeps OPA on the private `opa` endpoint at port 8080, with the explicit `/opa` executable path. This image does not enable OPA server-side token authentication; its trust model is limited to trusted services in the same Railway project/environment. Do not expose it publicly or connect untrusted services. The API remains in maintenance mode until the separately gated database migration and recovery requirements have passed. After a controlled cutover, verify the OPA decision/revision, API `/readyz`, and documented synthetic authorization/execution checks. Keep a known-good, mutually compatible API/OPA pair for rollback; do not roll back only one side.
+The digest
+`sha256:2c2a091a5826671d36938e7c800d1aa84bd3491316fe23e0103cb328d763062d`
+is a historical baseline value from an earlier main-branch check, not proof
+that the current PR-head API and authenticated OPA image are a matched live
+release. Re-run the policy check on the exact reviewed candidate and record
+that result before configuring the paired release. Do not copy the old digest
+into Railway or promote the API and OPA independently.
+
+The live OPA remains the unauthenticated HTTP runtime. The Stage 1 target is
+the separate authenticated HTTPS image, which requires real OPA M2M identity,
+JWKS, certificate/key and API trust configuration. Keep the API in maintenance
+mode until database, caller identity, OPA M2M/TLS and policy-revision checks
+all pass. After separately authorized cutover, verify OPA HTTPS
+authentication, policy revision, API readiness, business endpoints, tenant
+isolation and allow/deny cases. Keep a known-good, mutually compatible API/OPA
+pair for rollback; do not roll back only one side.
 
 ## Controlled existing-volume migration using the one-shot runner
 
-The helper `production_service/scripts/railway_prototype_migrate.py` is packaged in the runner image. Its default mode is `preflight`; it performs only read-only identity, catalogue inventory, and legacy row-count queries. It captures exact counts for `incidents`, `policy_assignments`, and `policy_versions`, and uses live column shapes to detect the old AI application/review registry and old risk register/history tables. It snapshots and hashes the exact 15-file migration bundle: migration helper, runner Dockerfile (with its PostgreSQL 18.7-bookworm base pinned by a multi-platform digest), both read-only privilege and stored-routine inventory SQL files, bootstrap scripts and all nine migration SQL files; the same snapshotted SQL and bootstrap bytes are executed during apply, and the manifest is included in the reviewed preflight digest. The expected archives are `ai_applications_legacy`, `ai_application_reviews_legacy`, `ai_risks_legacy`, and `ai_risk_history_legacy`. For every existing or soon-to-be-renamed archive, the exact source row count is captured before DDL and included in the digest. Archive-name collisions, mismatched risk/history shapes and unrecognized table shapes fail closed for manual review. It does not execute any DDL unless `PACA_MIGRATION_MODE=apply` is explicitly set.
+The helper `production_service/scripts/railway_prototype_migrate.py` is packaged in the runner image. Its default mode is `preflight`; it performs only read-only identity, catalogue inventory, and legacy row-count queries. It captures exact counts for `incidents`, `policy_assignments`, and `policy_versions`, and uses live column shapes to detect the old AI application/review registry and old risk register/history tables. It snapshots and hashes the exact 15-file migration bundle: migration helper, dedicated migration-runner Dockerfile (with its PostgreSQL 18.7-bookworm base pinned by a multi-platform digest), both read-only privilege and stored-routine inventory SQL files, bootstrap scripts and all nine migration SQL files; the same snapshotted SQL and bootstrap bytes are executed during apply, and the manifest is included in the reviewed preflight digest. The expected archives are `ai_applications_legacy`, `ai_application_reviews_legacy`, `ai_risks_legacy`, and `ai_risk_history_legacy`. For every existing or soon-to-be-renamed archive, the exact source row count is captured before DDL and included in the digest. Archive-name collisions, mismatched risk/history shapes and unrecognized table shapes fail closed for manual review. It does not execute any DDL unless `PACA_MIGRATION_MODE=apply` is explicitly set.
 
 **Stored-routine compatibility gate:** the read-only preflight captures each non-system routine definition in process memory, computes a SHA-256 digest, and emits only the signature, return type, return-type relation, owner, security-definer flag, dependencies, definition byte length and definition digest. It does not print routine source text to Railway logs. The routine metadata and definition digests are included in `preflight_sha256`; any change between review and apply invalidates the digest. Apply additionally requires `PACA_MIGRATION_STORED_ROUTINES_REVIEWED=true`. The helper validates the known registry routine signatures and blocks if the three routines being replaced have dependent database objects. The schema transaction drops `paca_register_ai_application`, `paca_review_ai_application` and `paca_lock_ai_application_for_execution` with default RESTRICT behaviour before renaming the old registry table, then recreates them against the new UUID-backed schema. No `CASCADE` is used. A dependency causes the entire schema transaction to roll back.
 
@@ -86,17 +191,22 @@ for row in rows:
     print(row["routine_schema"], row["routine_name"], digest)
 ```
 
-Compare each digest with the corresponding `definition_sha256` in that same preflight report; review return types, SECURITY DEFINER/search-path behaviour, trigger bindings and dependent objects. The review acknowledgement is valid only after this source-level review and the legacy/offline consumer review are complete.Include any additional routine names reported by preflight. Compare each exact definition's SHA-256 digest with the corresponding `definition_sha256` in that same preflight report; review return types, SECURITY DEFINER/search-path behaviour, trigger bindings and dependent objects. The review acknowledgement is valid only after this source-level review and the legacy/offline consumer review are complete.
+Compare each exact definition's SHA-256 digest with the corresponding
+`definition_sha256` values in the same preflight report. Review return types,
+SECURITY DEFINER/search-path behaviour, trigger bindings and dependent objects.
+Include any additional routine names reported by preflight. The review
+acknowledgement is valid only after source-level review and the legacy/offline
+consumer review are complete.
 
 Use this procedure only after a new encrypted backup and authenticated recovery-evidence sidecar have been verified by a successful isolated restore. Retain older backups; do not delete an orphaned or unverified historical object to make the inventory look clean.
 
-1. Keep OPA on its currently working deployment and do not apply the separate staged API/OPA release patch as part of this migration. After this workflow is merged and CI passes on the updated base, build the API image from that exact approved commit, set its start command temporarily to `python -m paca_service.maintenance`, and redeploy it. The listener permits only `GET`/`HEAD /readyz` (HTTP 200); every other path, method or malformed request returns HTTP 503, and `HEAD` responses have no body. Verify both behaviors through the API domain. The maintenance process itself does not connect to PostgreSQL. Stop every other service, worker, scheduled job and external client using `paca_runtime`; the migration preflight also rejects any remaining `paca_runtime` database session.
+1. Keep the API in maintenance mode and keep the current OPA private while the database work is separately reviewed; the current OPA is unauthenticated HTTP and must not be treated as the Stage 1 authenticated decision service. Do not start the normal API against it. The authenticated HTTPS OPA image and API must later be promoted as a matched, separately authorized release after real M2M/JWKS/TLS values and policy-revision coupling are verified. Confirm that every API/worker, scheduled job and external client using `paca_runtime` is stopped before migration; the preflight also rejects any remaining `paca_runtime` database session.
 2. Temporarily change the runner start command to `/opt/paca-venv/bin/python /app/railway_prototype_migrate.py`, set `PACA_MIGRATION_MODE=preflight`, and redeploy it. The helper uses the trusted administrator `DATABASE_URL` plus `DB_CA_PEM`; each `psql` process is forced to `sslmode=verify-full` and never receives a database URL or password in its command arguments. The preflight requires a direct PostgreSQL superuser session, verifies restricted `paca_runtime` attributes and memberships, rejects any remaining runtime session, and prints a digest-bound inventory of table/column/routine grants, owners, RLS policies, constraints, non-internal triggers, sequence ownership/default dependencies, view dependencies, catalogue dependency edges and routine source-name references for the legacy relations. It also emits stored-routine signatures, exact result types, dependent database objects and SHA-256 digests of the complete live routine definitions (never source text). Its shape-gated row-count report includes operational tables and any existing or soon-to-be-renamed legacy AI registry tables.
 3. Review every PUBLIC and `paca_runtime` table/column/sequence/routine grant, schema ACL, relation/routine owner, membership, RLS policy, constraint, trigger, inbound/outbound dependency edge, sequence default dependency, view/materialized-view dependency and stored-routine source reference to legacy table or sequence names. Search every deployed API/worker source revision, service configuration, scheduled task, integration script and operator job for direct SQL use of all relations that may be renamed or quarantined: `ai_applications`, `ai_application_reviews`, `ai_applications_legacy`, `ai_application_reviews_legacy`, `ai_risks`, `ai_risk_history`, `ai_risks_legacy`, `ai_risk_history_legacy`, `incidents`, `policy_assignments`, and `policy_versions`. Inspect active database sessions by role and application name; an unset application name is unresolved, not proof of an unrelated client. The database catalogue cannot enumerate external application source or prove that an offline client will never reconnect. The required `PACA_MIGRATION_LEGACY_CONSUMERS_REVIEWED=true` setting is a human operator attestation after this separate review, not an automated result or proof generated by preflight. Do not set it while any consumer or dependency is unknown. The separate `PACA_MIGRATION_STORED_ROUTINES_REVIEWED=true` attestation confirms that the operator reviewed the exact routine source definitions out of band, matched their SHA-256 digests to the exact preflight output, and checked return types and dependencies. It is not inferred from a successful CI test. The quarantine preserves the legacy table names and rows, removes PUBLIC/runtime table and column privileges, and revokes privileges on sequences that are either owned by a legacy relation or referenced by a legacy column default. It transfers those legacy relations and sequences to the migration administrator. A sequence also owned by or referenced from a non-legacy relation causes the grants migration to fail transactionally for operator review; it is not silently reassigned or revoked. The same quarantine applies to `ai_applications_legacy`, `ai_application_reviews_legacy`, `ai_risks_legacy`, and `ai_risk_history_legacy`. The risk-history foreign key must remain attached to `ai_risks_legacy`; the migration preserves both legacy tables and their RLS policies rather than converting or deleting legacy risk rows. If any consumer, dependency or owner is unknown, stop and resolve it before applying.
 4. Only after the fresh backup/restore check, inventory review and maintenance checks are complete, set all of these on the runner: `PACA_MIGRATION_MODE=apply`, `PACA_MIGRATION_BACKUP_VERIFIED=true`, `PACA_MIGRATION_MAINTENANCE_CONFIRMED=true`, `PACA_MIGRATION_LEGACY_CONSUMERS_REVIEWED=true`, `PACA_MIGRATION_STORED_ROUTINES_REVIEWED=true`, `PACA_MIGRATION_APPLY_CONFIRMATION=APPLY_PACA_SCHEMA_MIGRATIONS`, and `PACA_MIGRATION_PREFLIGHT_SHA256` to the exact 64-character `preflight_sha256` value printed by the reviewed preflight (not the separate informational `migration_bundle_sha256`). The helper recomputes both the database inventory and the exact migration-bundle manifest, and stops before DDL if either differs; when they match, it executes the exact bundle bytes represented by that manifest. These are deliberate gates, not values to leave enabled by default.
 5. Run the one-shot migration. It bootstraps the restricted runtime role as the database administrator, applies the nine SQL files in the order below, provisions the configured tenant-context HMAC key, then verifies every required table exists, every tenant table has RLS enabled, the configured HMAC key is the only enabled key, each legacy registry/risk archive expected from preflight exists with its exact preflight row count, the three operational legacy relations retain exact counts, and the three operational relations plus every registry/risk archive present after migration have no effective PUBLIC/`paca_runtime` table or column privileges or privileges on owned/default-referenced sequences. The counts are bound into the preflight digest and compared again after migration. A new runtime-role connection must also remain least-privileged and unable to access `paca_private` or the key table.
 6. If any step fails, leave the API in maintenance mode. Do not start the API against a partially upgraded schema. Preserve the failed run logs and use the verified backup/recovery procedure to plan repair or restore. After the helper emits `PACA_SCHEMA_MIGRATION_PASS`, verify the required-table/RLS/key/role report, restore the API's normal Uvicorn start command, deploy a matched API/OPA release whose policy revision is identical, and verify `/readyz` plus the synthetic authorization/execution smoke tests.
-7. Restore the runner's normal backup/audit start command, `/opt/paca-venv/bin/python /app/railway_prototype_backup.py`, and its normal backup-audit mode. Clear the migration apply/confirmation variables after the operation; never leave `PACA_MIGRATION_MODE=apply` configured for future redeploys.
+7. Keep `paca-migration-runner` dedicated to migration/preflight execution. After any approved apply operation, return it to `PACA_MIGRATION_MODE=preflight`, clear all apply/confirmation acknowledgements, and retain the migration helper start command. Run backups only through a separately provisioned backup-only service using `Dockerfile.backup-runner`; never repurpose the migration service for backup work.
 
 The runner's `000-runtime-role.sh` and `003-tenant-context-key.sh` bootstrap scripts read credentials through the psql process environment (`\\getenv`), rather than putting the runtime password or HMAC material in process arguments or shell-expanded SQL. The migration helper's subprocess environment is allow-listed and excludes AWS, backup-encryption, escrow and unrelated application secrets.
 
@@ -209,21 +319,23 @@ explicit support and separate guarantees from the relevant effect adapter.
 
 ## Railway private OPA trust boundary
 
-For this Railway prototype profile, the API calls OPA only through
-`http://opa.railway.internal:8080`. Keep the OPA service's private endpoint
-named `opa` and do not attach a public `*.up.railway.app` domain to it.
-Railway private networking encrypts same-environment service traffic over
-WireGuard and isolates the network by project and environment.
+**Observed live state:** the current API/OPA pairing uses the private
+`http://opa.railway.internal:8080` endpoint and the live OPA listener has no
+per-service token authentication or TLS. Private networking is not a
+substitute for application-layer authentication. Keep the endpoint private,
+limit project/environment membership and deployment permissions, and do not
+route ordinary business traffic through the current OPA deployment. The API
+remains in maintenance mode.
 
-This is an infrastructure-bound trust decision, not per-service application
-authentication: any service admitted to this same project environment may be
-able to reach the private OPA endpoint. Keep only trusted services in this
-environment, review service additions and deployment permissions, and do not
-connect untrusted workloads to this private network. If OPA must be reachable
-from outside this private trust boundary, use a separate HTTPS deployment with
-OPA token authentication and a default-deny `system.authz` policy; do not
-expand this HTTP hostname allowlist or expose the current unauthenticated OPA
-listener publicly.
+**Stage 1 target:** the authenticated Railway OPA image listens over HTTPS at
+`https://opa.railway.internal:8080`, validates the short-lived OAuth access
+token against the administrator-configured RS256 JWKS, and applies the
+default-deny `system.authz` policy. The API uses a separate M2M client and
+verifies the OPA certificate chain/hostname. The TLS certificate SAN must
+match `opa.railway.internal`. Do not deploy that image until real IdP
+issuer/audience/client/JWKS data, TLS certificate/private key and API CA trust
+are provisioned and independently checked. Keep the service private and do
+not attach a public `*.up.railway.app` domain.
 
 The API service must define `PORT=8000`, matching its Uvicorn listener and
 Railway domain target port. Its `/healthz` health check confirms process
