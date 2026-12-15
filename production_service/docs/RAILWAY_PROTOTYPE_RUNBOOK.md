@@ -370,12 +370,13 @@ production rollback rehearsal.
 
 The production Observability dashboard is available at:
 https://railway.com/project/27fec568-776a-44aa-b58f-2f1c6f12f9f1/observability?environmentId=067db31f-f9bc-4266-88aa-f3b0f22c42b1
-It contains API HTTP status, CPU by service, memory by service, volume usage,
-and API error-log panels. Railway edge tracing is enabled for both `paca-api` and
-`paca-opa`. In the inspected 60-minute window (23:20–00:20 UTC on 15 December),
-both services reported zero spans; API HTTP and error-log rows were also zero.
-The API is still running `python -m paca_service.maintenance`, so there was no
-live protected-action traffic to exercise the API-to-OPA trace path. This is
+It contains seven panels: API HTTP status, CPU by service, memory by
+service, volume usage, API error logs, OPA error logs and PostgreSQL error logs.
+Railway edge tracing is enabled for both `paca-api` and `paca-opa`. In the
+inspected 60-minute window (23:20–00:20 UTC on 15 December), both services
+reported zero spans; API HTTP and error-log rows were also zero. The API is
+still running `python -m paca_service.maintenance`, so there was no live
+protected-action traffic to exercise the API-to-OPA trace path. This is
 configuration readiness only, not evidence of end-to-end trace propagation.
 Recheck span arrival after a controlled authenticated request is enabled.
 
