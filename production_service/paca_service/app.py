@@ -1073,8 +1073,16 @@ def create_app(
             opa.health()
         except Exception as exc:
             logger.warning("readiness check failed")
-            raise HTTPException(status_code=503, detail={"status": "not_ready"}) from exc
+            raise HTTPException(status_code=503, detail={"status": "not_ready"}, headers={"Cache-Control": "no-store"}) from exc
         return {"status": "ready"}
+
+    @app.get("/readyz/enforcement")
+    def enforcement_ready(response: Response) -> dict[str, str]:
+        response.headers["Cache-Control"] = "no-store"
+        if not (settings.enforce_ai_application_registry and settings.enforce_enterprise_policy):
+            response.status_code = 503
+            return {"status": "not_ready"}
+        return readyz()
 
     @app.post("/v1/applications", status_code=201)
     def register_ai_application(

@@ -46,6 +46,7 @@ class ClientCredentialsTokenProvider:
         *,
         scope: str | None = None,
         resource: str | None = None,
+        audience: str | None = None,
         timeout_seconds: float = 5.0,
         refresh_skew_seconds: float = 30.0,
         max_response_bytes: int = 65_536,
@@ -118,8 +119,29 @@ class ClientCredentialsTokenProvider:
         self.token_url = token_url
         self.client_id = client_id
         self.client_secret = client_secret
+        if resource is not None and audience is not None:
+            raise ValueError("oauth_audience_and_resource_are_mutually_exclusive")
+        if audience is not None:
+            if (
+                not isinstance(audience, str)
+                or not audience
+                or audience.strip() != audience
+                or any(ch.isspace() for ch in audience)
+            ):
+                raise ValueError("oauth_audience_indicator_invalid")
+            audience_parts = urlsplit(audience)
+            if (
+                audience_parts.scheme != "https"
+                or not audience_parts.hostname
+                or audience_parts.query
+                or audience_parts.fragment
+                or audience_parts.username
+                or audience_parts.password
+            ):
+                raise ValueError("oauth_audience_indicator_invalid")
         self.scope = scope
         self.resource = resource
+        self.audience = audience
         self.refresh_skew_seconds = float(refresh_skew_seconds)
         self.max_response_bytes = max_response_bytes
         self._clock = clock
@@ -139,7 +161,9 @@ class ClientCredentialsTokenProvider:
         form = {"grant_type": "client_credentials"}
         if self.scope:
             form["scope"] = self.scope
-        if self.resource:
+        if self.audience:
+            form["audience"] = self.audience
+        elif self.resource:
             form["resource"] = self.resource
         # RFC 6749 client_secret_basic form-encodes each credential before
         # joining with ':' and Base64 encoding the result.

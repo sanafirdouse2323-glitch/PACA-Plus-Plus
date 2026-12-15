@@ -704,9 +704,9 @@ def test_key_bootstrap_reads_material_from_environment_not_shell_interpolation()
     assert "decode('$PACA_TENANT_CONTEXT_HMAC_KEY'" not in key_bootstrap
 
 
-def test_backup_runner_base_image_is_pinned_by_digest() -> None:
+def test_migration_runner_base_image_is_pinned_by_digest() -> None:
     dockerfile_path = (
-        pathlib.Path(__file__).resolve().parents[1] / "Dockerfile.backup-runner"
+        pathlib.Path(__file__).resolve().parents[1] / "Dockerfile.migration-runner"
     )
     dockerfile = dockerfile_path.read_text(encoding="utf-8")
     base_line = next(
@@ -718,16 +718,17 @@ def test_backup_runner_base_image_is_pinned_by_digest() -> None:
     assert all(character in "0123456789abcdef" for character in digest)
 
 
-def test_backup_runner_image_packages_its_migration_bundle_dockerfile() -> None:
-    dockerfile = pathlib.Path(__file__).resolve().parents[1] / "Dockerfile.backup-runner"
+def test_migration_runner_image_packages_its_own_hashed_execution_bundle() -> None:
+    dockerfile = pathlib.Path(__file__).resolve().parents[1] / "Dockerfile.migration-runner"
     content = dockerfile.read_text(encoding="utf-8")
-    assert "COPY production_service/Dockerfile.backup-runner /app/Dockerfile.backup-runner" in content
+    assert "COPY production_service/Dockerfile.migration-runner /app/Dockerfile.migration-runner" in content
+    assert "COPY production_service/scripts/railway_prototype_migrate.py /app/railway_prototype_migrate.py" in content
 
 
 def test_migration_bundle_manifest_binds_all_execution_inputs(tmp_path: pathlib.Path) -> None:
     (tmp_path / "migrations").mkdir()
     (tmp_path / "railway_prototype_migrate.py").write_text("helper-v1", encoding="utf-8")
-    (tmp_path / "Dockerfile.backup-runner").write_text("docker-v1", encoding="utf-8")
+    (tmp_path / "Dockerfile.migration-runner").write_text("docker-v1", encoding="utf-8")
     (tmp_path / "audit_pre_upgrade_privileges.sql").write_text("inventory-v1", encoding="utf-8")
     (tmp_path / "audit_legacy_routine_definitions.sql").write_text("routine-inventory-v1", encoding="utf-8")
     (tmp_path / "000-runtime-role.sh").write_text("role-v1", encoding="utf-8")
@@ -743,12 +744,12 @@ def test_migration_bundle_manifest_binds_all_execution_inputs(tmp_path: pathlib.
     assert len(manifest) == 15
     assert len(digest) == 64
     assert manifest[0]["path"] == "helper/railway_prototype_migrate.py"
-    assert manifest[1]["path"] == "image/Dockerfile.backup-runner"
+    assert manifest[1]["path"] == "image/Dockerfile.migration-runner"
     assert manifest[-1]["path"] == f"migrations/{pathlib.Path(migration.MIGRATIONS[-1][1]).name}"
 
     for relative_path in (
         "railway_prototype_migrate.py",
-        "Dockerfile.backup-runner",
+        "Dockerfile.migration-runner",
         "audit_pre_upgrade_privileges.sql",
         "audit_legacy_routine_definitions.sql",
         "000-runtime-role.sh",
@@ -767,7 +768,7 @@ def test_migration_bundle_manifest_fails_closed_on_missing_file(tmp_path: pathli
     (tmp_path / "migrations").mkdir()
     for filename in (
         "railway_prototype_migrate.py",
-        "Dockerfile.backup-runner",
+        "Dockerfile.migration-runner",
         "audit_pre_upgrade_privileges.sql",
         "audit_legacy_routine_definitions.sql",
         "000-runtime-role.sh",

@@ -1901,6 +1901,20 @@ def make_client(
     return app, store, opa, adapter
 
 
+def test_enforcement_readiness_requires_both_controls_and_healthy_dependencies():
+    for registry, policy, expected in ((False, False, 503), (True, False, 503), (True, True, 200)):
+        app, _, opa, _ = make_client(
+            enforce_ai_application_registry=registry, enforce_enterprise_policy=policy,
+        )
+        with TestClient(app) as client:
+            assert client.get("/readyz").status_code == 200
+            response = client.get("/readyz/enforcement")
+            assert response.status_code == expected
+            assert response.headers["cache-control"] == "no-store"
+            opa.fail = True
+            assert client.get("/readyz/enforcement").status_code == 503
+
+
 def auth_headers(token: str = "signed-by-test-idp") -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
