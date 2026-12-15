@@ -384,3 +384,235 @@ the 14 acceptance gates and their current partial status.
 ### Snapshot correction — 11 December 2026
 
 A newer read-only check observed current `main` at `1bd935d8e7f50175035b3a6e271d29bf467b8f97`, API deployment `c60146c1-1f09-4f8f-9dc6-0b2707247d34`, and runner deployment `1a54eb8a-eed4-4cea-a9a2-97e41687625f`. The live and staged runner command is `/opt/paca-venv/bin/python /app/railway_prototype_backup.py`, not `/bin/true`. Its staged source pin is `91984d558ec544867232aef251bed18e3ba26c2b`. These precise observations supersede the earlier values in this snapshot. The staged patch remains unaccepted; the API stays in maintenance mode. No database DDL, backup, object-store cleanup, service restart or Railway deployment was performed.
+
+## Reconcile a retained orphan backup object
+
+The backup runner supports one explicit, additive reconciliation operation through
+`PACA_BACKUP_RECONCILE_ORPHAN_KEY`. Set `PACA_BACKUP_AUDIT_ONLY=false` and set the
+reconciliation variable to the exact object key reported by the latest audit, then
+run the dedicated backup runner once. The helper refuses to run reconciliation
+while audit-only mode is true. It confirms
+that the backup exists and that its evidence sidecar does not already exist,
+verifies the encrypted object and archive, restores every database into a temporary
+isolated PostgreSQL instance, and writes an encrypted evidence sidecar. It reads
+the object back and authenticates the sidecar before reporting success. It never
+deletes or overwrites either object. Clear the variable after the one-shot run,
+then execute the read-only audit again.
+
+A legacy v1 archive has no source logical-data fingerprint. Its sidecar is
+therefore explicitly marked `PACA_PROTOTYPE_BACKUP_RESTORE_INVENTORY_ONLY`;
+the successful restore proves archive readability and object inventory, not
+full row-level data integrity. Do not relabel it as a full integrity PASS.
+The audit reports `current_recovery_points_verified` separately from
+`full_data_integrity_verified`: the former is true only when every v2
+fingerprint-bearing recovery point passes isolated restore and no orphan
+remains. Historical inventory-only archives remain visible and retained;
+they keep `full_data_integrity_verified=false`. This is intentional evidence
+preservation, not an audit failure to hide or a reason to delete old objects.
+
+## Production operations snapshot — 15 December 2026
+
+### Recovery point verified
+
+A fresh encrypted backup was created by the dedicated Railway backup runner and
+restored into an isolated temporary PostgreSQL instance. The verified object is
+`paca-prototype/postgres-20261214T235012Z-69914bf129844e948666fff239be12a2.pacaenc`.
+Its encrypted SHA-256 is
+`e553eeacf4731576b0ceb903a78aaa0e332c0e977cfb07b3b85391bc71ed54f7`; its encrypted
+evidence sidecar SHA-256 is
+`d8e5387196f211e8e96b06a6de27a94d18d092d45c642b34a3144d404962c293`.
+Both `postgres` and `railway` restored successfully at
+`snapshot_consistent_logical_data` level, with matching source/restore fingerprints.
+The backup deployment was
+`fb9481f7-c892-4164-9a59-40788abf877c`.
+
+The subsequent audit found eight paired backup/evidence objects, one retained
+orphan object (`paca-prototype/postgres-20261208T064518Z.pacaenc`), and three
+older v1 backups whose restores can only be checked at `object_inventory_only`
+level. The new v2 recovery points passed logical-data integrity validation, but
+the overall audit correctly remains incomplete until the orphan has an
+authenticated sidecar and the historical v1 scope is explicitly accounted for.
+Do not delete or relabel the older objects. Use the explicit orphan-reconciliation
+procedure above after its code change has passed review and is deployed.
+
+### Database migration gate
+
+The candidate migration runner was executed in `preflight` mode against the
+production database. No DDL migration was applied. The read-only inventory
+identified five stored routines, including three `SECURITY DEFINER` routines
+owned by `postgres`. The catalog also reported a default dependency from
+`public.ai_application_reviews.review_id` to
+`public.ai_application_reviews_review_id_seq`; the sequence is owned by
+`postgres` and the dependency type is `n` (normal), not an ownership dependency.
+The inventory separately shows the archived `ai_applications_legacy` and
+`ai_application_reviews_legacy` tables, with `ai_risks` and archived review
+foreign keys referencing `ai_applications_legacy`. Do not classify the active
+review sequence as a legacy sequence or rename it by name alone. Before DDL,
+verify the active and archived table shapes, exact sequence ACLs, ownership
+and default dependencies, and any external consumers against the migration's
+conditional sequence-rename guard.
+Routine signatures and definition hashes are not a substitute for reviewing
+the exact live `pg_get_functiondef` source. Before applying DDL, a trusted DBA
+must export and review the exact stored-routine definitions, inspect all
+external legacy consumers and sequence dependencies, and approve the
+migration/rollback plan. Keep the migration apply acknowledgements false until
+those reviews are signed off.
+
+### Authentication and controlled rollout gate
+
+The production API service is intentionally started with
+`python -m paca_service.maintenance`; it is not yet running the protected-action
+gateway. The production OPA service has no configured authentication variables
+in its live variable inventory. The 20-change Railway patch remains staged.
+The candidate's authenticated OPA TLS material is staged, but the live TLS
+handshake and a dedicated production Auth0 API-to-OPA machine-client exchange
+have not been verified. Do not accept the staged patch or remove maintenance
+mode until production issuer, audience, JWKS, machine identity, OPA authorization,
+policy revision and rollback have been tested together.
+
+CI on the enterprise candidate runs disposable PostgreSQL, authenticated remote
+OPA and a real Keycloak OIDC provider. It verifies signed-token discovery and
+audience rejection, cross-tenant and cross-department denial, application
+registration/review, pending-workload denial, incident containment/suspension,
+permit rejection after suspension, and the protected execution path. This is
+strong isolated integration evidence, not a live Auth0 tenant test or a
+production rollback rehearsal.
+
+### Railway observability
+
+The production Observability dashboard is available at:
+https://railway.com/project/27fec568-776a-44aa-b58f-2f1c6f12f9f1/observability?environmentId=067db31f-f9bc-4266-88aa-f3b0f22c42b1
+It contains seven panels: API HTTP status, CPU by service, memory by
+service, volume usage, API error logs, OPA error logs and PostgreSQL error logs.
+Railway edge tracing is enabled for both `paca-api` and `paca-opa`. In the
+inspected 60-minute window (23:20–00:20 UTC on 15 December), both services
+reported zero spans; API HTTP and error-log rows were also zero. The API is
+still running `python -m paca_service.maintenance`, so there was no live
+protected-action traffic to exercise the API-to-OPA trace path. This is
+configuration readiness only, not evidence of end-to-end trace propagation.
+Recheck span arrival after a controlled authenticated request is enabled.
+
+No Railway monitors are configured. Railway's native monitors require a Pro
+workspace; do not upgrade the plan as part of this runbook. No project webhook
+has been configured because no approved alert destination/URL was supplied.
+Application logs remain available in Railway, and the dashboard includes an
+error-log panel. Alert delivery and end-to-end distributed tracing remain open
+operational gates. A recurring backup cadence and object-retention/lifecycle
+policy also require an explicit RPO, retention and cost decision; the verified
+backup above was a one-shot run, not a scheduled backup service.
+
+## 15 December 2026 — live backup and migration follow-up
+
+### Backup key and orphan reconciliation status
+
+A fresh v2 encrypted recovery point was successfully created and restored on
+14 December. Both `postgres` and `railway` passed isolated
+`snapshot_consistent_logical_data` verification, with matching logical-data
+fingerprints. Its encrypted object is
+`paca-prototype/postgres-20261214T235012Z-69914bf129844e948666fff239be12a2.pacaenc`
+and its evidence sidecar is paired. The successful deployment was
+`fb9481f7-c892-4164-9a59-40788abf877c`.
+
+The retained orphan remains
+`paca-prototype/postgres-20261208T064518Z.pacaenc`. PR #182 adds an additive
+reconciliation path and its CI passed, but the 15 December one-off runner
+deployment (`45156e5d-a83b-40ca-bf23-a13ede91f3cc`) stopped before bucket access
+because `PACA_BACKUP_ENCRYPTION_KEY_HEX` was missing at runtime. A subsequent
+attempt to reference the same-named variable from `paca-migration-runner` also
+resolved as missing (`7e9c81f6-13eb-4c28-bc0d-a7b820821192`). Neither attempt
+read or changed the orphan object or wrote a sidecar. No replacement key was
+generated. The connector exposes variable names, not secret values, so it
+cannot establish whether the original secret is blank, unavailable or not
+being injected into this deployment.
+
+Before another backup operation, restore the original encryption key value
+from the operator's secret vault directly into the Railway
+`paca-backup-runner` service. Do not generate or rotate a replacement key:
+existing encrypted recovery points depend on the original key. The runner is
+left in audit-only mode, the orphan-reconciliation key is blank, and the
+pre-upgrade audit-only flag is false. After the original key is restored, run
+a read-only audit first; only then run the explicit one-object reconciliation
+and repeat the audit. The orphan is a v1 archive, so its sidecar must remain
+`object_inventory_only`; it cannot be promoted to full row-level integrity.
+
+### Fresh production migration evidence
+
+A fresh read-only preflight ran on 15 December against database `railway`
+using the `postgres` administrator. It emitted
+`PACA_MIGRATION_PREFLIGHT_PASS`, with `apply_mode=false`, five stored routines
+inventoried, and zero rows in each of the seven legacy/operational tables:
+`ai_applications_legacy`, `ai_application_reviews_legacy`,
+`ai_risks_legacy`, `ai_risk_history_legacy`, `incidents`,
+`policy_assignments` and `policy_versions`. The logical count labels `ai_risks_legacy` and `ai_risk_history_legacy`
+are sourced from the live `public.ai_risks` and `public.ai_risk_history` relations
+when their catalogued column shapes are legacy; their zero counts therefore
+confirm that those current legacy-shaped risk tables were empty at preflight,
+not merely that separately named archive tables were empty.
+
+The preflight digest is
+`c4383e7fd07138f516e5a2c59ffe31d4047efd90ff4346f7b2744a1fde6d493d`; the
+migration bundle digest is
+`7c0a1b50b6223a34aec4892b82d7d6c837fb8f8382523f25587735c611bfc066`.
+The preflight deployment is
+`7b98851e-98a3-40bb-a711-44743524d149`. No DDL was applied.
+
+A separate read-only privilege inventory ran as `postgres` and reported
+`changes_applied=false`, `sensitive_key_material_returned=false`, and output
+SHA-256 `8c840283ccb308c2516349642a1b45380f5e084f4bd0b0402d8fe3863eb2cbfd`.
+`paca_runtime` has no superuser, CREATEDB, CREATEROLE or BYPASSRLS attributes
+and no direct role memberships. However, the live object ACLs still grant
+direct DML to `paca_runtime` on legacy `ai_risks`, `ai_risk_history`,
+`security_alerts`, `incidents`, `policy_assignments` and `policy_versions`
+(in addition to the intended DML on `authz_permits`, `authz_executions` and
+`audit_events`). The candidate `runtime_grants.sql` explicitly revokes the
+legacy direct grants and limits mutations to reviewed SECURITY DEFINER
+transitions. The preflight field `runtime_role_least_privilege=true` refers
+to role attributes and memberships only; it does not mean the current
+object-level ACLs already satisfy the candidate grants.
+
+The active default dependency from
+`public.ai_application_reviews.review_id` to
+`public.ai_application_reviews_review_id_seq` is `deptype='n'` (a normal
+default dependency), not an ownership dependency. Preserve and explicitly
+review it; do not drop or reassign the sequence based only on its name.
+The current audit also finds five legacy routines owned by `postgres`:
+`paca_guard_ai_application_update`,
+`paca_lock_ai_application_for_execution`,
+`paca_register_ai_application`,
+`paca_reject_ai_application_review_mutation` and
+`paca_review_ai_application`. Three are SECURITY DEFINER. The live preflight
+records signatures and definition hashes, but it does not expose the full
+routine bodies for review.
+
+### Required migration approval sequence
+
+1. Restore the original backup encryption key and verify the fresh v2 backup
+   again; reconcile the retained v1 orphan with inventory-only evidence.
+2. In a trusted DBA session, run
+   `scripts/audit_legacy_routine_definitions.sql` read-only. Save its complete
+   output, including `pg_get_functiondef` and dependent objects, in an
+   encrypted operator-controlled file, not Railway logs. Review every body,
+   owner, SECURITY DEFINER setting, fixed `search_path`, overload and EXECUTE
+   ACL against the candidate migration. Reconcile the definition hashes to
+   the preflight evidence.
+3. Obtain explicit confirmation from owners of any external consumers of
+   legacy tables, views, routines or sequences. Zero database sessions at
+   audit time does not prove that scheduled jobs, reporting systems or
+   off-platform clients do not depend on them.
+4. Approve a change window with the API held in maintenance mode, no runtime
+   sessions, a verified pre-migration recovery point, and a tested restore
+   procedure. The nine migration files execute sequentially; the runner does
+   not wrap the whole bundle in one transaction. If a later file fails,
+   earlier committed files may remain applied. Keep the API blocked and use
+   the approved restore/forward-repair decision; do not reopen traffic on a
+   partially migrated schema.
+5. After an authorized apply, verify the postflight schema and row counts,
+   tenant RLS and policies, sequence/default dependencies, routine owners and
+   definitions, `paca_runtime` ACLs, protected-action tests and application
+   health before considering the API for release.
+
+Until steps 1–4 are signed off, migration apply acknowledgements must remain
+false and production DDL must not run. The successful isolated CI migration
+and PostgreSQL 18 restore/upgrade rehearsals are not a substitute for the
+live routine review, external-consumer attestation or production rollback
+rehearsal.
