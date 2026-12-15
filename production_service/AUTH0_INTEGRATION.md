@@ -1,0 +1,169 @@
+# Auth0 integration profile
+
+This guide describes the Auth0 integration for the PACA-Plus-Plus prototype. It is configuration guidance, not evidence that an Auth0 tenant, API, application, secret, certificate or Railway variable has already been provisioned.
+
+## Tenant identity
+
+The supplied tenant information is:
+
+- Tenant: `paca-prototype-ai-enterprise`
+- Region: `UK-1`
+- Environment tag: `Development`
+
+For a public-cloud UK tenant, the expected canonical domain is:
+
+```text
+paca-prototype-ai-enterprise.uk.auth0.com
+```
+
+Confirm the actual **Domain** in Auth0 Dashboard > Settings and inspect the tenant's OpenID Connect discovery document before configuring PACA. A custom domain, if configured, must be used consistently for token acquisition and issuer validation. Do not infer the issuer or JWKS URL if the discovery document gives different values.
+
+Expected canonical discovery URL:
+
+```text
+https://paca-prototype-ai-enterprise.uk.auth0.com/.well-known/openid-configuration
+```
+
+Copy `issuer` and `jwks_uri` verbatim from the returned document. The expected canonical JWKS URL is:
+
+```text
+https://paca-prototype-ai-enterprise.uk.auth0.com/.well-known/jwks.json
+```
+
+The Development tenant must not be used as the identity authority for the Railway Production environment. Use it only with an isolated Development/test deployment and synthetic users/data. A production rollout requires a separately provisioned Production Auth0 tenant and its own issuer, API identifiers, M2M clients, credentials and JWKS.
+
+## Auth0 M2M identity for remote OPA
+
+PACA's OPA authorization hook intentionally accepts a narrow RFC 9068-style access token. It verifies RS256, `typ=at+jwt` (or `application/at+jwt`), exact issuer and audience, `client_id`, the client-credentials subject, `jti`, `iat`, `exp`, and the `opa.decide` scope. Do not weaken this policy to make a non-conforming token pass.
+
+1. In Auth0, create or select a dedicated API/resource server for OPA. Give it a stable HTTPS API Identifier. Treat that exact identifier as the OPA token audience; it is an identifier, not the OPA network URL.
+2. In Auth0 Dashboard > Applications > APIs, create/select the OPA API and set its Access Token Profile / JWT Profile to **RFC 9068** (`rfc9068_profile` in the Resource Server configuration). Verify an actual issued M2M token has JOSE header `typ=at+jwt`, a `jti`, and the standard `client_id` claim. Auth0's default profile emits `azp` instead; do not weaken the OPA policy to accept `azp`.
+3. Add the `opa.decide` permission/scope to that API. Create a separate Machine-to-Machine application for PACA's API-to-OPA calls and authorize only that application for the `opa.decide` permission.
+4. Configure the M2M application's token-endpoint client authentication to match PACA's `client_secret_basic` implementation. Keep its client secret exclusively in the Railway API service's secret store.
+5. Set the OPA API's access-token lifetime to at most 600 seconds. The OPA policy rejects tokens whose `exp - iat` exceeds 600 seconds.
+6. Obtain the public JWKS from the discovery document's `jwks_uri`. Place public signing JWKs only (never private JWK members) in OPA's reviewed authentication configuration. Include the active key set required for verification and define a controlled JWKS/key-rotation update procedure.
+
+For the Auth0 canonical domain, the token endpoint is expected to be:
+
+```text
+https://paca-prototype-ai-enterprise.uk.auth0.com/oauth/token
+```
+
+Configure the PACA API service with the following names and values. Replace each placeholder with the value from the Auth0 dashboard. Never put a secret in source control, a PR description or a chat message.
+
+```dotenv
+PACA_OPA_OAUTH_TOKEN_URL=https://paca-prototype-ai-enterprise.uk.auth0.com/oauth/token
+PACA_OPA_OAUTH_CLIENT_ID=<dedicated-OPA-M2M-client-id>
+PACA_OPA_OAUTH_CLIENT_SECRET=<dedicated-OPA-M2M-client-secret>
+PACA_OPA_OAUTH_SCOPE=opa.decide
+PACA_OPA_OAUTH_AUDIENCE=<exact-OPA-Auth0-API-Identifier>
+# Leave PACA_OPA_OAUTH_RESOURCE unset when PACA_OPA_OAUTH_AUDIENCE is set.
+```
+
+The token provider sends the Auth0-standard `audience` form parameter for `PACA_OPA_OAUTH_AUDIENCE`. Existing authorization servers that use RFC 8707 continue to use `PACA_OPA_OAUTH_RESOURCE`. The two parameters are mutually exclusive. The token provider uses HTTP Basic client authentication, no redirects, bounded responses and an in-memory token cache; failed refreshes can reuse a cached token only until that token expires.
+
+The OPA service itself must receive a matching `PACA_OPA_AUTH_CONFIG_JSON` containing the exact issuer, OPA API Identifier audience, M2M client ID, `opa.decide` scope and public JWKS. It also requires `PACA_OPA_TLS_CERT_PEM_B64` and `PACA_OPA_TLS_KEY_PEM_B64`. The TLS certificate must have `DNS:opa.railway.internal` in its Subject Alternative Name when the API connects to `https://opa.railway.internal:8080`. Configure the API's `PACA_OPA_TLS_CA_PEM` only with the public CA certificate chain needed to verify that OPA certificate. Never put the OPA private key in the API service.
+
+## Recommended settings for the supplied PACA API
+
+These settings apply to **PACA++ Prototype API** only, with Identifier `https://paca-plus-plus-prototype/api`. They do not configure the separate OPA M2M resource server.
+
+| Auth0 setting | Development recommendation | Reason |
+|---|---|---|
+| Name | `PACA++ Prototype API` | Display name only. |
+| Identifier | `https://paca-plus-plus-prototype/api` | Exact inbound `aud`; set the same value in `PACA_JWT_AUDIENCE`. The API object ID is not the audience. |
+| Maximum access-token lifetime | `3600` seconds | One-hour Development access tokens instead of the current 24-hour default. |
+| Implicit / Hybrid lifetime | `3600` seconds | Do not use Implicit or Hybrid flows; prefer Authorization Code with PKCE. Keep this value no greater than the maximum lifetime. |
+| JWT profile | **RFC 9068** | Standard JWT access-token profile; the PACA verifier accepts signed RS256 JWT access tokens and checks issuer, audience, subject, expiry and issue time. |
+| JWT signing algorithm | **RS256** | The production verifier pins RS256 and obtains public keys through JWKS. |
+| JWE | **Disabled** | PACA verifies signed JWTs using JWKS and has no JWE decryption path. |
+| Sender-constraining | **Never** for this Development integration | PACA does not yet enforce DPoP or mTLS proof at the FastAPI request boundary. Do not require a sender-constrained token the API cannot validate. Revisit only after end-to-end enforcement and replay protection are implemented. |
+| Enable RBAC | **On** | Evaluate administrator-assigned roles and permissions. |
+| Add Permissions in the Access Token | **On** | Emit Auth0's standard `permissions` array; PACA maps it to the OPA policy scopes. |
+| Allow Offline Access | **Off** initially | Enable only after a refresh-token rotation, storage and revocation design is approved. |
+| Allow Skipping User Consent | **Off** by default | Do not suppress consent for third-party clients. Consider first-party skipping only for an explicitly owned and trusted client. |
+| User-delegated Access | **Per-app authorization** | Authorize only the intended interactive PACA client in Application Access. |
+| Client Access | **Per-app authorization** | Do not grant M2M clients to this PACA API by default. PACA-to-OPA uses a separate OPA resource server and M2M client. |
+| Third-party default permissions | **Empty** | No ambient default permissions for third-party applications. |
+
+Define only the permissions required by the current Rego policy for this PACA API:
+
+- `document:read`
+- `document:write`
+- `file:read`
+- `file:create`
+- `tool:invoke`
+
+Assign them through Auth0 RBAC roles or explicit per-user grants. The separate `admin` role is a privileged PACA role, not an API permission. Do not give it to ordinary users.
+
+The current UI's `86400` seconds is 24 hours. For this Development API, reduce it to 3600 seconds before issuing test tokens. A shorter lifetime does not replace correct issuer, audience, tenant, role and permission validation.
+
+The separate OPA resource server must have a **different Identifier** from this PACA API. The OPA M2M token is issued for that OPA Identifier, not `https://paca-plus-plus-prototype/api`. Configure its dedicated M2M application for only `opa.decide`, use RFC 9068 and RS256, and set its token lifetime to at most 600 seconds to satisfy the OPA policy. The OPA API identifier should be a stable HTTPS URI chosen and created in Auth0; do not reuse the PACA API Identifier or the Railway OPA hostname.
+
+## Auth0 tokens presented to the PACA API
+
+The API's inbound `JWTAuthenticator` has a separate claim contract from the OPA M2M client. It requires an RS256 token with the exact configured issuer and API audience, `sub`, `exp`, `iat`, a trusted `tenant_id`, and an access-token-only marker (`token_use=access` by default). Optional roles, tools and scopes are parsed only from validated claims.
+
+Set the inbound API audience to a **different Auth0 API Identifier** from the OPA audience. Configure:
+
+- `PACA_JWT_ISSUER`: exact `issuer` from this tenant's discovery document.
+- `PACA_JWT_JWKS_URL`: exact `jwks_uri` from that document.
+- `PACA_JWT_AUDIENCE`: the PACA API's Auth0 API Identifier.
+- `PACA_JWT_TOKEN_USE_CLAIM=token_use`.
+- `PACA_JWT_EXPECTED_TOKEN_USE=access`.
+- `PACA_JWT_CLAIM_NAMESPACE`: the exact HTTPS namespace used for the custom claims below, without a trailing slash.
+
+For the API settings you supplied, the immutable Identifier is `https://paca-plus-plus-prototype/api`; set `PACA_JWT_AUDIENCE` to that exact value. The Auth0 API object ID (`6b1237247505b28c72c6e067`) is only the Management API resource-server record ID; it is not an access-token audience.
+
+For this PACA API resource server, enable **RBAC** and **Add Permissions in the Access Token**. Auth0 then emits its standard `permissions` array; PACA maps that verified array to the effective scopes sent to OPA. Do not rely on `event.authorization.permissions` in a Post-Login Action. The Action below adds only the roles exposed by `event.authorization.roles`, plus the tenant and access-token-purpose claims required by PACA.
+
+For interactive user access tokens, use an Auth0 Post-Login Action to add PACA's namespaced claims. Source tenant membership and privileged roles from administrator-controlled `app_metadata` or another trusted entitlement source, never `user_metadata` or user-editable profile fields. A starting pattern is:
+
+```javascript
+exports.onExecutePostLogin = async (event, api) => {
+  const namespace = event.secrets.PACA_CLAIM_NAMESPACE;
+  const tenantId = event.user.app_metadata?.tenant_id;
+
+  if (typeof namespace !== "string" || !namespace.startsWith("https://")) {
+    api.access.deny("PACA claim namespace is not configured.");
+    return;
+  }
+  if (typeof tenantId !== "string" || tenantId.length === 0) {
+    api.access.deny("No administrator-provisioned PACA tenant membership.");
+    return;
+  }
+
+  api.accessToken.setCustomClaim(`${namespace}/tenant_id`, tenantId);
+  api.accessToken.setCustomClaim(`${namespace}/token_use`, "access");
+
+  const roles = event.authorization?.roles ?? [];
+  const tools = event.user.app_metadata?.paca_tools ?? [];
+  if (!Array.isArray(tools) || tools.some(
+    (tool) => typeof tool !== "string" || tool.length === 0 ||
+      tool !== tool.trim() || tool.length > 128
+  )) {
+    api.access.deny("PACA tool entitlements are invalid.");
+    return;
+  }
+
+  api.accessToken.setCustomClaim(`${namespace}/roles`, roles);
+  api.accessToken.setCustomClaim(`${namespace}/tools`, tools);
+};
+```
+
+Store `PACA_CLAIM_NAMESPACE` as an Action secret and set the same namespace in `PACA_JWT_CLAIM_NAMESPACE`. Enable Auth0 RBAC and the API's Add Permissions in the Access Token option; the backend maps that standard permission array to PACA scopes. Assign `paca_tools` only through administrator-controlled `app_metadata`; the Action rejects a malformed tool list. PACA interprets `admin` as a privileged role; do not assign it unless the Auth0 role assignment is administrator-controlled. The application currently accepts one `tenant_id` per access token; users who belong to multiple tenants need an explicit, trusted tenant-selection design, not a client-supplied tenant claim.
+
+If M2M clients also call the PACA API directly, design and test a separate Credentials Exchange Action that derives each service's tenant identity from administrator-managed client metadata. Do not assume the interactive Post-Login Action runs for client-credentials grants.
+
+## Required verification before enabling the integration
+
+For an isolated Development environment:
+
+1. Retrieve the discovery document and confirm its issuer and JWKS URI.
+2. Request a real M2M token using the dedicated client, `opa.decide`, and the exact OPA API Identifier as `audience`.
+3. Inspect the token header and claims locally without publishing the token. Confirm RS256, RFC 9068 `typ`, exact `iss`, expected `aud`, `client_id`, `sub=<client-id>@clients`, `jti`, short `iat`/`exp`, and `scope` containing `opa.decide`.
+4. Confirm OPA rejects a missing token, expired token, wrong issuer/audience/client/scope, invalid signature, wrong token type and disallowed API path.
+5. Confirm the API validates a real user access token and rejects a wrong audience, missing/incorrect tenant claim, missing token-purpose marker and cross-tenant access. Confirm the token's `permissions` array is mapped to the PACA principal's effective scopes.
+6. Validate the OPA certificate chain and hostname from the API service before sending authorization traffic.
+
+Do not copy tokens, client secrets, private keys or full production environment values into logs, GitHub or chat. The development tenant's successful test does not authorize the Production Railway patch, database migration or production cutover.

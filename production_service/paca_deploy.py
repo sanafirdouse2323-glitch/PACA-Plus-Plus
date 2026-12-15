@@ -7,6 +7,7 @@ import hashlib
 import ipaddress
 import json
 import os
+import re
 import secrets
 import stat
 import subprocess
@@ -466,7 +467,7 @@ def _require_detail_code(body: dict[str, Any], expected: str, context: str) -> N
         )
 
 
-def verify_live_deployment(environment: dict[str, str] | None = None) -> None:
+def verify_live_deployment(environment: dict[str, str] | None = None, *, enterprise: bool = False) -> None:
     values = os.environ if environment is None else environment
     required = (
         "PACA_VERIFY_OWNER_TOKEN",
@@ -549,6 +550,27 @@ def verify_live_deployment(environment: dict[str, str] | None = None) -> None:
     other_tenant_token = values["PACA_VERIFY_OTHER_TENANT_TOKEN"]
     operation = {"action": "file.read", "resource_id": resource_id, "arguments": {}}
 
+    if enterprise:
+        digest = values.get("PACA_VERIFY_ENTERPRISE_POLICY_DIGEST", "")
+        if not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise DeployError("Set PACA_VERIFY_ENTERPRISE_POLICY_DIGEST to the reviewed policy definition digest.")
+        if not expected_revision:
+            raise DeployError("Enterprise verification requires an expected OPA policy revision.")
+        for token_name, denial_code in (
+            ("PACA_VERIFY_UNAPPROVED_WORKLOAD_TOKEN", "workload_not_approved"),
+            ("PACA_VERIFY_UNASSIGNED_POLICY_TOKEN", "enterprise_policy_not_assigned"),
+        ):
+            negative_token = values.get(token_name, "")
+            claims = _unverified_smoke_token_claims(negative_token, token_name)
+            _, tenant, roles, scopes = _smoke_claim_set(claims, token_name)
+            if tenant != owner_tenant or "admin" in roles or "file:read" not in scopes:
+                raise DeployError(f"{token_name} requires a same-tenant non-admin identity with file:read scope.")
+            denial = _expect_status(
+                _verify_api_request(opener, base_url, "POST", authorize_path, negative_token, operation),
+                403, "POST", authorize_path,
+            )
+            _require_detail_code(denial, denial_code, token_name)
+
     authorized = _expect_status(
         _verify_api_request(opener, base_url, "POST", authorize_path, owner_token, operation),
         201,
@@ -565,6 +587,11 @@ def verify_live_deployment(environment: dict[str, str] | None = None) -> None:
         raise DeployError("Authorization response did not include a policy revision.")
     if expected_revision and policy_revision != expected_revision:
         raise DeployError("Live authorization policy revision does not match the deployment configuration.")
+
+    if enterprise:
+        policy = authorized.get("enterprise_policy")
+        if not isinstance(policy, dict) or policy.get("definition_digest") != digest:
+            raise DeployError("Authorization did not bind the reviewed enterprise policy definition.")
 
     idempotency_key = "paca-smoke-" + secrets.token_hex(16)
     execute_path = "/v1/executions"
@@ -628,6 +655,8 @@ def verify_live_deployment(environment: dict[str, str] | None = None) -> None:
         status_path,
     )
     _require_detail_code(cross_tenant_execution, "execution_not_found", "cross-tenant execution lookup")
+    if enterprise:
+        print("Verified workload and missing-policy denials and the reviewed enterprise policy definition.")
     print(
         "End-to-end deployment verification passed: non-admin owner read/execution, "
         "same-tenant non-owner authorization denial, and cross-tenant resource/status isolation."
@@ -676,11 +705,15 @@ def main(argv: list[str] | None = None) -> int:
         "policy-check",
         help="Verify the content-addressed OPA authorization policy without Docker or .env.",
     )
-    commands.add_parser(
+    verify_parser = commands.add_parser(
         "verify",
         help="Verify a live deployment using three pre-obtained test access tokens and a provisioned file.",
     )
 
+    verify_parser.add_argument(
+        "--enterprise", action="store_true",
+        help="Also verify unapproved-workload denial and the reviewed enterprise policy digest.",
+    )
     args = parser.parse_args(argv)
     try:
         if args.command == "init":
@@ -704,7 +737,7 @@ def main(argv: list[str] | None = None) -> int:
             compose("down")
             print("Services stopped; named database and file volumes were preserved.")
         elif args.command == "verify":
-            verify_live_deployment()
+            verify_live_deployment(enterprise=args.enterprise)
         return 0
     except DeployError as exc:
         print(f"Deployment error: {exc}", file=sys.stderr)

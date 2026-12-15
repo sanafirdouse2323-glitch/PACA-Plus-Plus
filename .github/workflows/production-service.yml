@@ -77,8 +77,36 @@ jobs:
           PY
       - name: Syntax-check one-shot encrypted Railway backup runner
         run: python -m py_compile production_service/scripts/railway_prototype_backup.py
-      - name: Build PostgreSQL 18 backup runner image with pinned base digest
+      - name: Build PostgreSQL 18 backup-only runner image with pinned base digest
         run: docker build --file production_service/Dockerfile.backup-runner --tag paca-backup-runner:ci .
+      - name: Verify backup runner image excludes migration tools and SQL
+        run: |
+          set -euo pipefail
+          docker run --rm --entrypoint /bin/bash paca-backup-runner:ci -ceu '
+            test -f /app/railway_prototype_backup.py
+            test -f /app/audit_pre_upgrade_privileges.sql
+            test ! -e /app/railway_prototype_migrate.py
+            test ! -e /app/audit_legacy_routine_definitions.sql
+            test ! -d /app/migrations
+          '
+      - name: Build dedicated PostgreSQL 18 migration runner image
+        run: docker build --file production_service/Dockerfile.migration-runner --tag paca-migration-runner:ci .
+      - name: Verify migration runner image contains the preflight-first migration bundle only
+        run: |
+          set -euo pipefail
+          docker run --rm --entrypoint /bin/bash paca-migration-runner:ci -ceu '
+            test "$(id -u)" -ne 0
+            command -v psql >/dev/null
+            test -x /opt/paca-venv/bin/python
+            test -f /app/railway_prototype_migrate.py
+            test -f /app/Dockerfile.migration-runner
+            test -f /app/audit_pre_upgrade_privileges.sql
+            test -f /app/audit_legacy_routine_definitions.sql
+            test -f /app/migrations/runtime_grants.sql
+            test ! -e /app/railway_prototype_backup.py
+            test ! -e /app/requirements-backup-runner.lock
+            /opt/paca-venv/bin/python -c "import ast; p=\"/app/railway_prototype_migrate.py\"; ast.parse(open(p, encoding=\"utf-8\").read(), filename=p)"
+          '
       - name: Test the host-side PACA++ client
         run: uv run --project ci --locked --no-sync pytest agent/tests -q
       - name: Validate the self-contained local demo runner
@@ -534,6 +562,80 @@ jobs:
           psql "$PACA_TEST_ADMIN_DATABASE_URL" -Atq -v ON_ERROR_STOP=1 \
             -c "SELECT NOT has_function_privilege('paca_runtime', 'public.paca_mark_stale_executions_unknown(integer)', 'EXECUTE') AS runtime_recovery_denied" \
             | grep -qx t
+      - name: Run the non-root migration image in read-only preflight mode over verified TLS
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          fixture="$(mktemp -d)"
+          trap 'rm -rf "$fixture"' EXIT
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+            -subj /CN=localhost -addext "subjectAltName=DNS:localhost" \
+            -keyout "$fixture/server.key" -out "$fixture/server.crt"
+          docker cp "$fixture/server.key" "$POSTGRES_CONTAINER:/tmp/paca-ci-preflight.key"
+          docker cp "$fixture/server.crt" "$POSTGRES_CONTAINER:/tmp/paca-ci-preflight.crt"
+          docker exec --user root "$POSTGRES_CONTAINER" sh -ec '
+            chown postgres:postgres /tmp/paca-ci-preflight.key /tmp/paca-ci-preflight.crt
+            chmod 600 /tmp/paca-ci-preflight.key
+          '
+          psql "$PACA_TEST_ADMIN_DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE DATABASE railway TEMPLATE paca_test;
+          \connect railway
+          -- The live runner inventories these legacy tables by row count.
+          CREATE TABLE public.incidents (fixture_id integer PRIMARY KEY);
+          CREATE TABLE public.policy_assignments (fixture_id integer PRIMARY KEY);
+          CREATE TABLE public.policy_versions (fixture_id integer PRIMARY KEY);
+          INSERT INTO public.incidents VALUES (1);
+          INSERT INTO public.policy_assignments VALUES (1), (2);
+          INSERT INTO public.policy_versions VALUES (1), (2), (3);
+          \connect paca_test
+          ALTER DATABASE railway SET default_transaction_read_only = on;
+          ALTER SYSTEM SET ssl_cert_file = '/tmp/paca-ci-preflight.crt';
+          ALTER SYSTEM SET ssl_key_file = '/tmp/paca-ci-preflight.key';
+          ALTER SYSTEM SET ssl = 'on';
+          SELECT pg_reload_conf();
+          SQL
+          export DATABASE_URL='postgresql://postgres:postgres@localhost:5432/railway'
+          export DB_CA_PEM
+          DB_CA_PEM="$(cat "$fixture/server.crt")"
+          export PGSSLROOTCERT="$fixture/server.crt"
+          for attempt in {1..10}; do
+            if psql "$DATABASE_URL?sslmode=verify-full" -XAt -v ON_ERROR_STOP=1 \
+              -c 'SHOW transaction_read_only' > "$fixture/read-only"; then
+              break
+            fi
+            sleep 1
+          done
+          grep -qx on "$fixture/read-only"
+          docker run --rm --network host --read-only \
+            --tmpfs /tmp:rw,nosuid,nodev,mode=1777 \
+            -e DATABASE_URL -e DB_CA_PEM -e PACA_MIGRATION_MODE=preflight \
+            paca-migration-runner:ci > "$fixture/report.jsonl"
+          python - "$fixture/report.jsonl" <<'PY'
+          import json
+          import pathlib
+          import re
+          import sys
+
+          reports = []
+          for line in pathlib.Path(sys.argv[1]).read_text().splitlines():
+              if '"event":"PACA_MIGRATION_PREFLIGHT_PASS"' in line:
+                  report = json.loads(line)
+                  if report.get("event") == "PACA_MIGRATION_PREFLIGHT_PASS":
+                      reports.append(report)
+          assert len(reports) == 1, "Expected a single preflight success report"
+          report = reports[0]
+          assert report["database"] == "railway"
+          assert report["apply_mode"] is False
+          assert report["runtime_role_least_privilege"] is True
+          assert report["runtime_memberships"] == 0
+          assert report["legacy_row_counts"]["incidents"] == 1
+          assert report["legacy_row_counts"]["policy_assignments"] == 2
+          assert report["legacy_row_counts"]["policy_versions"] == 3
+          for field in ("preflight_sha256", "migration_bundle_sha256"):
+              assert re.fullmatch(r"[0-9a-f]{64}", report[field]), field
+          print("Non-root, read-only migration preflight passed over verified PostgreSQL TLS.")
+          PY
       - name: Create isolated LangGraph persistence databases
         env:
           PGPASSWORD: postgres
@@ -710,21 +812,38 @@ jobs:
               "jti": str(uuid.uuid4()),
           }
 
-          def issue(name, overrides):
+          def issue(name, overrides, *, token_type="at+jwt", signing_key=private_pem, omit=()):
               claims = {**base_claims, **overrides, "jti": str(uuid.uuid4())}
+              for claim_name in omit:
+                  claims.pop(claim_name, None)
               token = jwt.encode(
                   claims,
-                  private_pem,
+                  signing_key,
                   algorithm="RS256",
-                  headers={"kid": key_id, "typ": "at+jwt"},
+                  headers={"kid": key_id, "typ": token_type},
               )
               (tokens / name).write_text(token, encoding="utf-8")
+
+          invalid_signing_key = rsa.generate_private_key(
+              public_exponent=65537, key_size=2048
+          )
+          invalid_signing_pem = invalid_signing_key.private_bytes(
+              encoding=serialization.Encoding.PEM,
+              format=serialization.PrivateFormat.PKCS8,
+              encryption_algorithm=serialization.NoEncryption(),
+          )
 
           issue("valid.jwt", {})
           issue("wrong-audience.jwt", {"aud": "https://api.example.org/"})
           issue("wrong-client.jwt", {"client_id": "unapproved-client"})
           issue("wrong-subject.jwt", {"sub": "other-client@clients"})
           issue("wrong-scope.jwt", {"scope": "documents.write"})
+          issue("wrong-issuer.jwt", {"iss": "https://wrong-issuer.example.org/"})
+          issue("wrong-typ.jwt", {}, token_type="JWT")
+          issue("long-lived.jwt", {"exp": now + 601})
+          issue("future-nbf.jwt", {"nbf": now + 3600})
+          issue("missing-jti.jwt", {}, omit=("jti",))
+          issue("invalid-signature.jwt", {}, signing_key=invalid_signing_pem)
           PY
       - name: Start remote OPA with Auth0 RFC 9068 M2M claims and default-deny API authorization
         env:
@@ -845,6 +964,27 @@ jobs:
           grep -Eiq "^Content-Security-Policy: .*script-src 'nonce-" "$dashboard_headers"
           grep -Eiq "^Cache-Control: no-store, max-age=0" "$dashboard_headers"
           rm -f "$dashboard_headers" "$dashboard_html"
+      - name: Rehearse restoring the matched API configuration after a policy revision mismatch
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          compose=(docker compose --env-file production_service/.env.example -f production_service/compose.yaml)
+          api_image="$(docker inspect --format '{{.Image}}' "$("${compose[@]}" ps -q api)")"
+          opa_container="$("${compose[@]}" ps -q opa)"
+          database_container="$("${compose[@]}" ps -q database)"
+          wrong_revision="sha256:$(printf '0%.0s' {1..64})"
+          PACA_EXPECTED_POLICY_REVISION="$wrong_revision" "${compose[@]}" up \
+            --detach --no-deps --no-build --force-recreate api
+          curl --fail --silent --show-error --max-time 5 --retry 20 \
+            --retry-all-errors --retry-max-time 60 --retry-delay 2 http://127.0.0.1:8000/healthz
+          readiness="$(curl --silent --show-error --max-time 5 --output /dev/null \
+            --write-out '%{http_code}' http://127.0.0.1:8000/readyz)"
+          test "$readiness" = 503
+          "${compose[@]}" up --no-deps --no-build --force-recreate --wait --wait-timeout 120 api
+          curl --fail --silent --show-error --max-time 5 http://127.0.0.1:8000/readyz
+          test "$(docker inspect --format '{{.Image}}' "$("${compose[@]}" ps -q api)")" = "$api_image"
+          test "$("${compose[@]}" ps -q opa)" = "$opa_container"
+          test "$("${compose[@]}" ps -q database)" = "$database_container"
       - name: Tear down local Compose stack without deleting persistent volumes
         if: always()
         run: docker compose --env-file production_service/.env.example -f production_service/compose.yaml down

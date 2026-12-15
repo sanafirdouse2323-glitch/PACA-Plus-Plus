@@ -138,6 +138,13 @@ class JWTAuthenticator:
             scopes = tuple(sorted(set(raw_scopes.split())))
         else:
             scopes = self._string_list(raw_scopes, "scopes")
+        permissions = self._claim(claims, "permissions")
+        if permissions is not None:
+            assigned = self._string_list(permissions, "permissions")
+            delegated = claims.get("scope", "")
+            if not isinstance(delegated, str):
+                raise AuthenticationError("invalid_scope_claim")
+            scopes = tuple(sorted(set(scopes).intersection(assigned, delegated.split())))
         return Principal(
             subject=subject,
             tenant_id=tenant_id,

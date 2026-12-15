@@ -1,8 +1,5 @@
 # PACA++ Engineering Security Review and Evidence Record
 
-> **Current status — 14 December 2026:** this file preserves historical audit snapshots. For the current GitHub main/PR #175 state, live Railway service IDs and deployment state, staged 23-change patch, database/backup evidence limitations and six ordered gates, see [RELEASE_GATE_STATUS_2026-12-14.md](RELEASE_GATE_STATUS_2026-12-14.md) (canonical repository path: `docs/RELEASE_GATE_STATUS_2026-12-14.md`). Where dated snapshots below conflict with that current record, treat them as historical. This banner does not approve deployment, migration or production changes.
-
-
 **Review scope:** `sanafirdouse2323-glitch/PACA-Plus-Plus` only.  
 
 ## Current verification snapshot — 11 December 2026
