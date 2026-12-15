@@ -9,6 +9,62 @@ CREATE INDEX IF NOT EXISTS audit_events_tenant_time_event_idx
 CREATE INDEX IF NOT EXISTS audit_events_tenant_type_time_idx
     ON public.audit_events (tenant_id, event_type, occurred_at DESC);
 
+-- An earlier prototype used a different alert contract. Preserve the empty
+-- relation and its dependencies by OID. Never reinterpret an existing alert.
+DO $upgrade_alerts$
+DECLARE
+    columns_found text[];
+    column_name text;
+BEGIN
+    IF to_regclass('public.security_alerts') IS NULL THEN
+        RETURN;
+    END IF;
+    LOCK TABLE public.security_alerts IN ACCESS EXCLUSIVE MODE;
+    SELECT array_agg(attname::text ORDER BY attnum) INTO columns_found
+    FROM pg_catalog.pg_attribute
+    WHERE attrelid = 'public.security_alerts'::regclass
+      AND attnum > 0 AND NOT attisdropped;
+    IF ARRAY['rule_id','fingerprint','principal_id','version','event_count',
+             'evidence_event_ids']::text[] <@ columns_found THEN
+        RETURN;
+    END IF;
+    IF columns_found IS DISTINCT FROM ARRAY[
+        'alert_id','tenant_id','alert_type','severity','status',
+        'workload_subject','evidence','created_at','updated_at'
+    ]::text[] OR to_regclass('public.security_alerts_legacy') IS NOT NULL
+       OR to_regclass('public.security_alert_history') IS NOT NULL
+       OR NOT EXISTS (
+           SELECT 1 FROM pg_catalog.pg_class
+           WHERE oid = 'public.security_alerts'::regclass AND relkind = 'r'
+             AND NOT relispartition AND relowner = current_user::regrole
+       ) THEN
+        RAISE EXCEPTION 'Unexpected alert schema or archive conflict. Review required';
+    END IF;
+    -- Refuse a filtered count if the migration administrator is subject to RLS.
+    PERFORM set_config('row_security','off',true);
+    IF EXISTS (SELECT 1 FROM public.security_alerts) THEN
+        RAISE EXCEPTION 'Existing security alerts require a reviewed data migration';
+    END IF;
+    PERFORM set_config('row_security','on',true);
+    ALTER TABLE public.security_alerts RENAME TO security_alerts_legacy;
+    ALTER TABLE public.security_alerts_legacy ENABLE ROW LEVEL SECURITY;
+    ALTER TABLE public.security_alerts_legacy FORCE ROW LEVEL SECURITY;
+    REVOKE ALL ON TABLE public.security_alerts_legacy FROM PUBLIC, paca_runtime;
+    FOREACH column_name IN ARRAY columns_found LOOP
+        EXECUTE format(
+            'REVOKE ALL (%I) ON TABLE public.security_alerts_legacy FROM PUBLIC, paca_runtime',
+            column_name
+        );
+    END LOOP;
+    IF has_table_privilege('paca_runtime','public.security_alerts_legacy',
+            'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+       OR has_any_column_privilege('paca_runtime','public.security_alerts_legacy',
+            'SELECT,INSERT,UPDATE,REFERENCES') THEN
+        RAISE EXCEPTION 'Legacy alert access remains';
+    END IF;
+END
+$upgrade_alerts$;
+
 CREATE TABLE IF NOT EXISTS public.security_alerts (
     tenant_id TEXT NOT NULL,
     alert_id UUID NOT NULL,
