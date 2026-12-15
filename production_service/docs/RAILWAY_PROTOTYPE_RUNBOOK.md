@@ -371,9 +371,13 @@ production rollback rehearsal.
 The production Observability dashboard is available at:
 https://railway.com/project/27fec568-776a-44aa-b58f-2f1c6f12f9f1/observability?environmentId=067db31f-f9bc-4266-88aa-f3b0f22c42b1
 It contains API HTTP status, CPU by service, memory by service, volume usage,
-and API error-log panels. API edge tracing is enabled; verify deployment health
-and trace arrival before treating it as operational. The API application has
-not yet reported app-level OpenTelemetry spans in the coverage window.
+and API error-log panels. Railway edge tracing is enabled for both `paca-api` and
+`paca-opa`. In the inspected 60-minute window (23:20–00:20 UTC on 15 December),
+both services reported zero spans; API HTTP and error-log rows were also zero.
+The API is still running `python -m paca_service.maintenance`, so there was no
+live protected-action traffic to exercise the API-to-OPA trace path. This is
+configuration readiness only, not evidence of end-to-end trace propagation.
+Recheck span arrival after a controlled authenticated request is enabled.
 
 No Railway monitors are configured. Railway's native monitors require a Pro
 workspace; do not upgrade the plan as part of this runbook. No project webhook
@@ -426,7 +430,13 @@ using the `postgres` administrator. It emitted
 inventoried, and zero rows in each of the seven legacy/operational tables:
 `ai_applications_legacy`, `ai_application_reviews_legacy`,
 `ai_risks_legacy`, `ai_risk_history_legacy`, `incidents`,
-`policy_assignments` and `policy_versions`. The preflight digest is
+`policy_assignments` and `policy_versions`. The logical count labels `ai_risks_legacy` and `ai_risk_history_legacy`
+are sourced from the live `public.ai_risks` and `public.ai_risk_history` relations
+when their catalogued column shapes are legacy; their zero counts therefore
+confirm that those current legacy-shaped risk tables were empty at preflight,
+not merely that separately named archive tables were empty.
+
+The preflight digest is
 `c4383e7fd07138f516e5a2c59ffe31d4047efd90ff4346f7b2744a1fde6d493d`; the
 migration bundle digest is
 `7c0a1b50b6223a34aec4892b82d7d6c837fb8f8382523f25587735c611bfc066`.
