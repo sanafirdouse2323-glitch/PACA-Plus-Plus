@@ -2,6 +2,8 @@
 
 > **Document status:** Target product specification and implementation roadmap. It describes the intended integrated prototype; it does not assert that every capability is implemented or tested today. Verify implementation from source code, runtime wiring and reproducible tests on a named commit.
 
+**Evidence refresh (15 December 2026).** GitHub `main` was reviewed at `56b8a19f2ae0e5ab131483c943520cdaabb74bac`; its five push workflow groups passed. The connected Railway production API still runs `paca_service.maintenance`, the latest OPA deployment failed, and patch `6367146b-1492-4438-bb30-4c919892c18d` has 28 staged field changes across four services. These runtime facts do not promote any broader enterprise gate or establish a live authenticated protected-action path. The detailed capability assessments below retain their named historical baselines; see [the current security snapshot](SECURITY_AUDIT.md) for release evidence and outstanding gates.
+
 ## 1. Product vision
 
 PACA++ aims to become a focused, demonstrable **Enterprise AI Security** prototype. It should help an organization understand which AI systems it uses, who owns them, what data and resources they can access, which policies govern them, what risks they present, and how security events are investigated and controlled.
