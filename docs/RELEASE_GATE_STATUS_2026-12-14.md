@@ -1,5 +1,7 @@
 # PACA-Plus-Plus — six-stage release gate status
 
+> **Historical snapshot:** this records the 14 December 2026 pre-ruleset release-gate state and the candidate/production evidence available at that time. GitHub later created the active `Main release protection` ruleset (ID `29455873`) on 14 December, and PR #180 subsequently integrated the release-candidate changes into `main` on 15 December. The latest 15 December status is maintained in [SECURITY_AUDIT.md](SECURITY_AUDIT.md); do not use this dated snapshot as the current service/PR inventory or as release approval.
+
 **Snapshot date:** 14 December 2026 (Asia/Kolkata)  
 **Repository:** `sanafirdouse2323-glitch/PACA-Plus-Plus`  
 **Reviewed main commit:** `4c5dc86acc70f000fbefac8771d1695d7ae42328`  
