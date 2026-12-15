@@ -1362,7 +1362,7 @@ def _migration_bundle_manifest(
 
     files: list[tuple[str, pathlib.Path]] = [
         ("helper/railway_prototype_migrate.py", helper),
-        ("image/Dockerfile.backup-runner", root / "Dockerfile.backup-runner"),
+        ("image/Dockerfile.migration-runner", root / "Dockerfile.migration-runner"),
         ("preflight/audit_pre_upgrade_privileges.sql", inventory_path),
         ("preflight/audit_legacy_routine_definitions.sql", routine_inventory_path),
         ("bootstrap/000-runtime-role.sh", role_bootstrap),

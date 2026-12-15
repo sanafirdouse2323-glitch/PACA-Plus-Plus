@@ -70,7 +70,7 @@ The helper reads public OIDC metadata; it does not create or configure an identi
 
 The audience must match the value used with `init`. Never map tenant membership, scopes or privileged roles from user-editable profile fields. The current policy permits the `admin` role to bypass resource-owner matching, so grant that role only through an administrator-controlled identity assignment.
 
-See [IDENTITY_PROVIDER.md](IDENTITY_PROVIDER.md) for the complete claim contract and Keycloak configuration example.
+See [IDENTITY_PROVIDER.md](IDENTITY_PROVIDER.md) for the generic claim contract and Keycloak test-provider example. See [AUTH0_INTEGRATION.md](AUTH0_INTEGRATION.md) for the supplied UK Development tenant's Auth0 configuration.
 
 ## Provision trusted tenant resources
 
@@ -425,7 +425,7 @@ This section records the observed Railway environment for this repository; it is
 The supplied Compose stack runs OPA privately and uses the private Compose network for database/control-plane traffic. For a remote OPA endpoint, PACA requires HTTPS and one dedicated service-credential mode:
 
 - **Static bearer token:** set `PACA_OPA_BEARER_TOKEN` to a pre-provisioned service token.
-- **OAuth 2.0 client credentials:** set `PACA_OPA_OAUTH_TOKEN_URL`, `PACA_OPA_OAUTH_CLIENT_ID`, and `PACA_OPA_OAUTH_CLIENT_SECRET`; optionally set `PACA_OPA_OAUTH_SCOPE`, and set `PACA_OPA_OAUTH_RESOURCE` to the OPA resource URI. Remote OAuth configuration requires this resource indicator.
+- **OAuth 2.0 client credentials:** set `PACA_OPA_OAUTH_TOKEN_URL`, `PACA_OPA_OAUTH_CLIENT_ID`, and `PACA_OPA_OAUTH_CLIENT_SECRET`; set `PACA_OPA_OAUTH_SCOPE` as needed, and configure exactly one audience selector: `PACA_OPA_OAUTH_AUDIENCE` for Auth0's `audience` parameter or `PACA_OPA_OAUTH_RESOURCE` for an RFC 8707 `resource` parameter. Remote OAuth configuration requires an audience selector.
 
 Do not configure both modes for the same service. OAuth token endpoints must use HTTPS (HTTP is accepted only for loopback development endpoints). The OAuth client uses `client_secret_basic`, obtains and caches a bearer token, and refreshes it before expiry. If refresh fails, a still-valid cached token may be used only until its expiry; after expiry, requests fail closed. Supply client secrets through a secrets manager. Use a dedicated least-privilege OAuth client for OPA, not an end-user token or the downstream API client.
 
@@ -462,3 +462,13 @@ The Compose helper is a controlled deployment path, not a complete production pl
 - deployment-specific threat modelling and independent security assessment.
 
 A green readiness check or CI workflow is not a penetration test, formal verification, certification, production approval or benchmark result. See [the repository security baseline](../docs/SECURITY_BASELINE.md) for the implemented controls and remaining gates.
+
+### Verify a release with enterprise controls enabled
+
+After onboarding the synthetic fixtures, monitor GET /readyz/enforcement from a trusted network. HTTP 200 requires both workload registry and enterprise policy enforcement plus the existing database and OPA readiness checks. During maintenance this endpoint returns 503. Keep /readyz for the deployment controller during planned migrations. An enforcement readiness check does not exercise a downstream tool.
+
+Run the existing three-identity file.read verification against the staging candidate with the three test workloads approved in their respective tenants and assigned applicable policies. Give the owner a synthetic file whose content the policy allows. Additionally set PACA_VERIFY_UNAPPROVED_WORKLOAD_TOKEN to a same-tenant short-lived token for a distinct unapproved workload with file:read scope and no admin role. Provide PACA_VERIFY_UNASSIGNED_POLICY_TOKEN for a separate approved workload in the same tenant with file:read, no admin role and no effective policy, including inherited assignments. Set PACA_VERIFY_ENTERPRISE_POLICY_DIGEST to the reviewed definition's lowercase 64-character SHA-256 digest. Supply the expected OPA revision as described above. Use synthetic fixtures and keep tokens in environment variables.
+
+    python paca_deploy.py verify --enterprise
+
+The check requires the distinct API denial codes for an unapproved workload and a missing policy and checks the approved owner's permit against the expected OPA revision and enterprise policy digest before executing the read. It then checks owner retrieval, same-tenant non-owner denial and cross-tenant isolation. Record the result alongside the deployed image and schema revisions. Recovery and audit delivery require separate operating evidence.
