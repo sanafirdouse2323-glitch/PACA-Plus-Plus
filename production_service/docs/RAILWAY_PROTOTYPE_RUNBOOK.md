@@ -328,9 +328,17 @@ procedure above after its code change has passed review and is deployed.
 The candidate migration runner was executed in `preflight` mode against the
 production database. No DDL migration was applied. The read-only inventory
 identified five stored routines, including three `SECURITY DEFINER` routines
-owned by `postgres`, and a legacy default dependency from
-`ai_application_reviews.review_id` to
-`public.ai_application_reviews_review_id_seq` (also owned by `postgres`).
+owned by `postgres`. The catalog also reported a default dependency from
+`public.ai_application_reviews.review_id` to
+`public.ai_application_reviews_review_id_seq`; the sequence is owned by
+`postgres` and the dependency type is `n` (normal), not an ownership dependency.
+The inventory separately shows the archived `ai_applications_legacy` and
+`ai_application_reviews_legacy` tables, with `ai_risks` and archived review
+foreign keys referencing `ai_applications_legacy`. Do not classify the active
+review sequence as a legacy sequence or rename it by name alone. Before DDL,
+verify the active and archived table shapes, exact sequence ACLs, ownership
+and default dependencies, and any external consumers against the migration's
+conditional sequence-rename guard.
 Routine signatures and definition hashes are not a substitute for reviewing
 the exact live `pg_get_functiondef` source. Before applying DDL, a trusted DBA
 must export and review the exact stored-routine definitions, inspect all
