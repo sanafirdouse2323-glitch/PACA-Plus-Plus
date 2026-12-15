@@ -32,9 +32,11 @@ def test_legacy_alert_upgrade(populated: bool) -> None:
             conn.execute("GRANT SELECT, INSERT ON security_alerts TO paca_runtime")
             if populated:
                 conn.execute("INSERT INTO security_alerts(alert_id) VALUES (%s)", (uuid4(),))
-                with pytest.raises(psycopg.errors.RaiseException, match="reviewed data migration"):
-                    with conn.transaction():
-                        conn.execute(block)
+                with (
+                    pytest.raises(psycopg.errors.RaiseException, match="reviewed data migration"),
+                    conn.transaction(),
+                ):
+                    conn.execute(block)
                 assert conn.execute("SELECT count(*) FROM security_alerts").fetchone() == (1,)
             else:
                 conn.execute(block)
