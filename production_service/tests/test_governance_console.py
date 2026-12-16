@@ -96,6 +96,10 @@ def test_dashboard_login_restricts_the_issuer_and_escapes_configuration(monkeypa
     assert 'data-audience="api&quot;&lt;&gt;"' in response.text
     assert 'code_challenge_method: "S256"' in response.text
     assert 'data?.state !== transaction' in response.text
+    assert 'response_mode: "query"' in response.text
+    assert "new URLSearchParams(location.search)" in response.text
+    assert 'history.replaceState(null, "", "/governance")' in response.text
+    assert 'response_mode: "fragment"' not in response.text
     assert 'code_verifier: verifier' in response.text
     assert "client_secret" not in response.text
     assert "sessionStorage" not in response.text
