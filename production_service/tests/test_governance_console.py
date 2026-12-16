@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from importlib.resources import files
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -79,3 +80,23 @@ def test_governance_console_is_same_origin_no_store_and_nonce_protected():
     assert "Not available in this console:" in html
     assert "This console displays read-only metadata only" in html
     assert "it does not change tasks, verify evidence or retrieve source artefacts" in html
+
+
+def test_dashboard_login_restricts_the_issuer_and_escapes_configuration(monkeypatch):
+    monkeypatch.setenv("PACA_DASHBOARD_CLIENT_ID", "public-client-123")
+    for bad in ("http://id.example", "https://id.example/path", "https://id.example; *"):
+        with pytest.raises(ValueError):
+            create_governance_console_router(issuer=bad, audience="test")
+    app = FastAPI()
+    app.include_router(create_governance_console_router(issuer="https://id.example/", audience='api"<>'))
+    with TestClient(app) as client:
+        response = client.get("/governance")
+    assert "connect-src 'self' https://id.example;" in response.headers["content-security-policy"]
+    assert 'data-client="public-client-123"' in response.text
+    assert 'data-audience="api&quot;&lt;&gt;"' in response.text
+    assert 'code_challenge_method: "S256"' in response.text
+    assert 'data?.state !== transaction' in response.text
+    assert 'code_verifier: verifier' in response.text
+    assert "client_secret" not in response.text
+    assert "sessionStorage" not in response.text
+    assert "localStorage" not in response.text
