@@ -731,6 +731,22 @@ def _csv_safe_cell(value: Any) -> Any:
     return text
 
 
+def _with_evidence_counts(snapshot: dict[str, Any]) -> dict[str, Any]:
+    """Use tenant totals, never the limited detail page or audit activity."""
+    summary = snapshot["summary"]
+    counts = {}
+    for key in ("applications", "risks", "mitigations", "mitigation_evidence", "alerts", "incidents"):
+        total = summary.get(key, {}).get("total")
+        if type(total) is int and total >= 0:
+            counts[key] = total
+    evidence = {
+        "recorded_categories": sum(n > 0 for n in counts.values()),
+        "empty_categories": sum(n == 0 for n in counts.values()),
+        "unknown_categories": 6 - len(counts),
+    }
+    return {**snapshot, "summary": {**summary, "record_coverage": evidence}}
+
+
 def _governance_csv(snapshot: dict[str, Any]) -> str:
     output = io.StringIO(newline="")
     writer = csv.writer(output, lineterminator="\r\n")
@@ -1967,7 +1983,7 @@ def create_app(
             raise HTTPException(
                 status_code=503, detail={"code": "governance_snapshot_unavailable"}
             ) from exc
-        return jsonable_encoder(snapshot)
+        return jsonable_encoder(_with_evidence_counts(snapshot))
 
     @app.get("/v1/governance/report")
     def export_governance_report(
@@ -2030,7 +2046,7 @@ def create_app(
         # The event list is limited and concurrent exports can move its window.
         # Bind this response to its own decision, independently of the visible rows.
         snapshot = {
-            **snapshot,
+            **_with_evidence_counts(snapshot),
             "export_authorization": {
                 "request_id": request_id(request),
                 "policy_revision": decision.policy_revision,

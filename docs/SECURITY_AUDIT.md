@@ -1,8 +1,10 @@
 # PACA++ Engineering Security Review and Evidence Record
 
+> **16 December 2026 · Evidence baseline** — The production prototype at `4b9b2791a9f7b627cc4c975f36738885a5fe9d31` supersedes the deployment observations dated 15 December. The API and OPA were online. Backup and migration runner deployments succeeded. The latest migration preflight had writes disabled. Historical maintenance, failed OPA and pending patch references below describe earlier observations. See the [control matrix and verification record](ENTERPRISE_CONTROLS.md) for acceptance limits. Agent adapters remain optional.
+
 **Review scope:** `sanafirdouse2323-glitch/PACA-Plus-Plus` only. The separate `PACA-Plus-Plus-New` repository and the separate Railway demo project are excluded.
 
-## Current verification snapshot — 15 December 2026
+## Historical verification snapshot — 15 December 2026
 
 **Evidence cut-off:** 15 December 2026 (connected GitHub and Railway reads). This section supersedes the 11 December snapshot below. Historical PR snapshots later in this document remain historical and must not be treated as current state.
 

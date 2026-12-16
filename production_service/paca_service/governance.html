@@ -128,6 +128,11 @@
   </nav>
 
   <section id="view-overview" class="view">
+    <section class="panel" aria-labelledby="coverageTitle">
+      <h2 id="coverageTitle">Governance records</h2>
+      <p id="recordCoverage" role="status">Load a snapshot to check record coverage.</p>
+      <p class="description">Counts cover applications, risks, mitigations, evidence, alerts and incidents across this tenant. Export activity is excluded. Empty categories can be expected. Record counts alone cannot establish security or compliance.</p>
+    </section>
     <div class="metrics">
       <article class="metric"><div class="label">Registered AI systems</div><div id="metricApplications" class="value">—</div><div class="hint">All lifecycle states in this tenant</div></article>
       <article class="metric"><div class="label">Approved AI systems</div><div id="metricApproved" class="value">—</div><div class="hint">Currently marked approved</div></article>
@@ -273,6 +278,7 @@
     $("triageButton").disabled = value || !state.token || !$("triageAlertSelect").value;
   }
   function clearSnapshotView() {
+    setText("recordCoverage", "Load a snapshot to check record coverage.");
     state.snapshot = null;
     for (const id of [
       "metricApplications","metricApproved","metricRisks","metricIncidents",
@@ -374,6 +380,12 @@
     const mitigationEvidence = summary.mitigation_evidence || {};
     const events = summary.events || {};
 
+    const coverage = summary.record_coverage;
+    const inventory = apps.total === 0 ? "No registered AI applications in this tenant. " : "";
+    setText("recordCoverage", inventory + (coverage
+      ? coverage.recorded_categories + " categories with records · " + coverage.empty_categories +
+        " empty · " + coverage.unknown_categories + " unknown"
+      : "Record coverage unavailable."));
     setText("metricApplications", apps.total || 0);
     setText("metricApproved", (apps.by_status || {}).approved || 0);
     setText("metricRisks", ((risks.by_status || {}).open || 0) + ((risks.by_status || {}).mitigating || 0));

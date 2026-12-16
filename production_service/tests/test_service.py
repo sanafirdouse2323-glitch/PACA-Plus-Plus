@@ -3499,6 +3499,10 @@ def test_governance_dashboard_and_reports_are_role_protected_and_csv_safe():
             'filename="paca-governance-report.json"'
         )
         assert json_report.json()["summary"]["risks"]["total"] == 1
+        coverage = data["summary"]["record_coverage"]
+        assert coverage == {"recorded_categories": 6, "empty_categories": 0, "unknown_categories": 0}
+        assert json_report.json()["summary"]["record_coverage"] == coverage
+        assert "record_coverage.recorded_categories" in csv_report.text
         assert csv_report.status_code == 200
         assert "alert," in csv_report.text
         assert "incident," in csv_report.text
@@ -4570,3 +4574,15 @@ def test_export_receipts_correlate_with_audit_in_both_formats():
         assert events[0]["event_request_id"] == rid
         assert events[0]["event_resource_id"] == "csv"
         assert events[0]["event_policy_revision"] == POLICY_REVISION
+
+
+def test_record_coverage_distinguishes_empty_unknown_and_audit_only():
+    from paca_service.app import _with_evidence_counts
+
+    snapshot = {"summary": {"applications": {"total": 0}, "events": {"last_24_hours": 9},
+                            "alerts": {"total": False}, "risks": {"total": -1}}, "items": {}}
+    result = _with_evidence_counts(snapshot)
+    assert result["summary"]["record_coverage"] == {
+        "recorded_categories": 0, "empty_categories": 1, "unknown_categories": 5,
+    }
+    assert "record_coverage" not in snapshot["summary"]
