@@ -1,0 +1,41 @@
+# Enterprise AI security controls and evidence
+
+Scope is sanafirdouse2323-glitch/PACA-Plus-Plus, Railway paca-plus-plus-prototype, production. The gateway enforces OPA decisions. Applications and workloads are the core scope. Agent adapters are optional. The eight domains below group responsibilities within the existing six stages.
+
+## Evidence at 16 December 2026
+
+Baseline [4b9b279](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/commit/4b9b2791a9f7b627cc4c975f36738885a5fe9d31). Five push suites passed. API, OPA and both runners matched this commit. The governance JSON and CSV downloads correlated to events 10 and 11. The snapshot had zero applications, risks, mitigations, mitigation evidence, alerts and incidents. No live lifecycle claim follows. The new record coverage counts use full tenant totals and exclude audit events. Missing totals are unknown. These counts measure neither control effectiveness nor certification.
+
+Railway recorded a backup restore pass at 14:59:30 UTC. Historical key continuity is open. Standalone Postgres had PITR disabled. No Railway monitors or project webhooks were present. The runtime role audit reported no elevated attributes or memberships. The migration runner reported MIGRATION_DISABLED. Reconcile the current schema with the reviewed bundle and historical failures before any migration. Retain both overlapping indexes pending query and dependency evidence.
+
+## Control crosswalk
+
+Selected objectives only. References are thematic, with no claim of exhaustive CSA coverage or ISO certification. Owners are proposed functions. Partial means there is some implementation evidence and an open acceptance test. Observed applies only to the named check. Open means evidence is required. External means a provider or independent party must contribute evidence.
+
+|ID|Stage|Domain and objective|Reference|Owner|Baseline|Evidence and next acceptance test|
+|---|---|---|---|---|---|---|
+|G1|2|Governance · inventory and approvals|AI RMF Map, ISO 42001|AI owner|Partial|Registry in store.py. Demonstrate named owner, purpose, independent approval, material change review and retirement with a controlled workload.|
+|G2|6|Governance · impact|ISO 23894, AI RMF Measure|Risk owner|Open|Document affected groups, fairness, reliability and residual risk thresholds with expiry and reviewer.|
+|I1|1|Identity · user and workload authentication|ISO 27001, CSA IAM|IAM team|Partial|auth.py and signed OIDC tests. Verify production issuer, audience, expiry, rotation and service identity using dedicated test principals.|
+|I2|1|Identity · revocation|CSA IAM|IAM team|Partial|Subject cutoffs require rollout. Record before and after decisions for an isolated principal and unaffected control. Measure delay.|
+|I3|3|Identity · tenant boundaries|CSA IAM|Database owner|Partial|Role preflight and isolation tests. Verify two populated test tenants with separate identities and expected results.|
+|R1|2|Runtime · consequential actions|AI RMF Manage, OWASP LLM|Gateway team|Partial|app.py and OPA. Correlate approved, suspended and revoked application decisions with actual downstream effects. Include policy unavailability in isolated CI.|
+|R2|2|Runtime · optional adapters|OWASP ACS, MITRE ATLAS|Integration owner|Open|For each enabled adapter document mediated operations, restricted host permissions and approval boundaries. Record exclusions.|
+|D1|2|Data · sensitive content|CSA DSP, OWASP LLM|Privacy owner|Partial|Evaluate heuristic controls on labeled synthetic inputs and outputs. Record false positives, misses and provider routing decisions.|
+|D2|3|Data · context and retention|CSA DSP|Data owner|Open|Verify provenance, retrieval scope, retention, deletion, key ownership and permitted regions per data source.|
+|S1|5|Supply chain · AI inventory|NIST SP 800-218A, CSA STA|Release owner|Open|Link each application to model provider, version, dataset, embedding, prompt, connector, image digest and SBOM. Reassess on changes.|
+|S2|5|Supply chain · release alignment|ISO 27001|Release owner|Observed|Four deployment SHAs matched the baseline. Repeat after release and verify policy digest and rollback in isolation.|
+|O1|6|Risk operations · oversight|AI RMF Govern, ISO 42001|Risk owner|Partial|Record risk, mitigation, accepted evidence, residual risk, deadline and independent reviewer. Verify overdue escalation.|
+|O2|6|Risk operations · incident handling|AI RMF Manage, CSA SEF|Operations|Open|Route synthetic alert to approved destination, confirm delivery, acknowledge, contain, recover and close. Preserve timestamps.|
+|A1|6|Audit · report correlation|ISO 27001, CSA LOG|Audit owner|Observed|Events 10 and 11 matched baseline exports. Repeat with populated records. Verify request ID, format and policy revision. Authorization alone does not prove receipt.|
+|A2|6|Audit · tracing|CSA LOG|Operations|Open|Trace a sanitized request across gateway, policy and storage. Confirm no secrets or prompt content in telemetry. Verify retention and integrity.|
+|B1|3|Resilience · schema|ISO 27001|Database owner|Partial|Compare schema, grants, routine owners, RLS, migration hashes and expected versions against an isolated restore. Require review of differences before DDL.|
+|B2|4|Resilience · recovery|CSA BCR|Operations|Partial|Match each archive to key ID and manifest. Restore in isolation, validate integrity and tenant checks. Record elapsed time and data age against approved RTO and RPO.|
+|B3|4|Resilience · platform recovery|CSA BCR|Cloud owner|External|Confirm provider plan, retention, PITR, failover and costs. Exercise recovery before claiming availability.|
+|B4|6|Resilience · independent assurance|MITRE ATLAS, ISO 42001|Independent reviewer|External|Obtain scoped assessment, exceptions, remediation and retest evidence before external claims.|
+
+## Evidence rules
+
+Record control ID, named owner, environment, release SHA, policy revision, configuration fingerprint excluding secrets, UTC time, expected and observed outcome, protected artifact reference and digest, reviewer, exception and next review. Expire evidence after relevant changes. Mark inherited controls only with provider evidence and exclusions only with approved rationale. Maintain separate organizational applicability and legal reviews.
+
+References: [NIST AI RMF](https://www.nist.gov/itl/ai-risk-management-framework), [CSA AICM v1.1](https://cloudsecurityalliance.org/artifacts/ai-controls-matrix-v1-1), [ISO 42001](https://www.iso.org/standard/42001), [ISO 27001](https://www.iso.org/standard/27001), [ISO 23894](https://www.iso.org/standard/77304.html), [OWASP GenAI](https://genai.owasp.org/), [MITRE ATLAS](https://atlas.mitre.org/).
