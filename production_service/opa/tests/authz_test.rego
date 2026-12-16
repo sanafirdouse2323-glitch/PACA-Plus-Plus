@@ -238,3 +238,27 @@ test_active_enterprise_policy_allows_listed_action if {
   result.reason == "document_read_allowed"
   result.policy_revision == data.paca.meta.revision
 }
+
+export_request := {
+  "channel": "governance", "action": "governance.report.export",
+  "principal": {"id": "reader", "tenant_id": "one", "roles": ["auditor"]},
+  "resource": {"kind": "governance_report", "tenant_id": "one", "status": "active"},
+  "arguments": {"format": "json", "limit": 100},
+}
+
+test_governance_export_allowed if {
+  authz.decision.allow with input as export_request
+}
+
+test_governance_export_denials if {
+  every bad in [
+    {"resource": object.union(export_request.resource, {"tenant_id": "two"})},
+    {"principal": object.union(export_request.principal, {"roles": ["viewer"]})},
+    {"channel": "execution"},
+    {"arguments": {"format": "xml", "limit": 10}},
+    {"arguments": {"format": "csv", "limit": 251}},
+  ] {
+    result := authz.decision with input as object.union(export_request, bad)
+    result.allow == false
+  }
+}
