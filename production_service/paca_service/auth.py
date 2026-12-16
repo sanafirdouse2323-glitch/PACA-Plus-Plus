@@ -63,7 +63,7 @@ class JWTAuthenticator:
             entries = json.loads(subject_cutoffs_json)
         except (TypeError, ValueError, RecursionError):
             raise ValueError("invalid_subject_cutoffs") from None
-        if not isinstance(entries, list):
+        if not isinstance(entries, list) or len(entries) > 10000:
             raise ValueError("invalid_subject_cutoffs")
         for entry in entries:
             if not isinstance(entry, list) or len(entry) != 3:
