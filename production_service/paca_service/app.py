@@ -1959,6 +1959,7 @@ def create_app(
 
     @app.get("/v1/governance/report")
     def export_governance_report(
+        request: Request,
         report_format: Literal["json", "csv"] = Query(default="json", alias="format"),
         limit: int = 100,
         principal: Principal = Depends(current_principal),
@@ -1968,6 +1969,38 @@ def create_app(
             raise HTTPException(
                 status_code=422, detail={"code": "invalid_governance_snapshot_limit"}
             )
+        context = {
+            "channel": "governance",
+            "action": "governance.report.export",
+            "principal": {
+                "id": principal.subject,
+                "tenant_id": principal.tenant_id,
+                "roles": list(principal.roles),
+            },
+            "resource": {
+                "kind": "governance_report",
+                "tenant_id": principal.tenant_id,
+                "status": "active",
+            },
+            "arguments": {"format": report_format, "limit": limit},
+        }
+        decision = evaluate_or_503(context)
+        # An authorization record is not a claim that the browser received the file.
+        record_audit_or_503(
+            event_type="governance_export_authorized" if decision.allowed else "governance_export_denied",
+            tenant_id=principal.tenant_id,
+            principal_id=principal.subject,
+            request_id=request_id(request),
+            action=context["action"],
+            resource_id=report_format,
+            reason_code=decision.reason,
+            decision_id=decision.decision_id,
+            policy_revision=decision.policy_revision,
+            context_digest=canonical_digest(context),
+            details=context["arguments"],
+        )
+        if not decision.allowed:
+            raise HTTPException(status_code=403, detail={"code": "governance_export_denied"})
         try:
             snapshot = store.get_governance_snapshot(
                 principal.tenant_id, principal.subject, limit=limit

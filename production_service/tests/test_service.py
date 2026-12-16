@@ -4504,3 +4504,36 @@ def test_directory_enforcement_returns_conflict_for_unregistered_legacy_owners()
         )
         assert enabled.status_code == 200, enabled.text
         assert enabled.json()["enforcement_enabled"] is True
+
+
+def test_governance_export_needs_policy_and_durable_audit(monkeypatch):
+    app, store, opa, _ = make_client()
+    headers = auth_headers("signed-by-auditor")
+    path = "/v1/governance/report?format=json&limit=10"
+    with TestClient(app) as client:
+        assert client.get(path).status_code == 401
+        assert client.get(path, headers=auth_headers("signed-by-test-idp")).status_code == 403
+        assert not opa.inputs
+        assert client.get(path, headers=headers).status_code == 200
+        context = opa.inputs[-1]
+        assert context["resource"]["tenant_id"] == context["principal"]["tenant_id"] == "tenant-1"
+        assert context["arguments"] == {"format": "json", "limit": 10}
+        assert store.audits[-1]["event_type"] == "governance_export_authorized"
+        assert store.audits[-1]["policy_revision"] == POLICY_REVISION
+        assert store.audits[-1]["request_id"]
+        assert store.audits[-1]["decision_id"] == "opa-decision-test"
+
+        def unavailable(*args, **kwargs):
+            raise RuntimeError("unavailable")
+
+        monkeypatch.setattr(store, "get_governance_snapshot", unavailable)
+        opa.allowed = False
+        assert client.get(path, headers=headers).status_code == 403
+        assert store.audits[-1]["event_type"] == "governance_export_denied"
+        opa.fail = True
+        assert client.get(path, headers=headers).json()["detail"]["code"] == "policy_decision_unavailable"
+        opa.allowed, opa.fail = True, False
+        monkeypatch.setattr(store, "record_audit", unavailable)
+        denied = client.get(path, headers=headers)
+        assert denied.status_code == 503
+        assert denied.json()["detail"]["code"] == "audit_store_unavailable"

@@ -160,6 +160,31 @@ reason := "enterprise_policy_action_denied" if {
   not enterprise_policy_allows
 }
 
+# Only the gateway's authenticated reporting route constructs this context.
+governance_export_allowed if {
+  input.action == "governance.report.export"
+  input.channel == "governance"
+  enterprise_policy == null
+  input.resource.kind == "governance_report"
+  input.resource.status == "active"
+  is_string(input.principal.id)
+  input.principal.id != ""
+  is_string(input.principal.tenant_id)
+  input.principal.tenant_id != ""
+  input.resource.tenant_id == input.principal.tenant_id
+  is_array(input.principal.roles)
+  some role in input.principal.roles
+  role in {"auditor", "security", "admin"}
+  input.arguments.format in {"json", "csv"}
+  is_number(input.arguments.limit)
+  input.arguments.limit == round(input.arguments.limit)
+  input.arguments.limit >= 1
+  input.arguments.limit <= 250
+}
+
+allowed if governance_export_allowed
+reason := "governance_export_allowed" if governance_export_allowed
+
 decision := {
   "allow": allowed,
   "reason": reason,
