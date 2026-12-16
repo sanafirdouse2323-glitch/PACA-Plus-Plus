@@ -180,6 +180,21 @@
   </section>
 
   <section id="view-applications" class="view" hidden>
+    <section class="panel" aria-labelledby="exerciseTitle">
+      <h2 id="exerciseTitle">Synthetic governance exercise</h2>
+      <p class="description">Creates a persistent demo record in this tenant for a fictional workload with no credentials, provider connection or data scopes. A separate reviewer must approve. Only security and admin roles can write.</p>
+      <button id="registerExercise" type="button" disabled>Register synthetic application</button>
+      <label for="exerciseSelect">Synthetic application</label>
+      <select id="exerciseSelect" disabled><option value="">Choose a demo record</option></select>
+      <button id="riskExercise" type="button" disabled>Record synthetic disclosure risk</button>
+      <p class="description">The exercise risk uses likelihood 2 and impact 3. No actual disclosure is reported. Review the record and enter a rationale before a decision. Revocation is permanent.</p>
+      <label for="exerciseDecision">Review decision</label>
+      <select id="exerciseDecision"><option value="">Choose a decision</option><option value="approved">Approve</option><option value="suspended">Suspend</option><option value="revoked">Revoke permanently</option></select>
+      <label for="exerciseReason">Review rationale</label>
+      <input type="text" id="exerciseReason" maxlength="1000" placeholder="At least 12 characters, no secrets">
+      <button id="reviewExercise" type="button" disabled>Submit demo review</button>
+      <p id="exerciseStatus" role="status"></p>
+    </section>
     <section class="panel">
       <h2>AI application inventory</h2>
       <p class="description">The table is limited to the most recently updated records returned by the tenant-scoped snapshot.</p>
@@ -268,6 +283,7 @@
   }
   function setBusy(value) {
     state.busy = value;
+    exerciseButtons();
     $("enterpriseLogin").disabled = value;
     $("connectButton").disabled = value;
     $("disconnectButton").disabled = value;
@@ -280,6 +296,8 @@
   function clearSnapshotView() {
     setText("recordCoverage", "Load a snapshot to check record coverage.");
     state.snapshot = null;
+    resetExercise();
+    exerciseButtons();
     for (const id of [
       "metricApplications","metricApproved","metricRisks","metricIncidents",
       "metricAlerts","metricCritical","metricOverdue","metricEvents"
@@ -403,6 +421,10 @@
     renderCounts("evidenceCounts", mitigationEvidence.by_verification_status);
 
     const items = snapshot.items || {};
+    resetExercise();
+    for (const row of (items.applications || []).filter(demoRecord)) {
+      if (row.status !== "revoked") $("exerciseSelect").add(new Option(row.status + " · " + row.application_id, row.application_id));
+    }
     const triageSelect = $("triageAlertSelect");
     const previousAlert = triageSelect.value;
     triageSelect.replaceChildren(new Option("Choose an alert…", ""));
@@ -459,6 +481,81 @@
       " · showing at most " + String(snapshot.limit_per_category || "—") + " items per category");
     $("connectionStatus").textContent = "Connected · governance read access confirmed";
   }
+  const demoName = "Synthetic · Invoice review";
+  function demoRecord(row) {
+    return row.environment === "demo" && row.provider === "synthetic" &&
+      row.model === "invoice-fixture-v1" && row.name === demoName &&
+      row.owner_subject === "synthetic-governance-owner";
+  }
+  function resetExercise() {
+    $("exerciseSelect").replaceChildren(new Option("Choose a demo record", ""));
+    $("exerciseReason").value = "";
+    $("exerciseDecision").value = "";
+    setText("exerciseStatus", "");
+  }
+  function exerciseButtons() {
+    const disabled = state.busy || !state.snapshot || !state.token;
+    $("registerExercise").disabled = disabled || $("exerciseSelect").options.length > 1;
+    $("exerciseSelect").disabled = disabled;
+    $("reviewExercise").disabled = disabled || !$("exerciseSelect").value;
+    $("riskExercise").disabled = disabled || !$("exerciseSelect").value ||
+      (state.snapshot.items.risks || []).some(r => r.application_id === $("exerciseSelect").value &&
+        r.title === "Synthetic · Invoice disclosure");
+  }
+  async function exercise(action) {
+    if (state.busy || !state.token || !state.snapshot) return;
+    const id = $("exerciseSelect").value;
+    const decision = $("exerciseDecision").value;
+    const reason = $("exerciseReason").value.trim();
+    const post = (path, body) => requestJson(path, {method:"POST", body:JSON.stringify(body)});
+    setBusy(true);
+    try {
+      let result;
+      if (action === "register") {
+        const app = await post("/v1/applications", {
+          name:demoName, workload_subject:"synthetic-invoice-" + crypto.randomUUID(),
+          owner_subject:"synthetic-governance-owner", department_id:"synthetic",
+          provider:"synthetic", model:"invoice-fixture-v1", environment:"demo",
+          purpose:"Exercise governance using fictional invoices only.", data_scopes:[]
+        });
+        result = "Registered " + app.application_id + " · " + app.status;
+      } else {
+        if (!id) throw new Error("Select a demo record.");
+        const path = "/v1/applications/" + encodeURIComponent(id);
+        const app = await requestJson(path);
+        if (!demoRecord(app) || app.application_id !== id ||
+            !/^synthetic-invoice-[0-9a-f-]{36}$/.test(app.workload_subject) ||
+            !Array.isArray(app.data_scopes) || app.data_scopes.length || app.status === "revoked") {
+          throw new Error("This record is outside the exercise scope.");
+        }
+        if (action === "risk") {
+          const risk = await post("/v1/risks", {
+            application_id:id, category:"data_exposure", title:"Synthetic · Invoice disclosure",
+            description:"Simulated exposure scenario for fictional invoices only.",
+            likelihood:2, impact:3, mitigation_plan:"Restrict the demo to generated invoices and no external providers.",
+            owner_subject:app.owner_subject
+          });
+          result = "Recorded synthetic risk " + risk.risk_id;
+        } else {
+          if (!decision || reason.length < 12) throw new Error("Choose a decision and provide a rationale.");
+          const reviewed = await post(path + "/reviews", {new_status:decision, rationale:reason, conditions:{}});
+          result = "Review recorded · " + reviewed.status;
+        }
+      }
+      await loadSnapshot();
+      if (state.snapshot) setText("exerciseStatus", result);
+    } catch (err) {
+      setText("exerciseStatus", err.message + " Refresh before retrying. Approval requires a separate reviewer.");
+    } finally { setBusy(false); }
+  }
+  $("exerciseSelect").addEventListener("change", () => {
+    $("exerciseReason").value = "";
+    $("exerciseDecision").value = "";
+    exerciseButtons();
+  });
+  $("registerExercise").addEventListener("click", () => exercise("register"));
+  $("riskExercise").addEventListener("click", () => exercise("risk"));
+  $("reviewExercise").addEventListener("click", () => exercise("review"));
   async function requestJson(path, options) {
     const headers = new Headers((options && options.headers) || {});
     headers.set("Accept", "application/json");

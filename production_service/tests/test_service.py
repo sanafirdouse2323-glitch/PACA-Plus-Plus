@@ -4586,3 +4586,44 @@ def test_record_coverage_distinguishes_empty_unknown_and_audit_only():
         "recorded_categories": 0, "empty_categories": 1, "unknown_categories": 5,
     }
     assert "record_coverage" not in snapshot["summary"]
+
+
+def test_synthetic_governance_dashboard_lifecycle():
+    app, _, _, _ = make_client()
+    admin = auth_headers("signed-by-admin")
+    with TestClient(app) as client:
+        registration = {
+            "name": "Synthetic · Invoice review",
+            "owner_subject": "synthetic-governance-owner",
+            "workload_subject": "synthetic-invoice-" + str(uuid4()),
+            "department_id": "synthetic", "provider": "synthetic",
+            "model": "invoice-fixture-v1", "environment": "demo",
+            "purpose": "Exercise governance using fictional invoices only.", "data_scopes": [],
+        }
+        assert client.post("/v1/applications", json=registration,
+                           headers=auth_headers("signed-by-auditor")).status_code == 403
+        created = client.post("/v1/applications", json=registration, headers=admin)
+        assert created.status_code == 201, created.text
+        ident = created.json()["application_id"]
+        assert created.json()["status"] == "pending"
+        detail = client.get(f"/v1/applications/{ident}", headers=admin).json()
+        assert detail["data_scopes"] == []
+        assert detail["workload_subject"] == registration["workload_subject"]
+        risk = client.post("/v1/risks", headers=admin, json={
+            "application_id": ident, "category": "data_exposure",
+            "title": "Synthetic · Invoice disclosure",
+            "description": "Simulated exposure scenario for fictional invoices only.",
+            "likelihood": 2, "impact": 3, "owner_subject": registration["owner_subject"],
+            "mitigation_plan": "Use generated invoices with no external providers.",
+        })
+        assert risk.status_code == 201, risk.text
+        assert review_test_application(client, ident, "approved").status_code == 409
+        for status, token in (("approved", "signed-by-security"), ("suspended", "signed-by-admin"),
+                              ("approved", "signed-by-security"), ("revoked", "signed-by-admin")):
+            assert review_test_application(client, ident, status, token).status_code == 200
+            snapshot = client.get("/v1/governance/dashboard", headers=admin).json()
+            assert snapshot["items"]["applications"][0]["status"] == status
+            assert snapshot["items"]["risks"][0]["application_id"] == ident
+        other = client.get("/v1/governance/dashboard",
+                           headers=auth_headers("signed-by-other-tenant-admin")).json()
+        assert not other["items"]["applications"] and not other["items"]["risks"]
