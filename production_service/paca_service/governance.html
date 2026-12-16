@@ -92,6 +92,8 @@
       <p class="subtitle">A tenant-scoped operational view of AI applications, risks, mitigation tasks, evidence-review status, alerts, incidents and audit metadata.</p>
     </div>
     <section class="connection" aria-label="API connection">
+      <button id="enterpriseLogin" hidden type="button" data-origin="__PACA_LOGIN_ORIGIN__"
+              data-client="__PACA_PUBLIC_CLIENT__" data-audience="__PACA_LOGIN_AUDIENCE__">Sign in with Auth0</button>
       <label for="token">Short-lived OIDC access token</label>
       <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="Paste an access token for this API">
       <button id="connectButton" type="button">Connect</button>
@@ -103,7 +105,7 @@
   </div>
 </header>
 <main>
-  <div class="notice"><strong>Access and data note:</strong> This page is a same-origin client, not an identity provider. It does not sign users in or create privileges. Paste a short-lived access token issued for the configured PACA API. The token stays in this page's memory and is not written to browser storage. The backend enforces tenant isolation and governance roles on every API request.</div>
+  <div class="notice"><strong>Access and data note:</strong> Use enterprise sign-in when enabled or enter a short-lived PACA API access token. The token stays in this page's memory and is not written to browser storage. The backend enforces tenant isolation and governance roles on every API request.</div>
   <div id="message" class="message" role="status" aria-live="polite"></div>
   <div class="toolbar">
     <div>
@@ -261,6 +263,7 @@
   }
   function setBusy(value) {
     state.busy = value;
+    $("enterpriseLogin").disabled = value;
     $("connectButton").disabled = value;
     $("disconnectButton").disabled = value;
     const hasSnapshot = state.snapshot !== null;
@@ -604,7 +607,99 @@
     }
   }
 
+  const login = $("enterpriseLogin");
+  const config = login.dataset;
+  const redirect = location.origin + "/governance";
+  const reply = new URLSearchParams(location.hash.slice(1));
+  if (reply.has("code") || reply.has("error")) {
+    history.replaceState(null, "", "/governance");
+    const returned = reply.get("state") || "";
+    if (config.client && /^[A-Za-z0-9_-]{43}$/.test(returned) && "BroadcastChannel" in window) {
+      const channel = new BroadcastChannel("paca-login-" + returned);
+      channel.postMessage({state: returned, code: reply.get("code"), error: reply.has("error")});
+      channel.close();
+      window.close();
+    }
+    message("Return to the original dashboard window to finish sign-in.", "error");
+    return;
+  }
+  function encodeBytes(bytes) {
+    return btoa(String.fromCharCode(...bytes)).replaceAll("+","-").replaceAll("/","_").replace(/=+$/, "");
+  }
+  function randomValue() {
+    return encodeBytes(crypto.getRandomValues(new Uint8Array(32)));
+  }
+  login.hidden = !config.client;
+  login.addEventListener("click", async () => {
+    if (state.busy || !config.client) return;
+    if (!window.isSecureContext || !("BroadcastChannel" in window)) {
+      message("Sign-in requires HTTPS and a browser with BroadcastChannel support.", "error");
+      return;
+    }
+    const popup = window.open("about:blank", "_blank", "popup,width=540,height=720");
+    if (!popup) {
+      message("Allow the sign-in window for this dashboard and try again.", "error");
+      return;
+    }
+    popup.opener = null;
+    const transaction = randomValue();
+    const verifier = randomValue();
+    const channel = new BroadcastChannel("paca-login-" + transaction);
+    let timeout, checkClosed;
+    setBusy(true);
+    clearSnapshotView();
+    state.token = "";
+    $("token").value = "";
+    $("connectionStatus").textContent = "Waiting for sign-in";
+    try {
+      const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
+      const params = new URLSearchParams({
+        response_type: "code", response_mode: "fragment", client_id: config.client,
+        redirect_uri: redirect, audience: config.audience, scope: "openid profile",
+        state: transaction, code_challenge: encodeBytes(new Uint8Array(hash)), code_challenge_method: "S256"
+      });
+      const code = await new Promise((resolve, reject) => {
+        channel.onmessage = ({data}) => {
+          if (data?.state !== transaction) return;
+          if (data.error || typeof data.code !== "string" || !data.code) reject();
+          else resolve(data.code);
+        };
+        timeout = setTimeout(reject, 300000);
+        checkClosed = setInterval(() => { if (popup.closed) setTimeout(reject, 1500); }, 1000);
+        popup.location.replace(config.origin + "/authorize?" + params);
+      });
+      channel.close();
+      const response = await fetch(config.origin + "/oauth/token", {
+        method: "POST", credentials: "omit", redirect: "error", cache: "no-store",
+        signal: AbortSignal.timeout(20000),
+        body: new URLSearchParams({grant_type: "authorization_code", client_id: config.client,
+          code, code_verifier: verifier, redirect_uri: redirect})
+      });
+      if (!response.ok) throw new Error();
+      const result = await response.json();
+      if (result.token_type?.toLowerCase() !== "bearer" || typeof result.access_token !== "string" ||
+          !result.access_token || !Number.isFinite(result.expires_in) || result.expires_in <= 0) throw new Error();
+      state.token = result.access_token;
+      clearTimeout(state.expiry);
+      state.expiry = setTimeout(() => {
+        location.replace(redirect);
+      }, Math.min(result.expires_in, 3600) * 1000);
+      await loadSnapshot();
+    } catch {
+      state.token = "";
+      $("connectionStatus").textContent = "Not connected";
+      message("Sign-in could not finish. Check your access and try again.", "error");
+    } finally {
+      clearTimeout(timeout);
+      clearInterval(checkClosed);
+      channel.close();
+      if (!popup.closed) popup.close();
+      setBusy(false);
+    }
+  });
+
   $("connectButton").addEventListener("click", () => {
+    clearTimeout(state.expiry);
     const nextToken = $("token").value.trim();
     if (nextToken !== state.token) clearSnapshotView();
     state.token = nextToken;
@@ -618,6 +713,7 @@
   $("jsonButton").addEventListener("click", () => downloadReport("json"));
   $("csvButton").addEventListener("click", () => downloadReport("csv"));
   $("disconnectButton").addEventListener("click", () => {
+    clearTimeout(state.expiry);
     state.token = "";
     $("token").value = "";
     $("connectionStatus").textContent = "Not connected";
