@@ -610,7 +610,7 @@
   const login = $("enterpriseLogin");
   const config = login.dataset;
   const redirect = location.origin + "/governance";
-  const reply = new URLSearchParams(location.hash.slice(1));
+  const reply = new URLSearchParams(location.search);
   if (reply.has("code") || reply.has("error")) {
     history.replaceState(null, "", "/governance");
     const returned = reply.get("state") || "";
@@ -654,7 +654,7 @@
     try {
       const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
       const params = new URLSearchParams({
-        response_type: "code", response_mode: "fragment", client_id: config.client,
+        response_type: "code", response_mode: "query", client_id: config.client,
         redirect_uri: redirect, audience: config.audience, scope: "openid profile",
         state: transaction, code_challenge: encodeBytes(new Uint8Array(hash)), code_challenge_method: "S256"
       });
