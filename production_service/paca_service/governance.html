@@ -231,7 +231,7 @@
     <section class="panel">
       <h2>Audit event feed</h2>
       <p class="description">Recent event metadata for the last 24 hours. Raw payload details and sensitive descriptions are not returned by this dashboard API.</p>
-      <div class="tablewrap"><table><thead><tr><th>Time</th><th>Event</th><th>Principal</th><th>Action</th><th>Resource</th><th>Reason</th></tr></thead><tbody id="eventsBody"><tr><td colspan="6" class="empty">Connect to load audit events.</td></tr></tbody></table></div>
+      <div class="tablewrap"><table><thead><tr><th>Time</th><th>Event</th><th>Principal</th><th>Action</th><th>Resource</th><th>Reason</th><th>Export request ID</th><th>Export policy revision</th></tr></thead><tbody id="eventsBody"><tr><td colspan="8" class="empty">Connect to load audit events.</td></tr></tbody></table></div>
     </section>
   </section>
 
@@ -286,7 +286,7 @@
     }
     const tables = [
       ["applicationsBody", 6], ["risksBody", 7], ["mitigationsBody", 7],
-      ["mitigationEvidenceBody", 10], ["alertsBody", 6], ["incidentsBody", 6], ["eventsBody", 6]
+      ["mitigationEvidenceBody", 10], ["alertsBody", 6], ["incidentsBody", 6], ["eventsBody", 8]
     ];
     for (const [id, span] of tables) {
       const row = document.createElement("tr");
@@ -439,7 +439,8 @@
     ]);
     renderTable("eventsBody", items.events, [
       {value:r => formatDate(r.occurred_at)}, {key:"event_type"}, {key:"principal_id"},
-      {key:"action"}, {key:"resource_id"}, {key:"reason_code"}
+      {key:"action"}, {key:"resource_id"}, {key:"reason_code"},
+      {key:"request_id"}, {key:"policy_revision"}
     ]);
     setText("snapshotMeta", "Generated " + formatDate(snapshot.generated_at) +
       " · audit window: " + ((snapshot.window || {}).audit_events || "not specified") +
@@ -599,7 +600,9 @@
       link.click();
       link.remove();
       window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
-      message(format.toUpperCase() + " report exported from the authenticated governance API.", "success");
+      const receiptId = response.headers.get("X-Request-ID");
+      message(format.toUpperCase() + " report exported from the authenticated governance API." +
+        (receiptId ? " Request ID " + receiptId : ""), "success");
     } catch (error) {
       message(error.message, "error");
     } finally {

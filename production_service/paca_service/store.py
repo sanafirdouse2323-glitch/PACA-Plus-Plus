@@ -1804,7 +1804,9 @@ class PostgresStore:
             events = conn.execute(
                 """
                 SELECT event_id, occurred_at, principal_id, event_type,
-                       action, resource_id, reason_code
+                       action, resource_id, reason_code,
+                       CASE WHEN action = 'governance.report.export' THEN request_id END AS request_id,
+                       CASE WHEN action = 'governance.report.export' THEN policy_revision END AS policy_revision
                 FROM public.audit_events
                 WHERE tenant_id = %s
                   AND occurred_at >= now() - interval '24 hours'

@@ -746,10 +746,22 @@ def _governance_csv(snapshot: dict[str, Any]) -> str:
         "timestamp",
         "count",
         "reason_or_action",
+        "export_request_id",
+        "export_policy_revision",
+        "event_request_id",
+        "event_policy_revision",
+        "event_resource_id",
     ])
 
-    def write_row(*values: Any) -> None:
-        writer.writerow([_csv_safe_cell(value) for value in values])
+    receipt = snapshot["export_authorization"]
+
+    def write_row(*values: Any, event: dict[str, Any] | None = None) -> None:
+        source = event or {}
+        fields = (
+            *values, receipt["request_id"], receipt["policy_revision"],
+            source.get("request_id"), source.get("policy_revision"), source.get("resource_id"),
+        )
+        writer.writerow([_csv_safe_cell(value) for value in fields])
 
     generated_at = snapshot["generated_at"]
     for section, metrics in snapshot["summary"].items():
@@ -810,7 +822,7 @@ def _governance_csv(snapshot: dict[str, Any]) -> str:
     for row in items["events"]:
         write_row(
             "event", row["event_id"], "", "", row["event_type"], row["principal_id"],
-            "", row["action"], row["occurred_at"], "", row["reason_code"],
+            "", row["action"], row["occurred_at"], "", row["reason_code"], event=row,
         )
     return output.getvalue()
 
@@ -2015,6 +2027,17 @@ def create_app(
                 status_code=503, detail={"code": "governance_snapshot_unavailable"}
             ) from exc
 
+        # The event list is limited and concurrent exports can move its window.
+        # Bind this response to its own decision, independently of the visible rows.
+        snapshot = {
+            **snapshot,
+            "export_authorization": {
+                "request_id": request_id(request),
+                "policy_revision": decision.policy_revision,
+                "format": report_format,
+                "limit": limit,
+            },
+        }
         headers = {"Cache-Control": "no-store"}
         if report_format == "csv":
             headers["Content-Disposition"] = (
