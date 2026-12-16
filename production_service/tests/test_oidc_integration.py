@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import csv
 import hashlib
+import io
 import json
 import os
 import threading
@@ -1545,6 +1547,20 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                         "/v1/governance/report?format=csv", headers=reviewer_headers
                     )
                     assert report.status_code == 200, report.text
+                    report_rows = list(csv.DictReader(io.StringIO(report.text)))
+                    report_id = report.headers["x-request-id"]
+                    assert report_rows and all(
+                        row["export_request_id"] == report_id
+                        and row["export_policy_revision"] == POLICY_REVISION
+                        for row in report_rows
+                    )
+                    assert any(
+                        row["record_type"] == "event"
+                        and row["event_request_id"] == report_id
+                        and row["event_policy_revision"] == POLICY_REVISION
+                        and row["event_resource_id"] == "csv"
+                        for row in report_rows
+                    )
                     assert "Synthetic Customer Support AI" in report.text
                     assert "Synthetic Fraud Detection AI" in report.text
                     assert "Synthetic Document Processing AI" in report.text

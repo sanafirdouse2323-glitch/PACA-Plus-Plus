@@ -472,3 +472,30 @@ Run the existing three-identity file.read verification against the staging candi
     python paca_deploy.py verify --enterprise
 
 The check requires the distinct API denial codes for an unapproved workload and a missing policy and checks the approved owner's permit against the expected OPA revision and enterprise policy digest before executing the read. It then checks owner retrieval, same-tenant non-owner denial and cross-tenant isolation. Record the result alongside the deployed image and schema revisions. Recovery and audit delivery require separate operating evidence.
+
+
+### Emergency subject suspension and token invalidation
+
+The API reads the optional `PACA_SUBJECT_CUTOFFS_JSON` on process startup.
+Use a private configuration value containing an array of triples. Each triple
+contains the exact verified tenant ID, JWT subject and either a UTC Unix second
+or JSON null. For example, `[["test-tenant","test-subject",null]]` suspends
+that subject. An integer rejects tokens issued at or before that second.
+The default empty array adds no restrictions. Invalid configurations stop startup.
+
+Disable the identity and revoke refresh access at the provider first. Roll out
+the setting to every API replica and verify rejection of a previously valid
+token, including after rollback. Until replacement finishes, old workers may
+still authorize requests. Preserve cutoffs until old tokens expire. Removing
+one early can restore access. This check covers the signed subject for the
+configured issuer, not other actor claims, in-flight work or the OPA service
+credential. It does not replace provider lifecycle controls.
+
+### Governance export correlation
+
+JSON includes `export_authorization`. CSV appends export_request_id,
+export_policy_revision, event_request_id, event_policy_revision and
+event_resource_id to the original columns. Parse by header. Compare the export
+ID with the response X-Request-ID and the corresponding authorization event.
+A limited snapshot may omit that event. Authorization does not establish client
+receipt or cryptographic authenticity. Preserve reports privately.

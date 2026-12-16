@@ -511,3 +511,29 @@ def test_opa_client_rejects_invalid_private_ca_and_ambiguous_injected_client():
             )
     finally:
         injected.close()
+
+
+def test_tenant_subject_cutoff_rejects_previously_valid_signed_token(rsa_keys):
+    private, public = rsa_keys
+    now = int(datetime.now(UTC).timestamp())
+    old = signed_token(private, iat=now - 30)
+
+    def verifier(entries):
+        return JWTAuthenticator(
+            ISSUER, AUDIENCE, "https://identity.example.org/jwks",
+            jwks_client=FakeJWKS(public), subject_cutoffs_json=json.dumps(entries),
+        )
+
+    assert verifier([]).authenticate(old).subject == "alice"
+    auth = verifier([["tenant-1", "alice", now - 30]])
+    with pytest.raises(AuthenticationError):
+        auth.authenticate(old)
+    assert auth.authenticate(signed_token(private, iat=now)).subject == "alice"
+    suspended = verifier([["tenant-1", "alice", None]])
+    with pytest.raises(AuthenticationError):
+        suspended.authenticate(signed_token(private))
+    assert suspended.authenticate(signed_token(private, tenant_id="tenant-2")).tenant_id == "tenant-2"
+    assert suspended.authenticate(signed_token(private, sub="bob")).subject == "bob"
+    for invalid in ({}, [["a", "b", True]], [["a", "b", 1], ["a", "b", None]], [["", "b", 0]]):
+        with pytest.raises(ValueError, match="invalid_subject_cutoffs"):
+            verifier(invalid)

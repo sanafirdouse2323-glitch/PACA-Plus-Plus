@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from typing import Any
 
@@ -45,6 +46,7 @@ class JWTAuthenticator:
         token_use_claim: str = "token_use",
         expected_token_use: str = "access",
         claim_namespace: str | None = None,
+        subject_cutoffs_json: str = "[]",
     ) -> None:
         if (
             not isinstance(token_use_claim, str)
@@ -54,6 +56,26 @@ class JWTAuthenticator:
             or not expected_token_use.strip()
         ):
             raise ValueError("invalid_access_token_profile_configuration")
+        # Operator-managed emergency cutoff for this issuer. A null cutoff
+        # suspends the subject. Reject ambiguous configuration at startup.
+        self._cutoffs: dict[tuple[str, str], int | None] = {}
+        try:
+            entries = json.loads(subject_cutoffs_json)
+        except (TypeError, ValueError, RecursionError):
+            raise ValueError("invalid_subject_cutoffs") from None
+        if not isinstance(entries, list):
+            raise ValueError("invalid_subject_cutoffs")
+        for entry in entries:
+            if not isinstance(entry, list) or len(entry) != 3:
+                raise ValueError("invalid_subject_cutoffs")
+            tenant, subject, cutoff = entry
+            if (
+                not all(isinstance(x, str) and x and x == x.strip() for x in (tenant, subject))
+                or (cutoff is not None and (type(cutoff) is not int or cutoff < 0))
+                or (tenant, subject) in self._cutoffs
+            ):
+                raise ValueError("invalid_subject_cutoffs")
+            self._cutoffs[tenant, subject] = cutoff
         self.issuer = issuer
         self.audience = audience
         self.token_use_claim = token_use_claim
@@ -98,6 +120,12 @@ class JWTAuthenticator:
             raise AuthenticationError("invalid_subject")
         if not isinstance(tenant_id, str) or not tenant_id.strip():
             raise AuthenticationError("invalid_tenant_claim")
+
+        if (tenant_id, subject) in self._cutoffs:
+            cutoff = self._cutoffs[tenant_id, subject]
+            issued = claims["iat"]
+            if cutoff is None or type(issued) is not int or issued <= cutoff:
+                raise AuthenticationError("invalid_bearer_token")
 
         roles = self._string_list(self._claim(claims, "roles", []), "roles")
         tools = self._string_list(self._claim(claims, "tools", []), "tools")

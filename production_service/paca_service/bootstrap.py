@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 
 from .adapters import (
@@ -64,6 +65,7 @@ authenticator = JWTAuthenticator(
     token_use_claim=settings.jwt_token_use_claim,
     expected_token_use=settings.jwt_expected_token_use,
     claim_namespace=settings.jwt_claim_namespace,
+    subject_cutoffs_json=os.environ.get("PACA_SUBJECT_CUTOFFS_JSON", "[]"),
 )
 
 adapters = []

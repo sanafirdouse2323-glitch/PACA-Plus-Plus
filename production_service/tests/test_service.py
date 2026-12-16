@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import base64
+import csv
 import hashlib
+import io
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -439,6 +441,7 @@ class FakeStore:
                         key: row.get(key) for key in (
                             "event_id", "occurred_at", "principal_id", "event_type",
                             "action", "resource_id", "reason_code",
+                            "request_id", "policy_revision",
                         )
                     }
                     for row in events[:limit]
@@ -4537,3 +4540,33 @@ def test_governance_export_needs_policy_and_durable_audit(monkeypatch):
         denied = client.get(path, headers=headers)
         assert denied.status_code == 503
         assert denied.json()["detail"]["code"] == "audit_store_unavailable"
+
+
+def test_export_receipts_correlate_with_audit_in_both_formats():
+    app, store, _, _ = make_client()
+    headers = {**auth_headers("signed-by-auditor"), "X-Request-ID": "untrusted"}
+    with TestClient(app) as client:
+        path = "/v1/governance/report?limit=1&format="
+        first = client.get(path + "json", headers=headers)
+        assert first.status_code == 200
+        receipt = first.json()["export_authorization"]
+        assert receipt == {
+            "request_id": first.headers["x-request-id"],
+            "policy_revision": POLICY_REVISION, "format": "json", "limit": 1,
+        }
+        assert receipt["request_id"] != "untrusted"
+        assert receipt["request_id"] == store.audits[-1]["request_id"]
+        second = client.get(path + "csv", headers=headers)
+        assert second.status_code == 200
+        rid = second.headers["x-request-id"]
+        assert rid != receipt["request_id"]
+        assert rid == store.audits[-1]["request_id"]
+        rows = list(csv.DictReader(io.StringIO(second.text)))
+        assert rows and all(None not in row and None not in row.values() for row in rows)
+        assert all(row["export_request_id"] == rid for row in rows)
+        assert all(row["export_policy_revision"] == POLICY_REVISION for row in rows)
+        events = [row for row in rows if row["record_type"] == "event"]
+        assert len(events) == 1
+        assert events[0]["event_request_id"] == rid
+        assert events[0]["event_resource_id"] == "csv"
+        assert events[0]["event_policy_revision"] == POLICY_REVISION
