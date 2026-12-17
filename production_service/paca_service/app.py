@@ -25,6 +25,7 @@ from .adapters import (
     EffectRejected,
     EffectRequest,
 )
+from .assurance import registry_review
 from .auth import AuthenticationError, IdentityProviderUnavailable, JWTAuthenticator, Principal
 from .config import Settings
 from .context import (
@@ -745,7 +746,8 @@ def _with_evidence_counts(snapshot: dict[str, Any]) -> dict[str, Any]:
         "empty_categories": sum(n == 0 for n in counts.values()),
         "unknown_categories": 6 - len(counts),
     }
-    return {**snapshot, "summary": {**summary, "record_coverage": evidence}}
+    return {**snapshot, "summary": {**summary, "record_coverage": evidence},
+            "registry_review": registry_review(snapshot)}
 
 
 def _governance_csv(snapshot: dict[str, Any]) -> str:
@@ -804,6 +806,13 @@ def _governance_csv(snapshot: dict[str, Any]) -> str:
             f" | scopes={row.get('scope_count', 'unknown')} | {row.get('scope_class', 'unknown')}"
             f" | source=registry | registered={row.get('created_at', 'unknown')}",
             row["updated_at"], "", "",
+        )
+    for component in snapshot.get("registry_review", {}).get("components", []):
+        aid = component["registry_record"]["application_id"]
+        write_row(
+            "registry_review", aid, "review_required", "", "", "", aid,
+            "registry_sha256", generated_at, len(component["review_flags"]),
+            component["registry_sha256"] + " | " + " ".join(component["review_flags"]),
         )
     for row in items["risks"]:
         write_row(

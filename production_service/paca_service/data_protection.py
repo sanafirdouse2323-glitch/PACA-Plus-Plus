@@ -415,7 +415,24 @@ def _walk(
             changed += key_changed
             blocked = blocked or key_blocked
 
-            if _is_credential_field(key) and item not in ("", None):
+            # Numeric card fields otherwise bypass string detectors. Do not coerce
+            # identifiers, prices or unrelated numeric values into strings.
+            if type(item) in (int, float) and re.sub(r"[^a-z0-9]", "", key.lower()) in {
+                "cardnumber", "creditcardnumber", "debitcardnumber", "paymentcardnumber",
+                "primaryaccountnumber",
+            }:
+                rule = rules["payment_card"]
+                action = rule.input_action if channel == "input" else rule.output_action
+                all_findings.append({
+                    "detector": "payment_card", "classification": "restricted",
+                    "action": action, "count": 1,
+                })
+                if action != "redact":
+                    blocked = True
+                    continue
+                transformed_item = "[REDACTED:PAYMENT_CARD]"
+                changed += 1
+            elif _is_credential_field(key) and item not in ("", None):
                 credential_rule = rules["credential"]
                 credential_action = (
                     credential_rule.input_action

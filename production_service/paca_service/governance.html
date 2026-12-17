@@ -130,6 +130,7 @@
   <section id="view-overview" class="view">
     <section class="panel" aria-labelledby="coverageTitle">
       <h2 id="coverageTitle">Governance records</h2>
+      <p id="reviewSummary" class="description"></p>
       <p id="recordCoverage" role="status">Load a snapshot to check record coverage.</p>
       <p class="description">Counts cover applications, risks, mitigations, evidence, alerts and incidents across this tenant. Export activity is excluded. Empty categories can be expected. Record counts alone cannot establish security or compliance.</p>
     </section>
@@ -201,6 +202,9 @@
       <h2>AI application inventory</h2>
       <p class="description">The table is limited to the most recently updated records returned by the tenant-scoped snapshot.</p>
       <div class="tablewrap"><table><thead><tr><th>Application</th><th>Provider / model</th><th>Declared scopes / review</th><th>Registry source / created</th><th>Environment</th><th>Owner</th><th>Status</th><th>Updated</th></tr></thead><tbody id="applicationsBody"><tr><td colspan="8" class="empty">Connect to load applications.</td></tr></tbody></table></div>
+      <h3>Registry review</h3>
+      <p class="description">Visible links only. A registry digest identifies metadata changes. It cannot establish model integrity or grant approval.</p>
+      <div class="tablewrap"><table><thead><tr><th>Application ID</th><th>Risks / tasks / evidence</th><th>Review flags</th><th>Registry SHA-256</th></tr></thead><tbody id="reviewBody"></tbody></table></div>
     </section>
   </section>
 
@@ -304,6 +308,7 @@
     $("triageButton").disabled = value || !state.token || !$("triageAlertSelect").value;
   }
   function clearSnapshotView() {
+    setText("reviewSummary", "");
     setText("recordCoverage", "Load a snapshot to check record coverage.");
     state.snapshot = null;
     stopChecks();
@@ -321,7 +326,7 @@
       $(id).replaceChildren(empty);
     }
     const tables = [
-      ["applicationsBody", 6], ["risksBody", 7], ["mitigationsBody", 7],
+      ["reviewBody", 4], ["applicationsBody", 8], ["risksBody", 7], ["mitigationsBody", 7],
       ["mitigationEvidenceBody", 10], ["alertsBody", 6], ["incidentsBody", 6], ["eventsBody", 8]
     ];
     for (const [id, span] of tables) {
@@ -410,6 +415,19 @@
     const mitigationEvidence = summary.mitigation_evidence || {};
     const events = summary.events || {};
 
+    const review = snapshot.registry_review;
+    const components = review?.components || [];
+    setText("reviewSummary", review ? "Registry review · " + components.length +
+      " visible applications · " + (review.all_governance_rows_visible ? "All four governance lists loaded." :
+      "Limited view. Some linked records may be missing.") +
+      " Registry hashes cover metadata only. Verify model lineage and data classification separately." :
+      "Registry review unavailable.");
+    renderTable("reviewBody", components, [
+      {value:r => r.registry_record.application_id},
+      {value:r => r.risk_ids.length + " / " + r.mitigation_ids.length + " / " + r.evidence_ids.length},
+      {value:r => r.review_flags.map(flag => flag.replaceAll("_", " ")).join(" · ")},
+      {value:r => r.registry_sha256}
+    ]);
     const coverage = summary.record_coverage;
     const inventory = apps.total === 0 ? "No registered AI applications in this tenant. " : "";
     setText("recordCoverage", inventory + (coverage

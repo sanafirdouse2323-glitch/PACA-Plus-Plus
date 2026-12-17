@@ -24,6 +24,16 @@ Railway recorded a backup restore pass at 14:59:30 UTC. Historical key continuit
 
 ## Control crosswalk
 
+The matrix contains 39 project objectives. Map each to a specific external requirement before asserting coverage. Reference editions are NIST AI RMF 1.0, SP 800-218A, ISO/IEC 42001:2023, 27001:2022, 23894:2023, CSA AICM v1.1, OWASP LLM 2026 and agent controls where applicable. MITRE ATLAS provides threat scenarios. The stage column refers to the original six implementation stages.
+
+Record each run in a private evidence store with control ID, applicability rationale, accountable person, environment, commit, policy revision, artifact digest, UTC timestamp, expected and observed results, risk, exception expiry, remediation owner and deadline, reviewer and decision history. A missing result remains open. Never publish tenant records or tokens in the repository.
+
+### 17 December 2026 check against c21f9826
+
+The four services matched main. The synthetic application and scope evidence remained pending. Export requests at 07:20 UTC returned 200 and anonymous requests returned 401. A1 covers only these requests. B2 restored 25 rows and 44 objects with integrity checks at 07:06 UTC. B5 found 27 archives and 26 companion filenames. The 8 December 06:45:18 UTC archive lacked a companion. Pair counts do not prove key continuity. No archives were deleted. Managed failover and point-in-time recovery were disabled. O2 and O4 require destination approval before any external test.
+
+Registry review links only the rows returned in a tenant snapshot. The SHA-256 input is the registry_record object serialized with Python json.dumps, sorted keys, compact separators and default ASCII escaping, encoded as UTF-8. It excludes raw scopes and purpose. A matching digest cannot prove model content, lineage or approval. Missing links in a limited page require further review.
+
 Selected objectives only. References are thematic, with no claim of exhaustive CSA coverage or ISO certification. Owners are proposed functions. Partial means there is some implementation evidence and an open acceptance test. Observed applies only to the named check. Open means evidence is required. External means a provider or independent party must contribute evidence.
 
 |ID|Stage|Domain and objective|Reference|Owner|Baseline|Evidence and next acceptance test|
@@ -47,6 +57,26 @@ Selected objectives only. References are thematic, with no claim of exhaustive C
 |B2|4|Resilience · recovery|CSA BCR|Operations|Partial|Match each archive to key ID and manifest. Restore in isolation, validate integrity and tenant checks. Record elapsed time and data age against approved RTO and RPO.|
 |B3|4|Resilience · platform recovery|CSA BCR|Cloud owner|External|Confirm provider plan, retention, PITR, failover and costs. Exercise recovery before claiming availability.|
 |B4|6|Resilience · independent assurance|MITRE ATLAS, ISO 42001|Independent reviewer|External|Obtain scoped assessment, exceptions, remediation and retest evidence before external claims.|
+|G3|6|Material change review|AI RMF Map|AI owner|Partial|Registry digest covers selected fields. Change the model and confirm digest changes. Require owner review before release.|
+|G4|6|Retirement and exceptions|ISO 42001|Risk owner|Open|Expire exceptions, retire a fixture and confirm new access stops with an audit entry.|
+|I4|1|Joiner and leaver lifecycle|CSA IAM|IAM team|External|Connect an approved directory. Disable a test user and measure time to rejection across sessions.|
+|I5|1|Credential rollover|CSA IAM|IAM team|Partial|Use test issuer keys to verify rotation, audience rejection and removal of stale trust.|
+|R3|2|Policy outage|AI RMF Manage|Gateway team|Partial|Run isolated policy outage and confirm zero downstream effects. Restore the matching revision.|
+|R4|2|High-impact review|ISO 42001|Business owner|Open|Require separate review for consequential operations and reject replay after material input changes.|
+|D3|2|Classification and egress|CSA DSP|Privacy owner|Partial|data_protection.py maps detected fields. Verify destinations and owner labels for public, internal, confidential, restricted and regulated data.|
+|D4|3|Retrieval and memory integrity|MITRE ATLAS|Data owner|Open|Bind approved sources to tenant and version. Reject stale or untrusted context before retrieval.|
+|D5|2|Indirect prompt injection|OWASP LLM|Gateway team|Open|Confirm untrusted retrieved instructions cannot expand access or initiate effects outside policy.|
+|S3|5|Model and dataset integrity|CSA STA|Release owner|Open|Bind signed model artifacts and approved dataset manifests to the inventory. Reject unverified substitutions.|
+|S4|5|Software dependencies|NIST SP 800-218A|Release owner|Partial|Inspect security workflow SBOM, unresolved findings, image signatures and expiry of exceptions on each release.|
+|S5|5|Connector and prompt changes|AI RMF Map|Integration owner|Open|Inventory tool permissions, prompt versions and dependencies. Require review for expanded authority.|
+|O3|6|Internal monitor failure|CSA LOG|Operations|Partial|monitor.py logs a stall after 90 seconds and degradation after three failed cycles. Exercise failure and recovery in isolation. External outage detection remains open.|
+|O4|6|External escalation|CSA SEF|Operations|External|Internal only by instruction. Require approved destination and delivery receipt before claiming SIEM coverage.|
+|A3|6|Report integrity|ISO 27001|Audit owner|Partial|Compare registry digests across JSON and CSV for unchanged metadata. Independently authenticate the evidence before reliance.|
+|A4|6|Regulatory scope|ISO 42001|Compliance owner|External|Record role, jurisdiction, intended use, risk class and applicable dates with counsel. Review after material changes.|
+|B5|4|Archive reconciliation|CSA BCR|Operations|Partial|Reconcile object and evidence pairs with retained keys. Verify isolated restoration before closing each historical exception.|
+|B6|4|Recovery objectives|CSA BCR|Continuity owner|Open|Approve recovery time and data loss limits. Measure elapsed time and latest recovered transaction in a timed drill.|
+|B7|4|Point-in-time recovery|CSA BCR|Cloud owner|External|Obtain cost approval, restore to isolated target before a synthetic change and compare data.|
+|B8|4|High availability|CSA BCR|Cloud owner|External|Obtain cost approval and rehearse primary loss in isolation. Verify reconnection and transaction consistency.|
 
 ## Evidence rules
 
@@ -61,3 +91,5 @@ Set PACA_INTERNAL_MONITOR_TENANT on the API only to one approved tenant ID. Leav
 Inventory scope counts and review flags come from declared registry data. No declared scopes does not establish absence of access. Classification required means an owner must determine sensitivity before approval. Registry origin and creation time do not establish training data or model lineage.
 
 Before live acceptance use an independently provisioned tenant pair and a separately approved synthetic workload. Record tenant-bound reads and blocked cross-tenant reads, allowed authorization, suspension before effect, revoked permit rejection and audit correlation. Keep the pending invoice application isolated. Require an independent evidence reviewer. Test point-in-time recovery on an isolated destination and measure failover before claiming continuity.
+
+The existing enterprise payment-card rule also covers numeric values under explicit card-number keys. This intentionally treats numeric placeholders in those fields as restricted. Generic identifiers and amounts retain their original type. This does not cover every possible field alias or supply semantic classification.
