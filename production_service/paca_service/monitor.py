@@ -44,7 +44,7 @@ def supervised_cycle(store, tenant):
     """Keep a failed detector cycle from silently terminating the elected worker."""
     try:
         return checked_cycle(store, tenant)
-    except Exception:
+    except (LookupError, TypeError, ArithmeticError, RuntimeError, OSError):
         # Never include payloads, connection details or exception text in logs.
         logger.error("internal_monitor_unexpected_failure")
         return False
