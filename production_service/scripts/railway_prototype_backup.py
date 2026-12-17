@@ -1045,6 +1045,11 @@ def audit_stored_backups(s3, bucket: str, key: bytes) -> dict:
                 ):
                     raise RuntimeError("backup manifest contains an invalid database archive reference")
             restore_result = restore_test(restore_dir, manifest)
+            expected = [database["name"] for database in manifest["databases"]]
+            restored = [database.get("database") for database in restore_result["restored_databases"]]
+            if (len(set(expected)) != len(expected) or len(restored) != len(expected)
+                    or set(restored) != set(expected)):
+                raise RuntimeError("restored database inventory differs from backup manifest")
             audited.append({
                 "object_key": backup_key,
                 "evidence_key": evidence_key,

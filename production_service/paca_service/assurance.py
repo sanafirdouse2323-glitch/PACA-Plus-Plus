@@ -36,9 +36,16 @@ def registry_review(snapshot: dict[str, Any], tenant: str = "") -> dict[str, Any
         encoded = json.dumps(record, sort_keys=True, separators=(",", ":")).encode("utf-8")
         flags = ["model_lineage_unverified", "data_classification_unverified"]
         entry = declaration(tenant, app)
+        declaration_sha256 = None
         if entry is None:
             flags.append("component_inventory_missing")
         else:
+            # Bind the declaration to its tenant without changing the registry digest.
+            payload = {"schema": "paca.declaration.v1", "tenant": tenant,
+                       "entry": entry.model_dump(mode="json")}
+            declaration_sha256 = hashlib.sha256(
+                json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            ).hexdigest()
             if not entry.components:
                 flags.append("no_components_declared")
             if not entry.classes:
@@ -48,16 +55,14 @@ def registry_review(snapshot: dict[str, Any], tenant: str = "") -> dict[str, Any
             if any(app.get(k) != getattr(entry, k) for k in ("provider", "model", "environment")):
                 flags.append("provider_binding_mismatch")
         for risk in risks:
-            if risk.get("status") in ("accepted", "closed"):
+            if risk.get("status") == "closed":
                 continue
             try:
                 due = datetime.fromisoformat(str(risk.get("review_due_at")))
                 if due <= datetime.now(UTC):
                     flags.append("risk_reassessment_due")
-                    break
             except (TypeError, ValueError):
                 flags.append("review_date_missing")
-                break
         if not complete:
             flags.append("limited_snapshot")
         if app.get("status") != "approved":
@@ -77,7 +82,8 @@ def registry_review(snapshot: dict[str, Any], tenant: str = "") -> dict[str, Any
             "dependencies": [node.model_dump(mode="json") for node in entry.components] if entry else [],
             "inventory_expires": entry.expires.isoformat() if entry else None,
             "permitted_classes": list(entry.classes) if entry else None,
-            "review_flags": flags,
+            "declaration_sha256": declaration_sha256,
+            "review_flags": list(dict.fromkeys(flags)),
         })
     return {"schema": "paca.registry-review.v1", "all_governance_rows_visible": complete,
             "components": components}

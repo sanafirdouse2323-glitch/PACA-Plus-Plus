@@ -39,13 +39,13 @@ jobs:
           printf '%s\n' '-r generated-locks/production-service-test-base.txt' '-r production_service/build-requirements.txt' > production-service-test.in
           pip-compile --allow-unsafe --generate-hashes --constraint production_service/requirements-test.lock --output-file generated-locks/production-service-test.txt production-service-test.in
           pip-compile --generate-hashes --extra web --extra test --constraint prototype/requirements.lock --output-file generated-locks/prototype-base.txt prototype/pyproject.toml
-          printf '%s\n' '-r generated-locks/prototype-base.txt' '-r prototype/build-requirements.txt' > prototype.in
+          printf '%s\n' '-r generated-locks/prototype-base.txt' '-r ci/prototype-legacy-build-requirements.txt' > prototype.in
           pip-compile --allow-unsafe --generate-hashes --constraint prototype/requirements.lock --output-file generated-locks/prototype.txt prototype.in
           pip-compile --generate-hashes --constraint production_service/requirements-backup-runner.lock --output-file generated-locks/backup-runner.txt production_service/requirements-backup-runner.txt
           pip-compile --generate-hashes --output-file generated-locks/uv-bootstrap.txt agent/uv-bootstrap.in
-          pip-compile --allow-unsafe --generate-hashes --constraint legacy_policy_engine/build-requirements.lock --output-file generated-locks/legacy-policy-build.txt legacy_policy_engine/build-requirements.txt
+          pip-compile --allow-unsafe --generate-hashes --constraint legacy_policy_engine/build-requirements.lock --output-file generated-locks/legacy-policy-build.txt ci/prototype-legacy-build-requirements.txt
           pip-compile --generate-hashes --extra dev --constraint legacy_policy_engine/requirements.lock --output-file generated-locks/legacy-policy-engine-base.txt legacy_policy_engine/pyproject.toml
-          printf '%s\n' '-r generated-locks/legacy-policy-engine-base.txt' '-r legacy_policy_engine/build-requirements.txt' '-r legacy_policy_engine/test-requirements.txt' > legacy-policy-engine.in
+          printf '%s\n' '-r generated-locks/legacy-policy-engine-base.txt' '-r ci/prototype-legacy-build-requirements.txt' '-r legacy_policy_engine/test-requirements.txt' > legacy-policy-engine.in
           pip-compile --allow-unsafe --generate-hashes --constraint legacy_policy_engine/requirements.lock --output-file generated-locks/legacy-policy-engine.txt legacy-policy-engine.in
           # Pin the provenance-verified CPython 3.12 manylinux x86_64 wheel.
           # The CI lock is intentionally scoped to its Linux x86_64 runner.
