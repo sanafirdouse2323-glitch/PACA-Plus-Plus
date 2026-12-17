@@ -18,6 +18,7 @@ def test_off_and_invalid(monkeypatch):
 
 
 def test_internal_only(monkeypatch):
+    pytest.importorskip("fcntl")
     store = Mock()
     called = Event()
     store.evaluate_security_alerts.side_effect = lambda **kw: called.set() or 0
@@ -37,3 +38,19 @@ def test_recovery_without_exception_payload(caplog):
     assert not evaluate(store, "tenant-a")
     assert "private payload" not in caplog.text
     assert evaluate(store, "tenant-a")
+
+
+def test_worker_lock(monkeypatch):
+    fcntl = pytest.importorskip("fcntl")
+    from paca_service import monitor
+
+    monkeypatch.setenv("PACA_INTERNAL_MONITOR_TENANT", "tenant-a")
+    ready = Event()
+    store = Mock()
+    store.evaluate_security_alerts.side_effect = lambda **kw: ready.set() or 0
+    with internal_monitor(store):
+        assert ready.wait(3)
+        with open(monitor.__file__, "rb") as other, pytest.raises(BlockingIOError):
+            fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with open(monitor.__file__, "rb") as other:
+        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)

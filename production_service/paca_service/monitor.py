@@ -1,4 +1,4 @@
-"""Internal single-tenant monitoring for a single API process."""
+"""Internal single-tenant monitoring for a single Linux container."""
 from __future__ import annotations
 
 import logging
@@ -35,10 +35,24 @@ def internal_monitor(store):
         raise ValueError("invalid internal monitor tenant")
     stop = Event()
 
+    import fcntl
+
     def run():
-        while not stop.is_set():
-            evaluate(store, tenant)
-            stop.wait(60)
+        # Workers share the read-only module inode within this container.
+        with open(__file__, "rb") as lease:
+            while not stop.is_set():
+                try:
+                    fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    stop.wait(10)
+                    continue
+                except OSError:
+                    logger.error("internal_monitor_lock_failed")
+                    stop.wait(60)
+                    continue
+                while not stop.is_set():
+                    evaluate(store, tenant)
+                    stop.wait(60)
 
     worker = Thread(target=run, name="internal-alert-monitor", daemon=True)
     worker.start()

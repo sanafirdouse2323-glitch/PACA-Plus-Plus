@@ -54,9 +54,9 @@ Record control ID, named owner, environment, release SHA, policy revision, confi
 
 References: [NIST AI RMF](https://www.nist.gov/itl/ai-risk-management-framework), [CSA AICM v1.1](https://cloudsecurityalliance.org/artifacts/ai-controls-matrix-v1-1), [ISO 42001](https://www.iso.org/standard/42001), [ISO 27001](https://www.iso.org/standard/27001), [ISO 23894](https://www.iso.org/standard/77304.html), [OWASP GenAI](https://genai.owasp.org/), [MITRE ATLAS](https://atlas.mitre.org/).
 
-## Single-process internal monitoring and inventory review
+## Single-container internal monitoring and inventory review
 
-Set PACA_INTERNAL_MONITOR_TENANT on the API only to one approved tenant ID. Leave unset to disable. Run one always-on API process and one replica. Each process evaluates independently. Check internal_monitor_ok each minute and investigate internal_monitor_failed or missing heartbeats. No backfill beyond the rolling five-minute window. The browser timer is optional. Unset the variable and restart to roll back. No external notifications.
+Set PACA_INTERNAL_MONITOR_TENANT on the API only to one approved tenant ID. Leave unset to disable. Run one always-on Linux replica. A file lock elects one worker inside that replica. Separate containers have independent locks, so rolling deployments can briefly overlap. Check internal_monitor_ok each minute and investigate internal_monitor_failed or missing heartbeats. No backfill beyond the rolling five-minute window. The browser timer is optional. Unset the variable and restart to roll back. No external notifications.
 
 Inventory scope counts and review flags come from declared registry data. No declared scopes does not establish absence of access. Classification required means an owner must determine sensitivity before approval. Registry origin and creation time do not establish training data or model lineage.
 
