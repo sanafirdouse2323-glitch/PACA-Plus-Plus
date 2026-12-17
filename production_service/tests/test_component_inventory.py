@@ -94,3 +94,30 @@ def test_declaration_and_reassessment(monkeypatch):
     entry["components"].append({**node, "ref": "tool", "kind": "tool", "depends_on": ["m", "m"]})
     with pytest.raises(RuntimeError, match="invalid component inventory"):
         review()
+
+
+def test_csv_declaration_matches_review_and_export_receipt():
+    import csv
+    import io
+
+    from paca_service.app import _governance_csv
+
+    component = {
+        "registry_record": {"application_id": "app1"},
+        "registry_sha256": "a" * 64, "declaration_sha256": "b" * 64,
+        "review_flags": ["not_approved"], "dependencies": [],
+    }
+    snapshot = {
+        "generated_at": "2026-12-17T00:00:00Z", "summary": {},
+        "export_authorization": {"request_id": "req", "policy_revision": "rev"},
+        "items": {k: [] for k in ("applications", "risks", "alerts", "incidents", "events")},
+        "registry_review": {"components": [component]},
+    }
+    rows = list(csv.DictReader(io.StringIO(_governance_csv(snapshot))))
+    declaration, = [r for r in rows if r["record_type"] == "declaration"]
+    assert declaration["application_id"] == "app1"
+    assert declaration["reason_or_action"] == component["declaration_sha256"]
+    assert declaration["export_request_id"] == "req"
+    assert declaration["export_policy_revision"] == "rev"
+    component["declaration_sha256"] = None
+    assert "declaration_sha256" not in _governance_csv(snapshot)
