@@ -3051,6 +3051,25 @@ class TestPostgresStoreIntegration:
             window_seconds=300,
         ) == 0
 
+        # Reuse the subject and a known UUID. Tenant scope must still protect
+        # reads, history and the state transition, including the version counter.
+        foreign = "other-" + uuid4().hex
+        assert self.store.get_security_alert(
+            foreign, self.principal_id, alert["alert_id"]
+        ) is None
+        assert not self.store.list_security_alert_history(
+            foreign, self.principal_id, alert["alert_id"]
+        )
+        assert self.store.update_security_alert(
+            tenant_id=foreign,
+            actor_subject=self.principal_id,
+            request_id="monitor-foreign-" + uuid4().hex,
+            alert_id=alert["alert_id"],
+            expected_version=1,
+            new_status="acknowledged",
+            rationale="Synthetic foreign tenant update must be rejected.",
+        ) is None
+
         acknowledged = self.store.update_security_alert(
             tenant_id=self.tenant_id,
             actor_subject=self.principal_id,
