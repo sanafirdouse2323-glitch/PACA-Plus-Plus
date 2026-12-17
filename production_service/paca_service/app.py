@@ -51,6 +51,7 @@ from .evidence_vault import (
 )
 from .governance_console import create_governance_console_router
 from .http_boundary import RequestBoundaryMiddleware
+from .inventory import configured_inventory
 from .metrics import render_prometheus_metrics
 from .monitor import internal_monitor
 from .opa import OPAClient, PolicyEngineUnavailable
@@ -733,7 +734,7 @@ def _csv_safe_cell(value: Any) -> Any:
     return text
 
 
-def _with_evidence_counts(snapshot: dict[str, Any]) -> dict[str, Any]:
+def _with_evidence_counts(snapshot: dict[str, Any], tenant: str = "") -> dict[str, Any]:
     """Use tenant totals, never the limited detail page or audit activity."""
     summary = snapshot["summary"]
     counts = {}
@@ -747,7 +748,7 @@ def _with_evidence_counts(snapshot: dict[str, Any]) -> dict[str, Any]:
         "unknown_categories": 6 - len(counts),
     }
     return {**snapshot, "summary": {**summary, "record_coverage": evidence},
-            "registry_review": registry_review(snapshot)}
+            "registry_review": registry_review(snapshot, tenant)}
 
 
 def _governance_csv(snapshot: dict[str, Any]) -> str:
@@ -814,6 +815,12 @@ def _governance_csv(snapshot: dict[str, Any]) -> str:
             "registry_sha256", generated_at, len(component["review_flags"]),
             component["registry_sha256"] + " | " + " ".join(component["review_flags"]),
         )
+        for node in component["dependencies"]:
+            write_row(
+                "component", node["ref"], "declared", "", node["version"], "", aid,
+                node["kind"], generated_at, len(node["depends_on"]),
+                node["source"] + " | " + node["sha256"] + " | " + " ".join(node["depends_on"]),
+            )
     for row in items["risks"]:
         write_row(
             "risk", row["risk_id"], row["status"], row["severity"], row["title"],
@@ -876,6 +883,10 @@ def create_app(
     evidence_vault = EvidenceVault(
         settings.evidence_encryption_key, settings.evidence_encryption_key_id
     )
+    if configured_inventory() is not None and (
+        not settings.enforce_ai_application_registry or context_provider is not None
+    ):
+        raise ValueError("inventory requires the built-in registry enforcement provider")
     if context_provider is None:
         context_provider = AuthorizationContextProvider(
             store,
@@ -1996,7 +2007,7 @@ def create_app(
             raise HTTPException(
                 status_code=503, detail={"code": "governance_snapshot_unavailable"}
             ) from exc
-        return jsonable_encoder(_with_evidence_counts(snapshot))
+        return jsonable_encoder(_with_evidence_counts(snapshot, principal.tenant_id))
 
     @app.get("/v1/governance/report")
     def export_governance_report(
@@ -2059,7 +2070,7 @@ def create_app(
         # The event list is limited and concurrent exports can move its window.
         # Bind this response to its own decision, independently of the visible rows.
         snapshot = {
-            **_with_evidence_counts(snapshot),
+            **_with_evidence_counts(snapshot, principal.tenant_id),
             "export_authorization": {
                 "request_id": request_id(request),
                 "policy_revision": decision.policy_revision,

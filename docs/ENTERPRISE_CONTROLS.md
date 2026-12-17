@@ -24,6 +24,12 @@ Railway recorded a backup restore pass at 14:59:30 UTC. Historical key continuit
 
 ## Control crosswalk
 
+[CSA AICM v1.1 scope register](AICM_V1_1_SCOPE.csv) inventories 247 control IDs from the [CSA implementation guidelines](https://cloudsecurityalliance.org/artifacts/aicmv1-1-implementation-guidelines-for-cloud-service-providers-csp). The links below route evidence requests to related PACA++ objectives. They are thematic, many-to-one and do not convey compliance. Scope review depends on provider responsibility, deployment or optional capability. For physical facilities and endpoints, B3 is the infrastructure evidence contact. No row is exempt by default. The owner must determine applicability for the specific deployment, compare the full requirement with evidence, document exceptions and obtain independent sign-off before changing assessment.
+
+### Operating boundaries, 17 December 2026
+
+The Railway migration service now runs a read-only role audit using paca_runtime over verified TLS. Both administrative URL slots were cleared. It has no standing authority through those slots to apply DDL. Provision time-limited privileges separately for authorized maintenance. The runtime login is shared with the API and still needs isolation. The historical archive from 8 December 06:45 UTC failed authentication with the configured key. Preserve the ciphertext. Recover the original key via approved custody or obtain a known-good copy, then reconcile in isolation. A new backup passing does not close that exception.
+
 The matrix contains 39 project objectives. Map each to a specific external requirement before asserting coverage. Reference editions are NIST AI RMF 1.0, SP 800-218A, ISO/IEC 42001:2023, 27001:2022, 23894:2023, CSA AICM v1.1, OWASP LLM 2026 and agent controls where applicable. MITRE ATLAS provides threat scenarios. The stage column refers to the original six implementation stages.
 
 Record each run in a private evidence store with control ID, applicability rationale, accountable person, environment, commit, policy revision, artifact digest, UTC timestamp, expected and observed results, risk, exception expiry, remediation owner and deadline, reviewer and decision history. A missing result remains open. Never publish tenant records or tokens in the repository.
@@ -93,3 +99,11 @@ Inventory scope counts and review flags come from declared registry data. No dec
 Before live acceptance use an independently provisioned tenant pair and a separately approved synthetic workload. Record tenant-bound reads and blocked cross-tenant reads, allowed authorization, suspension before effect, revoked permit rejection and audit correlation. Keep the pending invoice application isolated. Require an independent evidence reviewer. Test point-in-time recovery on an isolated destination and measure failover before claiming continuity.
 
 The existing enterprise payment-card rule also covers numeric values under explicit card-number keys. This intentionally treats numeric placeholders in those fields as restricted. Generic identifiers and amounts retain their original type. This does not cover every possible field alias or supply semantic classification.
+
+## Deployment-owned component inventory
+
+PACA_COMPONENT_INVENTORY is optional JSON for one specific tenant. When enabled, missing entries in that tenant are denied. Other tenants retain existing registry and enterprise policy controls. The built-in context provider checks both authorization and execution against the trusted resource classification and registered provider, model and environment. No caller field can replace these inputs. Independent approval and OPA remain mandatory in the Railway profile. This does not intercept traffic outside the gateway.
+
+Use the schema in production_service/paca_service/inventory.py. Supply tenant and entries with application_id, provider, model, environment, expires (UTC), classes and components. Allowed labels are public, internal, confidential, restricted and regulated. Empty classes deny processing. Declare upstream nodes first, each with ref, kind, source handle, version, sha256 and depends_on. Only use non-secret handles visible to governance readers. Require a matching model node for any nonempty processing rule. Declarations are supplied by operators, not proof of artifact origin. Verify hashes and signatures separately. Roll out changes by reviewed restart. Recheck the graph after material changes and review open risks before expiry. Never invent a model digest for a fixture.
+
+Policy decision logs include outcome, duration and available request/trace context. No input payload or token is logged. Forward only to an approved receiver. No external SIEM or directory is configured by this change.

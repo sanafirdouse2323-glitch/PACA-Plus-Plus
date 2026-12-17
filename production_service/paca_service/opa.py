@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import logging
 import ssl
+import time
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
@@ -112,6 +114,19 @@ class OPAClient:
         )
 
     def evaluate(self, input_document: dict[str, Any]) -> PolicyDecision:
+        started = time.perf_counter()
+        outcome = "unavailable"
+        try:
+            result = self._request_decision(input_document)
+            outcome = "allowed" if result.allowed else "denied"
+            return result
+        finally:
+            logging.getLogger("paca_service").info(
+                "policy_decision_%s", outcome,
+                extra={"duration_ms": round((time.perf_counter() - started) * 1000, 3)},
+            )
+
+    def _request_decision(self, input_document: dict[str, Any]) -> PolicyDecision:
         headers = {}
         traceparent = child_traceparent_header()
         request_id = current_request_id()

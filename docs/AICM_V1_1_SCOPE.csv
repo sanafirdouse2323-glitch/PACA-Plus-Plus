@@ -1,0 +1,248 @@
+control_id,stage,related_objective,proposed_owner,applicability,assessment,evidence_topic
+A&A-01,6,B4,Independent reviewer,candidate,unverified,Resilience · independent assurance
+A&A-02,6,B4,Independent reviewer,candidate,unverified,Resilience · independent assurance
+A&A-03,6,G2,Risk owner,candidate,unverified,Governance · impact
+A&A-04,6,A4,Compliance owner,candidate,unverified,Regulatory scope
+A&A-05,6,B4,Independent reviewer,candidate,unverified,Resilience · independent assurance
+A&A-06,6,O1,Risk owner,candidate,unverified,Risk operations · oversight
+AIS-01,6,B4,Independent reviewer,candidate,unverified,Resilience · independent assurance
+AIS-02,5,S4,Release owner,candidate,unverified,Software dependencies
+AIS-03,5,S4,Release owner,candidate,unverified,Software dependencies
+AIS-04,5,S4,Release owner,candidate,unverified,Software dependencies
+AIS-05,5,S4,Release owner,candidate,unverified,Software dependencies
+AIS-06,5,S4,Release owner,candidate,unverified,Software dependencies
+AIS-07,5,S4,Release owner,candidate,unverified,Software dependencies
+AIS-08,2,R1,Gateway team,candidate,unverified,Runtime · consequential actions
+AIS-09,2,D1,Privacy owner,candidate,unverified,Data · sensitive content
+AIS-10,2,D1,Privacy owner,candidate,unverified,Data · sensitive content
+AIS-11,2,R2,Integration owner,scope review,unverified,Runtime · optional adapters
+AIS-12,5,S2,Release owner,candidate,unverified,Supply chain · release alignment
+AIS-13,2,R2,Integration owner,scope review,unverified,Runtime · optional adapters
+AIS-14,3,D4,Data owner,candidate,unverified,Retrieval and memory integrity
+AIS-15,2,D5,Gateway team,candidate,unverified,Indirect prompt injection
+BCR-01,4,B3,Cloud owner,candidate,unverified,Resilience · platform recovery
+BCR-02,4,B6,Continuity owner,candidate,unverified,Recovery objectives
+BCR-03,4,B6,Continuity owner,candidate,unverified,Recovery objectives
+BCR-04,4,B6,Continuity owner,candidate,unverified,Recovery objectives
+BCR-05,4,B3,Cloud owner,candidate,unverified,Resilience · platform recovery
+BCR-06,4,B6,Continuity owner,candidate,unverified,Recovery objectives
+BCR-07,6,O4,Operations,candidate,unverified,External escalation
+BCR-08,4,B2,Operations,candidate,unverified,Resilience · recovery
+BCR-09,4,B3,Cloud owner,candidate,unverified,Resilience · platform recovery
+BCR-10,4,B6,Continuity owner,candidate,unverified,Recovery objectives
+BCR-11,4,B8,Cloud owner,candidate,unverified,High availability
+CCC-01,5,S2,Release owner,candidate,unverified,Supply chain · release alignment
+CCC-02,5,S4,Release owner,candidate,unverified,Software dependencies
+CCC-03,5,S2,Release owner,candidate,unverified,Supply chain · release alignment
+CCC-04,5,S2,Release owner,candidate,unverified,Supply chain · release alignment
+CCC-05,6,G3,AI owner,candidate,unverified,Material change review
+CCC-06,5,S2,Release owner,candidate,unverified,Supply chain · release alignment
+CCC-07,6,G3,AI owner,candidate,unverified,Material change review
+CCC-08,6,G4,Risk owner,candidate,unverified,Retirement and exceptions
+CCC-09,2,R3,Gateway team,candidate,unverified,Policy outage
+CEK-01,1,I5,IAM team,candidate,unverified,Credential rollover
+CEK-02,1,I5,IAM team,candidate,unverified,Credential rollover
+CEK-03,2,D1,Privacy owner,candidate,unverified,Data · sensitive content
+CEK-04,1,I5,IAM team,candidate,unverified,Credential rollover
+CEK-05,1,I5,IAM team,candidate,unverified,Credential rollover
+CEK-06,1,I5,IAM team,candidate,unverified,Credential rollover
+CEK-07,1,I5,IAM team,candidate,unverified,Credential rollover
+CEK-08,1,I5,IAM team,candidate,unverified,Credential rollover
+CEK-09,1,I5,IAM team,candidate,unverified,Credential rollover
+CEK-10,1,I5,IAM team,candidate,unverified,Credential rollover
+CEK-11,1,I5,IAM team,candidate,unverified,Credential rollover
+CEK-12,1,I5,IAM team,candidate,unverified,Credential rollover
+CEK-13,1,I2,IAM team,candidate,unverified,Identity · revocation
+CEK-14,1,I5,IAM team,candidate,unverified,Credential rollover
+CEK-15,1,I5,IAM team,candidate,unverified,Credential rollover
+CEK-16,1,I2,IAM team,candidate,unverified,Identity · revocation
+CEK-17,1,I2,IAM team,candidate,unverified,Identity · revocation
+CEK-18,4,B5,Operations,candidate,unverified,Archive reconciliation
+CEK-19,6,O2,Operations,candidate,unverified,Risk operations · incident handling
+CEK-20,4,B5,Operations,candidate,unverified,Archive reconciliation
+CEK-21,1,I5,IAM team,candidate,unverified,Credential rollover
+DCS-01,4,B3,Infrastructure owner,scope review,request external evidence,Obtain scoped supplier or organization evidence
+DCS-02,4,B3,Infrastructure owner,scope review,request external evidence,Obtain scoped supplier or organization evidence
+DCS-03,4,B3,Infrastructure owner,scope review,request external evidence,Obtain scoped supplier or organization evidence
+DCS-04,4,B3,Infrastructure owner,scope review,request external evidence,Obtain scoped supplier or organization evidence
+DCS-05,4,B3,Infrastructure owner,scope review,request external evidence,Obtain scoped supplier or organization evidence
+DCS-06,4,B3,Infrastructure owner,scope review,request external evidence,Obtain scoped supplier or organization evidence
+DCS-07,4,B3,Infrastructure owner,scope review,request external evidence,Obtain scoped supplier or organization evidence
+DCS-08,4,B3,Infrastructure owner,scope review,request external evidence,Obtain scoped supplier or organization evidence
+DCS-09,4,B3,Infrastructure owner,scope review,request external evidence,Obtain scoped supplier or organization evidence
+DCS-10,4,B3,Infrastructure owner,scope review,request external evidence,Obtain scoped supplier or organization evidence
+DCS-11,4,B3,Infrastructure owner,scope review,request external evidence,Obtain scoped supplier or organization evidence
+DCS-12,4,B3,Infrastructure owner,scope review,request external evidence,Obtain scoped supplier or organization evidence
+DCS-13,4,B3,Infrastructure owner,scope review,request external evidence,Obtain scoped supplier or organization evidence
+DCS-14,4,B3,Infrastructure owner,scope review,request external evidence,Obtain scoped supplier or organization evidence
+DCS-15,4,B3,Infrastructure owner,scope review,request external evidence,Obtain scoped supplier or organization evidence
+DCS-16,4,B3,Infrastructure owner,scope review,request external evidence,Obtain scoped supplier or organization evidence
+DCS-17,4,B3,Infrastructure owner,scope review,request external evidence,Obtain scoped supplier or organization evidence
+DCS-18,4,B3,Infrastructure owner,scope review,request external evidence,Obtain scoped supplier or organization evidence
+DSP-01,3,D2,Data owner,candidate,unverified,Data · context and retention
+DSP-02,3,D2,Data owner,candidate,unverified,Data · context and retention
+DSP-03,5,S1,Release owner,candidate,unverified,Supply chain · AI inventory
+DSP-04,2,D3,Privacy owner,candidate,unverified,Classification and egress
+DSP-05,2,D3,Privacy owner,candidate,unverified,Classification and egress
+DSP-06,2,G1,AI owner,candidate,unverified,Governance · inventory and approvals
+DSP-07,2,D1,Privacy owner,candidate,unverified,Data · sensitive content
+DSP-08,3,D2,Data owner,candidate,unverified,Data · context and retention
+DSP-09,6,G2,Risk owner,candidate,unverified,Governance · impact
+DSP-10,2,D3,Privacy owner,candidate,unverified,Classification and egress
+DSP-11,3,I3,Database owner,candidate,unverified,Identity · tenant boundaries
+DSP-12,2,D3,Privacy owner,candidate,unverified,Classification and egress
+DSP-13,5,S3,Release owner,candidate,unverified,Model and dataset integrity
+DSP-14,2,D3,Privacy owner,candidate,unverified,Classification and egress
+DSP-15,3,D2,Data owner,candidate,unverified,Data · context and retention
+DSP-16,3,D2,Data owner,candidate,unverified,Data · context and retention
+DSP-17,2,D1,Privacy owner,candidate,unverified,Data · sensitive content
+DSP-18,6,O4,Operations,candidate,unverified,External escalation
+DSP-19,6,A4,Compliance owner,candidate,unverified,Regulatory scope
+DSP-20,5,S3,Release owner,candidate,unverified,Model and dataset integrity
+DSP-21,3,D4,Data owner,candidate,unverified,Retrieval and memory integrity
+DSP-22,3,D2,Data owner,candidate,unverified,Data · context and retention
+DSP-23,3,D4,Data owner,candidate,unverified,Retrieval and memory integrity
+DSP-24,2,D3,Privacy owner,candidate,unverified,Classification and egress
+GRC-01,2,G1,AI owner,candidate,unverified,Governance · inventory and approvals
+GRC-02,6,O1,Risk owner,candidate,unverified,Risk operations · oversight
+GRC-03,6,A4,Compliance owner,candidate,unverified,Regulatory scope
+GRC-04,6,G4,Risk owner,candidate,unverified,Retirement and exceptions
+GRC-05,6,A4,Compliance owner,candidate,unverified,Regulatory scope
+GRC-06,2,G1,AI owner,candidate,unverified,Governance · inventory and approvals
+GRC-07,2,G1,AI owner,candidate,unverified,Governance · inventory and approvals
+GRC-08,6,A4,Compliance owner,candidate,unverified,Regulatory scope
+GRC-09,2,G1,AI owner,candidate,unverified,Governance · inventory and approvals
+GRC-10,6,G2,Risk owner,candidate,unverified,Governance · impact
+GRC-11,6,G2,Risk owner,candidate,unverified,Governance · impact
+GRC-12,6,O1,Risk owner,candidate,unverified,Risk operations · oversight
+GRC-13,6,G2,Risk owner,candidate,unverified,Governance · impact
+GRC-14,6,G2,Risk owner,candidate,unverified,Governance · impact
+GRC-15,2,R4,Business owner,candidate,unverified,High-impact review
+HRS-01,1,I4,HR,scope review,request external evidence,Obtain scoped supplier or organization evidence
+HRS-02,2,G1,HR,scope review,request external evidence,Obtain scoped supplier or organization evidence
+HRS-03,1,I4,HR,scope review,request external evidence,Obtain scoped supplier or organization evidence
+HRS-04,1,I4,HR,scope review,request external evidence,Obtain scoped supplier or organization evidence
+HRS-05,1,I4,HR,scope review,request external evidence,Obtain scoped supplier or organization evidence
+HRS-06,1,I4,HR,scope review,request external evidence,Obtain scoped supplier or organization evidence
+HRS-07,1,I4,HR,scope review,request external evidence,Obtain scoped supplier or organization evidence
+HRS-08,1,I4,HR,scope review,request external evidence,Obtain scoped supplier or organization evidence
+HRS-09,1,I4,HR,scope review,request external evidence,Obtain scoped supplier or organization evidence
+HRS-10,6,A4,HR,scope review,request external evidence,Obtain scoped supplier or organization evidence
+HRS-11,6,G2,HR,scope review,request external evidence,Obtain scoped supplier or organization evidence
+HRS-12,3,D2,HR,scope review,request external evidence,Obtain scoped supplier or organization evidence
+HRS-13,6,A4,HR,scope review,request external evidence,Obtain scoped supplier or organization evidence
+HRS-14,6,G2,HR,scope review,request external evidence,Obtain scoped supplier or organization evidence
+HRS-15,2,G1,HR,scope review,request external evidence,Obtain scoped supplier or organization evidence
+IAM-01,1,I1,IAM team,candidate,unverified,Identity · user and workload authentication
+IAM-02,1,I5,IAM team,candidate,unverified,Credential rollover
+IAM-03,1,I4,IAM team,candidate,unverified,Joiner and leaver lifecycle
+IAM-04,2,R4,Business owner,candidate,unverified,High-impact review
+IAM-05,3,I3,Database owner,candidate,unverified,Identity · tenant boundaries
+IAM-06,1,I4,IAM team,candidate,unverified,Joiner and leaver lifecycle
+IAM-07,1,I2,IAM team,candidate,unverified,Identity · revocation
+IAM-08,1,I4,IAM team,candidate,unverified,Joiner and leaver lifecycle
+IAM-09,3,I3,Database owner,candidate,unverified,Identity · tenant boundaries
+IAM-10,3,B1,Database owner,candidate,unverified,Resilience · schema
+IAM-11,1,I4,IAM team,candidate,unverified,Joiner and leaver lifecycle
+IAM-12,1,I1,IAM team,candidate,unverified,Identity · user and workload authentication
+IAM-13,1,I1,IAM team,candidate,unverified,Identity · user and workload authentication
+IAM-14,1,I5,IAM team,candidate,unverified,Credential rollover
+IAM-15,2,R1,Gateway team,candidate,unverified,Runtime · consequential actions
+IAM-16,3,D4,Data owner,candidate,unverified,Retrieval and memory integrity
+IAM-17,2,D1,Privacy owner,candidate,unverified,Data · sensitive content
+IAM-18,2,R2,Integration owner,scope review,unverified,Runtime · optional adapters
+IPY-01,5,S5,Integration owner,scope review,unverified,Connector and prompt changes
+IPY-02,4,B8,Cloud owner,scope review,unverified,High availability
+IPY-03,5,S5,Integration owner,scope review,unverified,Connector and prompt changes
+IPY-04,6,A4,Compliance owner,scope review,unverified,Regulatory scope
+I&S-01,4,B3,Cloud owner,candidate,unverified,Resilience · platform recovery
+I&S-02,4,B8,Cloud owner,candidate,unverified,High availability
+I&S-03,3,I3,Database owner,candidate,unverified,Identity · tenant boundaries
+I&S-04,5,S2,Release owner,candidate,unverified,Supply chain · release alignment
+I&S-05,5,S2,Release owner,candidate,unverified,Supply chain · release alignment
+I&S-06,3,I3,Database owner,candidate,unverified,Identity · tenant boundaries
+I&S-07,3,B1,Database owner,candidate,unverified,Resilience · schema
+I&S-08,4,B3,Cloud owner,candidate,unverified,Resilience · platform recovery
+I&S-09,6,O3,Operations,candidate,unverified,Internal monitor failure
+LOG-01,6,A2,Operations,candidate,unverified,Audit · tracing
+LOG-02,6,A1,Audit owner,candidate,unverified,Audit · report correlation
+LOG-03,6,O3,Operations,candidate,unverified,Internal monitor failure
+LOG-04,6,A1,Audit owner,candidate,unverified,Audit · report correlation
+LOG-05,6,O3,Operations,candidate,unverified,Internal monitor failure
+LOG-06,6,A2,Operations,candidate,unverified,Audit · tracing
+LOG-07,6,A2,Operations,candidate,unverified,Audit · tracing
+LOG-08,2,D1,Privacy owner,candidate,unverified,Data · sensitive content
+LOG-09,6,A1,Audit owner,candidate,unverified,Audit · report correlation
+LOG-10,6,A1,Audit owner,candidate,unverified,Audit · report correlation
+LOG-11,1,I5,IAM team,candidate,unverified,Credential rollover
+LOG-12,6,A2,Operations,candidate,unverified,Audit · tracing
+LOG-13,1,I1,IAM team,candidate,unverified,Identity · user and workload authentication
+LOG-14,6,O3,Operations,candidate,unverified,Internal monitor failure
+LOG-15,2,D1,Privacy owner,candidate,unverified,Data · sensitive content
+LOG-16,2,D1,Privacy owner,candidate,unverified,Data · sensitive content
+MDS-01,5,S3,Release owner,scope review,unverified,Model and dataset integrity
+MDS-02,5,S3,Release owner,scope review,unverified,Model and dataset integrity
+MDS-03,5,S3,Release owner,scope review,unverified,Model and dataset integrity
+MDS-04,5,S3,Release owner,scope review,unverified,Model and dataset integrity
+MDS-05,5,S3,Release owner,scope review,unverified,Model and dataset integrity
+MDS-06,6,B4,Independent reviewer,scope review,unverified,Resilience · independent assurance
+MDS-07,2,D5,Gateway team,scope review,unverified,Indirect prompt injection
+MDS-08,5,S3,Release owner,scope review,unverified,Model and dataset integrity
+MDS-09,5,S3,Release owner,scope review,unverified,Model and dataset integrity
+MDS-10,6,O3,Operations,scope review,unverified,Internal monitor failure
+MDS-11,2,R3,Gateway team,scope review,unverified,Policy outage
+MDS-12,5,S3,Release owner,scope review,unverified,Model and dataset integrity
+MDS-13,5,S3,Release owner,scope review,unverified,Model and dataset integrity
+SEF-01,6,O2,Operations,candidate,unverified,Risk operations · incident handling
+SEF-02,6,O2,Operations,candidate,unverified,Risk operations · incident handling
+SEF-03,6,O2,Operations,candidate,unverified,Risk operations · incident handling
+SEF-04,6,O2,Operations,candidate,unverified,Risk operations · incident handling
+SEF-05,6,O2,Operations,candidate,unverified,Risk operations · incident handling
+SEF-06,6,O2,Operations,candidate,unverified,Risk operations · incident handling
+SEF-07,6,O2,Operations,candidate,unverified,Risk operations · incident handling
+SEF-08,6,O4,Operations,candidate,unverified,External escalation
+SEF-09,6,O2,Operations,candidate,unverified,Risk operations · incident handling
+SEF-10,6,O4,Operations,candidate,unverified,External escalation
+STA-01,5,S1,Release owner,candidate,unverified,Supply chain · AI inventory
+STA-02,5,S1,Release owner,candidate,unverified,Supply chain · AI inventory
+STA-03,5,S1,Release owner,candidate,unverified,Supply chain · AI inventory
+STA-04,5,S1,Release owner,candidate,unverified,Supply chain · AI inventory
+STA-05,5,S1,Release owner,candidate,unverified,Supply chain · AI inventory
+STA-06,5,S1,Release owner,candidate,unverified,Supply chain · AI inventory
+STA-07,5,S1,Release owner,candidate,unverified,Supply chain · AI inventory
+STA-08,5,S1,Release owner,candidate,unverified,Supply chain · AI inventory
+STA-09,5,S1,Release owner,candidate,unverified,Supply chain · AI inventory
+STA-10,5,S3,Release owner,candidate,unverified,Model and dataset integrity
+STA-11,5,S3,Release owner,candidate,unverified,Model and dataset integrity
+STA-12,5,S3,Release owner,candidate,unverified,Model and dataset integrity
+STA-13,6,A4,Compliance owner,candidate,unverified,Regulatory scope
+STA-14,5,S5,Integration owner,candidate,unverified,Connector and prompt changes
+STA-15,2,G1,AI owner,candidate,unverified,Governance · inventory and approvals
+STA-16,5,S3,Release owner,candidate,unverified,Model and dataset integrity
+TVM-01,5,S4,Release owner,candidate,unverified,Software dependencies
+TVM-02,5,S4,Release owner,candidate,unverified,Software dependencies
+TVM-03,5,S4,Release owner,candidate,unverified,Software dependencies
+TVM-04,6,B4,Independent reviewer,candidate,unverified,Resilience · independent assurance
+TVM-05,5,S4,Release owner,candidate,unverified,Software dependencies
+TVM-06,5,S4,Release owner,candidate,unverified,Software dependencies
+TVM-07,6,B4,Independent reviewer,candidate,unverified,Resilience · independent assurance
+TVM-08,5,S4,Release owner,candidate,unverified,Software dependencies
+TVM-09,5,S4,Release owner,candidate,unverified,Software dependencies
+TVM-10,6,O2,Operations,candidate,unverified,Risk operations · incident handling
+TVM-11,5,S4,Release owner,candidate,unverified,Software dependencies
+TVM-12,5,S4,Release owner,candidate,unverified,Software dependencies
+TVM-13,2,D5,Gateway team,candidate,unverified,Indirect prompt injection
+UEM-01,4,B3,Infrastructure owner,scope review,request external evidence,Obtain scoped supplier or organization evidence
+UEM-02,4,B3,Infrastructure owner,scope review,request external evidence,Obtain scoped supplier or organization evidence
+UEM-03,4,B3,Infrastructure owner,scope review,request external evidence,Obtain scoped supplier or organization evidence
+UEM-04,4,B3,Infrastructure owner,scope review,request external evidence,Obtain scoped supplier or organization evidence
+UEM-05,4,B3,Infrastructure owner,scope review,request external evidence,Obtain scoped supplier or organization evidence
+UEM-06,4,B3,Infrastructure owner,scope review,request external evidence,Obtain scoped supplier or organization evidence
+UEM-07,4,B3,Infrastructure owner,scope review,request external evidence,Obtain scoped supplier or organization evidence
+UEM-08,4,B3,Infrastructure owner,scope review,request external evidence,Obtain scoped supplier or organization evidence
+UEM-09,4,B3,Infrastructure owner,scope review,request external evidence,Obtain scoped supplier or organization evidence
+UEM-10,4,B3,Infrastructure owner,scope review,request external evidence,Obtain scoped supplier or organization evidence
+UEM-11,4,B3,Infrastructure owner,scope review,request external evidence,Obtain scoped supplier or organization evidence
+UEM-12,4,B3,Infrastructure owner,scope review,request external evidence,Obtain scoped supplier or organization evidence
+UEM-13,4,B3,Infrastructure owner,scope review,request external evidence,Obtain scoped supplier or organization evidence
+UEM-14,4,B3,Infrastructure owner,scope review,request external evidence,Obtain scoped supplier or organization evidence
