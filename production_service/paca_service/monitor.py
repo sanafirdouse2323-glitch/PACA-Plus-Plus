@@ -8,6 +8,10 @@ from contextlib import contextmanager
 from threading import Event, Thread
 from uuid import uuid4
 
+import psycopg
+
+from .tenant_context import TenantContextError
+
 logger = logging.getLogger("paca_service")
 
 
@@ -18,7 +22,7 @@ def evaluate(store, tenant):
             tenant_id=tenant, actor_subject="service:internal-alert-monitor",
             request_id=correlation, threshold=5, window_seconds=300,
         )
-    except Exception:
+    except (psycopg.Error, TenantContextError, OSError, ValueError, RuntimeError):
         logger.error("internal_monitor_failed request_id=%s", correlation)
         return False
     logger.info("internal_monitor_ok changed=%d request_id=%s", changed, correlation)

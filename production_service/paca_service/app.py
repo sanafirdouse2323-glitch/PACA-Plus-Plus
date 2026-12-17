@@ -18,7 +18,6 @@ from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from .monitor import internal_monitor
 from .adapters import (
     AdapterNotFound,
     AdapterRouter,
@@ -52,6 +51,7 @@ from .evidence_vault import (
 from .governance_console import create_governance_console_router
 from .http_boundary import RequestBoundaryMiddleware
 from .metrics import render_prometheus_metrics
+from .monitor import internal_monitor
 from .opa import OPAClient, PolicyEngineUnavailable
 from .security import InvalidCanonicalValue, canonical_digest
 from .security_analyst import AnalystConfig, SecurityAnalyst
