@@ -1,0 +1,54 @@
+import json
+from uuid import uuid4
+
+import pytest
+
+from paca_service.assurance import registry_review
+from paca_service.inventory import configured_inventory, restriction
+
+
+@pytest.fixture(autouse=True)
+def clear_inventory():
+    configured_inventory.cache_clear()
+    yield
+    configured_inventory.cache_clear()
+
+
+def test_inventory_boundary(monkeypatch):
+    app = {"application_id": str(uuid4()), "provider": "example", "model": "model1", "environment": "test"}
+    node = {"ref": "data", "kind": "dataset", "source": "internal", "version": "v1", "sha256": "a" * 64}
+    model = {**node, "kind": "model", "ref": "model1", "depends_on": ["data"]}
+    entry = {**app, "expires": "2099-01-01T00:00:00Z", "classes": ["internal"], "components": [node, model]}
+
+    def install():
+        configured_inventory.cache_clear()
+        monkeypatch.setenv("PACA_COMPONENT_INVENTORY", json.dumps({"tenant": "alpha", "entries": [entry]}))
+
+    install()
+    attrs = {"classification": "internal"}
+    assert restriction("alpha", app, attrs) is None
+    assert restriction("alpha", app, {}) == "resource_classification_denied"
+    assert restriction("alpha", app, {"classification": "regulated"}) == "resource_classification_denied"
+    assert restriction("alpha", dict(app, provider="other"), attrs) == "provider_binding_mismatch"
+    assert restriction("alpha", dict(app, application_id=str(uuid4())), attrs) == "inventory_missing"
+    snapshot = {"summary": {}, "items": {"applications": [app]}}
+    assert registry_review(snapshot, "beta")["components"][0]["dependencies"] == []
+    assert registry_review(snapshot, "alpha")["components"][0]["dependencies"][1]["depends_on"] == ["data"]
+    entry["expires"] = "2000-01-01T00:00:00Z"
+    install()
+    assert restriction("alpha", app, attrs) == "inventory_review_expired"
+    entry["components"] = [model, node]
+    install()
+    with pytest.raises(RuntimeError, match="invalid component inventory"):
+        configured_inventory()
+
+
+def test_pending_entry_and_overdue_review(monkeypatch):
+    app = {"application_id": str(uuid4()), "provider": "demo", "model": "sample", "environment": "test"}
+    risk = {"application_id": app["application_id"], "risk_id": "r", "review_due_at": "2001-01-01T00:00:00Z"}
+    entry = {**app, "expires": "2099-01-01T00:00:00Z", "classes": [], "components": []}
+    monkeypatch.setenv("PACA_COMPONENT_INVENTORY", json.dumps({"tenant": "demo", "entries": [entry]}))
+    assert restriction("demo", app, {"classification": "public"}) == "resource_classification_denied"
+    snapshot = {"summary": {}, "items": {"applications": [app], "risks": [risk]}}
+    flags = registry_review(snapshot, "demo")["components"][0]["review_flags"]
+    assert {"risk_reassessment_due", "processing_disabled", "no_components_declared"} <= set(flags)

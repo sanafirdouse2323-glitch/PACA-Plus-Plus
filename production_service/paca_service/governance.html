@@ -204,7 +204,7 @@
       <div class="tablewrap"><table><thead><tr><th>Application</th><th>Provider / model</th><th>Declared scopes / review</th><th>Registry source / created</th><th>Environment</th><th>Owner</th><th>Status</th><th>Updated</th></tr></thead><tbody id="applicationsBody"><tr><td colspan="8" class="empty">Connect to load applications.</td></tr></tbody></table></div>
       <h3>Registry review</h3>
       <p class="description">Visible links only. A registry digest identifies metadata changes. It cannot establish model integrity or grant approval.</p>
-      <div class="tablewrap"><table><thead><tr><th>Application ID</th><th>Risks / tasks / evidence</th><th>Review flags</th><th>Registry SHA-256</th></tr></thead><tbody id="reviewBody"></tbody></table></div>
+      <div class="tablewrap"><table><thead><tr><th>Application ID</th><th>Risks / tasks / evidence</th><th>Declared dependencies</th><th>Review flags</th><th>Registry SHA-256</th></tr></thead><tbody id="reviewBody"></tbody></table></div>
     </section>
   </section>
 
@@ -326,7 +326,7 @@
       $(id).replaceChildren(empty);
     }
     const tables = [
-      ["reviewBody", 4], ["applicationsBody", 8], ["risksBody", 7], ["mitigationsBody", 7],
+      ["reviewBody", 5], ["applicationsBody", 8], ["risksBody", 7], ["mitigationsBody", 7],
       ["mitigationEvidenceBody", 10], ["alertsBody", 6], ["incidentsBody", 6], ["eventsBody", 8]
     ];
     for (const [id, span] of tables) {
@@ -418,13 +418,17 @@
     const review = snapshot.registry_review;
     const components = review?.components || [];
     setText("reviewSummary", review ? "Registry review · " + components.length +
-      " visible applications · " + (review.all_governance_rows_visible ? "All four governance lists loaded." :
+      (components.length === 1 ? " visible application · " : " visible applications · ") + (review.all_governance_rows_visible ? "All four governance lists loaded." :
       "Limited view. Some linked records may be missing.") +
       " Registry hashes cover metadata only. Verify model lineage and data classification separately." :
       "Registry review unavailable.");
     renderTable("reviewBody", components, [
       {value:r => r.registry_record.application_id},
       {value:r => r.risk_ids.length + " / " + r.mitigation_ids.length + " / " + r.evidence_ids.length},
+      {value:r => (r.dependencies || []).map(node =>
+        node.kind + " " + node.ref + " @ " + node.version + " from " + node.source +
+        (node.depends_on.length ? " uses " + node.depends_on.join(", ") : "")
+      ).join(" · ") || "No dependency records"},
       {value:r => r.review_flags.map(flag => flag.replaceAll("_", " ")).join(" · ")},
       {value:r => r.registry_sha256}
     ]);

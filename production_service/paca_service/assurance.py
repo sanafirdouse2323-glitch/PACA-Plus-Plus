@@ -3,10 +3,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+from datetime import UTC, datetime
 from typing import Any
 
+from .inventory import declaration
 
-def registry_review(snapshot: dict[str, Any]) -> dict[str, Any]:
+
+def registry_review(snapshot: dict[str, Any], tenant: str = "") -> dict[str, Any]:
     items = snapshot.get("items", {})
     sections = ("applications", "risks", "mitigations", "mitigation_evidence")
     complete = all(
@@ -32,6 +35,29 @@ def registry_review(snapshot: dict[str, Any]) -> dict[str, Any]:
         }
         encoded = json.dumps(record, sort_keys=True, separators=(",", ":")).encode("utf-8")
         flags = ["model_lineage_unverified", "data_classification_unverified"]
+        entry = declaration(tenant, app)
+        if entry is None:
+            flags.append("component_inventory_missing")
+        else:
+            if not entry.components:
+                flags.append("no_components_declared")
+            if not entry.classes:
+                flags.append("processing_disabled")
+            if entry.expires <= datetime.now(UTC):
+                flags.append("inventory_review_expired")
+            if any(app.get(k) != getattr(entry, k) for k in ("provider", "model", "environment")):
+                flags.append("provider_binding_mismatch")
+        for risk in risks:
+            if risk.get("status") in ("accepted", "closed"):
+                continue
+            try:
+                due = datetime.fromisoformat(str(risk.get("review_due_at")))
+                if due <= datetime.now(UTC):
+                    flags.append("risk_reassessment_due")
+                    break
+            except (TypeError, ValueError):
+                flags.append("review_date_missing")
+                break
         if not complete:
             flags.append("limited_snapshot")
         if app.get("status") != "approved":
@@ -48,6 +74,9 @@ def registry_review(snapshot: dict[str, Any]) -> dict[str, Any]:
             "registry_record": record, "registry_sha256": hashlib.sha256(encoded).hexdigest(),
             "risk_ids": sorted(risk_ids), "mitigation_ids": sorted(t for _, t in pairs),
             "evidence_ids": sorted(str(e["evidence_id"]) for e in evidence),
+            "dependencies": [node.model_dump(mode="json") for node in entry.components] if entry else [],
+            "inventory_expires": entry.expires.isoformat() if entry else None,
+            "permitted_classes": list(entry.classes) if entry else None,
             "review_flags": flags,
         })
     return {"schema": "paca.registry-review.v1", "all_governance_rows_visible": complete,

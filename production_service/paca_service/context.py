@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any, Protocol
 
 from .auth import Principal
+from .inventory import restriction
 
 
 class ResourceNotFound(LookupError):
@@ -109,6 +110,10 @@ class AuthorizationContextProvider:
         attributes = row.get("attributes") or {}
         if not isinstance(attributes, dict):
             raise TypeError("resource_attributes_invalid")
+        if self.enforce_ai_application_registry:
+            denied = restriction(principal.tenant_id, application, attributes)
+            if denied:
+                raise WorkloadNotApproved(denied)
         return {
             "principal": {
                 "id": principal.subject,
