@@ -1,5 +1,7 @@
 # PACA++ security baseline and hardening roadmap
 
+> Dates, commit IDs and deployment observations below describe historical checks. Before applying changes, compare the saved source pins and active deployments for the API, OPA, migration runner and backup runner with the approved release. Check the backup schedule and restore evidence separately.
+
 **Scope:** this document covers this repository only: the FastAPI production-service gateway, PostgreSQL tenant-isolation implementation, Python reference prototype and its guarded agent runtime, the limited top-level compiler experiment, the separately packaged experimental legacy policy engine, and the host-side client in `agent/`. It does not describe or import the separate `PACA-Plus-Plus-New` implementation.
 
 ## Implementation and deployment snapshot — 11 December 2026
