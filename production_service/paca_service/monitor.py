@@ -5,7 +5,7 @@ import logging
 import os
 import re
 from contextlib import contextmanager
-from threading import Event, Thread
+from threading import Event, Thread, Timer
 from uuid import uuid4
 
 import psycopg
@@ -27,6 +27,17 @@ def evaluate(store, tenant):
         return False
     logger.info("internal_monitor_ok changed=%d request_id=%s", changed, correlation)
     return True
+
+
+def checked_cycle(store, tenant):
+    """Report a stalled evaluation without starting a competing database call."""
+    timer = Timer(90, logger.error, args=("internal_monitor_stalled",))
+    timer.daemon = True
+    timer.start()
+    try:
+        return evaluate(store, tenant)
+    finally:
+        timer.cancel()
 
 
 @contextmanager
@@ -54,8 +65,16 @@ def internal_monitor(store):
                     logger.error("internal_monitor_lock_failed")
                     stop.wait(60)
                     continue
+                failures = 0
                 while not stop.is_set():
-                    evaluate(store, tenant)
+                    if checked_cycle(store, tenant):
+                        if failures:
+                            logger.info("internal_monitor_recovered failures=%d", failures)
+                        failures = 0
+                    else:
+                        failures += 1
+                        if failures == 3:
+                            logger.error("internal_monitor_degraded consecutive_failures=3")
                     stop.wait(60)
 
     worker = Thread(target=run, name="internal-alert-monitor", daemon=True)
