@@ -170,6 +170,7 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
     assert len({principal.subject, fraud_principal.subject, document_principal.subject}) == 3
 
     resource_id = "oidc-e2e-" + uuid.uuid4().hex
+    other_id = resource_id + "-tenant-b"
     denied_resource_id = resource_id + "-wrong-owner"
     fraud_resource_id = resource_id + "-fraud"
     relative_path = "oidc-e2e-" + uuid.uuid4().hex + ".txt"
@@ -218,6 +219,16 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                     "data_scopes": ["fraud-records"],
                 }),
             ),
+        )
+
+        admin.execute(
+            """
+            INSERT INTO protected_resources
+                (tenant_id, resource_id, owner_id, kind, status, attributes)
+            VALUES (%s, %s, %s, 'file', 'active', %s)
+            """,
+            (other_principal.tenant_id, other_id, other_principal.subject,
+             Jsonb({"relative_path": other_id + ".txt"})),
         )
 
     context_key = bytes.fromhex(os.environ["PACA_TENANT_CONTEXT_HMAC_KEY"])
@@ -288,6 +299,13 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                 latency_ms=(time.perf_counter() - started) * 1000,
             )
             assert cross_tenant.status_code == 404, cross_tenant.text
+            reverse = client.post(
+                "/v1/authorizations", headers=auth_headers,
+                json={"action": "file.read", "resource_id": other_id, "arguments": {}},
+            )
+            assert reverse.status_code == 404
+            assert other_principal.subject not in reverse.text
+            assert "permit_id" not in reverse.text
 
             allowed_started = time.perf_counter()
             authorization = client.post(
@@ -1683,4 +1701,8 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
             admin.execute(
                 "DELETE FROM protected_resources WHERE tenant_id = %s AND resource_id IN (%s, %s, %s)",
                 (principal.tenant_id, resource_id, denied_resource_id, fraud_resource_id),
+            )
+            admin.execute(
+                "DELETE FROM protected_resources WHERE tenant_id = %s AND resource_id = %s",
+                (other_principal.tenant_id, other_id),
             )
