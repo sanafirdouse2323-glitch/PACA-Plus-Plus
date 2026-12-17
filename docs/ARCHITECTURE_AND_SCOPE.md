@@ -1,5 +1,7 @@
 # PACA++ architecture and scope contract
 
+> **17 December 2026** — [Current verification record](ENTERPRISE_CONTROLS.md) supersedes older deployment snapshots. Release 658e20d demonstrated synthetic application registration, risk recording and populated recovery. Application approval remains pending.
+
 > **16 December 2026 · Evidence baseline** — The production prototype at `4b9b2791a9f7b627cc4c975f36738885a5fe9d31` supersedes the deployment observations dated 15 December. The API and OPA were online. Backup and migration runner deployments succeeded. The latest migration preflight had writes disabled. Historical maintenance, failed OPA and pending patch references below describe earlier observations. See the [control matrix and verification record](ENTERPRISE_CONTROLS.md) for acceptance limits. Agent adapters remain optional.
 
 This document is the repository-level source of truth for product positioning and implementation boundaries. Package-specific READMEs and threat models add detail; they must not be read as merging separate implementations.

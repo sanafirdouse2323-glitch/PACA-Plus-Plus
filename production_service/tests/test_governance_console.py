@@ -78,8 +78,10 @@ def test_governance_console_is_same_origin_no_store_and_nonce_protected():
     assert "function clearSnapshotView()" in html
     assert "if (nextToken !== state.token) clearSnapshotView()" in html
     assert "Not available in this console:" in html
-    assert "This console displays read-only metadata only" in html
-    assert "it does not change tasks, verify evidence or retrieve source artefacts" in html
+    assert 'id="planExercise"' in html
+    assert 'requestJson("/v1/alerts/evaluate"' in html
+    assert 'crypto.subtle.digest("SHA-256"' in html
+    assert "This console cannot verify evidence or retrieve source artefacts" in html
 
 
 def test_dashboard_login_restricts_the_issuer_and_escapes_configuration(monkeypatch):

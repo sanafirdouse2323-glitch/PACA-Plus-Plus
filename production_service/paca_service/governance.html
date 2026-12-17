@@ -186,6 +186,8 @@
       <button id="registerExercise" type="button" disabled>Register synthetic application</button>
       <label for="exerciseSelect">Synthetic application</label>
       <select id="exerciseSelect" disabled><option value="">Choose a demo record</option></select>
+      <button id="planExercise" type="button" disabled>Plan treatment and submit scope evidence</button>
+      <p class="description">For a pending invoice fixture with a disclosure risk, start mitigation, set a 30-day review if undated, create an open task and hash the observed registry fields. No approval or verification is granted. Steps save separately. Refresh after interruption.</p>
       <button id="riskExercise" type="button" disabled>Record synthetic disclosure risk</button>
       <p class="description">The exercise risk uses likelihood 2 and impact 3. No actual disclosure is reported. Review the record and enter a rationale before a decision. Revocation is permanent.</p>
       <label for="exerciseDecision">Review decision</label>
@@ -221,6 +223,13 @@
   </section>
 
   <section id="view-alerts" class="view" hidden>
+    <section class="panel">
+      <h2>Internal alert evaluation</h2>
+      <p class="description">Check authorization denials in this tenant over the last five minutes. The threshold is five. Repeating checks require an open dashboard and an active security session. No external notifications.</p>
+      <button type="button" id="evaluateNow" disabled>Evaluate internal alerts</button>
+      <button type="button" id="repeatChecks" disabled>Start five-minute checks</button>
+      <p role="status" id="checkStatus">Checks paused</p>
+    </section>
     <section class="panel">
       <h2>Security alerts</h2>
       <p class="description">Alert evaluation is currently operator-invoked through the authenticated API; this view does not imply continuous SIEM monitoring.</p>
@@ -258,7 +267,7 @@
   <section class="panel">
     <h2>Prototype capability boundaries</h2>
     <p class="description">This interface exposes only capabilities backed by the current production-service APIs.</p>
-    <div class="boundary"><strong>Not available in this console:</strong> policy authoring and lifecycle administration, policy assignment by department/environment, general-purpose data classification and loss prevention, enterprise user/department administration, automatic incident creation from alerts, continuous scheduled alerting, and a full compliance evidence package. <strong>Backend/API boundary:</strong> mitigation tasks and evidence can be created, updated and independently reviewed through authenticated APIs. This console displays read-only metadata only; it does not change tasks, verify evidence or retrieve source artefacts.</div>
+    <div class="boundary"><strong>Not available in this console:</strong> policy authoring and lifecycle administration, policy assignment by department/environment, general-purpose data classification and loss prevention, enterprise user/department administration, automatic incident creation from alerts, unattended alerting, and a full compliance evidence package. <strong>Backend/API boundary:</strong> mitigation tasks and evidence can be created, updated and independently reviewed through authenticated APIs. The synthetic exercise can create tasks and submit scope observations. This console cannot verify evidence or retrieve source artefacts.</div>
   </section>
   <footer id="footer">PACA++ prototype · Use synthetic test identities and data. A successful dashboard response is not a security certification or production-readiness assessment.</footer>
 </main>
@@ -283,6 +292,7 @@
   }
   function setBusy(value) {
     state.busy = value;
+    $("evaluateNow").disabled = $("repeatChecks").disabled = value || !state.snapshot || !state.token;
     exerciseButtons();
     $("enterpriseLogin").disabled = value;
     $("connectButton").disabled = value;
@@ -296,6 +306,8 @@
   function clearSnapshotView() {
     setText("recordCoverage", "Load a snapshot to check record coverage.");
     state.snapshot = null;
+    stopChecks();
+    $("evaluateNow").disabled = $("repeatChecks").disabled = true;
     resetExercise();
     exerciseButtons();
     for (const id of [
@@ -498,9 +510,53 @@
     $("registerExercise").disabled = disabled || $("exerciseSelect").options.length > 1;
     $("exerciseSelect").disabled = disabled;
     $("reviewExercise").disabled = disabled || !$("exerciseSelect").value;
+    $("planExercise").disabled = disabled || !$("exerciseSelect").value;
     $("riskExercise").disabled = disabled || !$("exerciseSelect").value ||
       (state.snapshot.items.risks || []).some(r => r.application_id === $("exerciseSelect").value &&
         r.title === "Synthetic · Invoice disclosure");
+  }
+  async function planExercise(app, post) {
+    const candidates = state.snapshot.items.risks.filter(r => r.application_id === app.application_id &&
+      r.title === "Synthetic · Invoice disclosure" && r.category === "data_exposure");
+    if (candidates.length !== 1 || app.status !== "pending") throw new Error("Choose one pending fixture with its synthetic risk.");
+    const base = "/v1/risks/" + encodeURIComponent(candidates[0].risk_id);
+    let risk = await requestJson(base);
+    if (risk.application_id !== app.application_id || risk.title !== candidates[0].title ||
+        risk.category !== "data_exposure" || risk.owner_subject !== app.owner_subject ||
+        risk.likelihood !== 2 || risk.impact !== 3 || !["open","mitigating"].includes(risk.status)) {
+      throw new Error("Risk no longer matches the exercise.");
+    }
+    const path = base + "/mitigations";
+    const title = "Synthetic · Keep invoice fixture isolated";
+    const tasks = (await requestJson(path)).items;
+    if (tasks.length > 1 || (tasks.length && (tasks[0].title !== title ||
+        tasks[0].owner_subject !== risk.owner_subject || tasks[0].status !== "open"))) {
+      throw new Error("Existing tasks need manual review.");
+    }
+    if (risk.status === "open" || !risk.review_due_at) {
+      const {category, description, likelihood, impact, mitigation_plan, owner_subject,
+        residual_likelihood, residual_impact} = risk;
+      risk = await requestJson(base, {method:"PATCH", body:JSON.stringify({
+        category, title:risk.title, description, likelihood, impact, mitigation_plan, owner_subject,
+        residual_likelihood, residual_impact, expected_version:risk.version, status:"mitigating",
+        review_due_at:risk.review_due_at || new Date(Date.now()+30*86400000).toISOString(),
+        rationale:"Schedule a review of synthetic invoice access and document isolation."
+      })});
+    }
+    const task = tasks[0] || await post(path, {title, owner_subject:risk.owner_subject,
+      due_at:risk.review_due_at, description:"Verify that the pending fixture retains empty data scopes. Review provider connectivity separately."});
+    const evidencePath = path + "/" + encodeURIComponent(task.mitigation_id) + "/evidence";
+    const reference = "fixture-scope-" + task.mitigation_id;
+    const previous = (await requestJson(evidencePath)).items;
+    if (previous.some(e => e.evidence_reference === reference)) return "Scope observation already recorded. Review remains separate.";
+    if (previous.length) throw new Error("Review existing evidence first.");
+    const description = JSON.stringify({application_id:app.application_id, updated_at:app.updated_at,
+      environment:app.environment, provider:app.provider, model:app.model, status:app.status,
+      data_scopes:app.data_scopes, risk_id:risk.risk_id, mitigation_id:task.mitigation_id});
+    const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(description));
+    const sha256 = Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2,"0")).join("");
+    await post(evidencePath, {evidence_type:"document_reference", evidence_reference:reference, sha256, description});
+    return "Risk treatment recorded. Task open and scope evidence submitted for independent review.";
   }
   async function exercise(action) {
     if (state.busy || !state.token || !state.snapshot) return;
@@ -528,7 +584,9 @@
             !Array.isArray(app.data_scopes) || app.data_scopes.length || app.status === "revoked") {
           throw new Error("This record is outside the exercise scope.");
         }
-        if (action === "risk") {
+        if (action === "plan") {
+          result = await planExercise(app, post);
+        } else if (action === "risk") {
           const risk = await post("/v1/risks", {
             application_id:id, category:"data_exposure", title:"Synthetic · Invoice disclosure",
             description:"Simulated exposure scenario for fictional invoices only.",
@@ -554,6 +612,7 @@
     exerciseButtons();
   });
   $("registerExercise").addEventListener("click", () => exercise("register"));
+  $("planExercise").addEventListener("click", () => exercise("plan"));
   $("riskExercise").addEventListener("click", () => exercise("risk"));
   $("reviewExercise").addEventListener("click", () => exercise("review"));
   async function requestJson(path, options) {
@@ -655,6 +714,32 @@
     safety.textContent = "No response action was performed. Review evidence before creating an incident or containing a workload.";
     target.append(safety);
   }
+  let checkTimer = null;
+  function stopChecks() {
+    clearInterval(checkTimer);
+    checkTimer = null;
+    setText("repeatChecks","Start five-minute checks");
+    setText("checkStatus","Checks paused");
+  }
+  async function evaluateNow() {
+    if (state.busy || !state.snapshot || !state.token) return;
+    setBusy(true);
+    try {
+      const data = await requestJson("/v1/alerts/evaluate", {method:"POST", body:JSON.stringify({threshold:5, window_seconds:300})});
+      await loadSnapshot();
+      if (state.snapshot) setText("checkStatus",new Date().toISOString() + " · Alerts created or refreshed: " + data.alerts_created_or_refreshed);
+    } catch (error) {
+      stopChecks();
+      setText("checkStatus","Checks paused. " + error.message);
+    } finally { setBusy(false); }
+  }
+  $("evaluateNow").addEventListener("click", evaluateNow);
+  $("repeatChecks").addEventListener("click", () => {
+    if (checkTimer !== null) return stopChecks();
+    checkTimer = setInterval(evaluateNow,300000);
+    setText("repeatChecks","Stop five-minute checks");
+    evaluateNow();
+  });
   async function analyzeSelectedAlert() {
     const alertId = $("triageAlertSelect").value;
     if (!state.token || !alertId) return;
