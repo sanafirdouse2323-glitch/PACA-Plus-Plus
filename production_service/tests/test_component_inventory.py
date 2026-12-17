@@ -52,3 +52,72 @@ def test_pending_entry_and_overdue_review(monkeypatch):
     snapshot = {"summary": {}, "items": {"applications": [app], "risks": [risk]}}
     flags = registry_review(snapshot, "demo")["components"][0]["review_flags"]
     assert {"risk_reassessment_due", "processing_disabled", "no_components_declared"} <= set(flags)
+
+
+@pytest.mark.parametrize("raw", [
+    '{"tenant":"alpha","tenant":"beta","entries":[]}',
+    '{"entries":[{"classes":[],"classes":["public"]}]}',
+])
+def test_duplicate_json_fields_rejected(raw):
+    from paca_service.inventory import _unique_fields
+
+    with pytest.raises(ValueError, match="duplicate inventory field"):
+        json.loads(raw, object_pairs_hook=_unique_fields)
+
+
+def test_declaration_and_reassessment(monkeypatch):
+    app = {"application_id": str(uuid4()), "provider": "p", "model": "m", "environment": "test"}
+    node = {"ref": "m", "kind": "model", "source": "s", "version": "v", "sha256": "a" * 64}
+    entry = {**app, "expires": "2099-01-01T00:00:00Z", "classes": ["public"], "components": [node]}
+    risk = {"application_id": app["application_id"], "risk_id": "r", "status": "accepted",
+            "review_due_at": "2001-01-01T00:00:00Z"}
+    snapshot = {"summary": {}, "items": {"applications": [app], "risks": [risk]}}
+
+    def review():
+        configured_inventory.cache_clear()
+        monkeypatch.setenv("PACA_COMPONENT_INVENTORY", json.dumps({"tenant": "a", "entries": [entry]}))
+        return registry_review(snapshot, "a")["components"][0]
+
+    before = review()
+    assert "risk_reassessment_due" in before["review_flags"]
+    risk["status"] = "closed"
+    node["sha256"] = "b" * 64
+    after = review()
+    assert "risk_reassessment_due" not in after["review_flags"]
+    assert before["declaration_sha256"] != after["declaration_sha256"]
+    assert before["registry_sha256"] == after["registry_sha256"]
+    assert registry_review(snapshot, "other")["components"][0]["declaration_sha256"] is None
+    entry["classes"] = ["public", "public"]
+    with pytest.raises(RuntimeError, match="invalid component inventory"):
+        review()
+    entry["classes"] = ["public"]
+    entry["components"].append({**node, "ref": "tool", "kind": "tool", "depends_on": ["m", "m"]})
+    with pytest.raises(RuntimeError, match="invalid component inventory"):
+        review()
+
+
+def test_csv_declaration_matches_review_and_export_receipt():
+    import csv
+    import io
+
+    from paca_service.app import _governance_csv
+
+    component = {
+        "registry_record": {"application_id": "app1"},
+        "registry_sha256": "a" * 64, "declaration_sha256": "b" * 64,
+        "review_flags": ["not_approved"], "dependencies": [],
+    }
+    snapshot = {
+        "generated_at": "2026-12-17T00:00:00Z", "summary": {},
+        "export_authorization": {"request_id": "req", "policy_revision": "rev"},
+        "items": {k: [] for k in ("applications", "risks", "alerts", "incidents", "events")},
+        "registry_review": {"components": [component]},
+    }
+    rows = list(csv.DictReader(io.StringIO(_governance_csv(snapshot))))
+    declaration, = [r for r in rows if r["record_type"] == "declaration"]
+    assert declaration["application_id"] == "app1"
+    assert declaration["reason_or_action"] == component["declaration_sha256"]
+    assert declaration["export_request_id"] == "req"
+    assert declaration["export_policy_revision"] == "rev"
+    component["declaration_sha256"] = None
+    assert "declaration_sha256" not in _governance_csv(snapshot)

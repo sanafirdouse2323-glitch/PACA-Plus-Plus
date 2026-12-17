@@ -40,6 +40,16 @@ def checked_cycle(store, tenant):
         timer.cancel()
 
 
+def supervised_cycle(store, tenant):
+    """Keep a failed detector cycle from silently terminating the elected worker."""
+    try:
+        return checked_cycle(store, tenant)
+    except (LookupError, TypeError, ArithmeticError, RuntimeError, OSError):
+        # Never include payloads, connection details or exception text in logs.
+        logger.error("internal_monitor_unexpected_failure")
+        return False
+
+
 @contextmanager
 def internal_monitor(store):
     tenant = os.getenv("PACA_INTERNAL_MONITOR_TENANT", "")
@@ -67,7 +77,7 @@ def internal_monitor(store):
                     continue
                 failures = 0
                 while not stop.is_set():
-                    if checked_cycle(store, tenant):
+                    if supervised_cycle(store, tenant):
                         if failures:
                             logger.info("internal_monitor_recovered failures=%d", failures)
                         failures = 0

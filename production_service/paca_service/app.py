@@ -815,6 +815,12 @@ def _governance_csv(snapshot: dict[str, Any]) -> str:
             "registry_sha256", generated_at, len(component["review_flags"]),
             component["registry_sha256"] + " | " + " ".join(component["review_flags"]),
         )
+        if component.get("declaration_sha256"):
+            write_row(
+                "declaration", aid, "declared", "", "", "", aid,
+                "declaration_sha256", generated_at, len(component["dependencies"]),
+                component["declaration_sha256"],
+            )
         for node in component["dependencies"]:
             write_row(
                 "component", node["ref"], "declared", "", node["version"], "", aid,

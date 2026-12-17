@@ -1,6 +1,7 @@
 """Deployment-owned, tenant-bound component declarations. Never accept these from a request."""
 from __future__ import annotations
 
+import json
 import os
 from datetime import UTC, datetime
 from functools import lru_cache
@@ -35,8 +36,12 @@ class Declaration(BaseModel):
 
     @model_validator(mode="after")
     def validate_graph(self):
+        if len(set(self.classes)) != len(self.classes):
+            raise ValueError("duplicate classification")
         seen = set()
         for node in self.components:
+            if len(set(node.depends_on)) != len(node.depends_on):
+                raise ValueError("duplicate dependency")
             if node.ref in seen or not set(node.depends_on) <= seen:
                 raise ValueError("components must be unique and dependencies must precede consumers")
             seen.add(node.ref)
@@ -59,14 +64,25 @@ class Inventory(BaseModel):
         return self
 
 
+def _unique_fields(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate inventory field")
+        result[key] = value
+    return result
+
+
 @lru_cache(maxsize=1)
 def configured_inventory() -> Inventory | None:
     raw = os.getenv("PACA_COMPONENT_INVENTORY")
     if raw is None:
         return None
     try:
+        # Reject ambiguous JSON before validation, including in nested components.
+        json.loads(raw, object_pairs_hook=_unique_fields)
         return Inventory.model_validate_json(raw)
-    except ValueError:
+    except (ValueError, RecursionError):
         raise RuntimeError("invalid component inventory") from None
 
 
