@@ -4660,3 +4660,41 @@ def test_synthetic_governance_dashboard_lifecycle():
         other = client.get("/v1/governance/dashboard",
                            headers=auth_headers("signed-by-other-tenant-admin")).json()
         assert not other["items"]["applications"] and not other["items"]["risks"]
+
+
+def test_internal_monitor_isolates_same_subject_and_rejects_foreign_alert_changes():
+    from paca_service.monitor import evaluate
+
+    app, store, _, _ = make_client()
+
+    def deny(tenant, index):
+        store.record_audit(
+            event_type="authorization_denied", tenant_id=tenant, principal_id="alice",
+            request_id=f"{tenant}-denial-{index}", reason_code="policy_denied", details={},
+        )
+
+    with TestClient(app) as client:
+        local = auth_headers("signed-by-security")
+        foreign = auth_headers("signed-by-other-tenant-admin")
+        for index in range(4):
+            deny("tenant-1", index)
+        deny("tenant-2", 0)
+        for tenant in ("tenant-1", "tenant-2"):
+            assert evaluate(store, tenant)
+        for headers in (local, foreign):
+            assert client.get("/v1/alerts", headers=headers).json()["items"] == []
+
+        deny("tenant-1", 4)
+        assert evaluate(store, "tenant-1")
+        assert evaluate(store, "tenant-1")
+        alert, = client.get("/v1/alerts", headers=local).json()["items"]
+        assert alert["event_count"] == 5
+        path = f"/v1/alerts/{alert['alert_id']}"
+        assert client.get(path, headers=foreign).status_code == 404
+        update = {
+            "expected_version": alert["version"], "new_status": "acknowledged",
+            "rationale": "Security team has accepted ownership of this alert.",
+        }
+        assert client.patch(path, headers=foreign, json=update).status_code == 404
+        assert client.get(path, headers=local).json()["status"] == "open"
+        assert client.patch(path, headers=local, json=update).status_code == 200
