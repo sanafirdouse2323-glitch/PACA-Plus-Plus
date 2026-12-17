@@ -143,7 +143,7 @@
     <div class="metrics">
       <article class="metric"><div class="label">Active alerts</div><div id="metricAlerts" class="value">—</div><div class="hint">Open or acknowledged</div></article>
       <article class="metric"><div class="label">Critical risks</div><div id="metricCritical" class="value">—</div><div class="hint">Inherent score band</div></article>
-      <article class="metric"><div class="label">Overdue risk reviews</div><div id="metricOverdue" class="value">—</div><div class="hint">Open review dates in the past</div></article>
+      <article class="metric"><div class="label">Overdue risk reviews</div><div id="metricOverdue" class="value">—</div><div class="hint">Due reviews including accepted risks, excluding closed risks</div></article>
       <article class="metric"><div class="label">Audit events · 24 hours</div><div id="metricEvents" class="value">—</div><div class="hint">Tenant-scoped event count</div></article>
     </div>
     <div class="grid2">
@@ -204,7 +204,7 @@
       <div class="tablewrap"><table><thead><tr><th>Application</th><th>Provider / model</th><th>Declared scopes / review</th><th>Registry source / created</th><th>Environment</th><th>Owner</th><th>Status</th><th>Updated</th></tr></thead><tbody id="applicationsBody"><tr><td colspan="8" class="empty">Connect to load applications.</td></tr></tbody></table></div>
       <h3>Registry review</h3>
       <p class="description">Visible links only. A registry digest identifies metadata changes. It cannot establish model integrity or grant approval.</p>
-      <div class="tablewrap"><table><thead><tr><th>Application ID</th><th>Risks / tasks / evidence</th><th>Declared dependencies</th><th>Review flags</th><th>Registry SHA-256</th></tr></thead><tbody id="reviewBody"></tbody></table></div>
+      <div class="tablewrap"><table><thead><tr><th>Application ID</th><th>Risks / tasks / evidence</th><th>Declared dependencies</th><th>Review flags</th><th>Registry SHA-256</th><th>Declaration SHA-256 (operator supplied data)</th></tr></thead><tbody id="reviewBody"></tbody></table></div>
     </section>
   </section>
 
@@ -430,7 +430,8 @@
         (node.depends_on.length ? " uses " + node.depends_on.join(", ") : "")
       ).join(" · ") || "No dependency records"},
       {value:r => r.review_flags.map(flag => flag.replaceAll("_", " ")).join(" · ")},
-      {value:r => r.registry_sha256}
+      {value:r => r.registry_sha256},
+      {value:r => r.declaration_sha256 || "Undeclared"}
     ]);
     const coverage = summary.record_coverage;
     const inventory = apps.total === 0 ? "No registered AI applications in this tenant. " : "";

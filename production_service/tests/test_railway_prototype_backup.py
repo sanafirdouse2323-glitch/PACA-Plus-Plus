@@ -258,6 +258,14 @@ def test_audit_stored_backups_requires_every_backup_object_to_have_verified_evid
     report = backup.audit_stored_backups(FakeS3(), "test-bucket", key)
     output = json.loads(capsys.readouterr().out)
 
+    for names in ([], ["wrong"], ["postgres", "postgres"]):
+        partial = {"restored_databases": [
+            {"database": name, "data_integrity_verified": True} for name in names
+        ]}
+        monkeypatch.setattr(backup, "restore_test", lambda *args, result=partial: result)
+        with pytest.raises(RuntimeError, match="restored database inventory differs"):
+            backup.audit_stored_backups(FakeS3(), "test-bucket", key)
+
     expected_event = (
         "PACA_PROTOTYPE_BACKUP_AUDIT_INCOMPLETE"
         if include_orphan else "PACA_PROTOTYPE_BACKUP_AUDIT_PASS"

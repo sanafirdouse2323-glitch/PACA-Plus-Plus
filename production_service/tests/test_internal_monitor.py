@@ -54,3 +54,14 @@ def test_worker_lock(monkeypatch):
             fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
     with open(monitor.__file__, "rb") as other:
         fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def test_unexpected_cycle_error_is_sanitized_and_retriable(caplog):
+    from paca_service.monitor import supervised_cycle
+
+    store = Mock()
+    store.evaluate_security_alerts.side_effect = [KeyError("private-data"), 0]
+    assert not supervised_cycle(store, "tenant-a")
+    assert "internal_monitor_unexpected_failure" in caplog.text
+    assert "private-data" not in caplog.text
+    assert supervised_cycle(store, "tenant-a")

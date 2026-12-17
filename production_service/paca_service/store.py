@@ -1630,7 +1630,7 @@ class PostgresStore:
                 WHERE tenant_id = %s
                   AND review_due_at IS NOT NULL
                   AND review_due_at <= now()
-                  AND status NOT IN ('accepted', 'closed')
+                  AND status <> 'closed'
                 """,
                 (tenant_id,),
             ).fetchone()

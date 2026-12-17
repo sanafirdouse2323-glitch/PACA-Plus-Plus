@@ -314,7 +314,7 @@ class FakeStore:
             1 for row in risks
             if row.get("review_due_at") is not None
             and row["review_due_at"] <= now
-            and row["status"] not in {"accepted", "closed"}
+            and row["status"] != "closed"
         )
         overdue_mitigations = sum(
             1 for row in mitigations
