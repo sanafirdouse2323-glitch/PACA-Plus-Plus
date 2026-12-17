@@ -2,7 +2,21 @@
 
 Scope is sanafirdouse2323-glitch/PACA-Plus-Plus, Railway paca-plus-plus-prototype, production. The gateway enforces OPA decisions. Applications and workloads are the core scope. Agent adapters are optional. The eight domains below group responsibilities within the existing six stages.
 
-## Evidence at 16 December 2026
+## 17 December 2026 · baseline before the treatment exercise
+
+Release 658e20d6b35d45d10de4564f9c0f6e9137f4ffe0 matched the four production GitHub services. The five applicable CI workflows passed. The prototype uses a development Auth0 tenant. The dashboard login action uses verified email, a fixed client and audience, and protected tenant metadata. The security identity is additionally bound to one subject and tenant. The auditor received HTTP 403 on registration. The security user registered one synthetic invoice fixture and an open medium risk. Independent approval remains pending. Neither an actual model transaction nor a second live tenant was demonstrated.
+
+Audit events 18 and 19 captured registration and risk creation. Export events 21 and 22 correspond to the saved JSON and CSV reports. Recovery passed on 17 December at 06:22 UTC with 15 application database rows and 44 objects. This is historical evidence, not a recovery guarantee. Source release alone cannot attest to identity configuration.
+
+### Operational verification
+
+- Use the pending, synthetic invoice fixture only. The exercise sets a proposed 30-day review deadline if missing, opens an isolation task and submits an observation. Writes are separate. Refresh after failure and inspect existing records before resuming. Avoid concurrent exercise sessions.
+- Hash the UTF-8 bytes of the stored observation description without a trailing newline. Compare with the evidence digest. This records declared registry fields, not network isolation, external provider behavior or approval. The task and evidence require independent review.
+- Internal checks use the existing tenant evaluator for authorization denial bursts. Repeating checks are opt-in for an active dashboard session. Closing the tab, losing sign-in or browser throttling can interrupt them. No external routing. Zero matches cannot demonstrate delivery or incident containment.
+- For release review record the Auth0 action version, subject binding change ticket, client, audience, test results and rollback version in restricted change records. Keep keys, credentials and personal identifiers out of this repository. Verify both read and write behavior after changes. A dashboard login does not verify immediate token revocation.
+- For live acceptance use independently provisioned test identities and tenant fixtures. Verify scoped workload decisions against downstream effects, expiry and revocation before accepting runtime enforcement. No automated self-approval. Keep recovery keys available to authorized operators for historical verification.
+
+## Historical evidence at 16 December 2026
 
 Baseline [4b9b279](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/commit/4b9b2791a9f7b627cc4c975f36738885a5fe9d31). Five push suites passed. API, OPA and both runners matched this commit. The governance JSON and CSV downloads correlated to events 10 and 11. The snapshot had zero applications, risks, mitigations, mitigation evidence, alerts and incidents. No live lifecycle claim follows. The new record coverage counts use full tenant totals and exclude audit events. Missing totals are unknown. These counts measure neither control effectiveness nor certification.
 

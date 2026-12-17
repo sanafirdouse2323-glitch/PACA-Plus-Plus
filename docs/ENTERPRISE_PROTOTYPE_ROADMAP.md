@@ -1,5 +1,7 @@
 # PACA++ Enterprise AI Security — Prototype Scope and Completion Roadmap
 
+> **17 December 2026** — [Current verification record](ENTERPRISE_CONTROLS.md) supersedes older deployment snapshots. Release 658e20d demonstrated synthetic application registration, risk recording and populated recovery. Application approval remains pending.
+
 > **16 December 2026 · Evidence baseline** — The production prototype at `4b9b2791a9f7b627cc4c975f36738885a5fe9d31` supersedes the deployment observations dated 15 December. The API and OPA were online. Backup and migration runner deployments succeeded. The latest migration preflight had writes disabled. Historical maintenance, failed OPA and pending patch references below describe earlier observations. See the [control matrix and verification record](ENTERPRISE_CONTROLS.md) for acceptance limits. Agent adapters remain optional.
 
 > **Document status:** Target product specification and implementation roadmap. It describes the intended integrated prototype; it does not assert that every capability is implemented or tested today. Verify implementation from source code, runtime wiring and reproducible tests on a named commit.

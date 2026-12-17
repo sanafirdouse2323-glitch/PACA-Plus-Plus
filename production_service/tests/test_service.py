@@ -4617,6 +4617,39 @@ def test_synthetic_governance_dashboard_lifecycle():
             "mitigation_plan": "Use generated invoices with no external providers.",
         })
         assert risk.status_code == 201, risk.text
+        rid = risk.json()["risk_id"]
+        base = f"/v1/risks/{rid}"
+        original = client.get(base, headers=admin).json()
+        patch = {key: original[key] for key in (
+            "category", "title", "description", "likelihood", "impact", "owner_subject", "mitigation_plan"
+        )}
+        due = (datetime.now(UTC) + timedelta(days=30)).isoformat()
+        patch.update(expected_version=original["version"], status="mitigating", review_due_at=due,
+                     rationale="Record isolation measures for this pending synthetic application.")
+        auditor = auth_headers("signed-by-auditor")
+        assert client.patch(base, headers=auditor, json=patch).status_code == 403
+        changed = client.patch(base, headers=admin, json=patch)
+        assert changed.status_code == 200, changed.text
+        assert changed.json()["review_due_at"]
+        task = client.post(base + "/mitigations", headers=admin, json={
+            "title": "Synthetic · Keep invoice fixture isolated", "owner_subject": original["owner_subject"],
+            "description": "Review registered synthetic scopes only.", "due_at": due,
+        })
+        assert task.status_code == 201, task.text
+        mid = task.json()["mitigation_id"]
+        observation = "Pending fixture with empty data scopes"
+        evidence = client.post(f"{base}/mitigations/{mid}/evidence", headers=admin, json={
+            "evidence_type": "document_reference", "description": observation,
+            "evidence_reference": f"fixture-scope-{mid}",
+            "sha256": hashlib.sha256(observation.encode()).hexdigest(),
+        })
+        assert evidence.status_code == 201, evidence.text
+        assert evidence.json()["verification_status"] == "pending"
+        assert client.post("/v1/alerts/evaluate", headers=auditor, json={}).status_code == 403
+        assert client.post("/v1/alerts/evaluate", headers=admin, json={}).status_code == 200
+        pending = client.get("/v1/governance/dashboard", headers=admin).json()["items"]
+        assert pending["applications"][0]["status"] == "pending"
+        assert pending["mitigation_evidence"][0]["mitigation_id"] == mid
         assert review_test_application(client, ident, "approved").status_code == 409
         for status, token in (("approved", "signed-by-security"), ("suspended", "signed-by-admin"),
                               ("approved", "signed-by-security"), ("revoked", "signed-by-admin")):

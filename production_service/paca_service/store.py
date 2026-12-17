@@ -1805,7 +1805,13 @@ class PostgresStore:
                 """
                 SELECT event_id, occurred_at, principal_id, event_type,
                        action, resource_id, reason_code,
-                       CASE WHEN action = 'governance.report.export' THEN request_id END AS request_id,
+                       CASE WHEN action = 'governance.report.export' OR (
+                           event_type IN ('ai_application_registered', 'ai_application_reviewed',
+                             'ai_risk_created', 'ai_risk_updated', 'ai_risk_mitigation_created',
+                             'ai_risk_mitigation_updated', 'ai_risk_mitigation_evidence_submitted',
+                             'ai_risk_mitigation_evidence_verified')
+                           AND request_id ~ '^[0-9a-f]{32}$'
+                       ) THEN request_id END AS request_id,
                        CASE WHEN action = 'governance.report.export' THEN policy_revision END AS policy_revision
                 FROM public.audit_events
                 WHERE tenant_id = %s
