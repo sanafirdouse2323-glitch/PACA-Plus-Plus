@@ -200,7 +200,7 @@
     <section class="panel">
       <h2>AI application inventory</h2>
       <p class="description">The table is limited to the most recently updated records returned by the tenant-scoped snapshot.</p>
-      <div class="tablewrap"><table><thead><tr><th>Application</th><th>Provider / model</th><th>Environment</th><th>Owner</th><th>Status</th><th>Updated</th></tr></thead><tbody id="applicationsBody"><tr><td colspan="6" class="empty">Connect to load applications.</td></tr></tbody></table></div>
+      <div class="tablewrap"><table><thead><tr><th>Application</th><th>Provider / model</th><th>Declared scopes / review</th><th>Registry source / created</th><th>Environment</th><th>Owner</th><th>Status</th><th>Updated</th></tr></thead><tbody id="applicationsBody"><tr><td colspan="8" class="empty">Connect to load applications.</td></tr></tbody></table></div>
     </section>
   </section>
 
@@ -225,7 +225,7 @@
   <section id="view-alerts" class="view" hidden>
     <section class="panel">
       <h2>Internal alert evaluation</h2>
-      <p class="description">Check authorization denials in this tenant over the last five minutes. The threshold is five. Repeating checks require an open dashboard and an active security session. No external notifications.</p>
+      <p class="description">Check authorization denials in this tenant over the last five minutes. The threshold is five. Optional additional browser checks require an open dashboard and an active security session. No external notifications.</p>
       <button type="button" id="evaluateNow" disabled>Evaluate internal alerts</button>
       <button type="button" id="repeatChecks" disabled>Start five-minute checks</button>
       <p role="status" id="checkStatus">Checks paused</p>
@@ -267,7 +267,7 @@
   <section class="panel">
     <h2>Prototype capability boundaries</h2>
     <p class="description">This interface exposes only capabilities backed by the current production-service APIs.</p>
-    <div class="boundary"><strong>Not available in this console:</strong> policy authoring and lifecycle administration, policy assignment by department/environment, general-purpose data classification and loss prevention, enterprise user/department administration, automatic incident creation from alerts, unattended alerting, and a full compliance evidence package. <strong>Backend/API boundary:</strong> mitigation tasks and evidence can be created, updated and independently reviewed through authenticated APIs. The synthetic exercise can create tasks and submit scope observations. This console cannot verify evidence or retrieve source artefacts.</div>
+    <div class="boundary"><strong>Not available in this console:</strong> policy authoring and lifecycle administration, policy assignment by department/environment, general-purpose data classification and loss prevention, enterprise user/department administration, automatic incident creation from alerts, server monitor administration, and a full compliance evidence package. <strong>Backend/API boundary:</strong> mitigation tasks and evidence can be created, updated and independently reviewed through authenticated APIs. The synthetic exercise can create tasks and submit scope observations. This console cannot verify evidence or retrieve source artefacts.</div>
   </section>
   <footer id="footer">PACA++ prototype · Use synthetic test identities and data. A successful dashboard response is not a security certification or production-readiness assessment.</footer>
 </main>
@@ -457,6 +457,8 @@
     $("triageButton").disabled = !state.token || !triageSelect.value;
     renderTable("applicationsBody", items.applications, [
       {key:"name"}, {value:r => String(r.provider || "—") + " / " + String(r.model || "—")},
+      {value:r => String(r.scope_count ?? "—") + " / " + (r.scope_class || "unknown")},
+      {value:r => (r.provenance_source || "unknown") + " / " + (r.created_at || "—")},
       {key:"environment"}, {key:"owner_subject"}, {key:"status",pill:true},
       {value:r => formatDate(r.updated_at)}
     ]);

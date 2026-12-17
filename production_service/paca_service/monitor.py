@@ -1,0 +1,69 @@
+"""Internal single-tenant monitoring for a single Linux container."""
+from __future__ import annotations
+
+import logging
+import os
+import re
+from contextlib import contextmanager
+from threading import Event, Thread
+from uuid import uuid4
+
+import psycopg
+
+from .tenant_context import TenantContextError
+
+logger = logging.getLogger("paca_service")
+
+
+def evaluate(store, tenant):
+    correlation = uuid4().hex
+    try:
+        changed = store.evaluate_security_alerts(
+            tenant_id=tenant, actor_subject="service:internal-alert-monitor",
+            request_id=correlation, threshold=5, window_seconds=300,
+        )
+    except (psycopg.Error, TenantContextError, OSError, ValueError, RuntimeError):
+        logger.error("internal_monitor_failed request_id=%s", correlation)
+        return False
+    logger.info("internal_monitor_ok changed=%d request_id=%s", changed, correlation)
+    return True
+
+
+@contextmanager
+def internal_monitor(store):
+    tenant = os.getenv("PACA_INTERNAL_MONITOR_TENANT", "")
+    if not tenant:
+        yield
+        return
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", tenant):
+        raise ValueError("invalid internal monitor tenant")
+    stop = Event()
+
+    import fcntl
+
+    def run():
+        # Workers share the read-only module inode within this container.
+        with open(__file__, "rb") as lease:
+            while not stop.is_set():
+                try:
+                    fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    stop.wait(10)
+                    continue
+                except OSError:
+                    logger.error("internal_monitor_lock_failed")
+                    stop.wait(60)
+                    continue
+                while not stop.is_set():
+                    evaluate(store, tenant)
+                    stop.wait(60)
+
+    worker = Thread(target=run, name="internal-alert-monitor", daemon=True)
+    worker.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        worker.join(timeout=10)
+        if worker.is_alive():
+            logger.error("internal_monitor_shutdown_timeout")
