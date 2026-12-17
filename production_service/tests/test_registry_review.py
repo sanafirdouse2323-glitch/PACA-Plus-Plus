@@ -40,3 +40,18 @@ def test_timeout_guard_cancelled():
         assert not checked_cycle(None, "test")
         timer.return_value.start.assert_called_once()
         timer.return_value.cancel.assert_called_once()
+
+
+def test_numeric_card_field_is_protected_in_both_directions():
+    from paca_service.data_protection import inspect_and_transform
+
+    policy = {"allowed_actions": ["demo.read"], "data_protection": [
+        {"detector": detector, "input_action": "block", "output_action": "redact"}
+        for detector in ("credential", "payment_card", "pan", "email", "phone")
+    ]}
+    value = [{"cardNumber": 1234567890123, "order_id": 1234567890123}]
+    assert inspect_and_transform(policy, value, channel="input", action="demo.read").blocked
+    result = inspect_and_transform(policy, value, channel="output", action="demo.read")
+    assert result.value == [{"cardNumber": "[REDACTED:PAYMENT_CARD]", "order_id": 1234567890123}]
+    assert result.findings[0]["classification"] == "restricted"
+    assert "1234567890123" not in str(result.findings)

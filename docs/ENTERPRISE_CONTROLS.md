@@ -91,3 +91,5 @@ Set PACA_INTERNAL_MONITOR_TENANT on the API only to one approved tenant ID. Leav
 Inventory scope counts and review flags come from declared registry data. No declared scopes does not establish absence of access. Classification required means an owner must determine sensitivity before approval. Registry origin and creation time do not establish training data or model lineage.
 
 Before live acceptance use an independently provisioned tenant pair and a separately approved synthetic workload. Record tenant-bound reads and blocked cross-tenant reads, allowed authorization, suspension before effect, revoked permit rejection and audit correlation. Keep the pending invoice application isolated. Require an independent evidence reviewer. Test point-in-time recovery on an isolated destination and measure failover before claiming continuity.
+
+The existing enterprise payment-card rule also covers numeric values under explicit card-number keys. This intentionally treats numeric placeholders in those fields as restricted. Generic identifiers and amounts retain their original type. This does not cover every possible field alias or supply semantic classification.
