@@ -18,6 +18,7 @@ from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from .monitor import internal_monitor
 from .adapters import (
     AdapterNotFound,
     AdapterRouter,
@@ -799,7 +800,9 @@ def _governance_csv(snapshot: dict[str, Any]) -> str:
         write_row(
             "application", row["application_id"], row["status"], "", row["name"],
             row["owner_subject"], row["application_id"],
-            f"{row['provider']}/{row['model']}/{row['environment']}",
+            f"{row['provider']}/{row['model']}/{row['environment']}"
+            f" | scopes={row.get('scope_count', 'unknown')} | {row.get('scope_class', 'unknown')}"
+            f" | source=registry | registered={row.get('created_at', 'unknown')}",
             row["updated_at"], "", "",
         )
     for row in items["risks"]:
@@ -889,7 +892,8 @@ def create_app(
             store.open()
             store.ping()
             # Cross-tenant stale-execution recovery is administrator-only.
-            yield
+            with internal_monitor(store):
+                yield
         finally:
             try:
                 adapter_router.close()

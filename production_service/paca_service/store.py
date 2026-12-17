@@ -1728,7 +1728,11 @@ class PostgresStore:
             applications = conn.execute(
                 """
                 SELECT application_id, name, owner_subject, provider, model,
-                       environment, status, created_at, updated_at
+                       environment, status, created_at, updated_at,
+                       jsonb_array_length(data_scopes) AS scope_count,
+                       CASE WHEN jsonb_array_length(data_scopes) = 0 THEN 'no_declared_scopes'
+                            ELSE 'classification_required' END AS scope_class,
+                       'registry' AS provenance_source
                 FROM public.ai_applications
                 WHERE tenant_id = %s
                 ORDER BY updated_at DESC, application_id
