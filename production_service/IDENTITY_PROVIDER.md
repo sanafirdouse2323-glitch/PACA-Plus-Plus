@@ -1,6 +1,6 @@
 # OIDC identity-provider configuration
 
-This service is an OAuth 2.0 resource server: a caller obtains an **access token** from an identity provider and presents it as a bearer token. PACA does not perform interactive user login or exchange user passwords. It verifies access-token signatures using the configured JWKS endpoint and checks issuer, audience, time claims, and required claims.
+This service is an OAuth 2.0 resource server: a caller obtains an **access token** from an identity provider and presents it as a bearer token. The optional [console login](README.md#governance-access-and-monitoring) redirects authentication to Auth0. The resource server never exchanges user passwords. It verifies access-token signatures using the configured JWKS endpoint and checks issuer, audience, time claims, and required claims.
 
 The runtime configuration is explicit: `PACA_JWT_ISSUER`, `PACA_JWT_AUDIENCE`, and `PACA_JWT_JWKS_URL`. The bootstrap does not currently discover or dynamically replace these three settings. Obtain the values from the provider's OpenID Connect discovery document, review them, and pin the expected values in deployment configuration.
 

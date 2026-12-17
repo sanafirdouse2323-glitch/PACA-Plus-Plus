@@ -1,5 +1,7 @@
 # PACA-Plus-Plus Railway/GitHub reconciliation
 
+> Dates, commit IDs and deployment observations below describe historical checks. Before applying changes, compare the saved source pins and active deployments for the API, OPA, migration runner and backup runner with the approved release. Check the backup schedule and restore evidence separately.
+
 **Status:** proposed configuration and repository implementation; draft-PR review required.  
 **Observation date:** 13 December 2026.  
 **Repository:** `sanafirdouse2323-glitch/PACA-Plus-Plus`.  
@@ -104,7 +106,7 @@ later explicitly reviewed commit), never the old staged source pin.
 | `paca-api` | `sanafirdouse2323-glitch/PACA-Plus-Plus`; root directory `production_service` | `DOCKERFILE` builder; path `Dockerfile` | Normal application listens on `PORT=8000`; healthcheck `/readyz`. Keep the currently configured maintenance command until every API/OPA/database gate is passed. |
 | `paca-opa` | Same repository; repository root build context | `DOCKERFILE` builder; path `production_service/opa/Dockerfile.railway-authenticated` | Authenticated Docker entrypoint owns startup; HTTPS on port `8080`; private Railway networking only; no public domain and no start-command override. |
 | `paca-migration-runner` | Same repository; repository root build context | `DOCKERFILE` builder; path `production_service/Dockerfile.migration-runner` | One-shot; `/opt/paca-venv/bin/python /app/railway_prototype_migrate.py`; restart policy `NEVER`; no schedule or public ingress. |
-| `paca-backup-runner` (new, separately provisioned) | Same repository; repository root build context | `DOCKERFILE` builder; path `production_service/Dockerfile.backup-runner` | One-shot; `/opt/paca-venv/bin/python /app/railway_prototype_backup.py`; restart policy `NEVER`; no schedule or public ingress. |
+| `paca-backup-runner` (new, separately provisioned) | Same repository; repository root build context | `DOCKERFILE` builder; path `production_service/Dockerfile.backup-runner` | One-shot; `/opt/paca-venv/bin/python /app/railway_prototype_backup.py`; restart policy `NEVER`; no public ingress. Verify the environment cron separately. Each invocation runs once. |
 | `Postgres` | Existing Railway-managed database | Managed image | No changes in this PR. |
 
 The API uses a service root directory of `production_service`, so its Dockerfile

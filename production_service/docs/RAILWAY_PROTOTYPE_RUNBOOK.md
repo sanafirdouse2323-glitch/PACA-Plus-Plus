@@ -1,5 +1,7 @@
 # PACA++ Railway prototype runbook
 
+> Dates, commit IDs and deployment observations below describe historical checks. Before applying changes, compare the saved source pins and active deployments for the API, OPA, migration runner and backup runner with the approved release. Check the backup schedule and restore evidence separately.
+
 This runbook is for the Railway prototype project only. It does not turn the
 prototype into a production deployment and it never replaces separate
 database-administrator, identity-provider, or incident-response controls.
@@ -250,7 +252,7 @@ The nine migration files and their order are defined in `MIGRATIONS` in the help
    bootstrap, any migration or key provisioning fails, leave runtime
    services stopped until repaired. These migrations include tenant-isolated
    AI application inventory, append-only reviewer/risk/alert history, and a
-   manually evaluated repeated-authorization-denial alert rule. Provision the
+   manual or background repeated-authorization-denial alert rule. Provision the
    tenant-context HMAC key that matches the API's
    `PACA_TENANT_CONTEXT_HMAC_KEY` and key ID. Never run these files as
    `paca_runtime` and never put administrator credentials in the API service.
@@ -363,8 +365,8 @@ look cleaner.
 ## Prototype limits
 
 The repository implements partial tenant-scoped registry and approval, risk
-records, manual alert evaluation, manual incident workflows, transactional
-containment and a read-only governance console. PR #102 is merged and adds application/department/environment/tenant policy assignment, optional PACA-local roster validation for active risk/mitigation/incident assignments, expanded bounded DLP heuristics and a separate AES-256-GCM evidence-artifact API (1 MiB plaintext maximum). PR #104 is merged and adds a one-shot encrypted PostgreSQL backup and isolated restore-verification helper at `production_service/scripts/railway_prototype_backup.py`, built by `production_service/Dockerfile.backup-runner`. Neither helper nor its CI evidence proves live Railway backup/restore, external object-store retention, independently held key custody or production readiness. These remain limited prototype capabilities and require the documented ordered migrations, grants, configuration, workload onboarding and verification before use. The evidence vault does not establish external source authenticity or provide key rotation; the roster is not an external IdP/SCIM directory.
+records, optional background denial checks, manual incident workflows, transactional
+containment and a [governance console with limited writes](../README.md#governance-access-and-monitoring). PR #102 is merged and adds application/department/environment/tenant policy assignment, optional PACA-local roster validation for active risk/mitigation/incident assignments, expanded bounded DLP heuristics and a separate AES-256-GCM evidence-artifact API (1 MiB plaintext maximum). PR #104 is merged and adds a one-shot encrypted PostgreSQL backup and isolated restore-verification helper at `production_service/scripts/railway_prototype_backup.py`, built by `production_service/Dockerfile.backup-runner`. Neither helper nor its CI evidence proves live Railway backup/restore, external object-store retention, independently held key custody or production readiness. These remain limited prototype capabilities and require the documented ordered migrations, grants, configuration, workload onboarding and verification before use. The evidence vault does not establish external source authenticity or provide key rotation; the roster is not an external IdP/SCIM directory.
 
 This is not a complete enterprise governance product. It does not provide
 workload credential issuance/rotation, full IAM/department administration,

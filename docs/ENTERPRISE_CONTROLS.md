@@ -2,6 +2,12 @@
 
 Scope is sanafirdouse2323-glitch/PACA-Plus-Plus, Railway paca-plus-plus-prototype, production. The gateway enforces OPA decisions. Applications and workloads are the core scope. Agent adapters are optional. The eight domains below group responsibilities within the existing six stages.
 
+## 17 December 2026 · deployment reconciliation
+
+After the treatment exercise, the saved Railway pins and successful deployments for the API, OPA, migration runner and backup runner matched `ff45b71b88e2ee07589c45ee9e8b7734ae1d02d6`. The API passed enforcement readiness. Pre-deployment checks exercised synthetic two-way database isolation with rollback and OPA denial. The migration runner reported migrations disabled. These checks do not establish live isolation between two independently authenticated tenants or revocation for an approved workload.
+
+The same release previously restored 29 rows in isolation. Redeploying a scheduled runner does not prove a new restore. The 8 December archive failed authentication with the configured key. Preserve it and exclude it from verified recovery points until authenticated and restored. Independent application approval and evidence review remain pending.
+
 ## 17 December 2026 · baseline before the treatment exercise
 
 Release 658e20d6b35d45d10de4564f9c0f6e9137f4ffe0 matched the four production GitHub services. The five applicable CI workflows passed. The prototype uses a development Auth0 tenant. The dashboard login action uses verified email, a fixed client and audience, and protected tenant metadata. The security identity is additionally bound to one subject and tenant. The auditor received HTTP 403 on registration. The security user registered one synthetic invoice fixture and an open medium risk. Independent approval remains pending. Neither an actual model transaction nor a second live tenant was demonstrated.

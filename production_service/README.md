@@ -205,7 +205,7 @@ See [THREAT_MODEL.md](THREAT_MODEL.md) for trust boundaries and deployment gates
 - `GET /v1/alerts`, `GET /v1/alerts/{alert_id}`, `GET /v1/alerts/{alert_id}/history` and `PATCH /v1/alerts/{alert_id}` support alert review, acknowledgement and resolution.
 - The rule groups `authorization_denied` and `workload_authorization_denied` events by tenant, principal and event type. It records at most 100 evidence event IDs, not raw request payloads. Severity is medium at 3–9 events, high at 10–19, and critical at 20 or more.
 - Alert records and history are tenant-isolated with forced RLS. Runtime table writes are denied; signed-context database functions create, refresh, acknowledge and resolve alerts. History is append-only for the runtime role.
-- Evaluation is manual/API-triggered. No scheduled evaluator, external notification channel, SIEM integration or broader anomaly-detection rules are implemented. The threshold rule is a demonstrator and needs tuning against real operational baselines before production use.
+- Operators can invoke evaluation through the API. The optional background monitor is described under [Governance access and monitoring](#governance-access-and-monitoring). Tune the rule against operational baselines before relying on it.
 
 
 ## Incident investigation and containment
@@ -250,16 +250,22 @@ hostname or certificate verification. Do not set this variable together with an
 
 ## Browser governance console
 
+### Governance access and monitoring
+
 After deploying the updated package, open the same-origin path /governance on the PACA host (for example, https://YOUR-PACA-HOST/governance). The page is a same-origin, no-store browser client for the existing governance APIs. It displays persisted tenant-scoped application inventory, risk records, read-only mitigation-task and evidence-review metadata, alert summaries, incident records, recent audit-event metadata and summary counts; JSON and CSV downloads use the authenticated report endpoint.
 
-The console does not perform interactive OIDC login. Obtain a short-lived **access token** for the configured PACA_JWT_AUDIENCE using the organisation's approved OIDC client (Authorization Code with PKCE for a browser application), then paste that access token into the page. Do not paste an ID token, long-lived credential, client secret or administrator credential. The token remains in page memory only and is cleared when the operator disconnects or closes/reloads the page. Do not enable browser extensions or third-party scripts that can read page state.
+When `PACA_DASHBOARD_CLIENT_ID` and the required issuer and audience settings are configured, the console offers Auth0 Authorization Code sign-in with PKCE (S256). Register the exact HTTPS `/governance` callback on the API origin. Alternatively, paste a short-lived API access token from an approved client for `PACA_JWT_AUDIENCE`. Do not paste an ID token, long-lived credential, client secret or administrator credential. The token remains in page memory only and is cleared when the operator disconnects or closes/reloads the page. Do not enable browser extensions or third-party scripts that can read page state.
 
-The page is deliberately a thin client:
-- It calls only fixed same-origin /v1/governance/dashboard and /v1/governance/report endpoints. It does not accept a caller-supplied API host or persist the token in browser storage.
-- The response is tenant-scoped by the authenticated API, uses a repeatable-read read-only snapshot, limits each category, and excludes raw audit payloads and sensitive risk/incident descriptions.
+#### Authorization boundaries
+- The console calls same-origin PACA endpoints. Interactive sign-in also contacts the configured identity provider. The access token stays in page memory.
+- The dashboard snapshot is tenant-scoped by the authenticated API, uses a repeatable-read read-only snapshot, limits each category, and excludes raw audit payloads and sensitive risk/incident descriptions.
 - The API enforces governance read roles (admin, security, auditor). Opening the HTML page does not grant access to data. A 401 means the access token is missing/invalid/expired or does not match the token contract; 403 means the caller lacks a governance read role.
-- The UI is read-only. Application registration/review, risk changes, mitigation-task changes, evidence submission/verification, alert evaluation/lifecycle and incident creation/containment remain separate authenticated API workflows. Hiding or adding controls in the browser must never be treated as authorization.
+- Authorized exercises can register and review synthetic applications, record risks, create mitigation tasks and submit evidence references. These writes persist. Use an isolated test tenant and independent reviewers. The API must check every operation even if a button is disabled.
 - Enterprise policy authoring/activation/rollback, general-purpose data classification and loss prevention, department-level administration, continuous alert scheduling/notifications and automated alert-to-incident creation are not implemented by this console or implied by its summary tiles.
 
-The governance page uses a per-response CSP nonce, default-src none, same-origin API connections, no external JavaScript/CSS/font dependencies, no-store response headers and DOM text insertion for untrusted API values. It is a prototype administration surface, not an independent security assessment or production certification.
+The console uses a per-response CSP nonce, no-store headers and DOM text insertion for untrusted values. It also supports explicit denial checks and advisory alert analysis. Only enable model analysis after reviewing the destination and permitted data.
+
+#### Background monitoring
+
+Set `PACA_INTERNAL_MONITOR_TENANT` to one tenant ID to enable the Linux API worker. An unset or empty value disables it. The worker evaluates five denials in a 300-second window and waits 60 seconds between cycles. Its file lock coordinates workers within one container. Closing the browser stops browser checks while the API worker continues. API downtime stops the worker. Multi-replica coordination, external paging and independent uptime checks require separate infrastructure.
 

@@ -65,7 +65,8 @@ A unit test showing that a guarded function rejects an input does not demonstrat
 
 ### Work package C — packaging and browser console
 
-Review both browser surfaces: the opt-in `/demo` gateway console and the read-only `/governance` enterprise dashboard. Assess their nonce-based CSP, same-origin request behavior, token handling and clearing on account switch/error, API role enforcement, snapshot data minimization, report downloads, request-state races, package inclusion, and actual deployment exposure. The existing static-client checks and route smoke tests must not be treated as browser end-to-end tests.
+Review both browser surfaces: the opt-in `/demo` gateway console and the role-controlled `/governance` enterprise dashboard. Assess their nonce-based CSP, same-origin request behavior, token handling and clearing on account switch/error, API role enforcement, snapshot data minimization, report downloads, request-state races, package inclusion, and actual deployment exposure. The existing static-client checks and route smoke tests must not be treated as browser end-to-end tests.
+- Verify PKCE callback handling, auditor write denial, tenant isolation on exercise writes and rejection of self-approval with isolated fixtures.
 
 ### Explicit exclusions unless separately commissioned
 
