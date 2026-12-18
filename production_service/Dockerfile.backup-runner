@@ -7,7 +7,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 
-RUN apk add --no-cache bash ca-certificates python3 py3-pip setpriv coreutils \
+# ENTRYPOINT is cleared below. The upstream server privilege helper is unused.
+RUN rm -f /usr/local/bin/gosu \
+    && ! command -v gosu \
+    && apk add --no-cache bash ca-certificates python3 py3-pip setpriv coreutils \
     && command -v setpriv
 
 COPY production_service/requirements-backup-runner.lock /tmp/requirements-backup-runner.lock
