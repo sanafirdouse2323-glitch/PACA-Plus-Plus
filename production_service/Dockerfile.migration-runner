@@ -7,8 +7,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PYTHONPYCACHEPREFIX=/tmp/paca-pycache
 
-RUN apk add --no-cache bash ca-certificates python3 py3-pip util-linux-misc coreutils \
-    && command -v setpriv \
+RUN apk add --no-cache bash ca-certificates python3 py3-pip coreutils \
     && python3 -m venv /opt/paca-venv
 
 WORKDIR /app
