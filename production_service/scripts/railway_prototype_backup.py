@@ -367,10 +367,13 @@ def require_binary(name: str) -> None:
 
 def postgres_os_command(args: list[str]) -> list[str]:
     if os.geteuid() == 0:
-        gosu = shutil.which("gosu")
-        if not gosu:
-            raise RuntimeError("gosu is required to run the temporary PostgreSQL restore as postgres")
-        return [gosu, "postgres", *args]
+        setpriv = shutil.which("setpriv")
+        if not setpriv:
+            raise RuntimeError("setpriv is required to isolate the PostgreSQL restore")
+        return [
+            setpriv, "--reuid=postgres", "--regid=postgres", "--init-groups",
+            "--no-new-privs", "--", *args,
+        ]
     return args
 
 
