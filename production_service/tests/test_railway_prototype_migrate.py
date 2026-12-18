@@ -1114,3 +1114,12 @@ def test_runtime_audit_is_read_only(monkeypatch, capsys, elevated):
         output = capsys.readouterr().out
         assert "MIGRATION_DISABLED" in output
         assert RUNTIME_PASSWORD not in output
+
+
+def test_runtime_audit_rejects_admin_connection(monkeypatch):
+    def unexpected_sql(*args, **kwargs):
+        pytest.fail("privileged connection reached SQL execution")
+
+    monkeypatch.setattr(migration, "_run", unexpected_sql)
+    with pytest.raises(migration.MigrationError):
+        migration._audit_runtime({"PACA_RUNTIME_DATABASE_URL": ADMIN_URL, "DB_CA_PEM": CA_PEM})
