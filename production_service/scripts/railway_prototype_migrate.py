@@ -6,6 +6,7 @@ import os
 import pathlib
 import re
 import subprocess
+import sys
 import tempfile
 import urllib.parse
 
@@ -1887,7 +1888,70 @@ def migrate(env: dict[str, str]) -> dict:
         return report
 
 
+def _audit_environment(env: dict[str, str]) -> dict[str, str]:
+    if env.get("PACA_MIGRATION_MODE", "preflight") != "preflight":
+        raise MigrationError("audit_requires_preflight")
+    return {
+        "PATH": "/usr/local/bin:/usr/bin:/bin",
+        "HOME": "/nonexistent",
+        "PACA_RUNTIME_DATABASE_URL": _required(env, "PACA_RUNTIME_DATABASE_URL"),
+        "DB_CA_PEM": _required(env, "DB_CA_PEM"),
+    }
+
+
+def _audit_runtime(env: dict[str, str]) -> None:
+    clean = _audit_environment(env)
+    db = _parse_database_url(clean["PACA_RUNTIME_DATABASE_URL"], "paca_runtime")
+    if db["database"] != EXPECTED_DATABASE:
+        raise MigrationError("runtime_database_target_mismatch")
+    with tempfile.NamedTemporaryFile() as ca:
+        ca.write(clean["DB_CA_PEM"].strip().encode() + b"\n")
+        ca.flush()
+        child = _child_environment(db, ca.name)
+
+        def query(sql: str) -> dict:
+            output = _run(_psql_args(db, sql=sql, tuples_only=True), child,
+                          label="role_audit", timeout=30)
+            return _json_report(output, "role_audit")
+
+        identity = query(ADMIN_IDENTITY_SQL)
+        role = identity.get("runtime_role") or {}
+        if not (
+            identity.get("database") == EXPECTED_DATABASE
+            and identity.get("current_user") == identity.get("session_user") == "paca_runtime"
+            and identity.get("admin_is_superuser") is False
+            and identity.get("runtime_memberships") == 0
+            and role.get("login") is True
+            and all(role.get(key) is False for key in (
+                "superuser", "createdb", "createrole", "inherit", "bypass_rls", "replication"
+            ))
+        ):
+            raise MigrationError("runtime_identity_audit_failed")
+        inventory = query("""
+BEGIN READ ONLY;
+SET LOCAL statement_timeout = '10s';
+SELECT json_build_object(
+    'backup_login', count(*) FILTER (WHERE rolname = 'paca_backup'),
+    'migration_login', count(*) FILTER (WHERE rolname = 'paca_migrator'),
+    'other_non_superuser_logins', count(*) FILTER (WHERE rolname <> 'paca_runtime' AND NOT rolsuper)
+) FROM pg_catalog.pg_roles WHERE rolcanlogin;
+COMMIT;
+""")
+        print("PACA_IDENTITY_INVENTORY", json.dumps(inventory, sort_keys=True))
+        print("PACA_ONLINE_ROLE_CHECK True MIGRATION_DISABLED")
+
+
 def main() -> None:
+    if sys.argv[1:] == ["--runtime-audit"]:
+        os.execve(sys.executable, [
+            sys.executable, "-I", "-B", str(pathlib.Path(__file__).resolve()), "--audit-child"
+        ], _audit_environment(dict(os.environ)))
+        return
+    if sys.argv[1:] == ["--audit-child"] and sys.flags.isolated:
+        _audit_runtime(dict(os.environ))
+        return
+    if sys.argv[1:]:
+        raise MigrationError("unexpected_runner_arguments")
     migrate(dict(os.environ))
 
 
