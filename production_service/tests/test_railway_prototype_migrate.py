@@ -1061,3 +1061,56 @@ def test_environment_allowlist_excludes_unrelated_secrets(
     assert "PACA_BACKUP_ENCRYPTION_KEY_HEX" not in child
     assert "PACA_TENANT_CONTEXT_HMAC_KEY" not in child
     assert child["PACA_RUNTIME_PASSWORD"] == RUNTIME_PASSWORD
+
+
+def test_isolated_audit_entrypoint(monkeypatch):
+    monkeypatch.setattr(migration.sys, "argv", ["runner", "--runtime-audit"])
+    monkeypatch.setenv("PACA_RUNTIME_DATABASE_URL", RUNTIME_URL)
+    monkeypatch.setenv("DB_CA_PEM", CA_PEM)
+    monkeypatch.setenv("PACA_MIGRATION_MODE", "preflight")
+    monkeypatch.setenv("DATABASE_URL", ADMIN_URL)
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "sentinel")
+    calls = []
+    monkeypatch.setattr(migration.os, "execve", lambda *args: calls.append(args))
+    monkeypatch.setattr(migration, "migrate", lambda env: pytest.fail("unexpected migration"))
+    migration.main()
+    [(exe, argv, clean)] = calls
+    assert exe == migration.sys.executable
+    assert argv[1:3] == ["-I", "-B"]
+    assert argv[-1] == "--audit-child"
+    assert set(clean) == {"PATH", "HOME", "DB_CA_PEM", "PACA_RUNTIME_DATABASE_URL"}
+    monkeypatch.setenv("PACA_MIGRATION_MODE", "apply")
+    with pytest.raises(migration.MigrationError, match="audit_requires_preflight"):
+        migration.main()
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("elevated", [True, False])
+def test_runtime_audit_is_read_only(monkeypatch, capsys, elevated):
+    role = dict.fromkeys(("superuser", "createdb", "createrole", "inherit", "replication"), False)
+    role.update(login=True, bypass_rls=elevated)
+    identity = {
+        "database": "railway", "current_user": "paca_runtime", "session_user": "paca_runtime",
+        "admin_is_superuser": False, "runtime_memberships": 0, "runtime_role": role,
+    }
+    calls = []
+
+    def fake_run(args, child_env, **kwargs):
+        assert child_env["PGUSER"] == "paca_runtime"
+        assert child_env["PGSSLMODE"] == "verify-full"
+        assert "BEGIN READ ONLY;" in " ".join(args)
+        calls.append(args)
+        return json.dumps(identity if len(calls) == 1 else {"backup_login": 0})
+
+    monkeypatch.setattr(migration, "_run", fake_run)
+    env = {"PACA_RUNTIME_DATABASE_URL": RUNTIME_URL, "DB_CA_PEM": CA_PEM}
+    if elevated:
+        with pytest.raises(migration.MigrationError, match="runtime_identity_audit_failed"):
+            migration._audit_runtime(env)
+        assert len(calls) == 1
+    else:
+        migration._audit_runtime(env)
+        assert len(calls) == 2
+        output = capsys.readouterr().out
+        assert "MIGRATION_DISABLED" in output
+        assert RUNTIME_PASSWORD not in output
