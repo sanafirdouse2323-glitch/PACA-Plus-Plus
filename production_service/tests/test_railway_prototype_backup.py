@@ -1614,6 +1614,14 @@ def test_reconcile_orphan_backup_writes_authenticated_inventory_only_sidecar_wit
     }
     monkeypatch.setattr(backup, "restore_test", lambda bundle_dir, checked_manifest: restored)
 
+    # An authentication failure must leave the sole recovery object untouched.
+    with monkeypatch.context() as guard:
+        guard.setattr(backup, "restore_test", lambda *_: pytest.fail("unauthenticated restore"))
+        with pytest.raises(RuntimeError, match="failed authentication"):
+            backup.reconcile_orphan_backup(s3, "test-bucket", bytes(32), object_key)
+    assert set(s3.objects) == {object_key}
+    assert s3.objects[object_key]["body"] == encrypted
+
     report = backup.reconcile_orphan_backup(s3, "test-bucket", key, object_key)
     assert report["event"] == "PACA_PROTOTYPE_BACKUP_RESTORE_INVENTORY_ONLY"
     assert report["data_integrity_verified"] is False
