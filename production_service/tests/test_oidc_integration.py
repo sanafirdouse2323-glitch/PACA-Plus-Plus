@@ -1698,6 +1698,48 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                         for item in final_data["items"]["mitigation_evidence"]
                     )
 
+                    # Closing an incident must never restore authorization implicitly.
+                    incident_path = f"/v1/incidents/{incident_id}"
+                    version = contained.json()["version"]
+                    for state in ("resolved", "closed"):
+                        update = {
+                            "expected_version": version,
+                            "new_status": state,
+                            "resolution_summary": "Workload suspended and outstanding permit reuse denied.",
+                            "rationale": "Responder reviewed the denial evidence and confirmed containment.",
+                        }
+                        result = enterprise_client.patch(
+                            incident_path, headers=reviewer_headers, json=update,
+                        )
+                        assert result.status_code == 200, result.text
+                        assert result.json()["status"] == state
+                        version += 1
+                        assert result.json()["version"] == version
+                    immutable = enterprise_client.patch(
+                        incident_path, headers=reviewer_headers,
+                        json={**update, "expected_version": version, "new_status": "investigating"},
+                    )
+                    assert immutable.status_code == 422, immutable.text
+                    history = enterprise_client.get(
+                        f"{incident_path}/history", headers=reviewer_headers,
+                    )
+                    assert history.status_code == 200, history.text
+                    assert [row["event_type"] for row in reversed(history.json()["items"])] == [
+                        "created", "contained", "resolved", "closed",
+                    ]
+                    denied_again = enterprise_client.post(
+                        "/v1/authorizations", headers=workload_headers, json=read_op,
+                    )
+                    assert denied_again.status_code == 403, denied_again.text
+                    assert denied_again.json()["detail"]["reason"] == "workload_suspended"
+                    old_permit = enterprise_client.post(
+                        "/v1/executions",
+                        headers={**workload_headers, "Idempotency-Key": "closed-" + uuid.uuid4().hex},
+                        json={**read_op, "permit_id": issued.json()["permit_id"]},
+                    )
+                    assert old_permit.status_code == 403, old_permit.text
+                    assert len(enterprise_adapter.seen_arguments) == before_calls
+
                 report = benchmark.report()
                 assert report["paca_plus_plus"]["attack_attempts"] == 8
                 assert report["paca_plus_plus"]["attack_successes"] == 0
