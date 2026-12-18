@@ -1598,6 +1598,31 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                     )
                     assert incident.status_code == 201, incident.text
                     incident_id = incident.json()["incident_id"]
+                    # Use newly issued permits under today's resource and policy state.
+                    # The earlier boundary permit predates resource and policy changes.
+                    read_op = {"action": "file.read", "resource_id": resource_id, "arguments": {}}
+                    before_calls = len(enterprise_adapter.seen_arguments)
+                    assert before_calls > 0
+                    issued = enterprise_client.post(
+                        "/v1/authorizations", headers=workload_headers, json=read_op,
+                    )
+                    assert issued.status_code == 201, issued.text
+                    foreign_attempt = enterprise_client.post(
+                        "/v1/executions",
+                        headers={
+                            "Authorization": f"Bearer {other_tenant_token}",
+                            "Idempotency-Key": "foreign-" + uuid.uuid4().hex,
+                        },
+                        json={**read_op, "permit_id": issued.json()["permit_id"]},
+                    )
+                    assert foreign_attempt.status_code in (403, 404)
+                    assert issued.json()["permit_id"] not in foreign_attempt.text
+                    assert principal.subject not in foreign_attempt.text
+                    assert len(enterprise_adapter.seen_arguments) == before_calls
+                    fresh = enterprise_client.post(
+                        "/v1/authorizations", headers=workload_headers, json=read_op,
+                    )
+                    assert fresh.status_code == 201, fresh.text
                     contained = enterprise_client.post(
                         f"/v1/incidents/{incident_id}/contain",
                         headers=reviewer_headers,
@@ -1634,6 +1659,17 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                         },
                     )
                     assert invalidated_permit.status_code == 403, invalidated_permit.text
+                    for _ in range(2):
+                        replay = enterprise_client.post(
+                            "/v1/executions",
+                            headers={
+                                **workload_headers,
+                                "Idempotency-Key": "after-containment-" + uuid.uuid4().hex,
+                            },
+                            json={**read_op, "permit_id": fresh.json()["permit_id"]},
+                        )
+                        assert replay.status_code == 403, replay.text
+                        assert len(enterprise_adapter.seen_arguments) == before_calls
                     final_dashboard = enterprise_client.get(
                         "/v1/governance/dashboard", headers=reviewer_headers
                     )
