@@ -1,17 +1,14 @@
 # One-shot encrypted backup, audit and isolated-restore runner.
 # It deliberately contains no schema migration helper or migration SQL bundle.
 # Pin the multi-platform index digest; update only through a reviewed dependency change.
-FROM postgres:18.7-trixie@sha256:768da55bc59463b98ff61568830df30af8bd092a37cd58b96de65ce3ceb8b2a1
+FROM postgres:18.7-alpine3.25@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 
-# The database server entrypoint is disabled. Remove its unused Go helper.
-RUN rm -f /usr/local/bin/gosu \
-    && apt-get update \
-    && apt-get install -y --no-install-recommends python3 python3-venv ca-certificates util-linux \
-    && rm -rf /var/lib/apt/lists/*
+RUN apk add --no-cache bash ca-certificates python3 py3-pip util-linux-misc coreutils \
+    && command -v setpriv
 
 COPY production_service/requirements-backup-runner.lock /tmp/requirements-backup-runner.lock
 
