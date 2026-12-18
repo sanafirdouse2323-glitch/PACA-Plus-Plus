@@ -712,7 +712,7 @@ def test_migration_runner_base_image_is_pinned_by_digest() -> None:
     base_line = next(
         line for line in dockerfile.splitlines() if line.startswith("FROM postgres:")
     )
-    assert base_line.startswith("FROM postgres:18.7-bookworm@sha256:")
+    assert base_line.startswith("FROM postgres:18.7-trixie@sha256:")
     digest = base_line.split("@sha256:", 1)[1]
     assert len(digest) == 64
     assert all(character in "0123456789abcdef" for character in digest)
