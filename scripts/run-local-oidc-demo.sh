@@ -12,8 +12,13 @@ if [[ "${1:-}" == "--quickstart" && $# == 1 ]]; then
     echo "Use a local Docker context without DOCKER_HOST or DOCKER_CONTEXT overrides." >&2
     exit 2
   fi
-  # Only the explicitly selected demo ports cross into the locked test environment.
-  exec env -i PATH="$PATH" HOME="$HOME" LANG=C.UTF-8 \
+  # Preserve the validated Docker config and non-secret CI provenance only.
+  # All other inherited credentials, proxy variables and test overrides are removed.
+  safe_env=()
+  [[ -z "${DOCKER_CONFIG:-}" ]] || safe_env+=("DOCKER_CONFIG=$DOCKER_CONFIG")
+  [[ -z "${GITHUB_SHA:-}" ]] || safe_env+=("GITHUB_SHA=$GITHUB_SHA")
+  [[ -z "${GITHUB_RUN_ID:-}" ]] || safe_env+=("GITHUB_RUN_ID=$GITHUB_RUN_ID")
+  exec env -i PATH="$PATH" HOME="$HOME" LANG=C.UTF-8 "${safe_env[@]}" \
     PACA_DEMO_POSTGRES_PORT="${PACA_DEMO_POSTGRES_PORT:-55432}" \
     PACA_DEMO_OPA_PORT="${PACA_DEMO_OPA_PORT:-18181}" \
     PACA_DEMO_KEYCLOAK_PORT="${PACA_DEMO_KEYCLOAK_PORT:-18081}" \
@@ -56,7 +61,8 @@ compose() {
 }
 
 cleanup() {
-  status=$?
+  local status=$?
+  local cleanup_failed=0
   trap - EXIT INT TERM
   if [[ "$status" -ne 0 ]]; then
     echo "Local OIDC demo failed; collecting isolated service diagnostics before cleanup." >&2
@@ -68,9 +74,19 @@ cleanup() {
     echo "Stop and remove only this demo stack with:"
     echo "  docker compose -p $PROJECT -f $COMPOSE_FILE down --volumes --remove-orphans"
   else
-    compose down --volumes --remove-orphans >/dev/null || status=1
+    compose down --volumes --remove-orphans >/dev/null || cleanup_failed=1
   fi
-  return "$status"
+  if [[ "$cleanup_failed" -ne 0 ]]; then
+    echo "Failed to remove the isolated local OIDC demo Compose project." >&2
+  fi
+  # A RETURN from an EXIT trap cannot change the shell's exit status. Exit
+  # explicitly after disabling the trap so teardown failure cannot look green.
+  if [[ "$status" -ne 0 ]]; then
+    exit "$status"
+  fi
+  if [[ "$cleanup_failed" -ne 0 ]]; then
+    exit 1
+  fi
 }
 trap cleanup EXIT
 trap 'exit 130' INT
