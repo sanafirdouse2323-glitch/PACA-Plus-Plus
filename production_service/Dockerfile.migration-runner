@@ -1,15 +1,16 @@
 # Dedicated one-shot PostgreSQL schema preflight/migration runner.
 # This image intentionally excludes the backup helper, AWS SDK and backup secrets.
 # Keep the PostgreSQL major/minor base aligned with the Railway PostgreSQL service.
-FROM postgres:18.7-bookworm@sha256:e742a2668255221388004f3a42b6150a2103f5054ab3a4a93ae9e4f01e551c35
+FROM postgres:18.7-alpine3.25@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PYTHONPYCACHEPREFIX=/tmp/paca-pycache
 
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends python3 python3-venv ca-certificates \
-    && rm -rf /var/lib/apt/lists/* \
+# ENTRYPOINT is cleared below. The upstream server privilege helper is unused.
+RUN rm -f /usr/local/bin/gosu \
+    && ! command -v gosu \
+    && apk add --no-cache bash ca-certificates python3 py3-pip coreutils \
     && python3 -m venv /opt/paca-venv
 
 WORKDIR /app

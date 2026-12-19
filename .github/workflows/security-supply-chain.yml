@@ -234,6 +234,8 @@ jobs:
         run: docker build --file production_service/opa/Dockerfile.railway-authenticated --tag paca-opa-authenticated:ci .
       - name: Build PostgreSQL backup runner image
         run: docker build --file production_service/Dockerfile.backup-runner --tag paca-backup-runner:ci .
+      - name: Build PostgreSQL migration runner image
+        run: docker build --file production_service/Dockerfile.migration-runner --tag paca-migration-runner:ci .
       - name: Build production LangGraph agent image
         run: docker build --file agent/security_harness/Dockerfile.production-agent --tag paca-agent:ci agent
       - name: Scan Compose production API image
@@ -244,7 +246,7 @@ jobs:
           output: trivy-api-compose.sarif
           vuln-type: os,library
           severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
-          ignore-unfixed: true
+          ignore-unfixed: false
           exit-code: "0"
       - name: Upload Compose API image findings
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
@@ -259,7 +261,7 @@ jobs:
           output: trivy-api-railway.sarif
           vuln-type: os,library
           severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
-          ignore-unfixed: true
+          ignore-unfixed: false
           exit-code: "0"
       - name: Upload Railway API image findings
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
@@ -274,7 +276,7 @@ jobs:
           output: trivy-opa.sarif
           vuln-type: os,library
           severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
-          ignore-unfixed: true
+          ignore-unfixed: false
           exit-code: "0"
       - name: Upload OPA image findings
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
@@ -289,7 +291,7 @@ jobs:
           output: trivy-opa-authenticated.sarif
           vuln-type: os,library
           severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
-          ignore-unfixed: true
+          ignore-unfixed: false
           exit-code: "0"
       - name: Upload authenticated OPA image findings
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
@@ -304,13 +306,28 @@ jobs:
           output: trivy-backup-runner.sarif
           vuln-type: os,library
           severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
-          ignore-unfixed: true
+          ignore-unfixed: false
           exit-code: "0"
       - name: Upload backup runner findings
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: trivy-backup-runner.sarif
           category: trivy-backup-runner-image
+      - name: Scan migration runner image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: paca-migration-runner:ci
+          format: sarif
+          output: trivy-migration-runner.sarif
+          vuln-type: os,library
+          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+          ignore-unfixed: false
+          exit-code: "0"
+      - name: Upload migration runner findings
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: trivy-migration-runner.sarif
+          category: trivy-migration-runner-image
       - name: Scan production LangGraph agent image
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
@@ -319,7 +336,7 @@ jobs:
           output: trivy-agent.sarif
           vuln-type: os,library
           severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
-          ignore-unfixed: true
+          ignore-unfixed: false
           exit-code: "0"
       - name: Upload production agent findings
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
@@ -356,6 +373,12 @@ jobs:
           image: paca-backup-runner:ci
           format: spdx-json
           output-file: sbom-backup-runner.spdx.json
+      - name: Generate migration runner SBOM
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: paca-migration-runner:ci
+          format: spdx-json
+          output-file: sbom-migration-runner.spdx.json
       - name: Generate production LangGraph agent SBOM
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
@@ -370,3 +393,19 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      - name: Block critical vulnerabilities and fail closed on scanner errors
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v trivy
+          failed=0
+          for image in paca-api paca-api-railway paca-opa paca-opa-authenticated paca-backup-runner paca-migration-runner paca-agent; do
+            echo "::group::$image"
+            docker image inspect --format '{{.Id}}' "$image:ci"
+            if ! trivy image --image-src docker --scanners vuln --severity CRITICAL --ignore-unfixed=false --ignorefile /dev/null --exit-code 1 "$image:ci"; then
+              echo "::error::Critical finding or incomplete scan for $image"
+              failed=1
+            fi
+            echo "::endgroup::"
+          done
+          exit "$failed"

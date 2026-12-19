@@ -89,6 +89,45 @@ jobs:
             test ! -e /app/audit_legacy_routine_definitions.sql
             test ! -d /app/migrations
           '
+      - name: Recover a fingerprinted snapshot inside the isolated backup image
+        run: |
+          docker run --rm -i --network none --entrypoint /opt/paca-venv/bin/python paca-backup-runner:ci - <<'PY'
+          import os, pwd, shutil, tempfile, time
+          from pathlib import Path
+          import railway_prototype_backup as b
+
+          assert not shutil.which("gosu")
+          env = b.isolated_restore_environment()
+          with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+              root = Path(tmp)
+              pg = pwd.getpwnam("postgres")
+              os.chown(root, pg.pw_uid, pg.pw_gid)
+              data = str(root / "source")
+              def server(*args):
+                  b.run(b.postgres_os_command(list(args)), env=env)
+              server("initdb", "-D", data, "-U", "fixture", "--auth-local=trust", "--auth-host=reject")
+              server("pg_ctl", "-D", data, "-l", str(root / "server.log"),
+                     "-o", f"-h '' -k {root}", "-w", "start")
+              url = f"postgresql://fixture@/postgres?host={root}&sslmode=disable"
+              try:
+                  b.run(["psql", "-X", "-v", "ON_ERROR_STOP=1", "-d", url, "-c",
+                         "CREATE TABLE marker(id integer); INSERT INTO marker VALUES(1)"], env=env)
+                  b.run(["pg_dump", "-Fc", "-f", str(root / "source.dump"), url], env=env)
+                  b.run(["pg_dumpall", "--globals-only", "--no-role-passwords",
+                         "-d", url, "-f", str(root / "globals.sql")], env=env)
+                  item = dict(name="postgres", archive="source.dump",
+                              user_object_count=b.object_count(url, env=env),
+                              data_fingerprint=b.fingerprint_database_url(url))
+                  b.run(["psql", "-X", "-d", url, "-c", "INSERT INTO marker VALUES(2)"], env=env)
+                  assert b.fingerprint_database_url(url)["row_count"] == 2
+              finally:
+                  server("pg_ctl", "-D", data, "-m", "fast", "-w", "stop")
+              started = time.monotonic()
+              result = b.restore_test(root, {"format":"paca-postgresql-prototype-backup-v2",
+                                             "databases":[item]})["restored_databases"][0]
+              assert result["data_integrity_verified"] and result["row_count"] == 1
+              print("Isolated logical restore seconds", round(time.monotonic() - started, 3))
+          PY
       - name: Build dedicated PostgreSQL 18 migration runner image
         run: docker build --file production_service/Dockerfile.migration-runner --tag paca-migration-runner:ci .
       - name: Verify migration runner image contains the preflight-first migration bundle only
