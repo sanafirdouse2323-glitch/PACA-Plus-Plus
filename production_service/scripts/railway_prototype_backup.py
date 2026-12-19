@@ -48,11 +48,26 @@ def _subprocess_environment(source: dict[str, str]) -> dict[str, str]:
 
 
 
-def backup_object_keys(timestamp: str) -> tuple[str, str]:
-    """Return collision-resistant object keys for one backup execution."""
+DEFAULT_BACKUP_PREFIX = "paca-plus-plus"
+BACKUP_PREFIX_ENV = "PACA_BACKUP_PREFIX"
+LEGACY_BACKUP_PREFIX = "paca-prototype"
+
+
+def backup_namespace(value: str | None = None) -> str:
+    """Resolve a validated namespace without changing legacy object authentication."""
+    namespace = value if value is not None else os.environ.get(BACKUP_PREFIX_ENV, DEFAULT_BACKUP_PREFIX)
+    namespace = namespace.strip()
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}", namespace):
+        raise RuntimeError("backup namespace must be a lowercase identifier of 1..31 characters")
+    return namespace
+
+
+def backup_object_keys(timestamp: str, namespace: str | None = None) -> tuple[str, str]:
+    """Return collision-resistant object keys under one deployment namespace."""
     if not re.fullmatch(r"[0-9]{8}T[0-9]{6}Z", timestamp):
         raise RuntimeError("backup timestamp has an invalid format")
-    backup_key = f"paca-prototype/postgres-{timestamp}-{uuid4().hex}.pacaenc"
+    prefix = backup_namespace(namespace)
+    backup_key = f"{prefix}/postgres-{timestamp}-{uuid4().hex}.pacaenc"
     return backup_key, f"{backup_key}.evidence.pacaenc"
 
 
@@ -817,7 +832,9 @@ def safe_extract_archive(bundle: tarfile.TarFile, destination: Path) -> None:
 
 
 
-def reconcile_orphan_backup(s3, bucket: str, key: bytes, object_key: str) -> dict:
+def reconcile_orphan_backup(
+    s3, bucket: str, key: bytes, object_key: str, namespace: str | None = None
+) -> dict:
     """Create an authenticated sidecar for one retained backup that lacks evidence.
 
     Legacy v1 archives can only be verified at object-inventory level because
@@ -825,8 +842,9 @@ def reconcile_orphan_backup(s3, bucket: str, key: bytes, object_key: str) -> dic
     limitation explicitly; it never upgrades an inventory-only restore into a
     full data-integrity PASS and never deletes or overwrites an existing object.
     """
+    prefix = backup_namespace(namespace)
     if not isinstance(object_key, str) or not re.fullmatch(
-        r"paca-prototype/postgres-[0-9]{8}T[0-9]{6}Z(?:-[0-9a-f]{32})?\.pacaenc",
+        re.escape(prefix) + r"/postgres-[0-9]{8}T[0-9]{6}Z(?:-[0-9a-f]{32})?\.pacaenc",
         object_key,
     ):
         raise RuntimeError("orphan backup object key is outside the approved PACA backup namespace")
@@ -834,7 +852,7 @@ def reconcile_orphan_backup(s3, bucket: str, key: bytes, object_key: str) -> dic
     listed_keys: set[str] = set()
     continuation_token = None
     while True:
-        request = {"Bucket": bucket, "Prefix": "paca-prototype/"}
+        request = {"Bucket": bucket, "Prefix": prefix}
         if continuation_token:
             request["ContinuationToken"] = continuation_token
         page = s3.list_objects_v2(**request)
@@ -941,12 +959,13 @@ def reconcile_orphan_backup(s3, bucket: str, key: bytes, object_key: str) -> dic
     }
 
 
-def audit_stored_backups(s3, bucket: str, key: bytes) -> dict:
+def audit_stored_backups(s3, bucket: str, key: bytes, namespace: str | None = None) -> dict:
     """Authenticate backup/evidence pairs from the existing bucket and restore them again."""
+    prefix = backup_namespace(namespace) + "/"
     object_keys: set[str] = set()
     continuation_token = None
     while True:
-        request = {"Bucket": bucket, "Prefix": "paca-prototype/"}
+        request = {"Bucket": bucket, "Prefix": prefix}
         if continuation_token:
             request["ContinuationToken"] = continuation_token
         page = s3.list_objects_v2(**request)
@@ -1535,6 +1554,7 @@ def main() -> None:
     if escrow_only not in {"", "false"}:
         raise RuntimeError("PACA_BACKUP_ESCROW_ONLY must be true or false")
 
+    namespace = backup_namespace()
     bucket, endpoint = required("S3_BUCKET"), required("S3_ENDPOINT")
     access_key, secret_key = required("AWS_ACCESS_KEY_ID"), required("AWS_SECRET_ACCESS_KEY")
     s3 = create_s3_client(bucket, endpoint, access_key, secret_key)
@@ -1545,11 +1565,11 @@ def main() -> None:
     if reconcile_orphan_key:
         if audit_only == "true":
             raise RuntimeError("orphan_reconciliation_conflicts_with_audit_only")
-        report = reconcile_orphan_backup(s3, bucket, key, reconcile_orphan_key)
+        report = reconcile_orphan_backup(s3, bucket, key, reconcile_orphan_key, namespace)
         print(json.dumps(report, separators=(",", ":"), sort_keys=True), flush=True)
         return
     if audit_only == "true":
-        audit_stored_backups(s3, bucket, key)
+        audit_stored_backups(s3, bucket, key, namespace)
         return
     if audit_only not in {"", "false"}:
         raise RuntimeError("PACA_BACKUP_AUDIT_ONLY must be true or false")
@@ -1561,7 +1581,7 @@ def main() -> None:
         require_binary(binary)
 
     timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    object_key, evidence_key = backup_object_keys(timestamp)
+    object_key, evidence_key = backup_object_keys(timestamp, namespace)
     work = Path(tempfile.mkdtemp(prefix="paca-encrypted-backup-"))
     ca_path = write_ca_certificate(ca_pem, work / "railway-postgres-ca.pem")
     database_url = secure_database_uri(database_url, str(ca_path))
