@@ -99,12 +99,15 @@ The LangGraph adapter restricts model-proposed calls to host-configured PACA ope
 
 ## Running the local end-to-end demonstrations
 
-For the fast synthetic Keycloak/OPA/PostgreSQL/LangGraph integration test, see [the local integration demo](docs/PORTFOLIO_DEMO.md#run-the-self-contained-local-integration-demonstration). From the repository root, install the locked environment and run:
+For the fast synthetic Keycloak/OPA/PostgreSQL/LangGraph integration test, see [the local integration demo](docs/PORTFOLIO_DEMO.md#run-the-self-contained-local-integration-demonstration). From a clean clone on Linux with Bash, a local Docker Engine (Unix socket), Docker Compose v2 and uv installed, run this command from the repository root. The first run needs network access for the Python 3.12 environment, locked dependencies and container images.
 
 ```sh
-uv sync --project ci --locked
-uv run --project ci --locked --no-sync bash scripts/run-local-oidc-demo.sh
+bash scripts/run-local-oidc-demo.sh --quickstart
 ```
+
+The evaluation uses synthetic identities and data. It starts disposable local infrastructure and exercises the gateway in the test process. It does not install a permanent API, connect to Railway or configure a production tenant. Use a dedicated local Docker context on a trusted machine. The demo uses test credentials and loopback ports 55432, 18181 and 18081. To avoid collisions set `PACA_DEMO_POSTGRES_PORT`, `PACA_DEMO_OPA_PORT` and `PACA_DEMO_KEYCLOAK_PORT` to distinct free ports from 1024 through 65535. Unset Docker host and context overrides first. The quickstart runs with a minimal environment, so custom proxy and registry settings may need separate setup.
+
+Require a zero exit code and a fresh JSON report at the printed path. The fixture checks eight adverse scenarios and legitimate task completion. It cannot establish security against arbitrary inputs or prove live enterprise isolation. Keep the report for comparison. Each run generates a new Compose project and requests cleanup on exit. For a persistent gateway follow the [deployment guide](production_service/DEPLOYMENT.md).
 
 For the stronger containerized host demonstration, see [the production-gateway agent-host demo](docs/PORTFOLIO_DEMO.md#run-the-containerized-production-gateway-agent-host-demonstration). Install the host-side production-service dependencies from the committed hash lock, then run:
 

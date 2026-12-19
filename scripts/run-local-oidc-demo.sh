@@ -2,25 +2,67 @@
 set -Eeuo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+umask 077
+if [[ "${1:-}" == "--quickstart" && $# == 1 ]]; then
+  cd "$ROOT"
+  for tool in docker uv; do
+    command -v "$tool" >/dev/null || { echo "Missing prerequisite: $tool" >&2; exit 2; }
+  done
+  if [[ -n "${DOCKER_HOST:-}" || -n "${DOCKER_CONTEXT:-}" ]]; then
+    echo "Use a local Docker context without DOCKER_HOST or DOCKER_CONTEXT overrides." >&2
+    exit 2
+  fi
+  # Preserve the validated Docker config and non-secret CI provenance only.
+  # All other inherited credentials, proxy variables and test overrides are removed.
+  safe_env=()
+  [[ -z "${DOCKER_CONFIG:-}" ]] || safe_env+=("DOCKER_CONFIG=$DOCKER_CONFIG")
+  [[ -z "${GITHUB_SHA:-}" ]] || safe_env+=("GITHUB_SHA=$GITHUB_SHA")
+  [[ -z "${GITHUB_RUN_ID:-}" ]] || safe_env+=("GITHUB_RUN_ID=$GITHUB_RUN_ID")
+  exec env -i PATH="$PATH" HOME="$HOME" LANG=C.UTF-8 "${safe_env[@]}" \
+    PACA_DEMO_POSTGRES_PORT="${PACA_DEMO_POSTGRES_PORT:-55432}" \
+    PACA_DEMO_OPA_PORT="${PACA_DEMO_OPA_PORT:-18181}" \
+    PACA_DEMO_KEYCLOAK_PORT="${PACA_DEMO_KEYCLOAK_PORT:-18081}" \
+    uv run --no-env-file --project ci --locked --python 3.12 bash scripts/run-local-oidc-demo.sh
+fi
+[[ $# == 0 ]] || { echo "Usage: bash scripts/run-local-oidc-demo.sh [--quickstart]" >&2; exit 2; }
+command -v python >/dev/null || { echo "Use --quickstart with uv to provision Python." >&2; exit 2; }
 COMPOSE_FILE="$ROOT/production_service/demo-infra.compose.yaml"
-PROJECT="paca-local-oidc-demo-$$"
+PROJECT="paca-local-oidc-demo-$(python -c 'import secrets; print(secrets.token_hex(10))')"
 PG_PORT="${PACA_DEMO_POSTGRES_PORT:-55432}"
 OPA_PORT="${PACA_DEMO_OPA_PORT:-18181}"
 KEYCLOAK_PORT="${PACA_DEMO_KEYCLOAK_PORT:-18081}"
 KEEP_STACK="${KEEP_PACA_DEMO_STACK:-0}"
+python - "$PG_PORT" "$OPA_PORT" "$KEYCLOAK_PORT" <<'PY'
+import sys
+ports = sys.argv[1:]
+if len(set(ports)) != 3 or not all(
+    p.isascii() and p.isdecimal() and 1 <= len(p) <= 5 and not p.startswith("0")
+    and 1024 <= int(p) <= 65535 for p in ports
+):
+    raise SystemExit("Choose three distinct decimal demo ports in 1024..65535.")
+PY
+export PACA_DEMO_POSTGRES_PORT="$PG_PORT" PACA_DEMO_OPA_PORT="$OPA_PORT" PACA_DEMO_KEYCLOAK_PORT="$KEYCLOAK_PORT"
+case "$(docker context inspect --format '{{.Endpoints.docker.Host}}')" in
+  unix://*) ;;
+  *) echo "A local Unix Docker socket is required." >&2; exit 2 ;;
+esac
+[[ -z "${DOCKER_HOST:-}" ]] || { echo "Unset DOCKER_HOST for the local demo." >&2; exit 2; }
+docker compose version >/dev/null
+docker info >/dev/null
 RUNTIME_PASSWORD="$(python -c 'import secrets; print(secrets.token_hex(24))')"
 AGENT_TEST_PASSWORD="$(python -c 'import secrets; print(secrets.token_hex(24))')"
 LEDGER_OWNER_PASSWORD="$(python -c 'import secrets; print(secrets.token_hex(24))')"
 LEDGER_RUNTIME_PASSWORD="$(python -c 'import secrets; print(secrets.token_hex(24))')"
 TENANT_CONTEXT_KEY="$(python -c 'import secrets; print(secrets.token_hex(32))')"
-REPORT="${PACA_BENCHMARK_REPORT_PATH:-${TMPDIR:-/tmp}/paca-local-oidc-demo-benchmark-$$.json}"
+REPORT="${PACA_BENCHMARK_REPORT_PATH:-${TMPDIR:-/tmp}/paca-local-oidc-demo-benchmark-$PROJECT.json}"
 
 compose() {
-  docker compose -p "$PROJECT" -f "$COMPOSE_FILE" "$@"
+  docker compose --env-file /dev/null -p "$PROJECT" -f "$COMPOSE_FILE" "$@"
 }
 
 cleanup() {
-  status=$?
+  local status=$?
+  local cleanup_failed=0
   trap - EXIT INT TERM
   if [[ "$status" -ne 0 ]]; then
     echo "Local OIDC demo failed; collecting isolated service diagnostics before cleanup." >&2
@@ -32,9 +74,19 @@ cleanup() {
     echo "Stop and remove only this demo stack with:"
     echo "  docker compose -p $PROJECT -f $COMPOSE_FILE down --volumes --remove-orphans"
   else
-    compose down --volumes --remove-orphans >/dev/null 2>&1 || true
+    compose down --volumes --remove-orphans >/dev/null || cleanup_failed=1
   fi
-  return "$status"
+  if [[ "$cleanup_failed" -ne 0 ]]; then
+    echo "Failed to remove the isolated local OIDC demo Compose project." >&2
+  fi
+  # A RETURN from an EXIT trap cannot change the shell's exit status. Exit
+  # explicitly after disabling the trap so teardown failure cannot look green.
+  if [[ "$status" -ne 0 ]]; then
+    exit "$status"
+  fi
+  if [[ "$cleanup_failed" -ne 0 ]]; then
+    exit 1
+  fi
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -141,10 +193,27 @@ export PACA_TEST_LANGGRAPH_DATABASE_URL="postgresql://paca_agent_test:$AGENT_TES
 export PACA_TEST_LANGGRAPH_LEDGER_DATABASE_URL="postgresql://paca_agent_ledger_runtime:$LEDGER_RUNTIME_PASSWORD@127.0.0.1:$PG_PORT/paca_agent_ledger"
 export PACA_TENANT_CONTEXT_HMAC_KEY="$TENANT_CONTEXT_KEY"
 export PACA_TENANT_CONTEXT_KEY_ID=v1
-export PACA_BENCHMARK_REPORT_PATH="$REPORT"
+evidence_dir="$(mktemp -d)"
+export PACA_BENCHMARK_REPORT_PATH="$evidence_dir/result.json"
 export PYTHONPATH="$ROOT:$ROOT/production_service"
 python -m pytest "$ROOT/production_service/tests/test_oidc_integration.py" -q
 
+python - "$PACA_BENCHMARK_REPORT_PATH" "$REPORT" <<'PY'
+import json
+from pathlib import Path
+import sys
+source, output = map(Path, sys.argv[1:])
+if not source.is_file():
+    raise SystemExit("No fresh benchmark evidence. Check for skipped integration tests.")
+data = source.read_bytes()
+metrics = json.loads(data)["paca_plus_plus"]
+if (metrics["attack_attempts"], metrics["attack_successes"], metrics["legitimate_task_success_rate"]) != (8, 0, 1.0):
+    raise SystemExit("Benchmark acceptance criteria failed.")
+with output.open("xb") as stream:
+    stream.write(data)
+source.unlink()
+source.parent.rmdir()
+PY
 echo "[6/6] Local end-to-end demonstration passed."
 echo "Benchmark report: $REPORT"
 echo "The Keycloak realm, users, clients and credentials are test-only synthetic fixtures."
