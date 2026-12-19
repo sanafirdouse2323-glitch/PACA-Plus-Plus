@@ -159,9 +159,16 @@ The main production gateway does not implement a general vector database or a un
 
 ## Recovery and availability decisions
 
-The application-managed PostgreSQL backup has demonstrated encrypted upload/download, authenticated decryption, isolated restore and data fingerprint verification for both the `postgres` and `railway` databases. This is positive logical-backup evidence. It does not provide point-in-time recovery or a native Railway volume backup schedule. The currently observed PostgreSQL topology is standalone with PITR disabled and no ongoing native volume backup schedule.
+The application-managed PostgreSQL backup has demonstrated encrypted upload/download, authenticated decryption, isolated restore and data fingerprint verification for both the `postgres` and `railway` databases. The 18 and 19 December 2026 executions emitted structured `PACA_PROTOTYPE_BACKUP_RESTORE_PASS` evidence, and the corresponding encrypted archive/evidence objects were present in the production bucket when checked. This is positive logical-backup evidence; it is not point-in-time recovery or a native Railway volume backup schedule.
 
-Do not enable PITR, change topology, alter database configuration or rotate keys until the owner approves cost, recovery objectives, retention, key custody and a tested rollback/restore procedure. Do not delete the 8 December legacy archive solely because it lacks a current evidence sidecar; reconcile it in place and preserve its bytes until its provenance and recovery value are known. Its v1 format may support only inventory-level verification, not a snapshot-consistent data fingerprint.
+**Provisional prototype recovery objectives (not yet measured):**
+- **RPO ≤24 hours**, conditional on a fresh successful logical backup and its independently verified restore evidence at least once per 24 hours.
+- **RTO ≤4 hours**, measured from recovery decision to a restored PostgreSQL service passing schema/application/integrity checks. This target is not yet proven; a timed restore drill remains required.
+- Retain the existing encrypted logical-backup workflow and its evidence sidecars. Do not delete the 8 December legacy archive without a separately verified reconciliation.
+
+**PITR decision for this prototype: keep it disabled.** The live PostgreSQL service is standalone, has a 500 MB volume, no recurring Railway volume-backup schedule, and PITR is currently off. Railway's current documentation describes PostgreSQL PITR as continuous WAL archiving plus a rolling base-backup chain with approximately four weeks of recovery history; restoring produces a new sibling service and does not replace the source. Railway states there is no separate PITR fee, but bucket storage and upload egress are billed, and its current production guide requires a Pro workspace for PITR and native volume-backup features. This prototype has not approved a recovery objective below the 24-hour logical-backup target, and no plan upgrade or added service cost is authorised in this work. Therefore no PITR enablement, plan upgrade, topology change or database redeploy is made. Reassess only if the RPO requirement tightens, the required plan/cost is explicitly available and approved, and a new PITR restore drill is planned.
+
+Do not rotate encryption keys or delete historical backups until the recovery path for every retained archive has been tested. The 8 December legacy v1 archive has no current evidence sidecar and must remain preserved; the legacy verification path may only provide inventory-level information and must not be represented as a snapshot-consistent data fingerprint restore.
 
 ## Framework mapping and currency
 
