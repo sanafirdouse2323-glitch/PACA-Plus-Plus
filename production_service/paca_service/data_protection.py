@@ -76,7 +76,8 @@ _MAX_NODES = 10_000
 _MAX_STRING_BYTES = 100_000
 _MAX_FINDINGS = 500
 _FORMAT_CONTROLS = frozenset({
-    "\u00ad", "\u200b", "\u200c", "\u200d", "\u2060", "\ufeff",
+    "\u00ad", "\u034f", "\u061c", "\u200b", "\u200c", "\u200d",
+    "\u200e", "\u200f", "\u2060", "\ufeff",
     *map(chr, range(0x202a, 0x202f)),
     *map(chr, range(0x2066, 0x206a)),
 })
@@ -463,7 +464,12 @@ def _walk(
         blocked = False
         for item in value:
             transformed, findings, item_changed, item_blocked = _walk(
-                item, rules, channel, depth=depth + 1, budget=budget, finding_budget=finding_budget
+                item,
+                rules,
+                channel,
+                depth=depth + 1,
+                budget=budget,
+                finding_budget=finding_budget,
             )
             result.append(transformed)
             all_findings.extend(findings)
@@ -495,6 +501,8 @@ def _walk(
             # that detector is configured; never stringify unrelated numbers.
             numeric_detector = _numeric_detector_for_field(key)
             if type(item) in (int, float) and numeric_detector in rules:
+                if numeric_detector in {"phone", "ssn"} and type(item) is not int:
+                    numeric_detector = None
                 numeric_text = str(item)
                 if numeric_detector == "ssn" and not _ssn_valid(numeric_text):
                     numeric_detector = None
@@ -545,14 +553,24 @@ def _walk(
                     item_blocked = False
                 else:
                     transformed_item, findings, item_changed, item_blocked = _walk(
-                        item, rules, channel, depth=depth + 1, budget=budget, finding_budget=finding_budget
+                        item,
+                        rules,
+                        channel,
+                        depth=depth + 1,
+                        budget=budget,
+                        finding_budget=finding_budget,
                     )
                     all_findings.extend(findings)
                     blocked = blocked or item_blocked
                 changed += item_changed
             else:
                 transformed_item, findings, item_changed, item_blocked = _walk(
-                    item, rules, channel, depth=depth + 1, budget=budget, finding_budget=finding_budget
+                    item,
+                    rules,
+                    channel,
+                    depth=depth + 1,
+                    budget=budget,
+                    finding_budget=finding_budget,
                 )
                 all_findings.extend(findings)
                 changed += item_changed
@@ -597,8 +615,12 @@ def inspect_and_transform(
     rules = {rule.detector: rule for rule in definition.data_protection}
     try:
         transformed, findings, changed, blocked = _walk(
-            value, rules, channel, depth=0, budget=[_MAX_NODES],
-            finding_budget=[_MAX_FINDINGS]
+            value,
+            rules,
+            channel,
+            depth=0,
+            budget=[_MAX_NODES],
+            finding_budget=[_MAX_FINDINGS],
         )
         canonical_digest(transformed)
     except (InvalidCanonicalValue, TypeError, ValueError) as exc:
