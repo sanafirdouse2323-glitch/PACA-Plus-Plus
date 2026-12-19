@@ -1030,10 +1030,12 @@ jobs:
 
   # Re-run the same documented local synthetic-identity demo on every PR.
   local-e2e-demo:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
-    env:
-      PACA_BENCHMARK_REPORT_PATH: /tmp/paca-local-oidc-demo-benchmark.json
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6 (Node 24)
@@ -1048,17 +1050,29 @@ jobs:
         with:
           version: "0.13.14"
           enable-cache: false
-      - name: Install hash-locked local demonstration dependencies
-        run: uv sync --project ci --locked
-      - name: Run the self-contained Keycloak/OPA/PostgreSQL/LangGraph demonstration
-        run: uv run --project ci --locked --no-sync bash scripts/run-local-oidc-demo.sh
+      - name: Reject a remote Docker override without starting services
+        run: |
+          if DOCKER_HOST=tcp://invalid.example:2375 bash scripts/run-local-oidc-demo.sh --quickstart; then
+            exit 1
+          else
+            test "$?" -eq 2
+          fi
+      - name: Run quickstart from a clean checkout with synthetic conflicting settings
+        env:
+          PACA_TEST_DATABASE_URL: invalid
+          PYTEST_ADDOPTS: --collect-only
+          PACA_BENCHMARK_REPORT_PATH: /tmp/should-not-exist-paca.json
+        run: |
+          bash scripts/run-local-oidc-demo.sh --quickstart
+          test ! -e /tmp/should-not-exist-paca.json
+          test -s /tmp/paca-local-oidc-demo-benchmark-*.json
       - name: Upload local demonstration benchmark
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v6 (Node 24)
         with:
-          name: paca-local-oidc-demo-benchmark
-          path: /tmp/paca-local-oidc-demo-benchmark.json
-          if-no-files-found: ignore
+          name: paca-local-oidc-demo-benchmark-${{ matrix.os }}
+          path: /tmp/paca-local-oidc-demo-benchmark-*.json
+          if-no-files-found: error
 
   containerized-agent-host-demo:
     runs-on: ubuntu-latest
