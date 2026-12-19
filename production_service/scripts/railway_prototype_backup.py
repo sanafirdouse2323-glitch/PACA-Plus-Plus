@@ -852,7 +852,7 @@ def reconcile_orphan_backup(
     listed_keys: set[str] = set()
     continuation_token = None
     while True:
-        request = {"Bucket": bucket, "Prefix": prefix + "/"}
+        request = {"Bucket": bucket, "Prefix": prefix}
         if continuation_token:
             request["ContinuationToken"] = continuation_token
         page = s3.list_objects_v2(**request)
