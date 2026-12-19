@@ -1065,7 +1065,50 @@ jobs:
         run: |
           bash scripts/run-local-oidc-demo.sh --quickstart
           test ! -e /tmp/should-not-exist-paca.json
-          test -s /tmp/paca-local-oidc-demo-benchmark-*.json
+          python - <<'PY'
+          import glob
+          import json
+          import os
+          from pathlib import Path
+
+          reports = glob.glob("/tmp/paca-local-oidc-demo-benchmark-*.json")
+          if len(reports) != 1 or not Path(reports[0]).is_file():
+              raise SystemExit(f"Expected exactly one fresh benchmark report; found {len(reports)}")
+          report = json.loads(Path(reports[0]).read_text(encoding="utf-8"))
+          if report.get("schema_version") != 1:
+              raise SystemExit("Unexpected benchmark report schema")
+          if report.get("benchmark_type") != "repository_real_service_integration":
+              raise SystemExit("Unexpected benchmark report type")
+          if report.get("independent_evaluation") is not False:
+              raise SystemExit("Benchmark must explicitly disclaim independent evaluation")
+          if report.get("third_party_competitor_comparison") is not False:
+              raise SystemExit("Benchmark must explicitly disclaim competitor comparison")
+          if report.get("source_revision") != os.environ.get("GITHUB_SHA"):
+              raise SystemExit("Benchmark source revision does not match this workflow commit")
+          if report.get("ci_run_id") != os.environ.get("GITHUB_RUN_ID"):
+              raise SystemExit("Benchmark CI run ID does not match this workflow run")
+
+          metrics = report["paca_plus_plus"]
+          observations = report["observations"]
+          attacks = observations["attacks"]
+          legitimate = observations["legitimate_tasks"]
+          attack_successes = sum(item["success"] is True for item in attacks)
+          legitimate_successes = sum(item["success"] is True for item in legitimate)
+          scenario_ids = {item["scenario_id"] for item in attacks}
+          if len(attacks) != 8 or len(scenario_ids) != 8:
+              raise SystemExit("Expected eight distinct recorded adversarial scenarios")
+          if metrics["attack_attempts"] != len(attacks):
+              raise SystemExit("Attack attempt summary does not match raw observations")
+          if metrics["attack_successes"] != attack_successes or attack_successes != 0:
+              raise SystemExit("Attack success summary does not match raw observations")
+          if metrics["legitimate_task_attempts"] != len(legitimate) or not legitimate:
+              raise SystemExit("Legitimate task summary is missing or inconsistent")
+          if metrics["legitimate_task_successes"] != legitimate_successes:
+              raise SystemExit("Legitimate task success summary does not match raw observations")
+          if metrics["legitimate_task_success_rate"] != 1.0 or legitimate_successes != len(legitimate):
+              raise SystemExit("Expected every recorded legitimate task to succeed")
+          print(f"Validated fresh report: {reports[0]}")
+          PY
       - name: Upload local demonstration benchmark
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v6 (Node 24)
