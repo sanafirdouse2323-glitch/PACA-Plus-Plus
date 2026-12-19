@@ -1672,5 +1672,5 @@ def test_reconcile_refuses_object_from_another_namespace() -> None:
     with pytest.raises(RuntimeError, match="approved PACA backup namespace"):
         backup.reconcile_orphan_backup(
             object(), "test-bucket", bytes(32),
-            "paca-prototype/postgres-20261208T000000Z.pacaenc", "paca-test"
+            "paca-plus-plus/postgres-20261208T000000Z.pacaenc", "paca-test"
         )
