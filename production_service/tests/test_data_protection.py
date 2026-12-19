@@ -302,6 +302,12 @@ def test_unicode_and_invisible_format_characters_do_not_bypass_email_detection()
     assert result.value == {"message": "[REDACTED:EMAIL]"}
     assert raw not in repr(result.audit_summary(channel="input"))
 
+    allowed = inspect_and_transform(
+        policy(email="allow"), {"message": raw}, channel="input", action="file.read"
+    )
+    assert allowed.outcome == "allow"
+    assert allowed.value == {"message": raw}
+
 
 def test_nfkc_compatibility_digits_do_not_bypass_payment_card_detection():
     full_width_card = "４１１１ １１１１ １１１１ １１１１"
