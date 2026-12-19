@@ -294,7 +294,7 @@ def test_optional_dlp_detectors_are_opt_in_per_policy():
 
 
 def test_unicode_and_invisible_format_characters_do_not_bypass_email_detection():
-    raw = "user​@example.test"
+    raw = "user\u200b@example.test"
     result = inspect_and_transform(
         policy(), {"message": raw}, channel="input", action="file.read"
     )
