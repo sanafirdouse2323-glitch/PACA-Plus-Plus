@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -74,6 +75,28 @@ _MAX_DEPTH = 16
 _MAX_NODES = 10_000
 _MAX_STRING_BYTES = 100_000
 _MAX_FINDINGS = 500
+_FORMAT_CONTROLS = frozenset({
+    "\u00ad", "\u034f", "\u061c", "\u200b", "\u200c", "\u200d",
+    "\u200e", "\u200f", "\u2060", "\ufeff",
+    *map(chr, range(0x202a, 0x202f)),
+    *map(chr, range(0x2066, 0x206a)),
+})
+_NUMERIC_FIELD_DETECTORS = {
+    "cardnumber": "payment_card",
+    "creditcardnumber": "payment_card",
+    "debitcardnumber": "payment_card",
+    "paymentcardnumber": "payment_card",
+    "primaryaccountnumber": "payment_card",
+    "phone": "phone",
+    "phonenumber": "phone",
+    "mobile": "phone",
+    "mobilenumber": "phone",
+    "mobilephone": "phone",
+    "telephone": "phone",
+    "contactnumber": "phone",
+    "ssn": "ssn",
+    "socialsecuritynumber": "ssn",
+}
 _CREDENTIAL_FIELD_NAMES = frozenset({
     "password", "passwd", "secret", "clientsecret", "privatekey",
     "apikey", "accesstoken", "refreshtoken", "bearertoken",
@@ -245,53 +268,91 @@ def _ssn_valid(value: str) -> bool:
     )
 
 
+def _detection_view(text: str) -> tuple[str, list[tuple[int, int]]]:
+    """Normalize text for detection only and map each detected character to its source span.
+
+    NFKC catches compatibility-form characters. Removing selected invisible
+    formatting controls from the detection view catches common obfuscation
+    without rewriting a payload when no policy action is required.
+    """
+    normalized: list[str] = []
+    source_spans: list[tuple[int, int]] = []
+    for index, character in enumerate(text):
+        if character in _FORMAT_CONTROLS:
+            continue
+        for detected_character in unicodedata.normalize("NFKC", character):
+            normalized.append(detected_character)
+            source_spans.append((index, index + 1))
+    return "".join(normalized), source_spans
+
+
 def _matches(text: str) -> list[_Match]:
+    detection_text, source_spans = _detection_view(text)
+    if not detection_text:
+        return []
+
+    def original_span(start: int, end: int) -> tuple[int, int]:
+        if start < 0 or end <= start or end > len(source_spans):
+            raise DataProtectionError("data_protection_detection_span_invalid")
+        return source_spans[start][0], source_spans[end - 1][1]
+
     found: list[_Match] = []
 
-    for match in _CREDENTIAL.finditer(text):
+    for match in _CREDENTIAL.finditer(detection_text):
         # Keep the credential name visible for operator context, but never expose
         # the matched value in audit data or an enforcement response.
-        found.append(_Match(match.start(), match.end(), "credential", match.start(1), match.end(1)))
+        span_start, span_end = original_span(match.start(), match.end())
+        value_start, value_end = original_span(match.start(1), match.end(1))
+        found.append(_Match(span_start, span_end, "credential", value_start, value_end))
     for pattern in _CREDENTIAL_FORMATS:
-        for match in pattern.finditer(text):
-            found.append(_Match(match.start(), match.end(), "credential", match.start(), match.end()))
+        for match in pattern.finditer(detection_text):
+            span_start, span_end = original_span(match.start(), match.end())
+            found.append(_Match(span_start, span_end, "credential", span_start, span_end))
 
-    iban_candidates = list(_IBAN.finditer(text))
+    iban_candidates = list(_IBAN.finditer(detection_text))
 
     def overlaps_iban_candidate(start: int, end: int) -> bool:
         return any(start < candidate.end() and candidate.start() < end
                    for candidate in iban_candidates)
 
-    for match in _CARD.finditer(text):
+    for match in _CARD.finditer(detection_text):
         # Account-number digit groups inside an IBAN-shaped value are not a
         # separate payment-card candidate, even when the IBAN checksum is bad.
         if not overlaps_iban_candidate(match.start(), match.end()) and _luhn_valid(match.group(0)):
-            found.append(_Match(match.start(), match.end(), "payment_card", match.start(), match.end()))
+            span_start, span_end = original_span(match.start(), match.end())
+            found.append(_Match(span_start, span_end, "payment_card", span_start, span_end))
 
-    for match in _PAN.finditer(text):
-        found.append(_Match(match.start(), match.end(), "pan", match.start(), match.end()))
+    for match in _PAN.finditer(detection_text):
+        span_start, span_end = original_span(match.start(), match.end())
+        found.append(_Match(span_start, span_end, "pan", span_start, span_end))
 
     for match in iban_candidates:
         if _iban_valid(match.group(0)):
-            found.append(_Match(match.start(), match.end(), "iban", match.start(), match.end()))
+            span_start, span_end = original_span(match.start(), match.end())
+            found.append(_Match(span_start, span_end, "iban", span_start, span_end))
 
-    for match in _SSN.finditer(text):
+    for match in _SSN.finditer(detection_text):
         if _ssn_valid(match.group(0)):
-            found.append(_Match(match.start(), match.end(), "ssn", match.start(), match.end()))
+            span_start, span_end = original_span(match.start(), match.end())
+            found.append(_Match(span_start, span_end, "ssn", span_start, span_end))
 
-    for match in _CLOUD_KEY.finditer(text):
-        found.append(_Match(match.start(), match.end(), "cloud_key", match.start(), match.end()))
+    for match in _CLOUD_KEY.finditer(detection_text):
+        span_start, span_end = original_span(match.start(), match.end())
+        found.append(_Match(span_start, span_end, "cloud_key", span_start, span_end))
 
-    for match in _PRIVATE_KEY.finditer(text):
-        found.append(_Match(match.start(), match.end(), "private_key", match.start(), match.end()))
+    for match in _PRIVATE_KEY.finditer(detection_text):
+        span_start, span_end = original_span(match.start(), match.end())
+        found.append(_Match(span_start, span_end, "private_key", span_start, span_end))
 
-    for match in _EMAIL.finditer(text):
-        found.append(_Match(match.start(), match.end(), "email", match.start(), match.end()))
+    for match in _EMAIL.finditer(detection_text):
+        span_start, span_end = original_span(match.start(), match.end())
+        found.append(_Match(span_start, span_end, "email", span_start, span_end))
 
-    for match in _PHONE.finditer(text):
+    for match in _PHONE.finditer(detection_text):
         digits = sum(character.isdigit() for character in match.group(0))
         if 8 <= digits <= 15 and not overlaps_iban_candidate(match.start(), match.end()):
-            found.append(_Match(match.start(), match.end(), "phone", match.start(), match.end()))
+            span_start, span_end = original_span(match.start(), match.end())
+            found.append(_Match(span_start, span_end, "phone", span_start, span_end))
 
     # Prefer credential/card/PAN/email spans if detector candidates overlap.
     priority = {
@@ -363,6 +424,18 @@ def _transform_string(
     return result, findings, len(replacements), False
 
 
+def _consume_findings(findings: list[dict[str, Any]], budget: list[int]) -> None:
+    """Apply one finding ceiling across the complete nested JSON payload."""
+    budget[0] -= sum(int(item.get("count", 0)) for item in findings)
+    if budget[0] < 0:
+        raise DataProtectionError("data_protection_finding_limit_exceeded")
+
+
+def _numeric_detector_for_field(key: str) -> str | None:
+    normalized = re.sub(r"[^a-z0-9]", "", key.lower())
+    return _NUMERIC_FIELD_DETECTORS.get(normalized)
+
+
 def _walk(
     value: Any,
     rules: dict[str, DataProtectionRule],
@@ -370,6 +443,7 @@ def _walk(
     *,
     depth: int,
     budget: list[int],
+    finding_budget: list[int],
 ) -> tuple[Any, list[dict[str, Any]], int, bool]:
     budget[0] -= 1
     if budget[0] < 0 or depth > _MAX_DEPTH:
@@ -377,6 +451,7 @@ def _walk(
 
     if isinstance(value, str):
         transformed, findings, changed, blocked = _transform_string(value, rules, channel)
+        _consume_findings(findings, finding_budget)
         return transformed, findings, changed, blocked
 
     if value is None or isinstance(value, (bool, int, float)):
@@ -389,7 +464,12 @@ def _walk(
         blocked = False
         for item in value:
             transformed, findings, item_changed, item_blocked = _walk(
-                item, rules, channel, depth=depth + 1, budget=budget
+                item,
+                rules,
+                channel,
+                depth=depth + 1,
+                budget=budget,
+                finding_budget=finding_budget,
             )
             result.append(transformed)
             all_findings.extend(findings)
@@ -411,39 +491,59 @@ def _walk(
             safe_key, key_findings, key_changed, key_blocked = _transform_string(
                 key, rules, channel
             )
+            _consume_findings(key_findings, finding_budget)
             all_findings.extend(key_findings)
             changed += key_changed
             blocked = blocked or key_blocked
 
-            # Numeric card fields otherwise bypass string detectors. Do not coerce
-            # identifiers, prices or unrelated numeric values into strings.
-            if type(item) in (int, float) and re.sub(r"[^a-z0-9]", "", key.lower()) in {
-                "cardnumber", "creditcardnumber", "debitcardnumber", "paymentcardnumber",
-                "primaryaccountnumber",
-            }:
-                rule = rules["payment_card"]
+            # Structured numeric identifiers bypass text detectors. Apply a
+            # policy rule only when the field name identifies its data type and
+            # that detector is configured; never stringify unrelated numbers.
+            numeric_detector = _numeric_detector_for_field(key)
+            if type(item) in (int, float) and numeric_detector in rules:
+                if numeric_detector in {"phone", "ssn"} and type(item) is not int:
+                    numeric_detector = None
+                numeric_text = str(item)
+                if numeric_detector == "ssn" and not _ssn_valid(numeric_text):
+                    numeric_detector = None
+                elif numeric_detector == "phone":
+                    phone_digits = re.sub(r"[^0-9]", "", numeric_text)
+                    if not 8 <= len(phone_digits) <= 15:
+                        numeric_detector = None
+            if type(item) in (int, float) and numeric_detector in rules:
+                rule = rules[numeric_detector]
                 action = rule.input_action if channel == "input" else rule.output_action
-                all_findings.append({
-                    "detector": "payment_card", "classification": "restricted",
-                    "action": action, "count": 1,
-                })
-                if action != "redact":
+                classification = _DETECTOR_CLASSIFICATION[numeric_detector]
+                numeric_finding = [{
+                    "detector": numeric_detector,
+                    "classification": classification,
+                    "action": action,
+                    "count": 1,
+                }]
+                _consume_findings(numeric_finding, finding_budget)
+                all_findings.extend(numeric_finding)
+                if action == "block":
                     blocked = True
                     continue
-                transformed_item = "[REDACTED:PAYMENT_CARD]"
-                changed += 1
+                if action == "redact":
+                    transformed_item = f"[REDACTED:{numeric_detector.upper()}]"
+                    changed += 1
+                else:
+                    transformed_item = item
             elif _is_credential_field(key) and item not in ("", None):
                 credential_rule = rules["credential"]
                 credential_action = (
                     credential_rule.input_action
                     if channel == "input" else credential_rule.output_action
                 )
-                all_findings.append({
+                credential_finding = [{
                     "detector": "credential",
                     "classification": "restricted",
                     "action": credential_action,
                     "count": 1,
-                })
+                }]
+                _consume_findings(credential_finding, finding_budget)
+                all_findings.extend(credential_finding)
                 if credential_action == "block":
                     blocked = True
                     continue
@@ -453,14 +553,24 @@ def _walk(
                     item_blocked = False
                 else:
                     transformed_item, findings, item_changed, item_blocked = _walk(
-                        item, rules, channel, depth=depth + 1, budget=budget
+                        item,
+                        rules,
+                        channel,
+                        depth=depth + 1,
+                        budget=budget,
+                        finding_budget=finding_budget,
                     )
                     all_findings.extend(findings)
                     blocked = blocked or item_blocked
                 changed += item_changed
             else:
                 transformed_item, findings, item_changed, item_blocked = _walk(
-                    item, rules, channel, depth=depth + 1, budget=budget
+                    item,
+                    rules,
+                    channel,
+                    depth=depth + 1,
+                    budget=budget,
+                    finding_budget=finding_budget,
                 )
                 all_findings.extend(findings)
                 changed += item_changed
@@ -505,7 +615,12 @@ def inspect_and_transform(
     rules = {rule.detector: rule for rule in definition.data_protection}
     try:
         transformed, findings, changed, blocked = _walk(
-            value, rules, channel, depth=0, budget=[_MAX_NODES]
+            value,
+            rules,
+            channel,
+            depth=0,
+            budget=[_MAX_NODES],
+            finding_budget=[_MAX_FINDINGS],
         )
         canonical_digest(transformed)
     except (InvalidCanonicalValue, TypeError, ValueError) as exc:

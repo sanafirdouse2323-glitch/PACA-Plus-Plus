@@ -291,3 +291,71 @@ def test_optional_dlp_detectors_are_opt_in_per_policy():
         channel="input", action="file.read"
     )
     assert result.outcome == "allow"
+
+
+def test_unicode_and_invisible_format_characters_do_not_bypass_email_detection():
+    raw = "user\u200b@example.test"
+    result = inspect_and_transform(
+        policy(), {"message": raw}, channel="input", action="file.read"
+    )
+    assert result.outcome == "redact"
+    assert result.value == {"message": "[REDACTED:EMAIL]"}
+    assert raw not in repr(result.audit_summary(channel="input"))
+
+    allowed = inspect_and_transform(
+        policy(email="allow"), {"message": raw}, channel="input", action="file.read"
+    )
+    assert allowed.outcome == "allow"
+    assert allowed.value == {"message": raw}
+
+
+def test_nfkc_compatibility_digits_do_not_bypass_payment_card_detection():
+    full_width_card = "４１１１ １１１１ １１１１ １１１１"
+    result = inspect_and_transform(
+        policy(), {"card": full_width_card}, channel="output", action="file.read"
+    )
+    assert result.outcome == "block"
+    assert result.value is None
+    assert any(item["detector"] == "payment_card" for item in result.findings)
+    assert full_width_card not in repr(result.audit_summary(channel="output"))
+
+
+def test_numeric_phone_and_ssn_fields_apply_the_named_detector_policy():
+    phone_result = inspect_and_transform(
+        policy(phone="redact"),
+        {"phone_number": 1234567890},
+        channel="input",
+        action="file.read",
+    )
+    assert phone_result.outcome == "redact"
+    assert phone_result.value == {"phone_number": "[REDACTED:PHONE]"}
+
+    ssn_result = inspect_and_transform(
+        policy(),
+        {"ssn": 123456789},
+        channel="output",
+        action="file.read",
+    )
+    assert ssn_result.outcome == "block"
+    assert ssn_result.value is None
+    assert any(item["detector"] == "ssn" for item in ssn_result.findings)
+
+
+def test_malformed_numeric_ssn_field_is_not_classified_as_a_valid_ssn():
+    result = inspect_and_transform(
+        policy(),
+        {"ssn": 12345, "record_id": 12345},
+        channel="input",
+        action="file.read",
+    )
+    assert result.outcome == "allow"
+    assert result.value == {"ssn": 12345, "record_id": 12345}
+    assert not result.findings
+
+
+def test_finding_limit_applies_to_the_complete_nested_payload():
+    value = {"records": [{"email": f"user{index}@example.test"} for index in range(501)]}
+    with pytest.raises(DataProtectionError, match="finding_limit"):
+        inspect_and_transform(
+            policy(), value, channel="input", action="file.read"
+        )

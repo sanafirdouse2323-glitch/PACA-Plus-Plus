@@ -1,3 +1,9 @@
+> **Live governance recheck — 19 December 2026 (supersedes the older dated snapshot below):** the active repository ruleset is `Main release protection` (ID `29455873`), targeted at the default branch. It protects against branch deletion and non-fast-forward updates and requires 12 strict status-check contexts: `python-and-postgres`, `opa-policy`, `local-e2e-demo`, `containerized-agent-host-demo`, `CodeQL Python analysis`, `Container vulnerability inventory and SBOM`, `Generate hash-locked dependency manifests`, and the five component dependency audits for production-service, backup-runner, agent-runtime, prototype and legacy-policy-engine.
+>
+> The same live ruleset currently has **zero required approving reviews**. It does not require CODEOWNER review, stale-review dismissal, last-push approval or review-thread resolution. Therefore CI status-check protection is active, but a human independent-review gate is not. The CODEOWNERS file currently routes to a single maintainer; it does not itself create an independent reviewer. See [issue #207](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/issues/207). A repository administrator must add an eligible second reviewer/team and update the remote ruleset; a self-approval is not an independent security review.
+>
+> This is a read-only snapshot of remote GitHub settings, not a claim that the settings have been changed by this repository. No ruleset mutation was made during the 19 December review.
+
 # Repository governance and release controls
 
 ## Current repository state
