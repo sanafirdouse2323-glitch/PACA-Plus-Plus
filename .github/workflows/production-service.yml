@@ -53,6 +53,8 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: ci/uv.lock
+      - name: Validate versioned OWASP AISVS and ASVS crosswalk
+        run: python scripts/check_owasp_review.py
       - name: Set up pinned uv for the combined integration environment
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
