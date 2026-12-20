@@ -359,3 +359,24 @@ def test_finding_limit_applies_to_the_complete_nested_payload():
         inspect_and_transform(
             policy(), value, channel="input", action="file.read"
         )
+
+
+def test_nfkc_and_invisible_format_characters_do_not_bypass_sensitive_field_names():
+    secret = "very-private-secret-value"
+    credential_key = "pass\\u200bword"
+    credential_result = inspect_and_transform(
+        policy(), {credential_key: secret}, channel="input", action="file.read"
+    )
+    assert credential_result.outcome == "block"
+    assert credential_result.value is None
+    assert secret not in repr(credential_result.audit_summary(channel="input"))
+
+    phone_key = "ｐｈｏｎｅ＿ｎｕｍｂｅｒ"
+    phone_result = inspect_and_transform(
+        policy(phone="redact"),
+        {phone_key: 1234567890},
+        channel="input",
+        action="file.read",
+    )
+    assert phone_result.outcome == "redact"
+    assert phone_result.value == {phone_key: "[REDACTED:PHONE]"}
