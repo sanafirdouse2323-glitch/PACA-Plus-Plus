@@ -64,7 +64,7 @@ from .schemas import (
     TenantDirectoryEnforcementRequest,
     AIPolicyScopeAssignmentRequest,
     AIApplicationPolicyVersionCreateRequest,
-    EnterprisePolicyTestCase,
+    EnterprisePolicyTestCase,  # noqa: F401 - compatibility re-export
     EnterprisePolicyTestRequest,
     EnterprisePolicyReviewRequest,
     EnterprisePolicyActionRequest,
@@ -73,10 +73,10 @@ from .schemas import (
     SecurityIncidentContainRequest,
     AlertEvaluationRequest,
     SecurityAlertUpdateRequest,
-    AIRiskFields,
+    AIRiskFields,  # noqa: F401 - compatibility re-export
     AIRiskCreateRequest,
     AIRiskUpdateRequest,
-    AIRiskMitigationFields,
+    AIRiskMitigationFields,  # noqa: F401 - compatibility re-export
     AIRiskMitigationCreateRequest,
     AIRiskMitigationUpdateRequest,
     AIRiskMitigationEvidenceCreateRequest,
@@ -100,6 +100,8 @@ from .store import (
 from .telemetry import RequestObservabilityMiddleware
 
 logger = logging.getLogger("paca_service")
+
+
 def _security_incident_payload(row: dict[str, Any]) -> dict[str, Any]:
     payload = dict(row)
     for field in ("incident_id", "application_id", "alert_id"):
