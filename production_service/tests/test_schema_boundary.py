@@ -4,7 +4,7 @@ import ast
 from pathlib import Path
 
 import paca_service.app as app_module
-import paca_service.schemas as schemas
+from paca_service import schemas
 
 
 def test_request_schemas_remain_available_from_legacy_app_module():
