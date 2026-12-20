@@ -6,6 +6,8 @@ services, database clients, policy clients, or execution adapters.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import re
 from datetime import datetime
 from typing import Any, Literal
@@ -14,6 +16,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .data_protection import PolicyDefinitionError, policy_definition_document
+from .evidence_vault import MAX_EVIDENCE_BYTES
 from .security import InvalidCanonicalValue, canonical_digest
 
 _ACTION_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.:-]{0,127}$")
