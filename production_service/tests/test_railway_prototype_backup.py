@@ -30,10 +30,10 @@ SPEC.loader.exec_module(backup)
 
 def test_backup_object_keys_are_unique_and_keep_evidence_sidecar_paired() -> None:
     timestamp = "20261208T123456Z"
-    backup_key, evidence_key = backup.backup_object_keys(timestamp)
-    second_backup_key, second_evidence_key = backup.backup_object_keys(timestamp)
+    backup_key, evidence_key = backup.backup_object_keys(timestamp, "paca-test")
+    second_backup_key, second_evidence_key = backup.backup_object_keys(timestamp, "paca-test")
 
-    assert backup_key.startswith(f"paca-prototype/postgres-{timestamp}-")
+    assert backup_key.startswith(f"paca-test/postgres-{timestamp}-")
     assert backup_key.endswith(".pacaenc")
     assert evidence_key == backup_key + ".evidence.pacaenc"
     assert second_backup_key != backup_key
@@ -102,7 +102,7 @@ def test_postgres_children_receive_minimal_environment_without_backup_secrets(
 
 
 def test_backup_failure_report_preserves_recovery_references_without_deletion() -> None:
-    backup_key = "paca-prototype/postgres-test-unique.pacaenc"
+    backup_key = "paca-test/postgres-test-unique.pacaenc"
     evidence_key = backup_key + ".evidence.pacaenc"
 
     report = backup.backup_failure_report(
@@ -139,7 +139,7 @@ def test_s3_client_rejects_insecure_or_credential_bearing_endpoint(endpoint: str
 
 def test_decrypt_encrypted_object_authenticates_ciphertext() -> None:
     key = bytes.fromhex("12" * 32)
-    object_key = "paca-prototype/test.pacaenc"
+    object_key = "paca-test/test.pacaenc"
     nonce = bytes.fromhex("34" * 12)
     plaintext = b"synthetic backup payload"
     ciphertext = (
@@ -161,9 +161,9 @@ def test_audit_stored_backups_requires_every_backup_object_to_have_verified_evid
     include_orphan: bool,
 ) -> None:
     key = bytes.fromhex("56" * 32)
-    backup_key = "paca-prototype/postgres-20261208T000000Z.pacaenc"
+    backup_key = "paca-test/postgres-20261208T000000Z.pacaenc"
     evidence_key = backup_key + ".evidence.pacaenc"
-    orphan_key = "paca-prototype/postgres-20261207T000000Z.pacaenc"
+    orphan_key = "paca-test/postgres-20261207T000000Z.pacaenc"
     manifest = {
         "format": "paca-postgresql-prototype-backup-v2",
         "created_at": "2026-12-08T00:00:00+00:00",
@@ -229,7 +229,7 @@ def test_audit_stored_backups_requires_every_backup_object_to_have_verified_evid
 
     class FakeS3:
         def list_objects_v2(self, **kwargs):
-            assert kwargs["Prefix"] == "paca-prototype/"
+            assert kwargs["Prefix"] == "paca-test/"
             return {
                 "Contents": (
                     [{"Key": backup_key}, {"Key": evidence_key}]
@@ -255,7 +255,7 @@ def test_audit_stored_backups_requires_every_backup_object_to_have_verified_evid
     }
     monkeypatch.setattr(backup, "restore_test", lambda bundle_dir, checked_manifest: restored)
 
-    report = backup.audit_stored_backups(FakeS3(), "test-bucket", key)
+    report = backup.audit_stored_backups(FakeS3(), "test-bucket", key, "paca-test")
     output = json.loads(capsys.readouterr().out)
 
     for names in ([], ["wrong"], ["postgres", "postgres"]):
@@ -264,7 +264,7 @@ def test_audit_stored_backups_requires_every_backup_object_to_have_verified_evid
         ]}
         monkeypatch.setattr(backup, "restore_test", lambda *args, result=partial: result)
         with pytest.raises(RuntimeError, match="restored database inventory differs"):
-            backup.audit_stored_backups(FakeS3(), "test-bucket", key)
+            backup.audit_stored_backups(FakeS3(), "test-bucket", key, "paca-test")
 
     expected_event = (
         "PACA_PROTOTYPE_BACKUP_AUDIT_INCOMPLETE"
@@ -484,18 +484,18 @@ def test_secure_database_uri_rejects_invalid_postgres_urls(uri: str, tmp_path: P
 def test_audit_stored_backups_reports_orphan_without_deleting_it(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    orphan_key = "paca-prototype/interrupted-upload.pacaenc"
+    orphan_key = "paca-test/interrupted-upload.pacaenc"
 
     class FakeS3:
         def list_objects_v2(self, **kwargs):
-            assert kwargs["Prefix"] == "paca-prototype/"
+            assert kwargs["Prefix"] == "paca-test/"
             return {
                 "Contents": [{"Key": orphan_key}],
                 "IsTruncated": False,
             }
 
     with pytest.raises(RuntimeError, match="no authenticated recovery-evidence"):
-        backup.audit_stored_backups(FakeS3(), "test-bucket", bytes.fromhex("ab" * 32))
+        backup.audit_stored_backups(FakeS3(), "test-bucket", bytes.fromhex("ab" * 32), "paca-test")
 
     output = json.loads(capsys.readouterr().out)
     assert output["event"] == "PACA_PROTOTYPE_BACKUP_AUDIT_EMPTY"
@@ -1337,7 +1337,7 @@ def test_backup_audit_never_reports_full_integrity_for_an_empty_inventory(
 
     with pytest.raises(RuntimeError, match="no authenticated recovery-evidence"):
         backup.audit_stored_backups(
-            EmptyS3(), "test-bucket", bytes.fromhex("ab" * 32)
+            EmptyS3(), "test-bucket", bytes.fromhex("ab" * 32), "paca-test"
         )
     output = json.loads(capsys.readouterr().out)
     assert output["event"] == "PACA_PROTOTYPE_BACKUP_AUDIT_EMPTY"
@@ -1543,7 +1543,7 @@ def test_reconcile_orphan_backup_writes_authenticated_inventory_only_sidecar_wit
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     key = bytes.fromhex("ab" * 32)
-    object_key = "paca-prototype/postgres-20261208T064518Z.pacaenc"
+    object_key = "paca-test/postgres-20261208T064518Z.pacaenc"
     evidence_key = object_key + ".evidence.pacaenc"
     manifest = {
         "format": "paca-postgresql-prototype-backup-v1",
@@ -1582,7 +1582,7 @@ def test_reconcile_orphan_backup_writes_authenticated_inventory_only_sidecar_wit
             }
 
         def list_objects_v2(self, **kwargs):
-            assert kwargs["Prefix"] == "paca-prototype/"
+            assert kwargs["Prefix"] == "paca-test/"
             return {
                 "Contents": [{"Key": name} for name in self.objects],
                 "IsTruncated": False,
@@ -1618,11 +1618,11 @@ def test_reconcile_orphan_backup_writes_authenticated_inventory_only_sidecar_wit
     with monkeypatch.context() as guard:
         guard.setattr(backup, "restore_test", lambda *_: pytest.fail("unauthenticated restore"))
         with pytest.raises(RuntimeError, match="failed authentication"):
-            backup.reconcile_orphan_backup(s3, "test-bucket", bytes(32), object_key)
+            backup.reconcile_orphan_backup(s3, "test-bucket", bytes(32), object_key, "paca-test")
     assert set(s3.objects) == {object_key}
     assert s3.objects[object_key]["body"] == encrypted
 
-    report = backup.reconcile_orphan_backup(s3, "test-bucket", key, object_key)
+    report = backup.reconcile_orphan_backup(s3, "test-bucket", key, object_key, "paca-test")
     assert report["event"] == "PACA_PROTOTYPE_BACKUP_RESTORE_INVENTORY_ONLY"
     assert report["data_integrity_verified"] is False
     assert report["verification_level"] == "object_inventory_only"
@@ -1635,12 +1635,64 @@ def test_reconcile_orphan_backup_writes_authenticated_inventory_only_sidecar_wit
     assert evidence["data_integrity_verified"] is False
     assert evidence["restore_test"] == restored
 
-    audit = backup.audit_stored_backups(s3, "test-bucket", key)
+    audit = backup.audit_stored_backups(s3, "test-bucket", key, "paca-test")
     assert audit["orphan_backup_objects_without_evidence"] == []
     assert audit["full_data_integrity_verified"] is False
     assert audit["current_recovery_points_verified"] is False
     assert audit["historical_inventory_only_backup_count"] == 1
 
     with pytest.raises(RuntimeError, match="already exists"):
-        backup.reconcile_orphan_backup(s3, "test-bucket", key, object_key)
+        backup.reconcile_orphan_backup(s3, "test-bucket", key, object_key, "paca-test")
 
+
+
+@pytest.mark.parametrize("value", ["", "../other", "UPPER", "two/levels", "contains_underscore", "x" * 32])
+def test_backup_namespace_rejects_unsafe_names(value: str) -> None:
+    with pytest.raises(RuntimeError, match="backup namespace"):
+        backup.backup_namespace(value)
+
+
+def test_backup_namespace_requires_explicit_approval_for_switch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("PACA_BACKUP_PREFIX", raising=False)
+    monkeypatch.delenv("PACA_BACKUP_NAMESPACE_SWITCH_APPROVED", raising=False)
+    assert backup.backup_namespace() == "paca-prototype"
+
+    # A prefix alone cannot switch an automatically deployed scheduled runner.
+    monkeypatch.setenv("PACA_BACKUP_PREFIX", "paca-plus-plus")
+    assert backup.backup_namespace() == "paca-prototype"
+
+    # Both a validated prefix and an explicit approval are required.
+    monkeypatch.setenv("PACA_BACKUP_NAMESPACE_SWITCH_APPROVED", "true")
+    assert backup.backup_namespace() == "paca-plus-plus"
+    monkeypatch.setenv("PACA_BACKUP_PREFIX", "paca-validation")
+    assert backup.backup_namespace() == "paca-validation"
+
+    monkeypatch.setenv("PACA_BACKUP_NAMESPACE_SWITCH_APPROVED", "false")
+    assert backup.backup_namespace() == "paca-prototype"
+
+
+def test_backup_namespace_rejects_invalid_switch_approval(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PACA_BACKUP_NAMESPACE_SWITCH_APPROVED", "yes")
+    with pytest.raises(RuntimeError, match="approval must be true or false"):
+        backup.backup_namespace()
+
+
+def test_backup_keys_are_scoped_to_the_requested_namespace() -> None:
+    timestamp = "20261208T123456Z"
+    production_key, _ = backup.backup_object_keys(timestamp, "paca-plus-plus")
+    validation_key, _ = backup.backup_object_keys(timestamp, "paca-validation")
+    assert production_key.startswith("paca-plus-plus/")
+    assert validation_key.startswith("paca-validation/")
+    assert production_key != validation_key
+
+
+def test_reconcile_refuses_object_from_another_namespace() -> None:
+    with pytest.raises(RuntimeError, match="approved PACA backup namespace"):
+        backup.reconcile_orphan_backup(
+            object(), "test-bucket", bytes(32),
+            "paca-plus-plus/postgres-20261208T000000Z.pacaenc", "paca-test"
+        )
