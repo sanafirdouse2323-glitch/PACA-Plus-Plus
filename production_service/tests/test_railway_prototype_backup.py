@@ -495,7 +495,7 @@ def test_audit_stored_backups_reports_orphan_without_deleting_it(
             }
 
     with pytest.raises(RuntimeError, match="no authenticated recovery-evidence"):
-        backup.audit_stored_backups(FakeS3(), "test-bucket", bytes.fromhex("ab" * 32))
+        backup.audit_stored_backups(FakeS3(), "test-bucket", bytes.fromhex("ab" * 32), "paca-test")
 
     output = json.loads(capsys.readouterr().out)
     assert output["event"] == "PACA_PROTOTYPE_BACKUP_AUDIT_EMPTY"
@@ -1337,7 +1337,7 @@ def test_backup_audit_never_reports_full_integrity_for_an_empty_inventory(
 
     with pytest.raises(RuntimeError, match="no authenticated recovery-evidence"):
         backup.audit_stored_backups(
-            EmptyS3(), "test-bucket", bytes.fromhex("ab" * 32)
+            EmptyS3(), "test-bucket", bytes.fromhex("ab" * 32), "paca-test"
         )
     output = json.loads(capsys.readouterr().out)
     assert output["event"] == "PACA_PROTOTYPE_BACKUP_AUDIT_EMPTY"
