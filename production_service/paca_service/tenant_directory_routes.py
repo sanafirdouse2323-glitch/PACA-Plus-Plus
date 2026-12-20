@@ -28,6 +28,7 @@ def create_tenant_directory_router(
 ) -> APIRouter:
     """Build tenant-directory routes using the app's existing trusted dependencies."""
     router = APIRouter()
+    # Keep service construction in bootstrap.py; this router only adapts HTTP to injected ports.
 
     @router.get("/v1/directory")
     def get_tenant_directory(
