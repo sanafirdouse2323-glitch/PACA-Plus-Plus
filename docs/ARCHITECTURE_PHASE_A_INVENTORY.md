@@ -357,3 +357,63 @@ Static method inspection found:
 | Reviewer-approved dependency/transaction map | Open |
 
 **Phase A remains partial.** The next code-level step may proceed only on a separate bounded change after the API schema-boundary extraction passes its complete applicable CI. No persistence refactor is authorized by this inventory alone.
+
+
+## 14. First router extraction candidate — tenant directory
+
+The tenant-directory route group is the most suitable first router-extraction candidate identified so far. It is a small, cohesive domain with three routes and a bounded dependency surface. It is not the most security-critical part of the protected execution path.
+
+### Current route responsibilities
+
+| Route | Operation | Required behavior |
+|---|---|---|
+| `GET /v1/directory` | Read tenant member roster and enforcement settings | Governance read role; bounded list limit; tenant-scoped store reads; stable response envelope. |
+| `PUT /v1/directory/members/{subject}` | Upsert a tenant directory member | Governance write role; subject validation; request correlation; stable 404/409/422/503 mappings; store audit event. |
+| `PUT /v1/directory/enforcement` | Enable/disable directory enforcement | Governance write role; request correlation; preserve the store's validation/conflict semantics and audit event. |
+
+### Current dependencies
+
+The handlers depend on:
+
+- the existing verified-principal FastAPI dependency (`current_principal`);
+- the shared governance-role check (`require_governance_role`);
+- the request-correlation helper (`request_id`);
+- the existing store's three directory operations;
+- Pydantic request models now owned by `schemas.py`;
+- standard response serialization and error handling.
+
+They do not directly construct or call OPA, identity-provider clients, database pools, execution adapters or external API clients.
+
+The intended router factory should receive `store`, `current_principal`, `require_governance_role` and `request_id` explicitly. It must not instantiate clients, read environment variables or bypass the shared role/identity checks. This keeps the dependencies visible without creating a new service or additional network hop.
+
+### Existing regression coverage
+
+The existing production-service test `test_tenant_directory_routes_and_owner_assignment_validation` already exercises:
+
+- denial of directory writes to a read-only auditor;
+- registration and approval of an AI application before enabling the relevant workflow;
+- member upsert for active and inactive subjects;
+- tenant roster reads and initial enforcement state;
+- enabling directory enforcement;
+- denial of invalid owners in AI risk, mitigation and incident flows;
+- acceptance of active owners;
+- the directory member-upserted and enforcement-changed audit events.
+
+The extraction must preserve this cross-domain behavior. Directory enforcement is not merely a console preference: it affects owner/assignee validation in risk, mitigation and incident workflows. Database-side enforcement and the existing runtime grants remain authoritative.
+
+### Extraction acceptance gates
+
+The next code PR may extract only this router after the request-schema boundary PR has a complete green CI result on its final head. That PR must:
+
+1. move only the three directory route handlers into a new router module;
+2. inject the four shared dependencies listed above;
+3. preserve exact paths, methods, parameter names, request schemas, response schemas and status/error codes;
+4. preserve role-check order, tenant scoping, request IDs and audit behavior;
+5. keep store transactions, database functions, RLS and grants unchanged;
+6. add an explicit route path/method contract assertion and retain all existing directory integration tests;
+7. compare OpenAPI paths and operation IDs before/after for the affected routes;
+8. run all production-service tests and required repository CI on the exact PR head.
+
+No persistence extraction, SQL change, configuration change or production deployment belongs in that PR.
+
+**Decision:** tenant directory is a candidate, not yet an implementation. Do not begin the extraction until the current schema-only PR passes. This sequencing separates one structural change from another and keeps failures attributable.
