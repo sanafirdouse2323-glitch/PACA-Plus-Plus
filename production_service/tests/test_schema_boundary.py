@@ -40,6 +40,8 @@ def test_request_schemas_remain_available_from_legacy_app_module():
     )
     for name in names:
         assert getattr(app_module, name) is getattr(schemas, name)
+    assert app_module._ACTION_RE is schemas._ACTION_RE
+    assert app_module._IDEMPOTENCY_RE is schemas._IDEMPOTENCY_RE
 
 
 def test_request_schema_module_does_not_import_runtime_orchestration():
