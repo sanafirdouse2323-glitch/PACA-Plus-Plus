@@ -36,7 +36,6 @@ from .data_protection import (
     PolicyDefinitionError,
     inspect_and_transform,
     policy_definition_digest,
-    policy_definition_document,
 )
 from .demo_console import create_demo_console_router
 from .evidence_vault import (
