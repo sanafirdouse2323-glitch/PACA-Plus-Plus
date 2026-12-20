@@ -1029,7 +1029,7 @@ jobs:
         run: docker compose --env-file production_service/.env.example -f production_service/compose.yaml down
 
   # Re-run the same documented local synthetic-identity demo on every PR.
-  local-e2e-demo:
+  local-e2e-demo-matrix:
     strategy:
       fail-fast: false
       matrix:
@@ -1116,6 +1116,22 @@ jobs:
           name: paca-local-oidc-demo-benchmark-${{ matrix.os }}
           path: /tmp/paca-local-oidc-demo-benchmark-*.json
           if-no-files-found: error
+
+  # Preserve the required branch-protection context while aggregating both OS runs.
+  local-e2e-demo:
+    name: local-e2e-demo
+    runs-on: ubuntu-22.04
+    needs: local-e2e-demo-matrix
+    if: always()
+    steps:
+      - name: Require both local quickstart matrix runs to pass
+        env:
+          MATRIX_RESULT: ${{ needs.local-e2e-demo-matrix.result }}
+        run: |
+          test "$MATRIX_RESULT" = success || {
+            echo "Local end-to-end matrix result: $MATRIX_RESULT" >&2
+            exit 1
+          }
 
   containerized-agent-host-demo:
     runs-on: ubuntu-latest
