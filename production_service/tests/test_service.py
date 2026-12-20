@@ -4245,7 +4245,7 @@ def test_tenant_directory_router_preserves_route_and_openapi_contract():
     assert actual_routes == expected_routes
 
     openapi = app.openapi()
-    for (path, method), _route_name in expected_routes.items():
+    for path, method in expected_routes.keys():
         operation = openapi["paths"][path][method.lower()]
         assert isinstance(operation.get("operationId"), str)
         assert operation["operationId"]
