@@ -2,9 +2,9 @@
 """Negative-path regression tests for the versioned OWASP crosswalk checker."""
 from __future__ import annotations
 
-import sys
 import csv
 import shutil
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -17,7 +17,7 @@ from scripts.check_owasp_review import (
     MANIFEST,
     CrosswalkValidationError,
     validate_crosswalk,
-)
+)  # noqa: E402
 
 
 class CrosswalkValidatorTests(unittest.TestCase):
@@ -65,6 +65,12 @@ class CrosswalkValidatorTests(unittest.TestCase):
             writer.writerows(rows)
         with self.assertRaisesRegex(CrosswalkValidationError, "exact v1.01 requirement set"):
             validate_crosswalk(self.path, MANIFEST)
+
+    def test_modified_manifest_is_rejected(self) -> None:
+        manifest_copy = Path(self.temp.name) / "manifest.json"
+        manifest_copy.write_text(MANIFEST.read_text(encoding="utf-8") + " ", encoding="utf-8")
+        with self.assertRaisesRegex(CrosswalkValidationError, "pinned reviewed manifest"):
+            validate_crosswalk(self.path, manifest_copy)
 
     def test_asvs_content_change_is_rejected_even_when_row_count_is_unchanged(self) -> None:
         def change(rows):
