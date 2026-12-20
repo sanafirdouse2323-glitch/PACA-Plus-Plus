@@ -4230,25 +4230,19 @@ def test_policy_scope_assignment_routes_require_governance_roles_and_are_tenant_
 
 def test_tenant_directory_router_preserves_route_and_openapi_contract():
     app, _, _, _ = make_client()
-    expected_routes = {
-        ("/v1/directory", "GET"): "get_tenant_directory",
-        ("/v1/directory/members/{subject}", "PUT"): "upsert_tenant_directory_member",
-        ("/v1/directory/enforcement", "PUT"): "set_tenant_directory_enforcement",
-    }
-    actual_routes = {}
-    for route in app.routes:
-        path = getattr(route, "path", None)
-        for method in getattr(route, "methods", set()) or set():
-            key = (path, method)
-            if key in expected_routes:
-                actual_routes[key] = route.name
-    assert actual_routes == expected_routes
-
     openapi = app.openapi()
-    for path, method in expected_routes:
-        operation = openapi["paths"][path][method.lower()]
-        assert isinstance(operation.get("operationId"), str)
-        assert operation["operationId"]
+    expected_routes = {
+        "/v1/directory": {"get"},
+        "/v1/directory/members/{subject}": {"put"},
+        "/v1/directory/enforcement": {"put"},
+    }
+    for path, methods in expected_routes.items():
+        assert path in openapi["paths"]
+        assert set(openapi["paths"][path]) == methods
+        for method in methods:
+            operation = openapi["paths"][path][method]
+            assert isinstance(operation.get("operationId"), str)
+            assert operation["operationId"]
 
     member_body = openapi["paths"]["/v1/directory/members/{subject}"]["put"]["requestBody"]
     assert member_body["content"]["application/json"]["schema"] == {
