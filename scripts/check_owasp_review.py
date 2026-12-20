@@ -12,6 +12,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 CROSSWALK = ROOT / "docs" / "OWASP_REVIEW.csv"
 MANIFEST = Path(__file__).with_name("aisvs_1_01_source_manifest.json")
+PINNED_MANIFEST_GIT_BLOB_SHA = "774fc381ef94af6e6198aa3ef6e449dacaec84a1"
 COLUMNS = (
     "standard", "version", "id", "minimum_level", "level_2_review",
     "section", "review_boundary", "disposition", "candidate_test",
@@ -39,8 +40,18 @@ def validate_crosswalk(
 ) -> dict[str, int]:
     """Validate IDs, exact upstream source anchors, historical mappings and ASVS baseline."""
     try:
-        manifest: dict[str, Any] = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+        manifest_bytes = manifest_path.read_bytes()
+    except OSError as exc:
+        raise CrosswalkValidationError("AISVS source manifest is missing or invalid") from exc
+    git_blob_header = f"blob {len(manifest_bytes)}\\0".encode("ascii")
+    manifest_blob_sha = hashlib.sha1(git_blob_header + manifest_bytes).hexdigest()
+    _require(
+        manifest_blob_sha == PINNED_MANIFEST_GIT_BLOB_SHA,
+        "AISVS source manifest differs from the pinned reviewed manifest",
+    )
+    try:
+        manifest: dict[str, Any] = json.loads(manifest_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise CrosswalkValidationError("AISVS source manifest is missing or invalid") from exc
 
     _require(manifest.get("schema_version") == 1, "Unsupported AISVS manifest schema")
