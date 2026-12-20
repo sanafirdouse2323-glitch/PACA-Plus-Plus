@@ -4228,6 +4228,39 @@ def test_policy_scope_assignment_routes_require_governance_roles_and_are_tenant_
         assert store.list_ai_policy_scope_assignments("tenant-1", "security-1") == []
 
 
+def test_tenant_directory_router_preserves_route_and_openapi_contract():
+    app, _, _, _ = make_client()
+    openapi = app.openapi()
+    expected_routes = {
+        "/v1/directory": {"get"},
+        "/v1/directory/members/{subject}": {"put"},
+        "/v1/directory/enforcement": {"put"},
+    }
+    for path, methods in expected_routes.items():
+        assert path in openapi["paths"]
+        assert set(openapi["paths"][path]) == methods
+        for method in methods:
+            operation = openapi["paths"][path][method]
+            assert isinstance(operation.get("operationId"), str)
+            assert operation["operationId"]
+
+    member_body = openapi["paths"]["/v1/directory/members/{subject}"]["put"]["requestBody"]
+    assert member_body["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/TenantDirectoryMemberRequest"
+    }
+    enforcement_body = openapi["paths"]["/v1/directory/enforcement"]["put"]["requestBody"]
+    assert enforcement_body["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/TenantDirectoryEnforcementRequest"
+    }
+    limit_parameter = openapi["paths"]["/v1/directory"]["get"]["parameters"]
+    assert any(
+        parameter["name"] == "limit"
+        and parameter["in"] == "query"
+        and parameter["schema"].get("default") == 250
+        for parameter in limit_parameter
+    )
+
+
 def test_tenant_directory_routes_and_owner_assignment_validation():
     app, store, _, _ = make_client(enforce_ai_application_registry=True)
     with TestClient(app) as client:
