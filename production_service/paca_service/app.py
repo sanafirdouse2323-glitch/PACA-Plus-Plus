@@ -52,6 +52,7 @@ from .monitor import internal_monitor
 from .opa import OPAClient, PolicyEngineUnavailable
 from .security import InvalidCanonicalValue, canonical_digest
 from .schemas import (
+    _ACTION_RE,  # noqa: F401 - compatibility re-export
     _IDEMPOTENCY_RE,
     AIApplicationPolicyCreateRequest,
     AIApplicationPolicyVersionCreateRequest,
