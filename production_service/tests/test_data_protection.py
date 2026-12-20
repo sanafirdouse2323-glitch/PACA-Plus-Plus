@@ -363,7 +363,7 @@ def test_finding_limit_applies_to_the_complete_nested_payload():
 
 def test_nfkc_and_invisible_format_characters_do_not_bypass_sensitive_field_names():
     secret = "very-private-secret-value"
-    credential_key = "pass\\u200bword"
+    credential_key = "pass\u200bword"
     credential_result = inspect_and_transform(
         policy(), {credential_key: secret}, channel="input", action="file.read"
     )
