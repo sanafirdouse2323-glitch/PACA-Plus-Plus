@@ -179,3 +179,119 @@ The simplification effort is complete only when:
 - a reviewer can trace a protected request from identity through policy, permit, persistence and effect without ambiguous ownership.
 
 **Current status: Phase A planning baseline documented; implementation and all later phases remain open.**
+
+
+## 10. Engineering decision rule: simplify the system, not its appearance
+
+The governing objective is:
+
+> The objective is not a smaller-looking repository. It is a simpler system with fewer hidden dependencies, fewer failure paths and stronger, demonstrable security boundaries.
+
+Every proposed simplification must answer four questions:
+
+1. **What coupling or failure path is removed?** Identify the exact dependency edge, duplicated authority, implicit configuration, shared mutable state, hidden credential, asynchronous hand-off or alternate execution path.
+2. **What replaces it?** Name the explicit interface, owner, trust boundary, timeout/retry semantics, identity, and failure behavior.
+3. **Which security properties must remain invariant?** State the authorization, tenant isolation, permit, audit, data-protection, execution and recovery guarantees that must not change.
+4. **What evidence proves the result is safer and simpler?** Supply before/after dependency maps, exact test results, adversarial negative tests, failure-injection results and deployment evidence for the relevant threat model.
+
+A change that only moves code, reduces line counts, removes a library, hides an exception or reduces visible services without answering these questions is not an architectural simplification.
+
+## 11. Complexity accounting
+
+Use a lightweight architecture ledger before and after each material change. Count and describe meaningful system relationships rather than rewarding a low component count.
+
+For each component or external dependency, record:
+
+- **Execution role:** request-path critical, asynchronous/operational, optional capability, development/test-only.
+- **Dependency edges:** callers, callees, data stores, queues, network services, callbacks and lifecycle hooks.
+- **Authority:** which component authenticates, authorizes, supplies trusted context, issues permits, persists state or executes effects.
+- **Credentials:** credential purpose, owning service, scope, audience, storage location, rotation/revocation path and which processes can read it.
+- **Configuration:** required settings, defaults, cross-setting constraints, profile applicability and behavior when a setting is absent or contradictory.
+- **Failure semantics:** timeout, retry budget, cancellation, fallback, fail-closed/fail-open behavior, idempotency and whether an outcome can become unknown.
+- **Observability and recovery:** correlation/evidence produced, alert path, restart behavior, reconciliation and restore dependencies.
+- **Verification:** tests that prove the intended contract and tests that attempt to violate it.
+
+Classify dependency edges as control-flow, data-flow, trust/identity, credential, configuration, temporal/asynchronous, network or operational. Make implicit edges explicit before removing or consolidating components.
+
+Track, when measurable:
+- number of independently deployed runtime components in the protected path;
+- number of cross-service calls and trust transitions per protected operation;
+- number of credentials and processes that can access each credential class;
+- number of independent configuration switches and unsupported combinations;
+- number of alternate paths to protected data or external effects;
+- number of failure states with ambiguous or untested handling;
+- import cycles and cross-domain dependencies;
+- duplicated policy, identity or tenant-context decisions.
+
+These are diagnostic measures, not targets to minimize blindly. A deliberate extra control may increase component count while reducing privilege or blast radius. An opaque monolith may decrease visible calls while increasing internal coupling and common-mode failure.
+
+## 12. PACA++ simplification rules
+
+### 12.1 One authority per security decision
+
+- Identity verification has one documented trust source and validation contract.
+- Trusted tenant, principal, workload and resource context is derived from authenticated/server-side sources, not caller-controlled fields.
+- OPA remains the policy decision point (PDP); the PACA++ gateway remains the policy enforcement point (PEP). Do not duplicate policy interpretation in routes, adapters or database helpers.
+- Permit issuance and claim are bound to the same explicit principal, tenant, action, resource, arguments, context and policy revision.
+- PostgreSQL roles/RLS remain an independent persistence boundary; application filters do not replace database enforcement.
+- Protected external effects must pass through declared adapters. The accepted deployment threat model must constrain alternate host, network and credential paths.
+
+### 12.2 Explicit dependencies, not hidden convenience
+
+- Pass shared services to routers/adapters through explicit constructors or typed dependency containers.
+- Avoid module-level mutable clients, implicit singleton creation, hidden environment lookups after startup and route-specific privileged client construction.
+- Keep secrets scoped to the process/service that requires them. A process must not receive backup, migration, identity-provider or downstream API credentials merely because those credentials are available in a shared deployment template.
+- Avoid duplicated policy/configuration caches unless ownership, invalidation, revision binding and stale behavior are explicit.
+- Avoid configuration booleans that silently disable mandatory enforcement in protected profiles.
+
+### 12.3 Make failure behavior part of the interface
+
+For each network/database/adapter boundary, document and test:
+- connect/read/write timeout and an overall operation deadline;
+- retryability and bounded retry policy (never blindly retry non-idempotent external effects);
+- cancellation and shutdown behavior;
+- default-deny behavior when identity or policy dependencies are unavailable or stale;
+- idempotency and replay handling;
+- explicit `unknown` outcome and reconciliation when a remote effect may have happened;
+- observable reason codes without secrets or sensitive payloads.
+
+Do not add retries, caches, fail-open fallbacks or circuit breakers as generic reliability improvements. They can weaken revocation, amplify load, or duplicate side effects unless designed for the specific operation.
+
+### 12.4 Remove paths, not evidence
+
+When retiring a dependency or execution path:
+- prove no supported profile, migration, restore process, scheduled job or operator workflow still needs it;
+- identify existing persisted data and backward-compatibility requirements;
+- preserve audit and backup evidence;
+- stage removal with an explicit rollback/recovery plan;
+- verify that the removed path cannot still be reached through an alternate route, credential or network identity.
+
+## 13. Required before/after evidence for a simplification PR
+
+Each PR that claims to simplify architecture must include:
+
+1. **Before/after dependency graph:** changed nodes and edges, owners and trust transitions.
+2. **Security-boundary table:** identity, context, PDP/PEP, permit, database and effect boundaries; who enforces each one and how it is tested.
+3. **Failure-path table:** dependency failure, injected condition, expected safe behavior, observed result, telemetry and recovery.
+4. **Configuration diff:** supported variables/profiles, secret ownership, rejected combinations and compatibility impact.
+5. **Behavior equivalence:** route/OpenAPI contract, response/error semantics, authorization order and audit event compatibility for affected flows.
+6. **Security regression evidence:** cross-tenant access, forged context, invalid/revoked identity, stale policy, replay, concurrency, permission and bypass-negative tests as relevant.
+7. **Operational evidence:** exact commit and image digest, startup/health checks, rollback/recovery path and environment-specific smoke test when deployment is affected.
+
+CI success is limited to the checks and scenarios it actually runs. It does not by itself prove a smaller failure surface, a live service configuration, host-level non-bypass or independent security assurance.
+
+## 14. No-go conditions
+
+Do not merge a purported simplification when any of the following is true:
+
+- A dependency, credential, trust relationship or fallback is still implicit or ownerless.
+- The change creates another authority for identity, tenant context or policy interpretation.
+- A protected effect can bypass the enforcement gateway in the accepted deployment.
+- An unknown remote outcome is collapsed into success or failure without evidence.
+- Retry/caching changes permit replay, stale authorization or duplicate effects.
+- Database role/RLS protections or transaction atomicity are weakened or untested.
+- Required audit, recovery or backup evidence is deleted, rewritten or made inaccessible.
+- The exact PR head lacks applicable CI, security regression coverage or required review.
+- The simplification benefit is asserted only from fewer files, lines, packages or services.
+
+**Decision standard:** prefer the design with fewer implicit relationships, fewer privileged paths, clearer ownership and better tested failure semantics—even when it has the same or a greater number of source files or runtime components.
