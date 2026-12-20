@@ -1,0 +1,41 @@
+name: PACA++ AI security crosswalk verification
+
+on:
+  pull_request:
+    paths:
+      - "docs/OWASP_REVIEW.csv"
+      - "docs/AISVS_1.01_CROSSWALK_CHANGELOG.md"
+      - "scripts/check_owasp_review.py"
+      - "scripts/aisvs_1_01_source_manifest.json"
+      - "scripts/test_check_owasp_review.py"
+      - ".github/workflows/ai-security-crosswalk.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "docs/OWASP_REVIEW.csv"
+      - "docs/AISVS_1.01_CROSSWALK_CHANGELOG.md"
+      - "scripts/check_owasp_review.py"
+      - "scripts/aisvs_1_01_source_manifest.json"
+      - "scripts/test_check_owasp_review.py"
+      - ".github/workflows/ai-security-crosswalk.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  verify-crosswalk:
+    name: aisvs-crosswalk-verification
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6 (Node 24)
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v6 (Node 24)
+        with:
+          python-version: "3.12"
+      - name: Validate AISVS and ASVS crosswalk identifiers and provenance
+        run: |
+          python scripts/check_owasp_review.py
+          python scripts/test_check_owasp_review.py
