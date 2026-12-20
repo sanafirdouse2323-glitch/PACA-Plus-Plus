@@ -169,3 +169,79 @@ The current configuration is not yet proven to have a safe, small profile matrix
 | Reviewer-approved dependency/transaction map | Open |
 
 **Phase A is partially complete, not passed.** Static source inspection is not a substitute for running the test suite or reviewing live deployment state. The next safe implementation step is a separate, narrow PR extracting one low-coupling domain router while retaining existing route contracts and shared security dependencies.
+
+
+## 8. Protected-operation dependency path — source-verified
+
+The following is the source-level request path observed in `app.py`, `auth.py`, `context.py`, `opa.py`, `store.py`, `service_tokens.py`, `adapter_router.py` and `adapter_base.py`. It is a code inspection, not a runtime trace.
+
+### 8.1 Identity and trusted context
+
+1. FastAPI's bearer dependency calls `JWTAuthenticator.authenticate`.
+2. The authenticator retrieves a signing key through the configured JWKS client and pins JWT verification to RS256, configured issuer and audience, and required `sub`, `exp`, `iat`, `iss` and `aud` claims. It checks the configured access-token-use claim and validates tenant/principal-related claims before constructing `Principal`.
+3. The JWKS client is configured with a 300-second key-set cache, 30-second cooldown and configured timeout. A JWKS connection failure is represented as identity-provider unavailability; invalid tokens are rejected.
+4. `AuthorizationContextProvider` derives workload identity from the verified token's workload claim or subject, then retrieves workload approval, active enterprise policy and resource facts from the store as configured.
+5. `PostgresStore` installs a short-lived signed tenant context inside each database transaction. The database-side context verifier and RLS/privilege configuration remain separate enforcement layers that must be tested with the actual runtime roles.
+
+### 8.2 Policy and permit issuance
+
+1. The authorization route builds trusted context.
+2. Configured input data-protection inspection may block or transform the input.
+3. The gateway sends the resulting context to OPA. OPA is the PDP; the gateway is the PEP.
+4. The OPA client disables redirects and environment-proxy inheritance, bounds response size, requires a boolean decision, and rejects undefined/malformed responses or a missing/mismatched policy revision. Its HTTP request uses the configured timeout. Remote OPA requires the configured trust/credential arrangement.
+5. On allow, `issue_permit` persists a permit bound to tenant, principal, action, resource, argument digest, context digest and policy revision. Permit insertion and its permit-issued audit event occur in one database transaction.
+
+### 8.3 Execution and external effect
+
+The execution route deliberately performs fresh checks; it is not simply a replay of the authorization response:
+
+1. Load the permit for the authenticated tenant/principal and compare action, resource and argument digest.
+2. Rebuild current trusted context, including current workload approval and policy assignment where configured.
+3. Re-run input data-protection inspection and compare the current context digest with the permit.
+4. Re-evaluate OPA and compare the current policy revision with the permit's revision.
+5. Select exactly one adapter. No matching adapter is rejected; multiple matching adapters are treated as ambiguous configuration.
+6. Call `claim_execution`. In one PostgreSQL transaction the store installs signed tenant context, checks workload and active-policy state, locks the idempotency key and permit, validates permit/context/resource bindings, inserts the execution claim, changes permit state and writes the execution-started audit event.
+7. Execute the external effect outside that database transaction. This is important: PostgreSQL cannot make an arbitrary remote API/file/tool effect atomic with the local transaction.
+8. Where enterprise policy applies, re-read the active policy and inspect the output before returning it.
+9. Persist the terminal result and audit state. If the external effect or durable finalization may have happened but cannot be proved, return an explicit `unknown` outcome and mark retry unsafe.
+
+### 8.4 What must not be removed as “complexity”
+
+The following are intentional security boundaries or consistency controls and should not be collapsed without a stronger equivalent:
+
+- revalidation of workload, resource context and policy at execution time;
+- binding permits to the principal, tenant, action, resource, arguments, context and policy revision;
+- atomic database claim/locking/idempotency before external dispatch;
+- a distinct remote-effect boundary outside the local database transaction;
+- explicit unknown outcomes after uncertain effects or failed finalization;
+- output-policy re-check after the effect, where enterprise policy applies;
+- one-and-only-one adapter selection.
+
+Removing a repeated database lookup or policy call may improve latency, but it can also create a stale-authorization window. Any proposed cache or combined query must define freshness, invalidation, lock ordering and revocation race semantics and pass race-oriented tests.
+
+## 9. Additional dependencies and failure semantics observed
+
+| Boundary | Source-observed behavior | Simplification constraint |
+|---|---|---|
+| OIDC/JWKS | RS256 and issuer/audience/claim validation; JWKS caching and cooldown; configured timeout | Do not invent a second token validator or assume instantaneous JWKS key/revocation propagation. Test key rotation, cache expiry and issuer outage. |
+| OPA | Bounded HTTP response; no redirects/environment proxy inheritance; strict decision shape and expected revision; unavailable/malformed decisions raise a fail-closed error | Do not add fail-open fallback or a second policy interpreter. A cache must be revision-bound and revocation-safe. |
+| OPA OAuth token provider | Thread-safe client-credentials cache; bounded token response; redirects disabled; still-valid token may be used after proactive refresh fails; expired token fails closed | Treat token issuer, cache timing, credential scope and expiry as explicit dependencies; test refresh failure both before and after expiry. |
+| Adapter router | Selects exactly one supporting adapter; zero is not-found and multiple matches are ambiguous configuration | Do not use first-match or silent fallback dispatch. |
+| Internal monitor | Started only when `PACA_INTERNAL_MONITOR_TENANT` is set; uses a Linux `fcntl` lock on the module file and runs a periodic worker in the application process | The source describes a single-Linux-container monitor. Verify the actual replica/process topology; this lock is not evidence of distributed leader election across independent containers. |
+| External effect | Runs after the local execution claim and may outlive the request/transaction | Preserve no-automatic-retry semantics for uncertain effects and provide explicit reconciliation. |
+
+The monitor's lock and the JWKS/OAuth caches are examples of dependencies that are easy to miss when reading only route files. They are not automatically defects; their deployment assumptions and lifecycle need explicit ownership and tests.
+
+## 10. Architecture decision from this evidence
+
+**Do not simplify the protected-operation pipeline by removing checks or fusing authorization and execution.** The current design intentionally makes authorization and execution separate phases, re-checks current state before dispatch, commits an idempotent local claim, then performs the external effect and records a terminal or unknown outcome.
+
+The safest initial code-level simplification is therefore structural and contract-preserving:
+
+- keep the enforcement sequence as one documented, testable orchestration contract;
+- make dependencies explicit when extracting routers or service functions;
+- keep identity, OPA, store and adapter lifecycles in one application composition layer;
+- extract lower-coupling governance/risk HTTP route groups only after OpenAPI and authorization-order baselines exist;
+- do not create additional service processes, network hops, caches or credential copies just to make modules look cleaner.
+
+**Current limitation:** the repository source inventory does not prove which credentials, replicas, environment variables, database grants, OPA revision or adapter endpoints are actually active in Railway. Those require environment-specific runtime inspection and tests.
