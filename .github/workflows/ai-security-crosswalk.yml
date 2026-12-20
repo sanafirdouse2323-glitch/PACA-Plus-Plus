@@ -16,6 +16,8 @@ on:
       - "docs/OWASP_REVIEW.csv"
       - "docs/AISVS_1.01_CROSSWALK_CHANGELOG.md"
       - "scripts/check_owasp_review.py"
+      - "scripts/aisvs_1_01_source_manifest.json"
+      - "scripts/test_check_owasp_review.py"
       - ".github/workflows/ai-security-crosswalk.yml"
 
 permissions:
