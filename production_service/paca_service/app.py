@@ -78,6 +78,8 @@ from .schemas import (
     SecurityIncidentContainRequest,
     SecurityIncidentCreateRequest,
     SecurityIncidentUpdateRequest,
+    TenantDirectoryEnforcementRequest,  # noqa: F401 - compatibility re-export
+    TenantDirectoryMemberRequest,  # noqa: F401 - compatibility re-export
 )
 from .security import InvalidCanonicalValue, canonical_digest
 from .security_analyst import AnalystConfig, SecurityAnalyst
