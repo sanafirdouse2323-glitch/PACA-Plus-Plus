@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import base64
-import binascii
 import csv
 import hmac
 import io
@@ -41,7 +40,6 @@ from .data_protection import (
 )
 from .demo_console import create_demo_console_router
 from .evidence_vault import (
-    MAX_EVIDENCE_BYTES,
     EvidenceVault,
     EvidenceVaultIntegrityError,
     EvidenceVaultUnavailable,
