@@ -1,0 +1,2281 @@
+{
+  "schema_version": 1,
+  "source": {
+    "repository": "OWASP/AISVS",
+    "tag": "v1.01",
+    "commit": "3ae3af45c363467b8ad823ef79219236e67ca22f"
+  },
+  "expected_counts": {
+    "aisvs_rows": 283,
+    "chapter_active": 213,
+    "chapter_retired": 1,
+    "appendix_c": 69,
+    "asvs_rows": 345
+  },
+  "retired_chapter_ids": [
+    "C10.2.6"
+  ],
+  "new_chapter_ids": [
+    "C10.2.10",
+    "C10.2.8",
+    "C10.2.9",
+    "C10.3.6",
+    "C10.4.10",
+    "C10.4.11",
+    "C10.4.12",
+    "C10.4.13",
+    "C10.4.14",
+    "C10.4.15",
+    "C10.4.16",
+    "C10.4.17",
+    "C10.4.18",
+    "C10.4.19",
+    "C10.4.20",
+    "C10.4.21",
+    "C10.4.9",
+    "C11.1.6",
+    "C11.3.5",
+    "C7.1.3",
+    "C9.2.11",
+    "C9.3.9",
+    "C9.5.7"
+  ],
+  "previous_chapter_controls": {
+    "C1.1.1": {
+      "disposition": "scope review",
+      "review_boundary": "Model supplier and workload"
+    },
+    "C1.1.2": {
+      "disposition": "scope review",
+      "review_boundary": "Model supplier and workload"
+    },
+    "C1.1.3": {
+      "disposition": "scope review",
+      "review_boundary": "Model supplier and workload"
+    },
+    "C1.1.4": {
+      "disposition": "scope review",
+      "review_boundary": "Model supplier and workload"
+    },
+    "C1.1.5": {
+      "disposition": "scope review",
+      "review_boundary": "Model supplier and workload"
+    },
+    "C1.2.1": {
+      "disposition": "scope review",
+      "review_boundary": "Model supplier and workload"
+    },
+    "C1.2.2": {
+      "disposition": "scope review",
+      "review_boundary": "Model supplier and workload"
+    },
+    "C1.2.3": {
+      "disposition": "scope review",
+      "review_boundary": "Model supplier and workload"
+    },
+    "C1.3.1": {
+      "disposition": "scope review",
+      "review_boundary": "Model supplier and workload"
+    },
+    "C1.3.2": {
+      "disposition": "scope review",
+      "review_boundary": "Model supplier and workload"
+    },
+    "C1.3.3": {
+      "disposition": "scope review",
+      "review_boundary": "Model supplier and workload"
+    },
+    "C1.3.4": {
+      "disposition": "scope review",
+      "review_boundary": "Model supplier and workload"
+    },
+    "C1.3.5": {
+      "disposition": "scope review",
+      "review_boundary": "Model supplier and workload"
+    },
+    "C2.1.1": {
+      "disposition": "scope review",
+      "review_boundary": "Application and workload"
+    },
+    "C2.1.2": {
+      "disposition": "scope review",
+      "review_boundary": "Application and workload"
+    },
+    "C2.1.3": {
+      "disposition": "scope review",
+      "review_boundary": "Application and workload"
+    },
+    "C2.1.4": {
+      "disposition": "scope review",
+      "review_boundary": "Application and workload"
+    },
+    "C2.1.5": {
+      "disposition": "scope review",
+      "review_boundary": "Application and workload"
+    },
+    "C2.1.6": {
+      "disposition": "scope review",
+      "review_boundary": "Application and workload"
+    },
+    "C2.1.7": {
+      "disposition": "scope review",
+      "review_boundary": "Application and workload"
+    },
+    "C2.1.8": {
+      "disposition": "scope review",
+      "review_boundary": "Application and workload"
+    },
+    "C2.2.1": {
+      "disposition": "scope review",
+      "review_boundary": "Application and workload"
+    },
+    "C2.2.2": {
+      "disposition": "scope review",
+      "review_boundary": "Application and workload"
+    },
+    "C2.2.3": {
+      "disposition": "scope review",
+      "review_boundary": "Application and workload"
+    },
+    "C2.2.4": {
+      "disposition": "scope review",
+      "review_boundary": "Application and workload"
+    },
+    "C3.1.1": {
+      "disposition": "scope review",
+      "review_boundary": "Model supplier and workload"
+    },
+    "C3.1.2": {
+      "disposition": "scope review",
+      "review_boundary": "Model supplier and workload"
+    },
+    "C3.1.3": {
+      "disposition": "scope review",
+      "review_boundary": "Model supplier and workload"
+    },
+    "C3.2.1": {
+      "disposition": "scope review",
+      "review_boundary": "Model supplier and workload"
+    },
+    "C3.2.2": {
+      "disposition": "scope review",
+      "review_boundary": "Model supplier and workload"
+    },
+    "C3.2.3": {
+      "disposition": "scope review",
+      "review_boundary": "Model supplier and workload"
+    },
+    "C3.3.1": {
+      "disposition": "scope review",
+      "review_boundary": "Model supplier and workload"
+    },
+    "C3.3.2": {
+      "disposition": "scope review",
+      "review_boundary": "Model supplier and workload"
+    },
+    "C3.3.3": {
+      "disposition": "scope review",
+      "review_boundary": "Model supplier and workload"
+    },
+    "C3.4.1": {
+      "disposition": "scope review",
+      "review_boundary": "Model supplier and workload"
+    },
+    "C3.4.2": {
+      "disposition": "scope review",
+      "review_boundary": "Model supplier and workload"
+    },
+    "C3.5.1": {
+      "disposition": "scope review",
+      "review_boundary": "Model supplier and workload"
+    },
+    "C3.5.2": {
+      "disposition": "scope review",
+      "review_boundary": "Model supplier and workload"
+    },
+    "C3.5.3": {
+      "disposition": "scope review",
+      "review_boundary": "Model supplier and workload"
+    },
+    "C3.5.4": {
+      "disposition": "scope review",
+      "review_boundary": "Model supplier and workload"
+    },
+    "C4.1.1": {
+      "disposition": "scope review",
+      "review_boundary": "Cloud and service"
+    },
+    "C4.1.2": {
+      "disposition": "scope review",
+      "review_boundary": "Cloud and service"
+    },
+    "C4.1.3": {
+      "disposition": "scope review",
+      "review_boundary": "Cloud and service"
+    },
+    "C4.1.4": {
+      "disposition": "scope review",
+      "review_boundary": "Cloud and service"
+    },
+    "C4.2.1": {
+      "disposition": "scope review",
+      "review_boundary": "Cloud and service"
+    },
+    "C4.2.2": {
+      "disposition": "scope review",
+      "review_boundary": "Cloud and service"
+    },
+    "C4.2.3": {
+      "disposition": "scope review",
+      "review_boundary": "Cloud and service"
+    },
+    "C4.2.4": {
+      "disposition": "scope review",
+      "review_boundary": "Cloud and service"
+    },
+    "C4.2.5": {
+      "disposition": "scope review",
+      "review_boundary": "Cloud and service"
+    },
+    "C4.3.1": {
+      "disposition": "scope review",
+      "review_boundary": "Cloud and service"
+    },
+    "C4.3.2": {
+      "disposition": "scope review",
+      "review_boundary": "Cloud and service"
+    },
+    "C4.3.3": {
+      "disposition": "scope review",
+      "review_boundary": "Cloud and service"
+    },
+    "C4.3.4": {
+      "disposition": "scope review",
+      "review_boundary": "Cloud and service"
+    },
+    "C4.3.5": {
+      "disposition": "scope review",
+      "review_boundary": "Cloud and service"
+    },
+    "C5.1.1": {
+      "disposition": "scope review",
+      "review_boundary": "Application and workload"
+    },
+    "C5.1.2": {
+      "disposition": "scope review",
+      "review_boundary": "Application and workload"
+    },
+    "C5.2.1": {
+      "disposition": "partial evidence",
+      "review_boundary": "Application and workload"
+    },
+    "C5.2.2": {
+      "disposition": "scope review",
+      "review_boundary": "Retrieval deployment"
+    },
+    "C5.2.3": {
+      "disposition": "scope review",
+      "review_boundary": "Retrieval deployment"
+    },
+    "C5.2.4": {
+      "disposition": "scope review",
+      "review_boundary": "Application and workload"
+    },
+    "C5.2.5": {
+      "disposition": "scope review",
+      "review_boundary": "Application and workload"
+    },
+    "C5.2.6": {
+      "disposition": "scope review",
+      "review_boundary": "Application and workload"
+    },
+    "C5.2.7": {
+      "disposition": "scope review",
+      "review_boundary": "Application and workload"
+    },
+    "C5.3.1": {
+      "disposition": "scope review",
+      "review_boundary": "Application and workload"
+    },
+    "C5.3.2": {
+      "disposition": "scope review",
+      "review_boundary": "Application and workload"
+    },
+    "C6.1.1": {
+      "disposition": "scope review",
+      "review_boundary": "Application and workload"
+    },
+    "C6.1.2": {
+      "disposition": "scope review",
+      "review_boundary": "Application and workload"
+    },
+    "C6.1.3": {
+      "disposition": "scope review",
+      "review_boundary": "Application and workload"
+    },
+    "C6.1.4": {
+      "disposition": "scope review",
+      "review_boundary": "Application and workload"
+    },
+    "C6.2.1": {
+      "disposition": "partial evidence",
+      "review_boundary": "Application and workload"
+    },
+    "C6.2.2": {
+      "disposition": "scope review",
+      "review_boundary": "Application and workload"
+    },
+    "C6.2.3": {
+      "disposition": "partial evidence",
+      "review_boundary": "Application and workload"
+    },
+    "C7.1.1": {
+      "disposition": "scope review",
+      "review_boundary": "Model evaluation"
+    },
+    "C7.1.2": {
+      "disposition": "scope review",
+      "review_boundary": "Model evaluation"
+    },
+    "C7.2.1": {
+      "disposition": "scope review",
+      "review_boundary": "Model evaluation"
+    },
+    "C7.2.2": {
+      "disposition": "scope review",
+      "review_boundary": "Model evaluation"
+    },
+    "C7.2.3": {
+      "disposition": "scope review",
+      "review_boundary": "Model evaluation"
+    },
+    "C7.3.1": {
+      "disposition": "scope review",
+      "review_boundary": "Model evaluation"
+    },
+    "C7.3.2": {
+      "disposition": "partial evidence",
+      "review_boundary": "Model evaluation"
+    },
+    "C7.3.3": {
+      "disposition": "scope review",
+      "review_boundary": "Model evaluation"
+    },
+    "C7.3.4": {
+      "disposition": "scope review",
+      "review_boundary": "Model evaluation"
+    },
+    "C7.4.1": {
+      "disposition": "scope review",
+      "review_boundary": "Model evaluation"
+    },
+    "C7.4.2": {
+      "disposition": "scope review",
+      "review_boundary": "Model evaluation"
+    },
+    "C7.4.3": {
+      "disposition": "scope review",
+      "review_boundary": "Model evaluation"
+    },
+    "C7.4.4": {
+      "disposition": "scope review",
+      "review_boundary": "Model evaluation"
+    },
+    "C8.1.1": {
+      "disposition": "scope review",
+      "review_boundary": "Retrieval deployment"
+    },
+    "C8.1.2": {
+      "disposition": "scope review",
+      "review_boundary": "Retrieval deployment"
+    },
+    "C8.1.3": {
+      "disposition": "scope review",
+      "review_boundary": "Retrieval deployment"
+    },
+    "C8.2.1": {
+      "disposition": "scope review",
+      "review_boundary": "Retrieval deployment"
+    },
+    "C8.2.2": {
+      "disposition": "scope review",
+      "review_boundary": "Retrieval deployment"
+    },
+    "C8.2.3": {
+      "disposition": "scope review",
+      "review_boundary": "Retrieval deployment"
+    },
+    "C8.2.4": {
+      "disposition": "scope review",
+      "review_boundary": "Retrieval deployment"
+    },
+    "C8.2.5": {
+      "disposition": "scope review",
+      "review_boundary": "Retrieval deployment"
+    },
+    "C8.3.1": {
+      "disposition": "scope review",
+      "review_boundary": "Retrieval deployment"
+    },
+    "C8.3.2": {
+      "disposition": "scope review",
+      "review_boundary": "Retrieval deployment"
+    },
+    "C8.3.3": {
+      "disposition": "scope review",
+      "review_boundary": "Retrieval deployment"
+    },
+    "C9.1.1": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C9.1.2": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C9.1.3": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C9.2.1": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C9.2.2": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C9.2.3": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C9.2.4": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C9.2.5": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C9.2.6": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C9.2.7": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C9.2.8": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C9.2.9": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C9.2.10": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C9.3.1": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C9.3.2": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C9.3.3": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C9.3.4": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C9.3.5": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C9.3.6": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C9.3.7": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C9.3.8": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C9.4.1": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C9.4.2": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C9.4.3": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C9.4.4": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C9.5.1": {
+      "disposition": "partial evidence",
+      "review_boundary": "Optional adapter"
+    },
+    "C9.5.2": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C9.5.3": {
+      "disposition": "partial evidence",
+      "review_boundary": "Optional adapter"
+    },
+    "C9.5.4": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C9.5.5": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C9.5.6": {
+      "disposition": "partial evidence",
+      "review_boundary": "Optional adapter"
+    },
+    "C9.6.1": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C9.6.2": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C9.6.3": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C10.1.1": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C10.1.2": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C10.1.3": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C10.2.1": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C10.2.2": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C10.2.3": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C10.2.4": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C10.2.5": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C10.2.6": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C10.2.7": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C10.3.1": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C10.3.2": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C10.3.3": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C10.3.4": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C10.3.5": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C10.4.1": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C10.4.2": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C10.4.3": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C10.4.4": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C10.4.5": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C10.4.6": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C10.4.7": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C10.4.8": {
+      "disposition": "scope review",
+      "review_boundary": "Optional adapter"
+    },
+    "C11.1.1": {
+      "disposition": "scope review",
+      "review_boundary": "Model evaluation"
+    },
+    "C11.1.2": {
+      "disposition": "scope review",
+      "review_boundary": "Model evaluation"
+    },
+    "C11.1.3": {
+      "disposition": "scope review",
+      "review_boundary": "Model evaluation"
+    },
+    "C11.1.4": {
+      "disposition": "scope review",
+      "review_boundary": "Model evaluation"
+    },
+    "C11.1.5": {
+      "disposition": "scope review",
+      "review_boundary": "Model evaluation"
+    },
+    "C11.2.1": {
+      "disposition": "scope review",
+      "review_boundary": "Model evaluation"
+    },
+    "C11.2.2": {
+      "disposition": "scope review",
+      "review_boundary": "Model evaluation"
+    },
+    "C11.2.3": {
+      "disposition": "scope review",
+      "review_boundary": "Model evaluation"
+    },
+    "C11.2.4": {
+      "disposition": "scope review",
+      "review_boundary": "Model evaluation"
+    },
+    "C11.2.5": {
+      "disposition": "scope review",
+      "review_boundary": "Model evaluation"
+    },
+    "C11.3.1": {
+      "disposition": "scope review",
+      "review_boundary": "Model evaluation"
+    },
+    "C11.3.2": {
+      "disposition": "scope review",
+      "review_boundary": "Model evaluation"
+    },
+    "C11.3.3": {
+      "disposition": "scope review",
+      "review_boundary": "Model evaluation"
+    },
+    "C11.3.4": {
+      "disposition": "scope review",
+      "review_boundary": "Model evaluation"
+    },
+    "C11.4.1": {
+      "disposition": "scope review",
+      "review_boundary": "Model evaluation"
+    },
+    "C11.4.2": {
+      "disposition": "scope review",
+      "review_boundary": "Model evaluation"
+    },
+    "C11.4.3": {
+      "disposition": "scope review",
+      "review_boundary": "Model evaluation"
+    },
+    "C12.1.1": {
+      "disposition": "scope review",
+      "review_boundary": "Application and workload"
+    },
+    "C12.1.2": {
+      "disposition": "partial evidence",
+      "review_boundary": "Application and workload"
+    },
+    "C12.1.3": {
+      "disposition": "scope review",
+      "review_boundary": "Application and workload"
+    },
+    "C12.1.4": {
+      "disposition": "scope review",
+      "review_boundary": "Application and workload"
+    },
+    "C12.2.1": {
+      "disposition": "scope review",
+      "review_boundary": "Model evaluation"
+    },
+    "C12.2.2": {
+      "disposition": "scope review",
+      "review_boundary": "Model evaluation"
+    },
+    "C12.2.3": {
+      "disposition": "scope review",
+      "review_boundary": "Model evaluation"
+    },
+    "C12.2.4": {
+      "disposition": "scope review",
+      "review_boundary": "Model evaluation"
+    },
+    "C12.2.5": {
+      "disposition": "scope review",
+      "review_boundary": "Model evaluation"
+    },
+    "C12.2.6": {
+      "disposition": "scope review",
+      "review_boundary": "Model evaluation"
+    },
+    "C12.3.1": {
+      "disposition": "scope review",
+      "review_boundary": "Model evaluation"
+    },
+    "C12.3.2": {
+      "disposition": "scope review",
+      "review_boundary": "Model evaluation"
+    },
+    "C12.3.3": {
+      "disposition": "scope review",
+      "review_boundary": "Model evaluation"
+    },
+    "C12.3.4": {
+      "disposition": "scope review",
+      "review_boundary": "Model evaluation"
+    },
+    "C12.4.1": {
+      "disposition": "scope review",
+      "review_boundary": "Application and workload"
+    },
+    "C12.4.2": {
+      "disposition": "scope review",
+      "review_boundary": "Application and workload"
+    },
+    "C12.4.3": {
+      "disposition": "scope review",
+      "review_boundary": "Application and workload"
+    },
+    "C12.5.1": {
+      "disposition": "scope review",
+      "review_boundary": "Model supplier and workload"
+    },
+    "C12.5.2": {
+      "disposition": "scope review",
+      "review_boundary": "Model supplier and workload"
+    },
+    "C12.5.3": {
+      "disposition": "scope review",
+      "review_boundary": "Model supplier and workload"
+    },
+    "C12.5.4": {
+      "disposition": "scope review",
+      "review_boundary": "Model supplier and workload"
+    }
+  },
+  "asvs_rows_sha256": "af80fcaeb5188b4356b56d2b267bc97330dcde95e0cb9e9a59760e402fb5bb58",
+  "source_files": {
+    "1.01/en/0x10-C01-Training-Data-Integrity-and-Traceability.md": {
+      "blob_sha": "fa4773aeba4cd5270454449db65de85c2d304b84",
+      "line_count": 56
+    },
+    "1.01/en/0x10-C02-Input-Validation.md": {
+      "blob_sha": "345c4f509cf6d9fd24de205306e9337e06f80828",
+      "line_count": 45
+    },
+    "1.01/en/0x10-C03-Model-Lifecycle-Management.md": {
+      "blob_sha": "5838f3fe6ed53c0be9a09e2bde82bb1be837e10b",
+      "line_count": 76
+    },
+    "1.01/en/0x10-C04-Infrastructure.md": {
+      "blob_sha": "ecabc432b714ed20c1bf8420c2037ab4b49d992d",
+      "line_count": 56
+    },
+    "1.01/en/0x10-C05-Access-Control-and-Identity.md": {
+      "blob_sha": "3dae71fbd8db65202e69ae23350b2bd9ab318561",
+      "line_count": 54
+    },
+    "1.01/en/0x10-C06-Supply-Chain.md": {
+      "blob_sha": "2cf22ad1301b5a10143a2891edcb6b76b09aa3a8",
+      "line_count": 41
+    },
+    "1.01/en/0x10-C07-Model-Behavior.md": {
+      "blob_sha": "543486200e388efa2a4a85c40de7a21c95e4eb7e",
+      "line_count": 66
+    },
+    "1.01/en/0x10-C08-Memory-Embeddings-and-Vector-Database.md": {
+      "blob_sha": "3314b9f02a8888ac5c70538be5c4136e9ed2dfca",
+      "line_count": 54
+    },
+    "1.01/en/0x10-C09-Orchestration-and-Agentic-Action.md": {
+      "blob_sha": "ae50f3eb77149c6285836e563cf14aa94f86e5d0",
+      "line_count": 107
+    },
+    "1.01/en/0x10-C10-MCP-Security.md": {
+      "blob_sha": "e861411af4a3167b0b1cae8441386dec6faf9d91",
+      "line_count": 95
+    },
+    "1.01/en/0x10-C11-Adversarial-Robustness.md": {
+      "blob_sha": "87e3acdc2c312e47a90e46ab2e7bb986d4b298ef",
+      "line_count": 71
+    },
+    "1.01/en/0x10-C12-Monitoring-and-Logging.md": {
+      "blob_sha": "3e7f62f9af6b42d04cf1082c307eecfa472532c5",
+      "line_count": 83
+    },
+    "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md": {
+      "blob_sha": "ad7c0bb1a41d735a03424eda4cf1d9659837fc75",
+      "line_count": 333
+    }
+  },
+  "requirements": {
+    "C1.1.1": {
+      "path": "1.01/en/0x10-C01-Training-Data-Integrity-and-Traceability.md",
+      "line": 15,
+      "line_sha256": "6a43c51ab250ea8b475bb815621f098e3c4613f928a05e98563a724b12d017df"
+    },
+    "C1.1.2": {
+      "path": "1.01/en/0x10-C01-Training-Data-Integrity-and-Traceability.md",
+      "line": 16,
+      "line_sha256": "dca03cbf350b8a076a97944539019035f10a13a300eadef756eadf5a4db6b2b7"
+    },
+    "C1.1.3": {
+      "path": "1.01/en/0x10-C01-Training-Data-Integrity-and-Traceability.md",
+      "line": 17,
+      "line_sha256": "761c825eb0417ce290ea186ee51aed5429289d6d8dd7332abef5149511346f5d"
+    },
+    "C1.1.4": {
+      "path": "1.01/en/0x10-C01-Training-Data-Integrity-and-Traceability.md",
+      "line": 18,
+      "line_sha256": "062d0c1c6d1ff2dea3bfb8c5bcecc2f5e1a4a24dacb6995fb785c62713ab9ef7"
+    },
+    "C1.1.5": {
+      "path": "1.01/en/0x10-C01-Training-Data-Integrity-and-Traceability.md",
+      "line": 19,
+      "line_sha256": "bb8fec78e67a7a08b39cd060222f7f36d93748bd233e055950eee656d9ecc1a8"
+    },
+    "C1.2.1": {
+      "path": "1.01/en/0x10-C01-Training-Data-Integrity-and-Traceability.md",
+      "line": 29,
+      "line_sha256": "dc11ad33d7c083cad2bf1a19262b5dd0a48e3e5e14994872f31f99a1cc338335"
+    },
+    "C1.2.2": {
+      "path": "1.01/en/0x10-C01-Training-Data-Integrity-and-Traceability.md",
+      "line": 30,
+      "line_sha256": "7ae8759b8dcd5fbd082a1cff70cd7a31882e745f19ae37030a9050a088afc821"
+    },
+    "C1.2.3": {
+      "path": "1.01/en/0x10-C01-Training-Data-Integrity-and-Traceability.md",
+      "line": 31,
+      "line_sha256": "ec838f376a52dcfe804d0f350c33601885893988b755ee8906fa7f1fcb3a431d"
+    },
+    "C1.3.1": {
+      "path": "1.01/en/0x10-C01-Training-Data-Integrity-and-Traceability.md",
+      "line": 41,
+      "line_sha256": "a653585cdadb3d66bdfa37f6fe4ecdca3a3ecd521f99dc58082d2ecd03e38f5b"
+    },
+    "C1.3.2": {
+      "path": "1.01/en/0x10-C01-Training-Data-Integrity-and-Traceability.md",
+      "line": 42,
+      "line_sha256": "0595c0096b26baf2baf95192ba4d82be2a9d30736ae999d7f931dab05051a2c4"
+    },
+    "C1.3.3": {
+      "path": "1.01/en/0x10-C01-Training-Data-Integrity-and-Traceability.md",
+      "line": 43,
+      "line_sha256": "9d89e98fe547ad98decb6cb9db27f212d64c78d70cb6448edd1c401e63bce206"
+    },
+    "C1.3.4": {
+      "path": "1.01/en/0x10-C01-Training-Data-Integrity-and-Traceability.md",
+      "line": 44,
+      "line_sha256": "8e265b3ffb54b24f49542d766dc7f07779c6d925932fd0c8712ac12bd144e8aa"
+    },
+    "C1.3.5": {
+      "path": "1.01/en/0x10-C01-Training-Data-Integrity-and-Traceability.md",
+      "line": 45,
+      "line_sha256": "ba210ae09d5f4c82cd89c13d2943c1c3529fb8bb110e8cc64a35b26455bc8a08"
+    },
+    "C2.1.1": {
+      "path": "1.01/en/0x10-C02-Input-Validation.md",
+      "line": 15,
+      "line_sha256": "155a13fa028b0e49d0bc0b58b8e5d395bd6fd98efe05df1c7a82c4a24c4bbe51"
+    },
+    "C2.1.2": {
+      "path": "1.01/en/0x10-C02-Input-Validation.md",
+      "line": 16,
+      "line_sha256": "0530c528c8a9d252622a4ef823108688a90682c2593a5879176a0a2cd3ec5da6"
+    },
+    "C2.1.3": {
+      "path": "1.01/en/0x10-C02-Input-Validation.md",
+      "line": 17,
+      "line_sha256": "21c489aeb7da4f0c98bf552e8ce99981839de34bfa46e925066b1ec3e1dffeb3"
+    },
+    "C2.1.4": {
+      "path": "1.01/en/0x10-C02-Input-Validation.md",
+      "line": 18,
+      "line_sha256": "e7b6350fae44ed0396e236942a8b1f8fa1afbcbe8542975aa6c0c724c2b0562f"
+    },
+    "C2.1.5": {
+      "path": "1.01/en/0x10-C02-Input-Validation.md",
+      "line": 19,
+      "line_sha256": "67f6fa593c8e2314f917948f72f615603758997244b91c1591f2c0421568f939"
+    },
+    "C2.1.6": {
+      "path": "1.01/en/0x10-C02-Input-Validation.md",
+      "line": 20,
+      "line_sha256": "f6fcb8093cdb236888e5e07624c69b5439abf52c899ff1471c4e53dd7d48e133"
+    },
+    "C2.1.7": {
+      "path": "1.01/en/0x10-C02-Input-Validation.md",
+      "line": 21,
+      "line_sha256": "7418914dc6e3ee566ddaac9b2b6121f630560d187ba47796c930ac0ff4319a16"
+    },
+    "C2.1.8": {
+      "path": "1.01/en/0x10-C02-Input-Validation.md",
+      "line": 22,
+      "line_sha256": "c437ab5d70c8832ab950c52e5b3cac19ed576b45477d0e3faf700d9e841e45a6"
+    },
+    "C2.2.1": {
+      "path": "1.01/en/0x10-C02-Input-Validation.md",
+      "line": 32,
+      "line_sha256": "bb21bb935fd42c359169f5126d33681ba28fb9596437bc60283aca2c14a5289d"
+    },
+    "C2.2.2": {
+      "path": "1.01/en/0x10-C02-Input-Validation.md",
+      "line": 33,
+      "line_sha256": "165a81566da2169dc1b5eef4934c8249ee75ed347c5f1335f8f6f3478376d0f5"
+    },
+    "C2.2.3": {
+      "path": "1.01/en/0x10-C02-Input-Validation.md",
+      "line": 34,
+      "line_sha256": "c8105e74d7d6b4a9c3ac7a60d5ac71f3710dc240dba086677e42430f4c0bfaff"
+    },
+    "C2.2.4": {
+      "path": "1.01/en/0x10-C02-Input-Validation.md",
+      "line": 35,
+      "line_sha256": "4e140457b5b0eb0f1ea6273efbdce9b6ae465803ce3017158dd0dae40f9c24fd"
+    },
+    "C3.1.1": {
+      "path": "1.01/en/0x10-C03-Model-Lifecycle-Management.md",
+      "line": 15,
+      "line_sha256": "ffb8e03b111f460dde7ebae44a339a047d56698f370d45a903d82522af07d9fc"
+    },
+    "C3.1.2": {
+      "path": "1.01/en/0x10-C03-Model-Lifecycle-Management.md",
+      "line": 16,
+      "line_sha256": "330cfbc3be0ee66b0e30f39a7e1fcc59df6e945df4a656c81fe3535a1201a8e2"
+    },
+    "C3.1.3": {
+      "path": "1.01/en/0x10-C03-Model-Lifecycle-Management.md",
+      "line": 17,
+      "line_sha256": "9855c9d9775608ff1514e6aa6a33795b116e7efac49795d1f406f3e4ba63c4d1"
+    },
+    "C3.2.1": {
+      "path": "1.01/en/0x10-C03-Model-Lifecycle-Management.md",
+      "line": 27,
+      "line_sha256": "fa0f0afb2d7033cf6411f49b1a7e1fe14d44ccba3248a3dbd2e9f6a677772101"
+    },
+    "C3.2.2": {
+      "path": "1.01/en/0x10-C03-Model-Lifecycle-Management.md",
+      "line": 28,
+      "line_sha256": "3c8cf2381b8b5799838abfe8893b883c8eda2e1b439a61592df25a26afeea4df"
+    },
+    "C3.2.3": {
+      "path": "1.01/en/0x10-C03-Model-Lifecycle-Management.md",
+      "line": 29,
+      "line_sha256": "48269498fcf30e8e72f27dcb4569c9a8a58d921e3056605eea7536c370af5612"
+    },
+    "C3.3.1": {
+      "path": "1.01/en/0x10-C03-Model-Lifecycle-Management.md",
+      "line": 39,
+      "line_sha256": "0e61f8849d5f077150e6c7fd0fa0dc93faf6271ea0b6ed6e41e15c8ecade7463"
+    },
+    "C3.3.2": {
+      "path": "1.01/en/0x10-C03-Model-Lifecycle-Management.md",
+      "line": 40,
+      "line_sha256": "165a26691a4f36e608f6c0dd776912e634c40c6f5c678507a2e70c026db2b74f"
+    },
+    "C3.3.3": {
+      "path": "1.01/en/0x10-C03-Model-Lifecycle-Management.md",
+      "line": 41,
+      "line_sha256": "55b3e211fac2a83d06c9f895f5e4ae7c922bb8dc2e701cf8cfc9e0ca2711a01c"
+    },
+    "C3.4.1": {
+      "path": "1.01/en/0x10-C03-Model-Lifecycle-Management.md",
+      "line": 51,
+      "line_sha256": "0d28292ff94580d24c0a13f508eac2e71fa81102b575c920e286100d9d26aba3"
+    },
+    "C3.4.2": {
+      "path": "1.01/en/0x10-C03-Model-Lifecycle-Management.md",
+      "line": 52,
+      "line_sha256": "550635d985a77594c2326aa70afefea4d20acf71a2e17aeedd9df6e342bde7c1"
+    },
+    "C3.5.1": {
+      "path": "1.01/en/0x10-C03-Model-Lifecycle-Management.md",
+      "line": 62,
+      "line_sha256": "99f18c8f5b2531cfcef996ebeae1689ed8ebf1c944d749824b452f4d5d789569"
+    },
+    "C3.5.2": {
+      "path": "1.01/en/0x10-C03-Model-Lifecycle-Management.md",
+      "line": 63,
+      "line_sha256": "d38de37ef0c4656835ea1f809872ccda0e4859697ddfbce0f658152d89c08551"
+    },
+    "C3.5.3": {
+      "path": "1.01/en/0x10-C03-Model-Lifecycle-Management.md",
+      "line": 64,
+      "line_sha256": "44c77c7383866b7d975a78b05df12917c9ecbbba41b1cbdff5cb07f21e32939f"
+    },
+    "C3.5.4": {
+      "path": "1.01/en/0x10-C03-Model-Lifecycle-Management.md",
+      "line": 65,
+      "line_sha256": "653d842eac08b0fba0af5cfb76df3ef58333daec382370b179024ffec4d893a0"
+    },
+    "C4.1.1": {
+      "path": "1.01/en/0x10-C04-Infrastructure.md",
+      "line": 15,
+      "line_sha256": "c915868688e2067b1b8ba5dbb990155674fe8ecb4e2909e5ac69bc1046468c98"
+    },
+    "C4.1.2": {
+      "path": "1.01/en/0x10-C04-Infrastructure.md",
+      "line": 16,
+      "line_sha256": "da55561958308c000e78ade0e92614556f831b556d8b10e38ed75e4a66f937fe"
+    },
+    "C4.1.3": {
+      "path": "1.01/en/0x10-C04-Infrastructure.md",
+      "line": 17,
+      "line_sha256": "76e4e1746433190bc84024227e8364efb06c09b205910eb865198aba943a3f47"
+    },
+    "C4.1.4": {
+      "path": "1.01/en/0x10-C04-Infrastructure.md",
+      "line": 18,
+      "line_sha256": "d0aae2fe0fcf8edf9d96faecb3c5c6a0c0a944f347d3ac0073de5f8d7a3bccba"
+    },
+    "C4.2.1": {
+      "path": "1.01/en/0x10-C04-Infrastructure.md",
+      "line": 28,
+      "line_sha256": "a739201b13f0ee0801316e5f7ad50d89686ed08518db7acba349db1602e5f959"
+    },
+    "C4.2.2": {
+      "path": "1.01/en/0x10-C04-Infrastructure.md",
+      "line": 29,
+      "line_sha256": "6097b63e1268579792e80f07abe87f64b65ba770449f93f6c57a9fa97d32288f"
+    },
+    "C4.2.3": {
+      "path": "1.01/en/0x10-C04-Infrastructure.md",
+      "line": 30,
+      "line_sha256": "4cdbbfa0bbccc08437d1ff83ff48b5ee9ad40f180d4023b69cb69079d0fd4af9"
+    },
+    "C4.2.4": {
+      "path": "1.01/en/0x10-C04-Infrastructure.md",
+      "line": 31,
+      "line_sha256": "6cdc807ff62c683fcf3899d31a6eb43dac6da2173f3af675adb927616c99ee25"
+    },
+    "C4.2.5": {
+      "path": "1.01/en/0x10-C04-Infrastructure.md",
+      "line": 32,
+      "line_sha256": "00f2f09e66b799251eca5e9f8ae49526a2d2e59f12c51df7c730c04ffa858b36"
+    },
+    "C4.3.1": {
+      "path": "1.01/en/0x10-C04-Infrastructure.md",
+      "line": 42,
+      "line_sha256": "95127b5193496c985c176c9adf5f8fd8379742e219d6b64fb5e4c008486bec7e"
+    },
+    "C4.3.2": {
+      "path": "1.01/en/0x10-C04-Infrastructure.md",
+      "line": 43,
+      "line_sha256": "80cfe54b420681088892bf646ff3240d11c0afdcdcf882bb64ed0659ab962f93"
+    },
+    "C4.3.3": {
+      "path": "1.01/en/0x10-C04-Infrastructure.md",
+      "line": 44,
+      "line_sha256": "bd6e704ee03005c26f488977f86f3ab2cc9b654f4ed572acd387ebd8a27282df"
+    },
+    "C4.3.4": {
+      "path": "1.01/en/0x10-C04-Infrastructure.md",
+      "line": 45,
+      "line_sha256": "8246321a73d2d2790c9a5593e19480fcf720cee06a2cef0651e4bd09614d14eb"
+    },
+    "C4.3.5": {
+      "path": "1.01/en/0x10-C04-Infrastructure.md",
+      "line": 46,
+      "line_sha256": "4a92d165a40db32c76fb7693841b23d2c1316aff70f5c6a4350d39653f5a0f34"
+    },
+    "C5.1.1": {
+      "path": "1.01/en/0x10-C05-Access-Control-and-Identity.md",
+      "line": 15,
+      "line_sha256": "82ab46b701d148fd1a0685e0e30881970ceaf0ee33a2926219d6f218e48bb15a"
+    },
+    "C5.1.2": {
+      "path": "1.01/en/0x10-C05-Access-Control-and-Identity.md",
+      "line": 16,
+      "line_sha256": "f4c2445e3ae1e41e3fd544b7e7b56d33ac0e2ad5b31bae38d27d230d0dae76fa"
+    },
+    "C5.2.1": {
+      "path": "1.01/en/0x10-C05-Access-Control-and-Identity.md",
+      "line": 26,
+      "line_sha256": "f5dc9e26bcbb54d0694c3eda4843cc7a97c370c0bbc9535d377a65c4c811da13"
+    },
+    "C5.2.2": {
+      "path": "1.01/en/0x10-C05-Access-Control-and-Identity.md",
+      "line": 27,
+      "line_sha256": "3aae4847416f9698e551ee5fd64e9547b90ec5e832ace3cd50a1a0e07b5004b8"
+    },
+    "C5.2.3": {
+      "path": "1.01/en/0x10-C05-Access-Control-and-Identity.md",
+      "line": 28,
+      "line_sha256": "ab098dd83151bcc28644e777fa64c2a3246e4547ba2b180c7462d1e96608ed49"
+    },
+    "C5.2.4": {
+      "path": "1.01/en/0x10-C05-Access-Control-and-Identity.md",
+      "line": 29,
+      "line_sha256": "27871214c34525ac903e84bb0ebb794a2acf96fa0b8d01cef66661003b13bece"
+    },
+    "C5.2.5": {
+      "path": "1.01/en/0x10-C05-Access-Control-and-Identity.md",
+      "line": 30,
+      "line_sha256": "57dd94c3df237e3e00f5333dbc7f5d82851b34588fd66feb7119c27695c74f6b"
+    },
+    "C5.2.6": {
+      "path": "1.01/en/0x10-C05-Access-Control-and-Identity.md",
+      "line": 31,
+      "line_sha256": "2db3c9976b006cc5ee5520c227f61b5b14b17399593a4a762e2469f337508f22"
+    },
+    "C5.2.7": {
+      "path": "1.01/en/0x10-C05-Access-Control-and-Identity.md",
+      "line": 32,
+      "line_sha256": "33a93283b70a41a732833e115861d024e3c802db836c3cdcae2e58bb666248e6"
+    },
+    "C5.3.1": {
+      "path": "1.01/en/0x10-C05-Access-Control-and-Identity.md",
+      "line": 42,
+      "line_sha256": "4f4a8887aa32fed9e17e065e063263f8f85384ca00b21553d8cf3616191e8342"
+    },
+    "C5.3.2": {
+      "path": "1.01/en/0x10-C05-Access-Control-and-Identity.md",
+      "line": 43,
+      "line_sha256": "4393691b325fff928d9a6148114ed185c774c274c8e208bac19aaaaf0aa72d90"
+    },
+    "C6.1.1": {
+      "path": "1.01/en/0x10-C06-Supply-Chain.md",
+      "line": 15,
+      "line_sha256": "ee3cb22815c85115024e3442e94ee88faec4eb7f20dee9cc5e39ac08848dabd4"
+    },
+    "C6.1.2": {
+      "path": "1.01/en/0x10-C06-Supply-Chain.md",
+      "line": 16,
+      "line_sha256": "f30e94ea9adf17c641f20c0e54c3d4800c1f30705375c8453b56d9a5e1d99487"
+    },
+    "C6.1.3": {
+      "path": "1.01/en/0x10-C06-Supply-Chain.md",
+      "line": 17,
+      "line_sha256": "3a46b2a1f9bbc3478aa636f60eb72288f89bb4c685cd27f10d671215caa895fa"
+    },
+    "C6.1.4": {
+      "path": "1.01/en/0x10-C06-Supply-Chain.md",
+      "line": 18,
+      "line_sha256": "b98399e04a087b274aa1e12c0bea3502c9f3bcfd4bd32b3fe395648451ee2b4b"
+    },
+    "C6.2.1": {
+      "path": "1.01/en/0x10-C06-Supply-Chain.md",
+      "line": 28,
+      "line_sha256": "e1b145f506ed5ce9ef92a32b7d858faca155960e1752ab35928b2cbb3edea871"
+    },
+    "C6.2.2": {
+      "path": "1.01/en/0x10-C06-Supply-Chain.md",
+      "line": 29,
+      "line_sha256": "e710be8223af392516af55a9cd9b8f251d52f7c7bf5f68c7a8288c0894394ed3"
+    },
+    "C6.2.3": {
+      "path": "1.01/en/0x10-C06-Supply-Chain.md",
+      "line": 30,
+      "line_sha256": "feedad6dbc05955761302673dcdd90ed2b8bd984b6406795a35f3ef0aa138b15"
+    },
+    "C7.1.1": {
+      "path": "1.01/en/0x10-C07-Model-Behavior.md",
+      "line": 15,
+      "line_sha256": "06f69a23e7843c051a94887647bf432b5a93746490b5d28854ca580dc29775f9"
+    },
+    "C7.1.2": {
+      "path": "1.01/en/0x10-C07-Model-Behavior.md",
+      "line": 16,
+      "line_sha256": "a18968bb1fc58b3857d8aaf8dca3f8f5450936126b4b42f88778eb2da914d93d"
+    },
+    "C7.1.3": {
+      "path": "1.01/en/0x10-C07-Model-Behavior.md",
+      "line": 17,
+      "line_sha256": "6e2f8ab5eba990159987b8935bc733351a9887aeab44ff4e4321b7a9d440ec47"
+    },
+    "C7.2.1": {
+      "path": "1.01/en/0x10-C07-Model-Behavior.md",
+      "line": 27,
+      "line_sha256": "781185b00cbbca8ac112e8993ad44da13ad25b49c3784b36f0a65ea87705bb2b"
+    },
+    "C7.2.2": {
+      "path": "1.01/en/0x10-C07-Model-Behavior.md",
+      "line": 28,
+      "line_sha256": "1da187bccc6510839ead1ebdbcc3200553a660a355a5d923e40339b9f8a4e6f9"
+    },
+    "C7.2.3": {
+      "path": "1.01/en/0x10-C07-Model-Behavior.md",
+      "line": 29,
+      "line_sha256": "946e369e88223c650daf95256f3a1c7a73d99b5d1c54eaa220f0cd323f3996f6"
+    },
+    "C7.3.1": {
+      "path": "1.01/en/0x10-C07-Model-Behavior.md",
+      "line": 39,
+      "line_sha256": "05fdb74b4c1daa714e40ed414bd89893b988030083d653a5e158a909bb446a2c"
+    },
+    "C7.3.2": {
+      "path": "1.01/en/0x10-C07-Model-Behavior.md",
+      "line": 40,
+      "line_sha256": "5551c00727f7d7ca644ddd60cd7bc0cc1b7b92137dca2685d6d8c4eb11cdb307"
+    },
+    "C7.3.3": {
+      "path": "1.01/en/0x10-C07-Model-Behavior.md",
+      "line": 41,
+      "line_sha256": "20613322d8f184693e66a0ac6adbad555b4596b7d72e53cd98232899efd124b1"
+    },
+    "C7.3.4": {
+      "path": "1.01/en/0x10-C07-Model-Behavior.md",
+      "line": 42,
+      "line_sha256": "2c79ce3f1916e511f8936df7dc831547e56f800427fda60e1f73b91eba00eb3f"
+    },
+    "C7.4.1": {
+      "path": "1.01/en/0x10-C07-Model-Behavior.md",
+      "line": 52,
+      "line_sha256": "2c37aa03e245848a963a4a6ca4cf4f7035e066eecee8e4587abb23d5e86ac9c3"
+    },
+    "C7.4.2": {
+      "path": "1.01/en/0x10-C07-Model-Behavior.md",
+      "line": 53,
+      "line_sha256": "9307532c1dc511c0e7853d55c740f09bfba0c7dacc98b56213cdf4a528a9b872"
+    },
+    "C7.4.3": {
+      "path": "1.01/en/0x10-C07-Model-Behavior.md",
+      "line": 54,
+      "line_sha256": "b751dbddeaee9270d54cff72de68911a125c7dc02989f0e36f9eede8465800d2"
+    },
+    "C7.4.4": {
+      "path": "1.01/en/0x10-C07-Model-Behavior.md",
+      "line": 55,
+      "line_sha256": "56666b5a6ee77dd893a2c73b993a944ed5a682965d7e65cde5e0b8ac78e44076"
+    },
+    "C8.1.1": {
+      "path": "1.01/en/0x10-C08-Memory-Embeddings-and-Vector-Database.md",
+      "line": 15,
+      "line_sha256": "1ea924a6846eaa76a7a5ee8dc81e494e02cb4ea45b24338ab4e50c5c744df31f"
+    },
+    "C8.1.2": {
+      "path": "1.01/en/0x10-C08-Memory-Embeddings-and-Vector-Database.md",
+      "line": 16,
+      "line_sha256": "279a62a6e2de01d7f2816fa31453d3cdb8ef11b255785bb753de46e6614ee8ab"
+    },
+    "C8.1.3": {
+      "path": "1.01/en/0x10-C08-Memory-Embeddings-and-Vector-Database.md",
+      "line": 17,
+      "line_sha256": "a285d1fbe5a4b4f936ea5bb456951db920251d891fe4e2a8682d2ff43f2677b0"
+    },
+    "C8.2.1": {
+      "path": "1.01/en/0x10-C08-Memory-Embeddings-and-Vector-Database.md",
+      "line": 27,
+      "line_sha256": "c4fabbc2da9c40774265cd79a631211660185a04cbde6a7180b40031189376e3"
+    },
+    "C8.2.2": {
+      "path": "1.01/en/0x10-C08-Memory-Embeddings-and-Vector-Database.md",
+      "line": 28,
+      "line_sha256": "2833b0dcf346e26292c079e2009e1dae496ad85ad597e384db34353ce11dc733"
+    },
+    "C8.2.3": {
+      "path": "1.01/en/0x10-C08-Memory-Embeddings-and-Vector-Database.md",
+      "line": 29,
+      "line_sha256": "e200b054928cdfc51ba866c7a73035ac27d4569882b16e27ed45ad1352af0121"
+    },
+    "C8.2.4": {
+      "path": "1.01/en/0x10-C08-Memory-Embeddings-and-Vector-Database.md",
+      "line": 30,
+      "line_sha256": "70c2bfcae0ecbbd0f6544a1756e772d5bcd04a5d5a17703a666c7daa141b41a7"
+    },
+    "C8.2.5": {
+      "path": "1.01/en/0x10-C08-Memory-Embeddings-and-Vector-Database.md",
+      "line": 31,
+      "line_sha256": "2ddb67d8caf0be46d168516e14394ce84fe58bbdc57db9d21afd6cfbbf62d2e7"
+    },
+    "C8.3.1": {
+      "path": "1.01/en/0x10-C08-Memory-Embeddings-and-Vector-Database.md",
+      "line": 41,
+      "line_sha256": "d98d4a02fae00b328b4a6db231066307dca8bc27a9cf923d8f611c9ef11107d7"
+    },
+    "C8.3.2": {
+      "path": "1.01/en/0x10-C08-Memory-Embeddings-and-Vector-Database.md",
+      "line": 42,
+      "line_sha256": "5c02f8414b5bff13d072b9757dedb18a633d7e72fa94595ee0dff43df033d230"
+    },
+    "C8.3.3": {
+      "path": "1.01/en/0x10-C08-Memory-Embeddings-and-Vector-Database.md",
+      "line": 43,
+      "line_sha256": "6e0c4b85af8626abf44cf82f07100902f696504cf8f4c0f64f41dbd3ff46b38a"
+    },
+    "C9.1.1": {
+      "path": "1.01/en/0x10-C09-Orchestration-and-Agentic-Action.md",
+      "line": 15,
+      "line_sha256": "7b704a33e06586b4f076311e6ceed557bfac5ce134312e8fbdba0a3b1101a3a1"
+    },
+    "C9.1.2": {
+      "path": "1.01/en/0x10-C09-Orchestration-and-Agentic-Action.md",
+      "line": 16,
+      "line_sha256": "fda8d7573f8e795aa43b3a912da72d877760488b28ebd5e45a4189ba5be9b3ca"
+    },
+    "C9.1.3": {
+      "path": "1.01/en/0x10-C09-Orchestration-and-Agentic-Action.md",
+      "line": 17,
+      "line_sha256": "42bec15c6d2fdc03a0d74a2081db536d6d544d0e492162a1a14c5e9ac5e265b9"
+    },
+    "C9.2.1": {
+      "path": "1.01/en/0x10-C09-Orchestration-and-Agentic-Action.md",
+      "line": 27,
+      "line_sha256": "16e204ee04870b89bd15603cdd65ce33b8892459d1920e7f98edf6f6bf36ba4c"
+    },
+    "C9.2.2": {
+      "path": "1.01/en/0x10-C09-Orchestration-and-Agentic-Action.md",
+      "line": 28,
+      "line_sha256": "f7802326bf4d37d8485cf0bfcb13303dd08ffb0d791dbe8e6c201e29b5a9f6bb"
+    },
+    "C9.2.3": {
+      "path": "1.01/en/0x10-C09-Orchestration-and-Agentic-Action.md",
+      "line": 29,
+      "line_sha256": "6984e44351687294b1d54d9e5dbb0eb85b0ffea9e8a0b094248a5d5f5c628983"
+    },
+    "C9.2.4": {
+      "path": "1.01/en/0x10-C09-Orchestration-and-Agentic-Action.md",
+      "line": 30,
+      "line_sha256": "f01fcc1c4a0f3aff837facb7e2faffe1a37559cce91e9afbbb086e25c64a7be8"
+    },
+    "C9.2.5": {
+      "path": "1.01/en/0x10-C09-Orchestration-and-Agentic-Action.md",
+      "line": 31,
+      "line_sha256": "991ab3026776222e58433fadbfe9f2cc3431c85876145f704a109cd5d086f07f"
+    },
+    "C9.2.6": {
+      "path": "1.01/en/0x10-C09-Orchestration-and-Agentic-Action.md",
+      "line": 32,
+      "line_sha256": "1b537fe85cfd2dfad9e4e61c8656b0445c404ae536186ed45fa5d86131b81df0"
+    },
+    "C9.2.7": {
+      "path": "1.01/en/0x10-C09-Orchestration-and-Agentic-Action.md",
+      "line": 33,
+      "line_sha256": "8fe3212b97506c59e1801b7c367f8ca1cf203008cd55f701601d5bef60f80075"
+    },
+    "C9.2.8": {
+      "path": "1.01/en/0x10-C09-Orchestration-and-Agentic-Action.md",
+      "line": 34,
+      "line_sha256": "81487fee695e7f6a4b78c04ccb216e208aff300fd66d21d3a10362ed573c55bc"
+    },
+    "C9.2.9": {
+      "path": "1.01/en/0x10-C09-Orchestration-and-Agentic-Action.md",
+      "line": 35,
+      "line_sha256": "9ebab07dea84becca32ab0c37728ac9762c6e8fea30da823adbc55661125497e"
+    },
+    "C9.2.10": {
+      "path": "1.01/en/0x10-C09-Orchestration-and-Agentic-Action.md",
+      "line": 36,
+      "line_sha256": "fad2f9b88e0a436fa32fb620b54a0733cff0cc0db563e7eb07f649cd568fe2bc"
+    },
+    "C9.2.11": {
+      "path": "1.01/en/0x10-C09-Orchestration-and-Agentic-Action.md",
+      "line": 37,
+      "line_sha256": "70d400dca91e4a84f82ceda6f4bbb292326cdafa84cf1f669754581d1404fb32"
+    },
+    "C9.3.1": {
+      "path": "1.01/en/0x10-C09-Orchestration-and-Agentic-Action.md",
+      "line": 47,
+      "line_sha256": "953e5d3a2cbe188ee91e1f35aec77e00eb439036136d04c70c363df6f3a21813"
+    },
+    "C9.3.2": {
+      "path": "1.01/en/0x10-C09-Orchestration-and-Agentic-Action.md",
+      "line": 48,
+      "line_sha256": "1441cc0699cd3553a443ea4b7fc501d8a76e709e05b7134b6b138e834fa1385e"
+    },
+    "C9.3.3": {
+      "path": "1.01/en/0x10-C09-Orchestration-and-Agentic-Action.md",
+      "line": 49,
+      "line_sha256": "187441fafc2f395e324c9c59271e6747188f703b57a6d1ce66c2b2fe3127da63"
+    },
+    "C9.3.4": {
+      "path": "1.01/en/0x10-C09-Orchestration-and-Agentic-Action.md",
+      "line": 50,
+      "line_sha256": "e0a7730652637f05e289b838c53ac3a7120d13da8fe8a82ca87172f8ddf37871"
+    },
+    "C9.3.5": {
+      "path": "1.01/en/0x10-C09-Orchestration-and-Agentic-Action.md",
+      "line": 51,
+      "line_sha256": "a8331714ec87e7e8bfaba355866d349bf03daeddc73fedb1d6b3099e49294fd3"
+    },
+    "C9.3.6": {
+      "path": "1.01/en/0x10-C09-Orchestration-and-Agentic-Action.md",
+      "line": 52,
+      "line_sha256": "02377466483f637def46aa96aff28a4bdc5793bcf2964d2438921f24c4c17eff"
+    },
+    "C9.3.7": {
+      "path": "1.01/en/0x10-C09-Orchestration-and-Agentic-Action.md",
+      "line": 53,
+      "line_sha256": "3cc920a01efdfc4c004fd7f3b04ff13b065558f817012d96fb49b131d52b9bde"
+    },
+    "C9.3.8": {
+      "path": "1.01/en/0x10-C09-Orchestration-and-Agentic-Action.md",
+      "line": 54,
+      "line_sha256": "fbef1ce1ab7a245a96f43bc47cd6309d78b6597f865ca6144fca2028205424f5"
+    },
+    "C9.3.9": {
+      "path": "1.01/en/0x10-C09-Orchestration-and-Agentic-Action.md",
+      "line": 55,
+      "line_sha256": "fa2f31df3a7669dae68bf9e6598f205fd2f2d7a250dded684bbe5a26296cb852"
+    },
+    "C9.4.1": {
+      "path": "1.01/en/0x10-C09-Orchestration-and-Agentic-Action.md",
+      "line": 65,
+      "line_sha256": "5f4bb043036fe37947613da864f480a750fe7f9fb9c31cba3e96e076af960f91"
+    },
+    "C9.4.2": {
+      "path": "1.01/en/0x10-C09-Orchestration-and-Agentic-Action.md",
+      "line": 66,
+      "line_sha256": "4cf3900f6fb5e3a49388878d94df56b58f4756f3e5c207571060279620c1245b"
+    },
+    "C9.4.3": {
+      "path": "1.01/en/0x10-C09-Orchestration-and-Agentic-Action.md",
+      "line": 67,
+      "line_sha256": "4da7665edc6a93e8e96616d9e64b1255123c884cea1ae71367bdb7611c171204"
+    },
+    "C9.4.4": {
+      "path": "1.01/en/0x10-C09-Orchestration-and-Agentic-Action.md",
+      "line": 68,
+      "line_sha256": "f96fedb61a540ece255471ad51e77c97d22ae43d9c2db8457781698b59819e1a"
+    },
+    "C9.5.1": {
+      "path": "1.01/en/0x10-C09-Orchestration-and-Agentic-Action.md",
+      "line": 78,
+      "line_sha256": "108fbbc68433b82d3c0f75edef27f9722b3cee7e4392dc28f54bf7ea5fd3d7bd"
+    },
+    "C9.5.2": {
+      "path": "1.01/en/0x10-C09-Orchestration-and-Agentic-Action.md",
+      "line": 79,
+      "line_sha256": "d58df7f4f1ef7da678e325740b5b9982214177d7715718e5138b352780dd511a"
+    },
+    "C9.5.3": {
+      "path": "1.01/en/0x10-C09-Orchestration-and-Agentic-Action.md",
+      "line": 80,
+      "line_sha256": "80a790f8a7d187f170468b287515e8bee3e84017609d30a6b575cadb85ba00ec"
+    },
+    "C9.5.4": {
+      "path": "1.01/en/0x10-C09-Orchestration-and-Agentic-Action.md",
+      "line": 81,
+      "line_sha256": "5b5eacebfd2d644df99bdae4d3f52fa771f135c4936f30128fb752e94bea1f0a"
+    },
+    "C9.5.5": {
+      "path": "1.01/en/0x10-C09-Orchestration-and-Agentic-Action.md",
+      "line": 82,
+      "line_sha256": "bb28ec0ef97872b8b5a6aea1ed242fbcb6789f0278ebf2295bd78ff6d30a7566"
+    },
+    "C9.5.6": {
+      "path": "1.01/en/0x10-C09-Orchestration-and-Agentic-Action.md",
+      "line": 83,
+      "line_sha256": "95cc8faf2dfa5173d6f75b96a1db369968e201ab56811b03d02b2420886dcc67"
+    },
+    "C9.5.7": {
+      "path": "1.01/en/0x10-C09-Orchestration-and-Agentic-Action.md",
+      "line": 84,
+      "line_sha256": "12ef459d3017b3ae94b2813990a530a084fa68bbf19c5b4bff4c283b2502e9cb"
+    },
+    "C9.6.1": {
+      "path": "1.01/en/0x10-C09-Orchestration-and-Agentic-Action.md",
+      "line": 94,
+      "line_sha256": "e3890024e2597c5521d905e8157824115c935aa1821ab30903b53858dd0bd908"
+    },
+    "C9.6.2": {
+      "path": "1.01/en/0x10-C09-Orchestration-and-Agentic-Action.md",
+      "line": 95,
+      "line_sha256": "03f357380a6cdc2512c69bed7b22b265ab5f7b78c44a4ebf16ddfe2f5f01556c"
+    },
+    "C9.6.3": {
+      "path": "1.01/en/0x10-C09-Orchestration-and-Agentic-Action.md",
+      "line": 96,
+      "line_sha256": "8db40c5fd6e3416b83141a356ee8248d4b3f60019c6a42d2bd8851273b3c4b61"
+    },
+    "C10.1.1": {
+      "path": "1.01/en/0x10-C10-MCP-Security.md",
+      "line": 15,
+      "line_sha256": "3681bee073f09a2a6eb59edf6a51dcd0cd6e8c891310e5cb96f67a7911e488be"
+    },
+    "C10.1.2": {
+      "path": "1.01/en/0x10-C10-MCP-Security.md",
+      "line": 16,
+      "line_sha256": "639a22ba3e1baca1bbf89177a78e535a3014f918d26e798ea9c502525f554068"
+    },
+    "C10.1.3": {
+      "path": "1.01/en/0x10-C10-MCP-Security.md",
+      "line": 17,
+      "line_sha256": "7e1fc0214744cfbdcb94c297c9ab76a90a79ee5eb782e310e2135ec41a799ea4"
+    },
+    "C10.2.1": {
+      "path": "1.01/en/0x10-C10-MCP-Security.md",
+      "line": 27,
+      "line_sha256": "a65265cdd9d895dd9dd1756b1d0930d2d39c8f3bf96c581e2a99b55b48821be6"
+    },
+    "C10.2.2": {
+      "path": "1.01/en/0x10-C10-MCP-Security.md",
+      "line": 28,
+      "line_sha256": "5302fac52560d781bd27f68075361355cfe10f158bbe6e04009fdf1b75faa2c7"
+    },
+    "C10.2.3": {
+      "path": "1.01/en/0x10-C10-MCP-Security.md",
+      "line": 29,
+      "line_sha256": "1fed25c5c6cf0b770bd8768d3b4d78d422145012198065efe66035a9bf53fc31"
+    },
+    "C10.2.4": {
+      "path": "1.01/en/0x10-C10-MCP-Security.md",
+      "line": 30,
+      "line_sha256": "11e67e688faddb5a2c8995e79203bbb7201f89f42a508ce0056d6029434f6587"
+    },
+    "C10.2.5": {
+      "path": "1.01/en/0x10-C10-MCP-Security.md",
+      "line": 31,
+      "line_sha256": "81ca1fde20731b196cf7556404ac32e5b7ffa26cec74b4e07ad998177d486910"
+    },
+    "C10.2.6": {
+      "path": "1.01/en/0x10-C10-MCP-Security.md",
+      "line": 32,
+      "line_sha256": "a064529d758aa2191c1fe5a8cb91c8406cb66c39724b52e0229a1f7efbbfb70e"
+    },
+    "C10.2.7": {
+      "path": "1.01/en/0x10-C10-MCP-Security.md",
+      "line": 33,
+      "line_sha256": "3d83f7bd4a2da16db2dea31e539e4a528e9e0c31ad8e878966fd48f8a0f5073b"
+    },
+    "C10.2.8": {
+      "path": "1.01/en/0x10-C10-MCP-Security.md",
+      "line": 34,
+      "line_sha256": "5cd9fd5b11303dbaedb2c5a1584254fc1fad34d9ee0b1843a780ebd1e4852175"
+    },
+    "C10.2.9": {
+      "path": "1.01/en/0x10-C10-MCP-Security.md",
+      "line": 35,
+      "line_sha256": "6b5ba1b90218de06f75284510aa63e6f29e2d225e494644e07bd129f6c6175a6"
+    },
+    "C10.2.10": {
+      "path": "1.01/en/0x10-C10-MCP-Security.md",
+      "line": 36,
+      "line_sha256": "562e7217a61642f5a2c88f4df5c86d519a88ba4ce2f955379316a767b2f71ba4"
+    },
+    "C10.3.1": {
+      "path": "1.01/en/0x10-C10-MCP-Security.md",
+      "line": 46,
+      "line_sha256": "a3492c4936ecfeb62d7894fc160e876ed5c047efd3583b375cbdfcf60986be3f"
+    },
+    "C10.3.2": {
+      "path": "1.01/en/0x10-C10-MCP-Security.md",
+      "line": 47,
+      "line_sha256": "828ce3b71422ae80c208d8f608626e755f5aee101e825ca18d129f11d79cdcfd"
+    },
+    "C10.3.3": {
+      "path": "1.01/en/0x10-C10-MCP-Security.md",
+      "line": 48,
+      "line_sha256": "d12520113ffc288e22eb1114ca9eb0bcfc14374499384ddea2f567ed127bafa1"
+    },
+    "C10.3.4": {
+      "path": "1.01/en/0x10-C10-MCP-Security.md",
+      "line": 49,
+      "line_sha256": "ee8c4a78d9afcd8e4917a491da1df422c56fc32fdb2c262cf546008c2bcb754b"
+    },
+    "C10.3.5": {
+      "path": "1.01/en/0x10-C10-MCP-Security.md",
+      "line": 50,
+      "line_sha256": "7e0b1cdd7104555bec13bf5f0bd995955e29e400c06512130a5445ee2c0dd23b"
+    },
+    "C10.3.6": {
+      "path": "1.01/en/0x10-C10-MCP-Security.md",
+      "line": 51,
+      "line_sha256": "b0d05aa901bbb984f452041b707bdc49805be9c3937ae413b2ff98a62201a2d5"
+    },
+    "C10.4.1": {
+      "path": "1.01/en/0x10-C10-MCP-Security.md",
+      "line": 61,
+      "line_sha256": "c7d5ae4fda6f743296fd6a704cf03c7cfe1c3f9fd1234d251a02ec9bbfe6d855"
+    },
+    "C10.4.2": {
+      "path": "1.01/en/0x10-C10-MCP-Security.md",
+      "line": 62,
+      "line_sha256": "0520537848c532d0db3bb8034503485e6cad3957e53464c1d8971b67f942e4d6"
+    },
+    "C10.4.3": {
+      "path": "1.01/en/0x10-C10-MCP-Security.md",
+      "line": 63,
+      "line_sha256": "dc4d9935c0912a63eb5640d90a900a8bbeb246f57b3602906581f8f4497a228f"
+    },
+    "C10.4.4": {
+      "path": "1.01/en/0x10-C10-MCP-Security.md",
+      "line": 64,
+      "line_sha256": "8afb9e7710951255603a0bfd1dc3181c29b578a171f239732f0b7bc10551f85d"
+    },
+    "C10.4.5": {
+      "path": "1.01/en/0x10-C10-MCP-Security.md",
+      "line": 65,
+      "line_sha256": "76dce355684e30980f43283bcfb7ddf1ae012f7391ec6c80ed4e4ef1cc3db756"
+    },
+    "C10.4.6": {
+      "path": "1.01/en/0x10-C10-MCP-Security.md",
+      "line": 66,
+      "line_sha256": "62fdee723a31bdd964e8ef2d1c89561628fd2d222341f7218d7cf13d591f4173"
+    },
+    "C10.4.7": {
+      "path": "1.01/en/0x10-C10-MCP-Security.md",
+      "line": 67,
+      "line_sha256": "ac2017e40ff108e5a5b638d1d6968dfcd54153e8c0deea610a2a054136d053de"
+    },
+    "C10.4.8": {
+      "path": "1.01/en/0x10-C10-MCP-Security.md",
+      "line": 68,
+      "line_sha256": "702168d48514fea80e2d25051a91afc17e7c6f699eb6165f0dbd1020d6d80e2e"
+    },
+    "C10.4.9": {
+      "path": "1.01/en/0x10-C10-MCP-Security.md",
+      "line": 69,
+      "line_sha256": "a85b61148f0f5ed5b20917649d42fc437d8e267f56ac7756fcf49f3aa75cfa20"
+    },
+    "C10.4.10": {
+      "path": "1.01/en/0x10-C10-MCP-Security.md",
+      "line": 70,
+      "line_sha256": "35f0dad3c2e347d697952673ebbfb72a79299cce5de353a897c500e8deb279d4"
+    },
+    "C10.4.11": {
+      "path": "1.01/en/0x10-C10-MCP-Security.md",
+      "line": 71,
+      "line_sha256": "50e56bc73ad1e9aa46400443663223929ba65ede70244f59835d7de4989eaffd"
+    },
+    "C10.4.12": {
+      "path": "1.01/en/0x10-C10-MCP-Security.md",
+      "line": 72,
+      "line_sha256": "fed5bf8807eb6ded6960ae6025072ba82e9f8c82aa24e39215a090effe6f0de0"
+    },
+    "C10.4.13": {
+      "path": "1.01/en/0x10-C10-MCP-Security.md",
+      "line": 73,
+      "line_sha256": "56b21a41e5ea552886bebe2cb06d4bee2c96d162582c309766bd9c0e08861aaa"
+    },
+    "C10.4.14": {
+      "path": "1.01/en/0x10-C10-MCP-Security.md",
+      "line": 74,
+      "line_sha256": "f244ffa6e7ef8711e2443813c021c0ca17a7a822fbfba12b8bb98e8e275d1526"
+    },
+    "C10.4.15": {
+      "path": "1.01/en/0x10-C10-MCP-Security.md",
+      "line": 75,
+      "line_sha256": "a4132c180d81d5ef131167f4f5846c090438bae6229d80c5af1465b5f8d91967"
+    },
+    "C10.4.16": {
+      "path": "1.01/en/0x10-C10-MCP-Security.md",
+      "line": 76,
+      "line_sha256": "1280320f2ac19af1c71cf9fb49beeb87994794dc8ff0b3a3ce53d82b9527b58a"
+    },
+    "C10.4.17": {
+      "path": "1.01/en/0x10-C10-MCP-Security.md",
+      "line": 77,
+      "line_sha256": "ea940894783b53d4fa8b40bbde19984160f5ec32c557bd5c9b23641d42b90e40"
+    },
+    "C10.4.18": {
+      "path": "1.01/en/0x10-C10-MCP-Security.md",
+      "line": 78,
+      "line_sha256": "09623753b3fb13b2c7e6124219533572fc2cfea3e5c9086a40526a21fba9b82c"
+    },
+    "C10.4.19": {
+      "path": "1.01/en/0x10-C10-MCP-Security.md",
+      "line": 79,
+      "line_sha256": "1b6d6319adbc73ea56ff7e3f327c6ce45407242cab581e52be18306a60efe5da"
+    },
+    "C10.4.20": {
+      "path": "1.01/en/0x10-C10-MCP-Security.md",
+      "line": 80,
+      "line_sha256": "25b6dcd0261c0a09cc970e00e3803199bba1c127efe236177de7e600197b4539"
+    },
+    "C10.4.21": {
+      "path": "1.01/en/0x10-C10-MCP-Security.md",
+      "line": 81,
+      "line_sha256": "4c4fb9069478ef904e724056ced6dfcdc830b599ad9ecd4012c458d6856859e8"
+    },
+    "C11.1.1": {
+      "path": "1.01/en/0x10-C11-Adversarial-Robustness.md",
+      "line": 15,
+      "line_sha256": "7e6606a79db8ee3af5015852d84567ca7a474dec57022ae279566a5587f7a9ce"
+    },
+    "C11.1.2": {
+      "path": "1.01/en/0x10-C11-Adversarial-Robustness.md",
+      "line": 16,
+      "line_sha256": "c5dbbf9d98cdd34d010692733b89e44d8cf365a0424497b26a81c63b99c2ff03"
+    },
+    "C11.1.3": {
+      "path": "1.01/en/0x10-C11-Adversarial-Robustness.md",
+      "line": 17,
+      "line_sha256": "12a26c9061fe600408e4cd86226ef9f1f2461363e6916b83bac3dc767347b8c4"
+    },
+    "C11.1.4": {
+      "path": "1.01/en/0x10-C11-Adversarial-Robustness.md",
+      "line": 18,
+      "line_sha256": "99d48b3a7a3ba70167bdb1605e88cd258f4ec9e781f7bdf0fa8274fa6a799a2e"
+    },
+    "C11.1.5": {
+      "path": "1.01/en/0x10-C11-Adversarial-Robustness.md",
+      "line": 19,
+      "line_sha256": "c7f1a852e06f66962c4ecfc5b6891d9318e12cbb8f4c3e83141c679e67063bc5"
+    },
+    "C11.1.6": {
+      "path": "1.01/en/0x10-C11-Adversarial-Robustness.md",
+      "line": 20,
+      "line_sha256": "c07d9a2d33809538c0b5f77bd761127fefe85d0e5060f71a0105d768204bedb8"
+    },
+    "C11.2.1": {
+      "path": "1.01/en/0x10-C11-Adversarial-Robustness.md",
+      "line": 30,
+      "line_sha256": "89fb2d5ec3a1845d3995eae8f93925efa8e8279a0d4aa88c29c5e8df245153bf"
+    },
+    "C11.2.2": {
+      "path": "1.01/en/0x10-C11-Adversarial-Robustness.md",
+      "line": 31,
+      "line_sha256": "f0d91e145ca7dbad1cdc36d3b1f9ad837273a8aa286ea45c71f58757e2cde3af"
+    },
+    "C11.2.3": {
+      "path": "1.01/en/0x10-C11-Adversarial-Robustness.md",
+      "line": 32,
+      "line_sha256": "0c54c44c100edac2ef17d16636e3948aaca3e1af94c166e72dd8ee0fba04595e"
+    },
+    "C11.2.4": {
+      "path": "1.01/en/0x10-C11-Adversarial-Robustness.md",
+      "line": 33,
+      "line_sha256": "ad626d95433465d2d41cfbec6d0d44ac6b309ff5ae5b586d382ff7eb9c9df388"
+    },
+    "C11.2.5": {
+      "path": "1.01/en/0x10-C11-Adversarial-Robustness.md",
+      "line": 34,
+      "line_sha256": "cbe331f366aa9f84775adede5b378d780590c943dd5c64f0ea801d3bcdd7226e"
+    },
+    "C11.3.1": {
+      "path": "1.01/en/0x10-C11-Adversarial-Robustness.md",
+      "line": 44,
+      "line_sha256": "51cfe8456587c8ca39108fb642f57ef7da340cc89f3989e2f24a99b82da20ced"
+    },
+    "C11.3.2": {
+      "path": "1.01/en/0x10-C11-Adversarial-Robustness.md",
+      "line": 45,
+      "line_sha256": "f9102edb2b7fce9f47a61b0f4562afa05160adf146749b88eab0a522cdad2602"
+    },
+    "C11.3.3": {
+      "path": "1.01/en/0x10-C11-Adversarial-Robustness.md",
+      "line": 46,
+      "line_sha256": "d1d78df8475b84d63d9a2dd4bd5412452cc4d5bbd167c501e0b24f9dcbeea442"
+    },
+    "C11.3.4": {
+      "path": "1.01/en/0x10-C11-Adversarial-Robustness.md",
+      "line": 47,
+      "line_sha256": "5d85ac115d7676fa43d5258c437289d8fc4b7cfe0658d6edc0f414d0fd53e1ba"
+    },
+    "C11.3.5": {
+      "path": "1.01/en/0x10-C11-Adversarial-Robustness.md",
+      "line": 48,
+      "line_sha256": "1f72a1f7bea764085e0971d8958a828f62aa2241242e486f9cdda2f23383dd2e"
+    },
+    "C11.4.1": {
+      "path": "1.01/en/0x10-C11-Adversarial-Robustness.md",
+      "line": 58,
+      "line_sha256": "3bcb57faf3804b9f27373e8ead5257c101a35a0d53affbf694395bd71e5aadaa"
+    },
+    "C11.4.2": {
+      "path": "1.01/en/0x10-C11-Adversarial-Robustness.md",
+      "line": 59,
+      "line_sha256": "e5e18776254ab74a448c7a958cc33218da68c264839b370cff36df5ea0aa3dce"
+    },
+    "C11.4.3": {
+      "path": "1.01/en/0x10-C11-Adversarial-Robustness.md",
+      "line": 60,
+      "line_sha256": "ed6a9a0bf95fde3f11ba915b7cd4806f98082cea3144919b2067ad8e18bb8098"
+    },
+    "C12.1.1": {
+      "path": "1.01/en/0x10-C12-Monitoring-and-Logging.md",
+      "line": 15,
+      "line_sha256": "7669bd617391cb76ee8c8f2a70b0028e535ea03ea016e856b75cd22b9f0c7740"
+    },
+    "C12.1.2": {
+      "path": "1.01/en/0x10-C12-Monitoring-and-Logging.md",
+      "line": 16,
+      "line_sha256": "f27ab8bb7f3757b3c6dda369febd7821c678db93b6788ae5ecafa333b5d9e603"
+    },
+    "C12.1.3": {
+      "path": "1.01/en/0x10-C12-Monitoring-and-Logging.md",
+      "line": 17,
+      "line_sha256": "4008e391fb6d64a763e032343997b94e7fa96831388e104cf188410ce17eccb6"
+    },
+    "C12.1.4": {
+      "path": "1.01/en/0x10-C12-Monitoring-and-Logging.md",
+      "line": 18,
+      "line_sha256": "8d3db7dc1d47a957d386c392e7fe9808b0eeca26414b15bb0cb07af014c6b4da"
+    },
+    "C12.2.1": {
+      "path": "1.01/en/0x10-C12-Monitoring-and-Logging.md",
+      "line": 28,
+      "line_sha256": "20955d3b1b15ca4a407cafb1045b0b68fb1b59692d446eec107769e84609eca6"
+    },
+    "C12.2.2": {
+      "path": "1.01/en/0x10-C12-Monitoring-and-Logging.md",
+      "line": 29,
+      "line_sha256": "e9c40a34e81c92bebfa5a64b67c11b0dcfbb2f54707e13a86ba3a36233f5d1fa"
+    },
+    "C12.2.3": {
+      "path": "1.01/en/0x10-C12-Monitoring-and-Logging.md",
+      "line": 30,
+      "line_sha256": "e0cb7072caff429639de5b03c033a023b45485626930b7e07bbc95b2f6a942ff"
+    },
+    "C12.2.4": {
+      "path": "1.01/en/0x10-C12-Monitoring-and-Logging.md",
+      "line": 31,
+      "line_sha256": "4e98f500587d89d793b3bdca9ba85deea70b43537db6ab5e546be2069745cc92"
+    },
+    "C12.2.5": {
+      "path": "1.01/en/0x10-C12-Monitoring-and-Logging.md",
+      "line": 32,
+      "line_sha256": "9f885529ea2bb4c10a85958b058391a03111635b299817ff9254a263564ba6a8"
+    },
+    "C12.2.6": {
+      "path": "1.01/en/0x10-C12-Monitoring-and-Logging.md",
+      "line": 33,
+      "line_sha256": "38db619dfb94af731babdeca1a6ac22058d82682649dd39361a63b725dd3be31"
+    },
+    "C12.3.1": {
+      "path": "1.01/en/0x10-C12-Monitoring-and-Logging.md",
+      "line": 43,
+      "line_sha256": "47199bcc0b2fe4be3d6f6462687e0cdde5e589a1b6c296d0bac9a095a3553591"
+    },
+    "C12.3.2": {
+      "path": "1.01/en/0x10-C12-Monitoring-and-Logging.md",
+      "line": 44,
+      "line_sha256": "5b2ca4b39289c3f879f5b4721cb14f88a1617551c1acf57b6481c7ccdc80f564"
+    },
+    "C12.3.3": {
+      "path": "1.01/en/0x10-C12-Monitoring-and-Logging.md",
+      "line": 45,
+      "line_sha256": "240424bff55ab99ffa7418c9f9476726652ee19e73f7a91479d16382c17eb55c"
+    },
+    "C12.3.4": {
+      "path": "1.01/en/0x10-C12-Monitoring-and-Logging.md",
+      "line": 46,
+      "line_sha256": "b152232331105f36fa5e45196783a426e8b2536b54a625fd5f0b87ee9179e467"
+    },
+    "C12.4.1": {
+      "path": "1.01/en/0x10-C12-Monitoring-and-Logging.md",
+      "line": 56,
+      "line_sha256": "26e7226ac53925d48289953aca244d16c48e4b68cceba3b10e42d41473875d14"
+    },
+    "C12.4.2": {
+      "path": "1.01/en/0x10-C12-Monitoring-and-Logging.md",
+      "line": 57,
+      "line_sha256": "f7af2fb4f5fc00b6884adc99d9034473bb0e8e0ad6ffbb47fe41cecca8a47564"
+    },
+    "C12.4.3": {
+      "path": "1.01/en/0x10-C12-Monitoring-and-Logging.md",
+      "line": 58,
+      "line_sha256": "60929556546ee585c08b156e4e4c0219166495f3f53661e0fd9e803499ef606d"
+    },
+    "C12.5.1": {
+      "path": "1.01/en/0x10-C12-Monitoring-and-Logging.md",
+      "line": 68,
+      "line_sha256": "8fe2dbbc5add4af808ebb99bc923476401d83c9f5caaf47a395b21a0b435a8b2"
+    },
+    "C12.5.2": {
+      "path": "1.01/en/0x10-C12-Monitoring-and-Logging.md",
+      "line": 69,
+      "line_sha256": "8768511516332d3b968ab1a182ddad97af9d584b4a4b3bc8b44350aab0b5ea4a"
+    },
+    "C12.5.3": {
+      "path": "1.01/en/0x10-C12-Monitoring-and-Logging.md",
+      "line": 70,
+      "line_sha256": "97d1e5d6759425aac480b47aea79e9fe2e1f99e2ad12763fa222d4c6514d55a9"
+    },
+    "C12.5.4": {
+      "path": "1.01/en/0x10-C12-Monitoring-and-Logging.md",
+      "line": 71,
+      "line_sha256": "236e787372d26e3dfb379842c0b2477fcbe81909dbbff8548f97b970fc3bb9b8"
+    },
+    "AC.1.1": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 19,
+      "line_sha256": "70f669914248efeb3a550b46f838afa067fddcfcfe74ae9f694f2a4cf8cd0f27"
+    },
+    "AC.1.2": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 20,
+      "line_sha256": "f43f43753d1af666b6c8c49d59f2d42b858b4ce23eab6e1e615e1c6a3bf3152d"
+    },
+    "AC.1.3": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 21,
+      "line_sha256": "1498d4d577f99f990997d1b2be7f6afbab0cdaa9f9fbee27e6cd3c92b4645330"
+    },
+    "AC.1.4": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 22,
+      "line_sha256": "283273c3a6386e543f0235726e150369de350f98a17481ed7456217b7a204ee3"
+    },
+    "AC.2.1": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 40,
+      "line_sha256": "2f65ed7d20476b5a51ed91127bcf934b5ed8041b52b29d52498238dd5f03b989"
+    },
+    "AC.2.2": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 41,
+      "line_sha256": "b8889c0d537ef6d9587c387bc7fee8e5172231c24be0c2c62ce54b62c608016d"
+    },
+    "AC.2.3": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 42,
+      "line_sha256": "db90254f484e5ccf054c1ce8b6e4f7d96a8de9546eff948407119d4d413cc37f"
+    },
+    "AC.2.4": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 43,
+      "line_sha256": "34fec8c503f3c1505e8285a47b623627db4a4d6feb1a23fcaff10a9552189fd2"
+    },
+    "AC.3.1": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 63,
+      "line_sha256": "f62e67d364f6ca63427ab57e6bca14fb7ae04de8c34287cda264832fd4eaabd4"
+    },
+    "AC.3.2": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 64,
+      "line_sha256": "a1646914b33ac9961fc9d4f791e956fddffee641ab424a7073f1e42ec8d3e703"
+    },
+    "AC.3.3": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 65,
+      "line_sha256": "b40e2963fcd42cc1b8c1f912753eefa8f162c69c018172f0a422a8a4524849f4"
+    },
+    "AC.3.4": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 66,
+      "line_sha256": "7a2508cb117de92b8aad736af18ff6175fd067072893b956940171bfd6ea7ccd"
+    },
+    "AC.3.5": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 67,
+      "line_sha256": "810b4605813fe6824c22ba3487f26d0d0bf9df40615427edbe9a397ed28de831"
+    },
+    "AC.3.6": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 68,
+      "line_sha256": "4498fd480b35580ad0faede1f9df33a5d24feae23cbbff023e590457cb06c763"
+    },
+    "AC.3.7": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 69,
+      "line_sha256": "9abdb0ae2541c7f1d05fe0dda5640ef6c8818a2ec5969e26ff50707a8d108e9c"
+    },
+    "AC.4.1": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 90,
+      "line_sha256": "7be15bd5900f12513efbef59d96d506e1caa3f0cefa3365b0dee9d0ab911d85d"
+    },
+    "AC.4.2": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 91,
+      "line_sha256": "cb9eae2ca9198a5e22117bc23c42a32406087cfc159d506015508ea0b5543f0e"
+    },
+    "AC.4.3": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 92,
+      "line_sha256": "326494c957192731fb861784994f3b36ed7e3b26c02987da64b5b4cb4e3e0c9e"
+    },
+    "AC.4.4": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 93,
+      "line_sha256": "54edeb9e4b4713398fa7cb576793a42bd359ca990eb70e4ce406aa45a0ba2b55"
+    },
+    "AC.4.5": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 94,
+      "line_sha256": "a12bf0f59ad8c043893c8eaafc55b1b336eb971d5e82463793d5455873f6e3de"
+    },
+    "AC.5.1": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 113,
+      "line_sha256": "6e570b89f714170b8b148f7e65378d0361cdb37911a3119b64ac553a9f007476"
+    },
+    "AC.5.2": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 114,
+      "line_sha256": "172b4a3639171113be2689176d87fde1d805f4a00af8f7f95348aa2af97ba4c8"
+    },
+    "AC.5.3": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 115,
+      "line_sha256": "8cacea97044e1f81d3f2c6d873f586943674de9b9165c27a563695772699a64e"
+    },
+    "AC.6.1": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 132,
+      "line_sha256": "780eea0df373713cb28f6fa8bc07c11f3d9f2090fb6206c33e5b67aec65278dc"
+    },
+    "AC.6.2": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 133,
+      "line_sha256": "aa1a24244161bc77d06855469f6848e9609119bba2addb038064730e2462caca"
+    },
+    "AC.6.3": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 134,
+      "line_sha256": "620e8af74bf3c64e68a8721c660125012a3763c60b0c5d52a201084c0f53ba47"
+    },
+    "AC.6.4": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 135,
+      "line_sha256": "c585828c1a25b1a09af0ba9488fa171a3c7702d17d423bca5ac250bf1b3cc379"
+    },
+    "AC.7.1": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 153,
+      "line_sha256": "16dae2f90b8635a14dbc131f7934e2323a9124584157caee4277204808dd52b8"
+    },
+    "AC.7.2": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 154,
+      "line_sha256": "b0a8df9fe81aa26bc52c63f1e2158863603c0dcca649a63fc4af3732676cfdb4"
+    },
+    "AC.7.3": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 155,
+      "line_sha256": "8f43c725b4f1ead7b96f3b994204689cae4c9b61b86f603495362daa111eeb17"
+    },
+    "AC.7.4": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 156,
+      "line_sha256": "8169a62dfa853e091a5dd3a31a9ceb4f443093f9df04773479d60673879bfa80"
+    },
+    "AC.7.5": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 157,
+      "line_sha256": "3e4508c960d1c2472946f6a902ce79e95acd882dc35e60f7877a0c2421715034"
+    },
+    "AC.8.1": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 176,
+      "line_sha256": "ca617c2c1602210b6bca7b42d292ff50cc4b2a7dd2b708ab09f4c585936b540a"
+    },
+    "AC.8.2": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 177,
+      "line_sha256": "12e2f4502da140348dd0336e7844d9b92bca4adc31bf930c2f0dbb1e44aa13b4"
+    },
+    "AC.8.3": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 178,
+      "line_sha256": "3a64eaf3067ee0b6941f57a2e8170a40ab1b63d14b97602ec502ea27f7afdffa"
+    },
+    "AC.8.4": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 179,
+      "line_sha256": "12e66134937463036a95daad92edeb6211a435449914cc4e6dfb6342ab1c0e57"
+    },
+    "AC.9.1": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 197,
+      "line_sha256": "c2b784b9b22466713da16b03de6345802bc53b33a4e43bbc6511a1272522e6b5"
+    },
+    "AC.9.2": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 198,
+      "line_sha256": "12be348686ffad5ba0f1f148e0c63eb25bff005405093acf1524ad9a9d8a73c7"
+    },
+    "AC.9.3": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 199,
+      "line_sha256": "d0c6706b433fb92f6ef1b56e558a0bb7c8a0222bd90e67f0ee6db9007b0f6092"
+    },
+    "AC.10.1": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 216,
+      "line_sha256": "c1f7fd1b9be684ff24699bc72dfbc91a1806e24bd24607aceccc1038dec37fed"
+    },
+    "AC.10.2": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 217,
+      "line_sha256": "bfd37a2c73f4cd4593c4975560f5c27739fff5ef832a2fea1887ee05c56659c0"
+    },
+    "AC.10.3": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 218,
+      "line_sha256": "1f836fbb00f3049e3229fa12538ddbd1549bbf162b8e89467d6f87a1f3d3dd95"
+    },
+    "AC.11.1": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 237,
+      "line_sha256": "b609ec9e240ec852ef644caa5edc5af867dfdbb36132c5de15edc6a0f317fd9d"
+    },
+    "AC.11.2": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 238,
+      "line_sha256": "47e4824d204e484541563d0d9ff658d3ddd5e9b0b87065f149f732830c9f8c8b"
+    },
+    "AC.11.3": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 239,
+      "line_sha256": "ccf7d02e5b906227c03b071ebaf2841e18e2931463857b65c2c6b3f48b664baa"
+    },
+    "AC.11.4": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 240,
+      "line_sha256": "2110e1c0d0e21ff996ab7d5f27c429b554d74d258439a4bc41fbfa9f234b450d"
+    },
+    "AC.11.5": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 241,
+      "line_sha256": "ebc7f01f3cb8e914646d602328c19ac816870499227a950505fb50aff20124b9"
+    },
+    "AC.11.6": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 242,
+      "line_sha256": "2eb4363eb88783051e01f651935609779035b61c1f4583f1c6036a8f754a7de6"
+    },
+    "AC.11.7": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 243,
+      "line_sha256": "eb1bc79982f64fe25550618b148707319c808c14d746888fb32680af527ea3ca"
+    },
+    "AC.11.8": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 244,
+      "line_sha256": "fbdb6d607c7e20dfea05ee8ecb000961e96ec8175ebe57eb858687b8459552ca"
+    },
+    "AC.12.1": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 266,
+      "line_sha256": "c99511e64b2bbe2e11e503e129504be5c1718c2b4bb440ea4249adf02da67ab0"
+    },
+    "AC.12.2": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 267,
+      "line_sha256": "15fc61293c1decb29370b390335676cb464871c4ea76d6cefa158d4b862eed94"
+    },
+    "AC.12.3": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 268,
+      "line_sha256": "b9ed7d85551a0fdf22ff14b006c623e8ba10ab29a6c241cfbf401a50772e20d2"
+    },
+    "AC.12.4": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 269,
+      "line_sha256": "9a142f50c996fe3bbdd3ffcfd17e48803933943b1678334ad669ee6d16ab7581"
+    },
+    "AC.12.5": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 270,
+      "line_sha256": "fba5f17b0fd28ff21d114adb46481b6fcbc5d5c5a09ad7a9a8bce654bce41ae7"
+    },
+    "AC.12.6": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 271,
+      "line_sha256": "0fc15bd1fdcdf86bd97a413b6b633920e454daf3b9152bdb24111c7cfc46778b"
+    },
+    "AC.12.7": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 272,
+      "line_sha256": "1211959de498a3615255028d03cbff46e644d18668718af894293393e3a5115e"
+    },
+    "AC.12.8": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 273,
+      "line_sha256": "12eba46c5333e71eee897f4a87e38936f133670ef68f9fdcb6c010ec42f882fd"
+    },
+    "AC.13.1": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 295,
+      "line_sha256": "3ab29c17b0c57e5a63d868a7d54911a8901cf3e1725a4d33f82d51459ad1eaea"
+    },
+    "AC.13.2": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 296,
+      "line_sha256": "45836011fdb1ca9ed0a9be76338c7cfb536016ec423a99b5ccac360fb9e6dbba"
+    },
+    "AC.13.3": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 297,
+      "line_sha256": "2e68467b163c3d4fe41e5227e86350049ffe72f6de23821c7868d303c1725ccf"
+    },
+    "AC.13.4": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 298,
+      "line_sha256": "23556e9cd9f4935248321709fb66f688995724987a8987bbab92ac54539cfdae"
+    },
+    "AC.13.5": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 299,
+      "line_sha256": "6f14167f2e083b99d6c01adc239a3872344d793e83a4db51f35595e0ec5a13ea"
+    },
+    "AC.13.6": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 300,
+      "line_sha256": "1fbdf2380a3890ab9fa2774f09d4fafbdf55a976a6a488ff14a7c3329b55f84b"
+    },
+    "AC.14.1": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 320,
+      "line_sha256": "dae4a2bbc6356554fdb55ed7e708579c60004918598b7d9b8236032929c4e48d"
+    },
+    "AC.14.2": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 321,
+      "line_sha256": "214c9916326ff94a3ed19460f075377bf7d374b78221390737d82b7490797ba6"
+    },
+    "AC.14.3": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 322,
+      "line_sha256": "a5c6778f8623714a53416598155128a1212e28dfac2f719f7ff0df6048d609b8"
+    },
+    "AC.14.4": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 323,
+      "line_sha256": "232e27865da18650bb85af637be97ef7fb936530c4882d9d1ccdc37509e49e0e"
+    },
+    "AC.14.5": {
+      "path": "1.01/en/0x92-Appendix-C_AI_for_Code_Generation.md",
+      "line": 324,
+      "line_sha256": "74ae8bb70a0ffba19216a82edbd2a18122b103f2e664aaaf21837a2a265edee4"
+    }
+  }
+}
