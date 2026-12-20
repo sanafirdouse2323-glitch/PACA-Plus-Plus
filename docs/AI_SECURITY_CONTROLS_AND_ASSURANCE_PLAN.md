@@ -38,6 +38,7 @@ The branch `security/ai-data-boundary-hardening-20261219` contains a proposed bo
 
 - Create a separate NFKC-normalized detection view and remove selected invisible formatting controls from that view only. Keep original text and map detected spans back to the original source offsets; do not normalize benign values sent to adapters.
 - Apply structured-field handling to numeric phone and SSN values, while preserving the existing numeric payment-card handling. Do not coerce unrelated numeric identifiers into strings.
+- Normalize JSON property names with the same NFKC/invisible-format detection view before credential-field and numeric phone/SSN name matching; preserve the original property spelling in returned data.
 - Enforce one maximum finding budget across the complete nested JSON payload, not only one leaf string at a time.
 - Add regression cases for zero-width email obfuscation, compatibility-form payment-card digits, numeric phone/SSN fields, malformed numeric SSNs and nested-payload finding exhaustion.
 
