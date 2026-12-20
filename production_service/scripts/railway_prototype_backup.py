@@ -48,13 +48,18 @@ def _subprocess_environment(source: dict[str, str]) -> dict[str, str]:
 
 
 
-DEFAULT_BACKUP_PREFIX = "paca-plus-plus"
 BACKUP_PREFIX_ENV = "PACA_BACKUP_PREFIX"
 LEGACY_BACKUP_PREFIX = "paca-prototype"
+# Preserve existing scheduled-runner behavior until an operator explicitly opts in.
+DEFAULT_BACKUP_PREFIX = LEGACY_BACKUP_PREFIX
 
 
 def backup_namespace(value: str | None = None) -> str:
-    """Resolve a validated namespace without changing legacy object authentication."""
+    """Resolve an explicit namespace; otherwise preserve the legacy production namespace.
+
+    Switching to the PACA++ namespace requires an explicit PACA_BACKUP_PREFIX
+    deployment change after historical-backup reconciliation and restore review.
+    """
     namespace = value if value is not None else os.environ.get(BACKUP_PREFIX_ENV, DEFAULT_BACKUP_PREFIX)
     namespace = namespace.strip()
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}", namespace):
