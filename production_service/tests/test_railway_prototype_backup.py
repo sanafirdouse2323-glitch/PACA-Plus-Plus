@@ -1652,15 +1652,33 @@ def test_backup_namespace_rejects_unsafe_names(value: str) -> None:
         backup.backup_namespace(value)
 
 
-def test_backup_namespace_preserves_legacy_default_until_explicit_migration(
+def test_backup_namespace_requires_explicit_approval_for_switch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv("PACA_BACKUP_PREFIX", raising=False)
+    monkeypatch.delenv("PACA_BACKUP_NAMESPACE_SWITCH_APPROVED", raising=False)
     assert backup.backup_namespace() == "paca-prototype"
+
+    # A prefix alone cannot switch an automatically deployed scheduled runner.
     monkeypatch.setenv("PACA_BACKUP_PREFIX", "paca-plus-plus")
+    assert backup.backup_namespace() == "paca-prototype"
+
+    # Both a validated prefix and an explicit approval are required.
+    monkeypatch.setenv("PACA_BACKUP_NAMESPACE_SWITCH_APPROVED", "true")
     assert backup.backup_namespace() == "paca-plus-plus"
     monkeypatch.setenv("PACA_BACKUP_PREFIX", "paca-validation")
     assert backup.backup_namespace() == "paca-validation"
+
+    monkeypatch.setenv("PACA_BACKUP_NAMESPACE_SWITCH_APPROVED", "false")
+    assert backup.backup_namespace() == "paca-prototype"
+
+
+def test_backup_namespace_rejects_invalid_switch_approval(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PACA_BACKUP_NAMESPACE_SWITCH_APPROVED", "yes")
+    with pytest.raises(RuntimeError, match="approval must be true or false"):
+        backup.backup_namespace()
 
 
 def test_backup_keys_are_scoped_to_the_requested_namespace() -> None:
