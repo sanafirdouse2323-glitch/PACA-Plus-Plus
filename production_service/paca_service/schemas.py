@@ -1,10 +1,10 @@
-from __future__ import annotations
-
 """Pydantic request schemas for the PACA++ production API.
 
 This module owns request validation only. It does not construct application
 services, database clients, policy clients, or execution adapters.
 """
+
+from __future__ import annotations
 
 import re
 from datetime import datetime
