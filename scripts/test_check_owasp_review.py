@@ -2,11 +2,15 @@
 """Negative-path regression tests for the versioned OWASP crosswalk checker."""
 from __future__ import annotations
 
+import sys
 import csv
 import shutil
 import tempfile
 import unittest
 from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
 
 from scripts.check_owasp_review import (
     CROSSWALK,
@@ -47,7 +51,7 @@ class CrosswalkValidatorTests(unittest.TestCase):
             row = next(item for item in rows if item["id"] == "C1.1.1")
             row["source"] = row["source"].replace("#L15", "#L16")
         self._mutate(change)
-        with self.assertRaisesRegex(CrosswalkValidationError, "source anchor"):
+        with self.assertRaisesRegex(CrosswalkValidationError, "Source anchor"):
             validate_crosswalk(self.path, MANIFEST)
 
     def test_missing_requirement_is_rejected(self) -> None:
