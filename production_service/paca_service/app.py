@@ -50,7 +50,6 @@ from .inventory import configured_inventory
 from .metrics import render_prometheus_metrics
 from .monitor import internal_monitor
 from .opa import OPAClient, PolicyEngineUnavailable
-from .security import InvalidCanonicalValue, canonical_digest
 from .schemas import (
     _ACTION_RE,  # noqa: F401 - compatibility re-export
     _IDEMPOTENCY_RE,
@@ -82,6 +81,7 @@ from .schemas import (
     TenantDirectoryEnforcementRequest,
     TenantDirectoryMemberRequest,
 )
+from .security import InvalidCanonicalValue, canonical_digest
 from .security_analyst import AnalystConfig, SecurityAnalyst
 from .store import (
     AlertUpdateError,
