@@ -114,8 +114,13 @@ _CREDENTIAL_FIELD_SUFFIXES = (
 )
 
 
+def _normalized_field_name(name: str) -> str:
+    detection_name, _ = _detection_view(name)
+    return re.sub(r"[^a-z0-9]", "", detection_name.lower())
+
+
 def _is_credential_field(name: str) -> bool:
-    normalized = re.sub(r"[^a-z0-9]", "", name.lower())
+    normalized = _normalized_field_name(name)
     return (
         normalized in _CREDENTIAL_FIELD_NAMES
         or normalized.endswith(_CREDENTIAL_FIELD_SUFFIXES)
@@ -432,8 +437,7 @@ def _consume_findings(findings: list[dict[str, Any]], budget: list[int]) -> None
 
 
 def _numeric_detector_for_field(key: str) -> str | None:
-    normalized = re.sub(r"[^a-z0-9]", "", key.lower())
-    return _NUMERIC_FIELD_DETECTORS.get(normalized)
+    return _NUMERIC_FIELD_DETECTORS.get(_normalized_field_name(key))
 
 
 def _walk(
