@@ -49,18 +49,30 @@ def _subprocess_environment(source: dict[str, str]) -> dict[str, str]:
 
 
 BACKUP_PREFIX_ENV = "PACA_BACKUP_PREFIX"
+BACKUP_NAMESPACE_SWITCH_APPROVED_ENV = "PACA_BACKUP_NAMESPACE_SWITCH_APPROVED"
 LEGACY_BACKUP_PREFIX = "paca-prototype"
-# Preserve existing scheduled-runner behavior until an operator explicitly opts in.
+# Preserve the current scheduled-runner namespace until an explicit two-variable opt-in.
 DEFAULT_BACKUP_PREFIX = LEGACY_BACKUP_PREFIX
 
 
 def backup_namespace(value: str | None = None) -> str:
-    """Resolve an explicit namespace; otherwise preserve the legacy production namespace.
+    """Resolve an explicit namespace, retaining legacy behavior without rollout approval.
 
-    Switching to the PACA++ namespace requires an explicit PACA_BACKUP_PREFIX
-    deployment change after historical-backup reconciliation and restore review.
+    Switching to the PACA++ namespace requires both PACA_BACKUP_PREFIX and
+    PACA_BACKUP_NAMESPACE_SWITCH_APPROVED=true after historical-backup
+    reconciliation and restore review. A pre-existing prefix variable alone
+    cannot silently change the scheduled runner's destination.
     """
-    namespace = value if value is not None else os.environ.get(BACKUP_PREFIX_ENV, DEFAULT_BACKUP_PREFIX)
+    if value is not None:
+        namespace = value
+    else:
+        approval = os.environ.get(BACKUP_NAMESPACE_SWITCH_APPROVED_ENV, "").strip().lower()
+        if approval not in {"", "true", "false"}:
+            raise RuntimeError("backup namespace switch approval must be true or false")
+        if approval == "true":
+            namespace = os.environ.get(BACKUP_PREFIX_ENV, DEFAULT_BACKUP_PREFIX)
+        else:
+            namespace = DEFAULT_BACKUP_PREFIX
     namespace = namespace.strip()
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}", namespace):
         raise RuntimeError("backup namespace must be a lowercase identifier of 1..31 characters")
