@@ -1652,8 +1652,12 @@ def test_backup_namespace_rejects_unsafe_names(value: str) -> None:
         backup.backup_namespace(value)
 
 
-def test_backup_namespace_defaults_to_paca_plus_plus(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_backup_namespace_preserves_legacy_default_until_explicit_migration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.delenv("PACA_BACKUP_PREFIX", raising=False)
+    assert backup.backup_namespace() == "paca-prototype"
+    monkeypatch.setenv("PACA_BACKUP_PREFIX", "paca-plus-plus")
     assert backup.backup_namespace() == "paca-plus-plus"
     monkeypatch.setenv("PACA_BACKUP_PREFIX", "paca-validation")
     assert backup.backup_namespace() == "paca-validation"
