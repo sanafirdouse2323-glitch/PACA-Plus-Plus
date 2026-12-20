@@ -245,3 +245,115 @@ The safest initial code-level simplification is therefore structural and contrac
 - do not create additional service processes, network hops, caches or credential copies just to make modules look cleaner.
 
 **Current limitation:** the repository source inventory does not prove which credentials, replicas, environment variables, database grants, OPA revision or adapter endpoints are actually active in Railway. Those require environment-specific runtime inspection and tests.
+
+
+## 11. Configuration ownership and hidden environment dependencies
+
+### 11.1 Settings-managed configuration
+
+`Settings.from_env` is the primary validated configuration boundary. Its required startup inputs are:
+
+- `PACA_DATABASE_URL`
+- `PACA_TENANT_CONTEXT_HMAC_KEY`
+- `PACA_OPA_URL`
+- `PACA_JWT_ISSUER`
+- `PACA_JWT_AUDIENCE`
+- `PACA_JWT_JWKS_URL`
+- `PACA_EXPECTED_POLICY_REVISION`
+
+The code also supports these groups:
+
+| Capability | Settings | Important constraints/defaults |
+|---|---|---|
+| PostgreSQL | database URL, optional root CA PEM, tenant-context HMAC key and key ID | Remote DB URLs require `sslmode=verify-full`; HMAC key must be 32 bytes; key ID defaults to `v1`. |
+| OPA | URL, decision path, expected revision, timeout, TLS CA and static bearer or OAuth client credentials | Static bearer and OAuth are mutually exclusive; remote OPA must be authenticated; remote OAuth requires a resource or audience indicator; private Railway OPA has an exact hostname/port exception. |
+| OIDC/JWKS | issuer, audience, JWKS URL, token-use claim/value, claim namespace and timeout | Issuer/JWKS URLs are HTTPS; token-use defaults to `token_use=access`; issuer, audience and JWKS URL are required. |
+| Permit/execution | permit TTL and execution timeout | Defaults: 30-second permit TTL and 10-second execution timeout, subject to configured limits. |
+| Downstream API adapter | route-map JSON, base URL, static bearer or OAuth credentials | Base URL and service credential are required when remote routes are configured; OPA and API credentials/targets are explicitly checked for reuse. |
+| Optional enforcement features | AI registry and enterprise-policy enforcement | Both default to false; enterprise-policy enforcement requires registry enforcement. |
+| Optional UI/operations | demo console, metrics enablement/token | Metrics require a separate sufficiently long bearer token and reject reuse of protected PACA credentials. |
+| Optional security analyst | endpoint, model, API key and timeout | Endpoint and model must be configured together; key requires the endpoint/model pair. |
+| Optional evidence encryption | 32-byte hex encryption key and key ID | Key defaults to unset; the key ID defaults to `v1`. |
+| Local file adapter | file root | Optional; the local Compose API service supplies `/var/lib/paca/files`. |
+
+The checked-in `production_service/compose.yaml` requires additional orchestration inputs such as `PACA_API_ROUTES_JSON` even though `Settings.from_env` defaults it to an empty object. Distinguish code-required startup settings from Compose-template-required substitutions.
+
+The checked-in Compose API service passes the runtime database URL, tenant HMAC key, OPA configuration/credentials, OIDC configuration, downstream API configuration, optional registry/policy flags, demo console, security analyst, metrics and file-root settings. The checked-in Compose file does not pass the optional evidence-encryption key variables, so that sample profile does not demonstrate an enabled encrypted evidence-artifact path. This observation applies to the checked-in Compose file, not to an uninspected Railway environment.
+
+### 11.2 Runtime environment reads outside `Settings`
+
+A source search found additional production-service environment reads that are not fields in `Settings`:
+
+| Variable | Reader | Read timing / behavior | Architectural concern |
+|---|---|---|---|
+| `PACA_SUBJECT_CUTOFFS_JSON` | `bootstrap.py` | Read while constructing `JWTAuthenticator` at process startup | Security-critical identity/suspension input bypasses the primary Settings object. |
+| `PACA_INTERNAL_MONITOR_TENANT` | `monitor.py` | Read when application lifespan enters the internal monitor | Enables a tenant-scoped worker independently of Settings; deployment assumption is one Linux container/replica. |
+| `PACA_COMPONENT_INVENTORY` | `inventory.py` | Read by an `lru_cache(maxsize=1)` loader | Deployment-owned enforcement data is cached at process scope and has no normal per-request refresh path. |
+| `PACA_DASHBOARD_CLIENT_ID` | `governance_console.py` | Read while router is constructed | UI authentication configuration is separate from validated Settings, although issuer/audience are passed in. |
+| `PROMETHEUS_MULTIPROC_DIR` | `metrics.py` | Checked when metrics are rendered | Runtime mode depends directly on process environment; Dockerfile/Compose set the directory. |
+| `PACA_ADMIN_DATABASE_URL` | `paca_provision.py` | Read by a provisioning utility, not the API bootstrap | Privileged maintenance identity must remain separate from the runtime API identity. |
+
+Other non-Settings variables such as `PORT`, `LOG_LEVEL`, AWS region and test-only database URLs belong to process, exporter, provisioning or CI entry points; do not automatically fold them into the API runtime Settings.
+
+**Finding:** The API has one primary validated Settings object, but several security- or behavior-relevant values are read directly from `os.environ`/ `os.getenv` in other modules. This is a genuine hidden-configuration surface. It is not a reason to merge every process variable into one giant dataclass. The safer target is explicit ownership: API startup settings, optional feature configuration, deployment-owned inventory, UI configuration, metrics process configuration and privileged maintenance configuration must each have a named owner, validation point and reload/restart contract.
+
+**Recommended follow-up:** create a complete variable-to-reader-to-deployment-source matrix (including the live environment only when it can be inspected), then decide which API runtime values should be passed explicitly at startup. Do not silently change existing variable names or default behavior during a refactor.
+
+## 12. PostgreSQL store and privilege map — initial static inventory
+
+The inspected `PostgresStore` class has 71 methods including initialization, lifecycle, tenant-context setup and private serialization/audit helpers. The façade covers these distinct domains:
+
+| Domain | Methods / representative operations | Tables or database functions observed | Write boundary |
+|---|---|---|---|
+| Tenant/resource and workload context | resource fetch; workload application fetch | `protected_resources`, `ai_applications`; signed tenant-context functions | Direct tenant-scoped reads. |
+| AI application registry | register, read/list, reviews | `ai_applications`, `ai_application_reviews`; `paca_register_ai_application`, `paca_review_ai_application`, `paca_lock_ai_application_for_execution` | Lifecycle writes through database functions; selected reads direct. |
+| Tenant directory | upsert/list/settings/enforcement | `ai_tenant_directory_members`, `ai_tenant_directory_settings`; `paca_upsert_ai_tenant_directory_member`, `paca_set_ai_tenant_directory_enforcement` | Mutations through database functions; reads direct. |
+| Enterprise policies | policy, version and assignment create/review/activate/deactivate/read/history | `ai_application_policies`, `ai_application_policy_versions`, `ai_application_policy_history`, `ai_policy_scope_assignments`; corresponding `paca_*` lifecycle functions and policy-lock function | Lifecycle transitions through database functions; selected reads direct. |
+| AI risks | create/read/list/update/history | `ai_risks`, `ai_risk_history`; `paca_create_ai_risk`, `paca_update_ai_risk` | Mutations through database functions; reads direct. |
+| Risk mitigations/evidence | task create/update/history; evidence submit/verify; encrypted artifact store/read | `ai_risk_mitigations`, history/evidence/blob tables; `paca_create/update_ai_risk_mitigation`, evidence submit/verify/store functions | Mutations through database functions; selected reads direct. |
+| Alerts/incidents | evaluate/read/update alerts; create/read/update/contain incidents | alert and incident tables/history; `paca_evaluate_security_alerts`, update/create/contain functions | Lifecycle mutations through database functions; selected reads direct. |
+| Audit/governance | event list/by-ID; audit helper; governance snapshot | `audit_events` and multiple domain tables | Audit insert participates in the caller's transaction when `_audit(conn, ...)` is used; standalone `record_audit` opens its own transaction. |
+| Permit/execution | issue/read/revoke permit; claim/finish/read execution | `authz_permits`, `authz_executions`, `audit_events`; lock functions for workload, active policy and resource | Critical permit/execution state transitions use explicit PostgreSQL transactions and row locks. |
+
+### 12.1 Runtime database role boundary in checked-in grants
+
+The checked-in `runtime_grants.sql` explicitly revokes broad access from `PUBLIC` and `paca_runtime`, then grants the runtime role selected capabilities. Examples include:
+
+- Direct `SELECT` on `protected_resources`.
+- `SELECT/INSERT/UPDATE` on `authz_permits` and `authz_executions`.
+- `SELECT/INSERT` on `audit_events`.
+- Selected `SELECT` rights on registry, risk, policy, alert, incident, directory and evidence tables.
+- Explicit `EXECUTE` grants for the intended `paca_*` functions that mediate domain state transitions and lock protected records.
+- The tenant-context key table and verifier internals in `paca_private` are not directly accessible to `paca_runtime`; the signed-context functions are the boundary.
+
+This source-level grant design means a Python repository extraction cannot be judged only by which table a method names. Reviewers must also know whether a call is a direct runtime-role operation, a SECURITY DEFINER function, or an administrator-only operation, and must inspect function ownership, fixed `search_path`, row-level policies and the live role grants.
+
+### 12.2 Transaction hot spots
+
+Static method inspection found:
+
+- `claim_execution` performs 11 SQL execute calls inside one explicit transaction. Its work includes workload/active-policy/resource locking, idempotency and permit checks, context-digest validation, execution insertion, permit transition and audit insertion.
+- `get_governance_snapshot` performs 21 SQL execute calls across the governance domains within one transaction. Its consistency/isolation contract should be documented before extracting reporting queries.
+- `finish_execution` updates execution and permit state and records the completion audit event in one transaction.
+- `issue_permit` inserts the permit and audit event in one transaction.
+- `_audit` uses the caller's connection; `record_audit` creates its own transaction. These are intentionally different transaction contracts.
+
+**Decision:** Do not split the store by table name or move methods into new pools/services yet. First complete the method-to-caller-to-table-to-function-to-role matrix, review every referenced SQL function (including owner and `search_path`), and identify the exact atomicity/locking contracts. Keep the execution transaction as one boundary unless a rigorously tested equivalent is demonstrated.
+
+**Evidence limitation:** this section describes checked-in Python and SQL source only. It does not establish that the live Railway database has these exact grants, owners, RLS policies, schema revisions or role memberships. Live database catalog inspection and negative tests using the actual runtime identity remain open.
+
+## 13. Updated Phase A status
+
+| Item | Status |
+|---|---|
+| Exact baseline and source files identified | Complete |
+| app.py classes, route families and factory structure inventoried | Complete |
+| Protected-operation dependency path inspected | Complete (static source) |
+| Direct environment reads outside Settings identified | Complete (static source search) |
+| Settings/Compose configuration surfaces inventoried | Partial — live environment reconciliation open |
+| PostgresStore methods and principal table/function groups inventoried | Partial — complete caller/role/function-owner/search_path matrix open |
+| Route/OpenAPI contract snapshot captured | Open |
+| Baseline test commands, coverage and durations recorded | Open |
+| Reviewer-approved dependency/transaction map | Open |
+
+**Phase A remains partial.** The next code-level step may proceed only on a separate bounded change after the API schema-boundary extraction passes its complete applicable CI. No persistence refactor is authorized by this inventory alone.
