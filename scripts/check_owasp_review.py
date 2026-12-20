@@ -43,7 +43,7 @@ def validate_crosswalk(
         manifest_bytes = manifest_path.read_bytes()
     except OSError as exc:
         raise CrosswalkValidationError("AISVS source manifest is missing or invalid") from exc
-    git_blob_header = f"blob {len(manifest_bytes)}\\0".encode("ascii")
+    git_blob_header = f"blob {len(manifest_bytes)}\0".encode("ascii")
     manifest_blob_sha = hashlib.sha1(git_blob_header + manifest_bytes).hexdigest()
     _require(
         manifest_blob_sha == PINNED_MANIFEST_GIT_BLOB_SHA,
