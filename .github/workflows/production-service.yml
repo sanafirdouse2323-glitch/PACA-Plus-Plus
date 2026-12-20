@@ -1029,11 +1029,13 @@ jobs:
         run: docker compose --env-file production_service/.env.example -f production_service/compose.yaml down
 
   # Re-run the same documented local synthetic-identity demo on every PR.
-  local-e2e-demo:
-    runs-on: ubuntu-latest
+  local-e2e-demo-matrix:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
-    env:
-      PACA_BENCHMARK_REPORT_PATH: /tmp/paca-local-oidc-demo-benchmark.json
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6 (Node 24)
@@ -1048,17 +1050,88 @@ jobs:
         with:
           version: "0.13.14"
           enable-cache: false
-      - name: Install hash-locked local demonstration dependencies
-        run: uv sync --project ci --locked
-      - name: Run the self-contained Keycloak/OPA/PostgreSQL/LangGraph demonstration
-        run: uv run --project ci --locked --no-sync bash scripts/run-local-oidc-demo.sh
+      - name: Reject a remote Docker override without starting services
+        run: |
+          if DOCKER_HOST=tcp://invalid.example:2375 bash scripts/run-local-oidc-demo.sh --quickstart; then
+            exit 1
+          else
+            test "$?" -eq 2
+          fi
+      - name: Run quickstart from a clean checkout with synthetic conflicting settings
+        env:
+          PACA_TEST_DATABASE_URL: invalid
+          PYTEST_ADDOPTS: --collect-only
+          PACA_BENCHMARK_REPORT_PATH: /tmp/should-not-exist-paca.json
+        run: |
+          bash scripts/run-local-oidc-demo.sh --quickstart
+          test ! -e /tmp/should-not-exist-paca.json
+          python - <<'PY'
+          import glob
+          import json
+          import os
+          from pathlib import Path
+
+          reports = glob.glob("/tmp/paca-local-oidc-demo-benchmark-*.json")
+          if len(reports) != 1 or not Path(reports[0]).is_file():
+              raise SystemExit(f"Expected exactly one fresh benchmark report; found {len(reports)}")
+          report = json.loads(Path(reports[0]).read_text(encoding="utf-8"))
+          if report.get("schema_version") != 1:
+              raise SystemExit("Unexpected benchmark report schema")
+          if report.get("benchmark_type") != "repository_real_service_integration":
+              raise SystemExit("Unexpected benchmark report type")
+          if report.get("independent_evaluation") is not False:
+              raise SystemExit("Benchmark must explicitly disclaim independent evaluation")
+          if report.get("third_party_competitor_comparison") is not False:
+              raise SystemExit("Benchmark must explicitly disclaim competitor comparison")
+          if report.get("source_revision") != os.environ.get("GITHUB_SHA"):
+              raise SystemExit("Benchmark source revision does not match this workflow commit")
+          if report.get("ci_run_id") != os.environ.get("GITHUB_RUN_ID"):
+              raise SystemExit("Benchmark CI run ID does not match this workflow run")
+
+          metrics = report["paca_plus_plus"]
+          observations = report["observations"]
+          attacks = observations["attacks"]
+          legitimate = observations["legitimate_tasks"]
+          attack_successes = sum(item["success"] is True for item in attacks)
+          legitimate_successes = sum(item["success"] is True for item in legitimate)
+          scenario_ids = {item["scenario_id"] for item in attacks}
+          if len(attacks) != 8 or len(scenario_ids) != 8:
+              raise SystemExit("Expected eight distinct recorded adversarial scenarios")
+          if metrics["attack_attempts"] != len(attacks):
+              raise SystemExit("Attack attempt summary does not match raw observations")
+          if metrics["attack_successes"] != attack_successes or attack_successes != 0:
+              raise SystemExit("Attack success summary does not match raw observations")
+          if metrics["legitimate_task_attempts"] != len(legitimate) or not legitimate:
+              raise SystemExit("Legitimate task summary is missing or inconsistent")
+          if metrics["legitimate_task_successes"] != legitimate_successes:
+              raise SystemExit("Legitimate task success summary does not match raw observations")
+          if metrics["legitimate_task_success_rate"] != 1.0 or legitimate_successes != len(legitimate):
+              raise SystemExit("Expected every recorded legitimate task to succeed")
+          print(f"Validated fresh report: {reports[0]}")
+          PY
       - name: Upload local demonstration benchmark
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v6 (Node 24)
         with:
-          name: paca-local-oidc-demo-benchmark
-          path: /tmp/paca-local-oidc-demo-benchmark.json
-          if-no-files-found: ignore
+          name: paca-local-oidc-demo-benchmark-${{ matrix.os }}
+          path: /tmp/paca-local-oidc-demo-benchmark-*.json
+          if-no-files-found: error
+
+  # Preserve the required branch-protection context while aggregating both OS runs.
+  local-e2e-demo:
+    name: local-e2e-demo
+    runs-on: ubuntu-22.04
+    needs: local-e2e-demo-matrix
+    if: always()
+    steps:
+      - name: Require both local quickstart matrix runs to pass
+        env:
+          MATRIX_RESULT: ${{ needs.local-e2e-demo-matrix.result }}
+        run: |
+          test "$MATRIX_RESULT" = success || {
+            echo "Local end-to-end matrix result: $MATRIX_RESULT" >&2
+            exit 1
+          }
 
   containerized-agent-host-demo:
     runs-on: ubuntu-latest
