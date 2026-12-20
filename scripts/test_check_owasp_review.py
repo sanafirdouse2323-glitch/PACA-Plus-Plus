@@ -63,6 +63,14 @@ class CrosswalkValidatorTests(unittest.TestCase):
             writer = csv.DictWriter(stream, fieldnames=headers)
             writer.writeheader()
             writer.writerows(rows)
+        with self.assertRaisesRegex(CrosswalkValidationError, "AISVS row count"):
+            validate_crosswalk(self.path, MANIFEST)
+
+    def test_substituted_identifier_is_rejected_even_when_row_count_is_unchanged(self) -> None:
+        def change(rows):
+            row = next(item for item in rows if item["id"] == "C1.1.1")
+            row["id"] = "C99.99.99"
+        self._mutate(change)
         with self.assertRaisesRegex(CrosswalkValidationError, "exact v1.01 requirement set"):
             validate_crosswalk(self.path, MANIFEST)
 
