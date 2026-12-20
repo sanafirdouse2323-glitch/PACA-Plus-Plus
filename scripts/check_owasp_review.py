@@ -93,11 +93,17 @@ def validate_crosswalk(
              "Appendix C controls must remain in scope review")
     _require(all(row["review_boundary"] == "AI-assisted development process" for row in appendix_rows),
              "Appendix C controls must remain separate development-process controls")
+    _require(all(not row["candidate_test"] and row["remaining_evidence"] for row in appendix_rows),
+             "Appendix C rows must remain pending scope/evidence review without fabricated tests")
 
     new_ids = set(manifest.get("new_chapter_ids", []))
     _require(len(new_ids) == 23, "The pinned manifest must enumerate all 23 v1.01 chapter additions")
     chapter_by_id = {row["id"]: row for row in chapter_rows}
     _require(new_ids.issubset(chapter_by_id), "A v1.01 chapter addition is missing")
+    previous = manifest.get("previous_chapter_controls", {})
+    _require(len(previous) == 191, "The manifest must retain the complete 1.0 chapter baseline")
+    derived_new_ids = set(chapter_by_id) - set(previous)
+    _require(derived_new_ids == new_ids, "The 23 new identifiers do not match the delta from the prior chapter baseline")
     for identifier in new_ids:
         row = chapter_by_id[identifier]
         _require(row["disposition"] == "scope review", f"New requirement {identifier} must remain scope review")
@@ -105,8 +111,6 @@ def validate_crosswalk(
         _require(row["remaining_evidence"].startswith("New in AISVS 1.01;"),
                  f"New requirement {identifier} must explicitly record pending applicability/evidence review")
 
-    previous = manifest.get("previous_chapter_controls", {})
-    _require(len(previous) == 191, "The manifest must retain the complete 1.0 chapter baseline")
     for identifier, old in previous.items():
         row = chapter_by_id.get(identifier)
         _require(row is not None, f"Previous chapter requirement {identifier} disappeared")
@@ -119,8 +123,9 @@ def validate_crosswalk(
     for row in active + appendix_rows:
         _require(row["minimum_level"] in {"1", "2", "3"},
                  f"Invalid verification level for {row['id']}")
-        _require(row["level_2_review"] in {"yes", "higher"},
-                 f"Invalid Level 2 review metadata for {row['id']}")
+        expected_level_2 = "higher" if row["minimum_level"] == "3" else "yes"
+        _require(row["level_2_review"] == expected_level_2,
+                 f"Level 2 review metadata does not match minimum level for {row['id']}")
         _require(bool(row["section"] and row["review_boundary"] and row["disposition"]),
                  f"Required scope metadata missing for {row['id']}")
 
