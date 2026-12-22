@@ -18,6 +18,7 @@ From the returned JSON, copy the `issuer` and `jwks_uri` values **verbatim**. Do
 PACA_JWT_ISSUER=<exact issuer value from discovery>
 PACA_JWT_AUDIENCE=paca-api
 PACA_JWT_JWKS_URL=<exact jwks_uri value from discovery>
+PACA_JWT_TOKEN_PROFILE=oidc
 PACA_JWT_TOKEN_USE_CLAIM=token_use
 PACA_JWT_EXPECTED_TOKEN_USE=access
 PACA_JWT_TIMEOUT_SECONDS=5
