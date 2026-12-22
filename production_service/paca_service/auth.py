@@ -105,7 +105,7 @@ class JWTAuthenticator:
                 audience=self.audience,
                 leeway=2,
                 options={"require": [
-                    "sub", "exp", "iat", "iss", "aud",
+                    "sub", "exp", "iat", "iss", "aud", "client_id", "jti",
                 ]},
             )
         except PyJWKClientConnectionError as exc:
@@ -123,9 +123,15 @@ class JWTAuthenticator:
             raise AuthenticationError("wrong_token_use")
 
         subject = claims.get("sub")
+        client_id = claims.get("client_id")
+        token_id = claims.get("jti")
         tenant_id = self._claim(claims, "tenant_id")
         if not isinstance(subject, str) or not subject.strip():
             raise AuthenticationError("invalid_subject")
+        if not isinstance(client_id, str) or not client_id.strip():
+            raise AuthenticationError("invalid_client_id")
+        if not isinstance(token_id, str) or not token_id.strip():
+            raise AuthenticationError("invalid_token_id")
         if not isinstance(tenant_id, str) or not tenant_id.strip():
             raise AuthenticationError("invalid_tenant_claim")
 
@@ -187,7 +193,7 @@ class JWTAuthenticator:
             roles=roles,
             scopes=scopes,
             tools=tools,
-            token_id=claims.get("jti") if isinstance(claims.get("jti"), str) else None,
+            token_id=token_id,
             department_id=raw_department_id,
             workload_id=raw_workload_id,
             actor_subject=raw_actor_subject,
