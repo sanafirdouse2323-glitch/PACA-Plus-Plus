@@ -19,8 +19,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from paca_service.auth import JWTAuthenticator
-from paca_service.config import ConfigurationError, Settings
+from paca_service.config import ConfigurationError, Settings, parse_subject_cutoffs_json
 
 SERVICE_DIR = Path(__file__).resolve().parent
 ENV_EXAMPLE = SERVICE_DIR / ".env.example"
@@ -355,16 +354,9 @@ def validate_configuration(values: dict[str, str]) -> None:
     revision = verify_policy_revision()
     try:
         settings = Settings.from_env(values)
-        # Reuse the runtime's cutoff parser; construction does not fetch JWKS.
-        JWTAuthenticator(
-            settings.jwt_issuer, settings.jwt_audience, settings.jwt_jwks_url,
-            token_use_claim=settings.jwt_token_use_claim,
-            expected_token_use=settings.jwt_expected_token_use,
-            claim_namespace=settings.jwt_claim_namespace,
-            # No JWKS client is needed for offline configuration validation.
-            jwks_client=object(),
-            subject_cutoffs_json=values.get("PACA_SUBJECT_CUTOFFS_JSON", "[]"),
-        )
+        # Validate revocation data with the shared standard-library parser;
+        # the deployment helper must remain usable before PyJWT is installed.
+        parse_subject_cutoffs_json(values.get("PACA_SUBJECT_CUTOFFS_JSON", "[]"))
     except (ConfigurationError, ValueError) as exc:
         raise DeployError(f"Deployment configuration is invalid: {exc}") from exc
     if settings.expected_policy_revision != revision:
