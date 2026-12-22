@@ -117,6 +117,12 @@ For the API settings you supplied, the immutable Identifier is `https://paca-plu
 
 For this PACA API resource server, enable **RBAC** and **Add Permissions in the Access Token**. Auth0 then emits its standard `permissions` array; PACA maps that verified array to the effective scopes sent to OPA. Do not rely on `event.authorization.permissions` in a Post-Login Action. The Action below adds only the roles exposed by `event.authorization.roles`, plus the tenant and access-token-purpose claims required by PACA.
 
+### Governance-console scope boundary
+
+The same-origin governance console is a role-gated administrative interface, not a general-purpose protected-action client. Its Authorization Code + PKCE request intentionally asks for only the OpenID Connect identity scopes `openid profile`. The dashboard's current data and reporting routes authorize reads with the `admin`, `security` or `auditor` PACA role; alert evaluation and triage require `admin` or `security`. These dashboard routes do not authorize through `Principal.scopes`.
+
+Do **not** add all five API permissions (`document:read`, `document:write`, `file:read`, `file:create`, `tool:invoke`) to the governance-console request merely to make its sign-in token appear fully permissioned. Those permissions are for the separate protected-operation authorization path: the verified access-token permissions are intersected with delegated scopes and passed into the OPA input. A client that calls `/v1/authorizations` must request only the permission(s) required by its intended action, and the policy must still decide whether that action is allowed. If a future governance-console feature calls a scope-protected API route, add only that feature's minimum required scope and a route-level regression test; do not broaden every dashboard user's token.
+
 For interactive user access tokens, use an Auth0 Post-Login Action to add PACA's namespaced claims. Source tenant membership and privileged roles from administrator-controlled `app_metadata` or another trusted entitlement source, never `user_metadata` or user-editable profile fields. A starting pattern is:
 
 ```javascript
