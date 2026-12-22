@@ -28,7 +28,11 @@ A staged environment patch remains pending with five additions to `paca-migratio
 - `S3_BUCKET`
 - `S3_ENDPOINT`
 
-Values were not inspected or recorded. The live migration-runner command is a read-only runtime audit and explicitly constructs a reduced environment for the child process. Adding backup-storage credentials to this service is inconsistent with least-privilege separation and is not required to clear the production/main revision drift. Do not accept or deploy this patch as-is. Reconcile it through a separately reviewed change plan; do not silently overwrite or combine it with unrelated release changes.
+Values were not inspected or recorded. A separate variable-name inventory also found these pre-existing backup-specific names on the migration service, outside the five-field staged patch: `PACA_BACKUP_AUDIT_ONLY`, `PACA_BACKUP_ENCRYPTION_KEY_HEX`, `PACA_BACKUP_ESCROW_CHALLENGE_HEX`, `PACA_BACKUP_ESCROW_ONLY`, `PACA_BACKUP_ESCROW_PUBLIC_KEY_PEM`, and `PACA_BACKUP_EXPORT_KEY_HEX`. No secret values were read or recorded.
+
+The live Railway start command runs a Python wrapper in the migration service environment and then constructs a reduced environment for the isolated child process. The child allowlist therefore does not prove service-level secret isolation: the parent wrapper is still started with the service's original environment. The direct-script guard proposed in PR #220 cannot detect variables already stripped by this wrapper. The current entrypoint and variable assignments must be corrected together: remove all backup-specific variables from the migration service and replace the wrapper with a reviewed direct invocation of the guarded runtime-audit entrypoint. Do not deploy the staged five-variable patch or claim credential isolation until that has been verified.
+
+Do not accept or deploy this patch as-is. Reconcile it through a separately reviewed change plan; do not silently overwrite or combine it with unrelated release changes.
 
 ## 3. PostgreSQL health and recovery topology
 
