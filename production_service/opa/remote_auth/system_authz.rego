@@ -17,6 +17,12 @@ verified_claims := claims if {
     lower(header.typ) in {"at+jwt", "application/at+jwt"}
     # OPA uses bearer authentication only. Do not downgrade proof-bound tokens.
     not "cnf" in object.keys(claims)
+    # OPA must enforce the same direct-bearer profile as the API gateway.
+    # Token-exchange actor declarations are unsupported until actor roles,
+    # revocation and permit binding are enforced at this boundary too.
+    not "act" in object.keys(claims)
+    not "actor_subject" in object.keys(claims)
+    not has_namespaced_actor_subject(claims)
     claims.iss == data.paca_opa_auth.issuer
     is_string(claims.jti)
     claims.jti != ""
@@ -28,6 +34,12 @@ verified_claims := claims if {
     claims.exp > claims.iat
     claims.exp - claims.iat <= 600
     not_before_valid(claims)
+}
+
+
+has_namespaced_actor_subject(claims) if {
+    some claim_name in object.keys(claims)
+    endswith(claim_name, "/actor_subject")
 }
 
 not_before_valid(claims) if {
