@@ -49,6 +49,7 @@ def signed_token(
         "sub": "alice",
         "tenant_id": "tenant-1",
         "token_use": "access",
+        "client_id": "paca-test-client",
         "roles": ["analyst"],
         "scope": "file:read tool:invoke",
         "tools": ["text.word_count"],
@@ -143,7 +144,7 @@ def test_auth0_permissions_are_bounded_by_delegated_scope(rsa_keys, scope, expec
 
 
 
-@pytest.mark.parametrize("missing_claim", ["sub", "exp", "iat", "iss", "aud", "tenant_id"])
+@pytest.mark.parametrize("missing_claim", ["sub", "exp", "iat", "iss", "aud", "client_id", "jti", "tenant_id"])
 def test_authenticator_requires_identity_claims(rsa_keys, missing_claim):
     private, public = rsa_keys
     auth = JWTAuthenticator(
@@ -161,6 +162,10 @@ def test_authenticator_requires_identity_claims(rsa_keys, missing_claim):
     [
         {"sub": ""},
         {"sub": 42},
+        {"client_id": ""},
+        {"client_id": 7},
+        {"jti": ""},
+        {"jti": 7},
         {"tenant_id": 7},
         {"tenant_id": "   "},
         {"roles": "admin"},
