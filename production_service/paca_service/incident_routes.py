@@ -19,8 +19,15 @@ from .schemas import (
     SecurityIncidentCreateRequest,
     SecurityIncidentUpdateRequest,
 )
-from .serializers import (\n    _security_incident_history_payload,\n    _security_incident_payload,\n)
-from .store import (\n    IncidentContainmentBlocked,\n    IncidentUpdateError,\n    IncidentVersionConflict,\n)
+from .serializers import (
+    _security_incident_history_payload,
+    _security_incident_payload,
+)
+from .store import (
+    IncidentContainmentBlocked,
+    IncidentUpdateError,
+    IncidentVersionConflict,
+)
 
 logger = logging.getLogger("paca_service")
 
@@ -57,13 +64,21 @@ def create_security_incident_router(
             )
         except Exception as exc:
             if getattr(exc, "sqlstate", None) == "23514":
-                raise HTTPException(\n                    status_code=422, detail={"code": "directory_member_not_active"}\n                ) from exc
+                raise HTTPException(
+                    status_code=422, detail={"code": "directory_member_not_active"}
+                ) from exc
             if getattr(exc, "sqlstate", None) == "23503":
-                raise HTTPException(\n                    status_code=404, detail={"code": "incident_reference_not_found"}\n                ) from exc
+                raise HTTPException(
+                    status_code=404, detail={"code": "incident_reference_not_found"}
+                ) from exc
             if getattr(exc, "sqlstate", None) == "23505":
-                raise HTTPException(\n                    status_code=409, detail={"code": "incident_already_exists"}\n                ) from exc
+                raise HTTPException(
+                    status_code=409, detail={"code": "incident_already_exists"}
+                ) from exc
             logger.exception("security incident registration failed")
-            raise HTTPException(\n                status_code=503, detail={"code": "incident_store_unavailable"}\n            ) from exc
+            raise HTTPException(
+                status_code=503, detail={"code": "incident_store_unavailable"}
+            ) from exc
         return _security_incident_payload(row)
 
     @router.get("/v1/incidents")
@@ -84,7 +99,9 @@ def create_security_incident_router(
             )
         except Exception as exc:
             logger.exception("security incident inventory lookup failed")
-            raise HTTPException(\n                status_code=503, detail={"code": "incident_store_unavailable"}\n            ) from exc
+            raise HTTPException(
+                status_code=503, detail={"code": "incident_store_unavailable"}
+            ) from exc
         return {"items": [_security_incident_payload(row) for row in rows], "limit": limit}
 
     @router.get("/v1/incidents/{incident_id}/history")
@@ -109,7 +126,9 @@ def create_security_incident_router(
             raise
         except Exception as exc:
             logger.exception("security incident history lookup failed")
-            raise HTTPException(\n                status_code=503, detail={"code": "incident_store_unavailable"}\n            ) from exc
+            raise HTTPException(
+                status_code=503, detail={"code": "incident_store_unavailable"}
+            ) from exc
         return {"items": [_security_incident_history_payload(row) for row in rows], "limit": limit}
 
     @router.get("/v1/incidents/{incident_id}")
@@ -124,7 +143,9 @@ def create_security_incident_router(
             )
         except Exception as exc:
             logger.exception("security incident lookup failed")
-            raise HTTPException(\n                status_code=503, detail={"code": "incident_store_unavailable"}\n            ) from exc
+            raise HTTPException(
+                status_code=503, detail={"code": "incident_store_unavailable"}
+            ) from exc
         if row is None:
             raise HTTPException(status_code=404, detail={"code": "incident_not_found"})
         return _security_incident_payload(row)
@@ -165,16 +186,24 @@ def create_security_incident_router(
                 rationale=payload.rationale,
             )
         except IncidentVersionConflict as exc:
-            raise HTTPException(\n                status_code=409, detail={"code": "incident_version_conflict"}\n            ) from exc
+            raise HTTPException(
+                status_code=409, detail={"code": "incident_version_conflict"}
+            ) from exc
         except IncidentUpdateError as exc:
-            raise HTTPException(\n                status_code=422, detail={"code": "invalid_incident_update"}\n            ) from exc
+            raise HTTPException(
+                status_code=422, detail={"code": "invalid_incident_update"}
+            ) from exc
         except HTTPException:
             raise
         except Exception as exc:
             if getattr(exc, "sqlstate", None) == "23514":
-                raise HTTPException(\n                    status_code=422, detail={"code": "directory_member_not_active"}\n                ) from exc
+                raise HTTPException(
+                    status_code=422, detail={"code": "directory_member_not_active"}
+                ) from exc
             logger.exception("security incident update failed")
-            raise HTTPException(\n                status_code=503, detail={"code": "incident_store_unavailable"}\n            ) from exc
+            raise HTTPException(
+                status_code=503, detail={"code": "incident_store_unavailable"}
+            ) from exc
         if row is None:
             raise HTTPException(status_code=404, detail={"code": "incident_not_found"})
         return _security_incident_payload(row)
@@ -201,12 +230,18 @@ def create_security_incident_router(
                 status_code=409, detail={"code": "active_execution_in_progress"}
             ) from exc
         except IncidentVersionConflict as exc:
-            raise HTTPException(\n                status_code=409, detail={"code": "incident_version_conflict"}\n            ) from exc
+            raise HTTPException(
+                status_code=409, detail={"code": "incident_version_conflict"}
+            ) from exc
         except IncidentUpdateError as exc:
-            raise HTTPException(\n                status_code=409, detail={"code": "incident_not_eligible_for_containment"}\n            ) from exc
+            raise HTTPException(
+                status_code=409, detail={"code": "incident_not_eligible_for_containment"}
+            ) from exc
         except Exception as exc:
             logger.exception("security incident containment failed")
-            raise HTTPException(\n                status_code=503, detail={"code": "incident_containment_unavailable"}\n            ) from exc
+            raise HTTPException(
+                status_code=503, detail={"code": "incident_containment_unavailable"}
+            ) from exc
         if row is None:
             raise HTTPException(status_code=404, detail={"code": "incident_not_found"})
         return _security_incident_payload(row)
