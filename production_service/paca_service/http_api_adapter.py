@@ -23,6 +23,9 @@ class HttpAPIAdapter(ExecutionAdapter):
 
     _METHODS: ClassVar[frozenset[str]] = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
     _ACTION_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.:-]*$")
+    # HTTP path placeholders are one opaque ASCII path segment. Keep this
+    # restriction local to HTTP routing; other adapters may use broader IDs.
+    _RESOURCE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._~-]{0,255}$")
 
     def __init__(
         self,
@@ -124,7 +127,11 @@ class HttpAPIAdapter(ExecutionAdapter):
 
     def execute(self, request: EffectRequest) -> dict[str, Any]:
         route = self._routes[request.action]
-        if "{resource_id}" in route["path"] and request.resource_id in {".", ".."}:
+        if "{resource_id}" in route["path"] and (
+            not isinstance(request.resource_id, str)
+            or not self._RESOURCE_ID_RE.fullmatch(request.resource_id)
+            or request.resource_id in {".", ".."}
+        ):
             raise EffectRejected("unsafe_upstream_resource_identifier")
         path = route["path"].replace("{resource_id}", quote(request.resource_id, safe=""))
         url = self.base_url + path
