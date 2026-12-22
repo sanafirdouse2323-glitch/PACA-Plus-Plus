@@ -4731,3 +4731,36 @@ def test_internal_monitor_isolates_same_subject_and_rejects_foreign_alert_change
         assert client.patch(path, headers=foreign, json=update).status_code == 404
         assert client.get(path, headers=local).json()["status"] == "open"
         assert client.patch(path, headers=local, json=update).status_code == 200
+
+
+def test_security_incident_router_preserves_openapi_contract():
+    app, _, _, _ = make_client()
+    openapi = app.openapi()
+    expected_routes = {
+        "/v1/incidents": {"get", "post"},
+        "/v1/incidents/{incident_id}": {"get", "patch"},
+        "/v1/incidents/{incident_id}/history": {"get"},
+        "/v1/incidents/{incident_id}/contain": {"post"},
+    }
+    for path, methods in expected_routes.items():
+        assert path in openapi["paths"]
+        assert set(openapi["paths"][path]) == methods
+        for method in methods:
+            operation = openapi["paths"][path][method]
+            assert isinstance(operation.get("operationId"), str)
+            assert operation["operationId"]
+
+    create_schema = openapi["paths"]["/v1/incidents"]["post"]["requestBody"]
+    assert create_schema["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/SecurityIncidentCreateRequest"
+    }
+    update_schema = openapi["paths"]["/v1/incidents/{incident_id}"]["patch"]["requestBody"]
+    assert update_schema["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/SecurityIncidentUpdateRequest"
+    }
+    contain_schema = openapi["paths"][
+        "/v1/incidents/{incident_id}/contain"
+    ]["post"]["requestBody"]
+    assert contain_schema["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/SecurityIncidentContainRequest"
+    }
