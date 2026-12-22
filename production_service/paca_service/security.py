@@ -24,3 +24,20 @@ def canonical_json(value: Any) -> str:
 
 def canonical_digest(value: Any) -> str:
     return hashlib.sha256(canonical_json(value).encode("utf-8")).hexdigest()
+
+
+
+def tool_resource_matches(resource: Any, arguments: Any) -> bool:
+    """Return whether the trusted resource explicitly names the proposed tool."""
+    if not isinstance(resource, dict) or not isinstance(arguments, dict):
+        return False
+    attributes = resource.get("attributes")
+    name = arguments.get("name")
+    return (
+        resource.get("kind") == "tool"
+        and resource.get("status") == "active"
+        and isinstance(attributes, dict)
+        and isinstance(name, str)
+        and bool(name)
+        and attributes.get("tool_name") == name
+    )
