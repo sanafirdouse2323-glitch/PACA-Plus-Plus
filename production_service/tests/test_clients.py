@@ -98,10 +98,6 @@ def test_authenticator_verifies_signature_issuer_audience_and_required_claims(rs
         auth.authenticate(signed_token(private, tenant_id=""))
 
 
-@pytest.mark.parametrize(
-    "token_type",
-    ["at+jwt", "application/at+jwt", "AT+JWT", "APPLICATION/AT+JWT"],
-)
 def test_authenticator_defaults_to_compatibility_oidc_profile_for_keycloak(rsa_keys):
     private, public = rsa_keys
     auth = JWTAuthenticator(
@@ -111,6 +107,10 @@ def test_authenticator_defaults_to_compatibility_oidc_profile_for_keycloak(rsa_k
     assert auth.authenticate(signed_token(private, token_type="JWT")).subject == "alice"
 
 
+@pytest.mark.parametrize(
+    "token_type",
+    ["at+jwt", "application/at+jwt", "AT+JWT", "APPLICATION/AT+JWT"],
+)
 def test_authenticator_accepts_rfc9068_access_token_types(rsa_keys, token_type):
     private, public = rsa_keys
     auth = JWTAuthenticator(
