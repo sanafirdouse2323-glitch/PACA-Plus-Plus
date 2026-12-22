@@ -2,7 +2,7 @@
 
 This service is an OAuth 2.0 resource server: a caller obtains an **access token** from an identity provider and presents it as a bearer token. The optional [console login](README.md#governance-access-and-monitoring) redirects authentication to Auth0. The resource server never exchanges user passwords. It verifies access-token signatures using the configured JWKS endpoint and checks issuer, audience, time claims, and required claims.
 
-The runtime configuration is explicit: `PACA_JWT_ISSUER`, `PACA_JWT_AUDIENCE`, and `PACA_JWT_JWKS_URL`. The bootstrap does not currently discover or dynamically replace these three settings. Obtain the values from the provider's OpenID Connect discovery document, review them, and pin the expected values in deployment configuration.
+The runtime configuration is explicit: `PACA_JWT_ISSUER`, `PACA_JWT_AUDIENCE`, `PACA_JWT_JWKS_URL`, and `PACA_JWT_TOKEN_PROFILE`. The bootstrap does not dynamically discover or replace these values. Obtain the issuer/JWKS values from the provider's OpenID Connect discovery document, review them, and pin the expected values and one token profile in deployment configuration. The supported profiles are `oidc` (the existing RS256 issuer/audience and PACA tenant/token-purpose contract) and `rfc9068` (the stricter RFC 9068 JOSE `typ`, `client_id`, and `jti` requirements). The selected profile is fixed at process startup; a token rejected under one profile is never retried under the other.
 
 ## 1. Discover and configure a real provider
 
