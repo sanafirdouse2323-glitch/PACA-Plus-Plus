@@ -238,6 +238,74 @@ def test_http_adapter_rejects_dot_segment_resource_ids_before_network_request():
     adapter.close()
 
 
+@pytest.mark.parametrize(
+    "resource_id",
+    [
+        "/", "\\\\", "%2f", "%2F", "%2e", "%2E", "%2e%2e", "%252f",
+        "%252e%252e", "\\x00", "\\n", "\\r", "\\x7f", "a/b", "a\\\\b",
+        "a／b", "a⁄b", "a∕b",
+    ],
+)
+def test_http_adapter_rejects_non_segment_resource_ids_before_token_or_network(
+    resource_id, monkeypatch
+):
+    observed = []
+    token_calls = []
+    transport = httpx.MockTransport(
+        lambda req: observed.append(req) or httpx.Response(200, json={"ok": True})
+    )
+    token_provider = ClientCredentialsTokenProvider(
+        "https://identity.example.org/oauth/token",
+        "paca-api-client",
+        "api-client-secret",
+        client=httpx.Client(transport=transport),
+    )
+    monkeypatch.setattr(
+        token_provider, "get_token", lambda: token_calls.append(True) or "token"
+    )
+    adapter = HttpAPIAdapter(
+        "https://internal.example",
+        {"document.read": {"method": "GET", "path": "/v1/documents/{resource_id}", "args_mode": "query"}},
+        timeout_seconds=1,
+        client=httpx.Client(transport=transport),
+        token_provider=token_provider,
+    )
+    try:
+        with pytest.raises(EffectRejected, match="unsafe_upstream_resource_identifier"):
+            adapter.execute(
+                request("document.read", resource_id, {}, {"resource": {"kind": "document"}})
+            )
+        assert token_calls == []
+        assert observed == []
+    finally:
+        adapter.close()
+
+
+@pytest.mark.parametrize("resource_id", ["smoke-file-001", "doc_01.alpha-2", "550e8400-e29b-41d4-a716-446655440000"])
+def test_http_adapter_accepts_documented_ascii_segment_identifier_formats(resource_id):
+    observed = []
+    client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda req: observed.append(req) or httpx.Response(200, json={"ok": True})
+        )
+    )
+    adapter = HttpAPIAdapter(
+        "https://internal.example",
+        {"document.read": {"method": "GET", "path": "/v1/documents/{resource_id}", "args_mode": "query"}},
+        bearer_token="test-service-token",
+        timeout_seconds=1,
+        client=client,
+    )
+    try:
+        assert adapter.execute(
+            request("document.read", resource_id, {}, {"resource": {"kind": "document"}})
+        )["body"] == {"ok": True}
+        assert len(observed) == 1
+        assert observed[0].url.path.endswith("/" + resource_id)
+    finally:
+        adapter.close()
+
+
 def test_http_adapter_rejects_unsafe_route_configuration():
     with pytest.raises(ValueError):
         HttpAPIAdapter(
