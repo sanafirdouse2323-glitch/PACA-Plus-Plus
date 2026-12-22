@@ -6,6 +6,7 @@ from collections.abc import Callable
 from typing import Any
 
 from .adapter_base import EffectOutcomeUnknown, EffectRejected, EffectRequest, ExecutionAdapter
+from .security import tool_resource_matches
 
 
 class ToolRegistryAdapter(ExecutionAdapter):
@@ -34,6 +35,7 @@ class ToolRegistryAdapter(ExecutionAdapter):
             action == "tool.invoke"
             and isinstance(arguments.get("name"), str)
             and arguments["name"] in self._handlers
+            and tool_resource_matches(context.get("resource"), arguments)
         )
 
     def execute(self, request: EffectRequest) -> dict[str, Any]:
@@ -42,6 +44,16 @@ class ToolRegistryAdapter(ExecutionAdapter):
         handler = self._handlers.get(name) if isinstance(name, str) else None
         if handler is None:
             raise EffectRejected("tool_not_registered")
+        resource = request.context.get("resource")
+        if not (
+            request.action == "tool.invoke"
+            and tool_resource_matches(resource, request.arguments)
+            and resource.get("id") == request.resource_id
+            and resource.get("tenant_id") == request.principal.tenant_id
+            and name in request.principal.tools
+            and "tool:invoke" in request.principal.scopes
+        ):
+            raise EffectRejected("tool_resource_or_principal_mismatch")
         if not isinstance(tool_input, dict):
             raise EffectRejected("tool_input_must_be_object")
         result = handler(tool_input, request)
