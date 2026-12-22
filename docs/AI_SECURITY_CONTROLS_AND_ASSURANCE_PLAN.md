@@ -32,17 +32,17 @@ A passing deterministic test proves only the exact code path and inputs executed
 | Input/output data protection | `production_service/paca_service/data_protection.py` applies policy-selected allow/redact/block actions to bounded pattern-based detectors on input and output. Input redaction is applied before OPA/adapter dispatch; output inspection happens before result persistence/release. | Pattern/format heuristics are not semantic DLP, exhaustive classification, multimodal inspection or general prompt-injection detection. |
 | Reference prototype content/agent boundaries | The repository's non-production `prototype/` package contains HMAC-authenticated source provenance, retrieval-time trust/budget filtering, an output boundary, allowlisted tool-call schemas and an inter-agent message boundary that marks accepted messages untrusted. | These are deterministic reference components, not an integrated production RAG/vector service. Retrieval filtering acts on supplied document objects; it does not prove tenant filtering inside a vector database before ranking. Inter-agent transport authentication is supplied by the host, replay tracking is in-memory per boundary instance, and a trust label does not itself enforce instruction/data separation. No semantic prompt-injection guarantee exists. |
 
-## Current hardening candidate
+## Merged bounded DLP detector hardening
 
-The branch `security/ai-data-boundary-hardening-20261219` contains a proposed bounded data-protection improvement:
+PR [#213](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/pull/213), merged on 20 December 2026 as `fffba4dbf1e6df2c47547e237043c5b218cce4c3`, incorporates the bounded detector-hardening work from `security/ai-data-boundary-hardening-20261219` (exact PR head `7af28bbbb26abbb371e29532b7ea65dc3df0f8b4`). The merged changes:
 
-- Create a separate NFKC-normalized detection view and remove selected invisible formatting controls from that view only. Keep original text and map detected spans back to the original source offsets; do not normalize benign values sent to adapters.
-- Apply structured-field handling to numeric phone and SSN values, while preserving the existing numeric payment-card handling. Do not coerce unrelated numeric identifiers into strings.
-- Normalize JSON property names with the same NFKC/invisible-format detection view before credential-field and numeric phone/SSN name matching; preserve the original property spelling in returned data.
-- Enforce one maximum finding budget across the complete nested JSON payload, not only one leaf string at a time.
-- Add regression cases for zero-width email obfuscation, compatibility-form payment-card digits, numeric phone/SSN fields, malformed numeric SSNs and nested-payload finding exhaustion.
+- Build a separate NFKC-normalized detection view and remove selected invisible formatting controls for matching, while mapping detected spans back to original source offsets and preserving benign values.
+- Normalize JSON property names for credential-field and structured numeric-field detection without rewriting returned property spelling.
+- Handle numeric phone and SSN values using named server-defined fields, with validation and without coercing unrelated numeric identifiers.
+- Enforce one 500-finding ceiling across the complete nested JSON payload, including values, keys and structured numeric fields.
+- Add regression cases for zero-width email and credential-field obfuscation, compatibility-form digits, numeric phone/SSN values, malformed numeric SSNs and nested-payload budget exhaustion.
 
-The branch is a candidate, not an accepted control. Its CI result must pass on its exact head and it requires independent review before merge. These tests demonstrate improved detector robustness, not comprehensive DLP.
+The PR record reports all five repository workflow groups and all 12 required main checks passing on the exact PR head. This is evidence for the specified tests only. No independent approving review was recorded; the active ruleset still requires zero approvals, and governance issue [#207](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/issues/207) remains open. The merged work improves selected detector robustness; it is not comprehensive DLP, semantic or multimodal prompt-injection detection, or independent security assurance.
 
 ## AI-specific threat model and control plan
 
