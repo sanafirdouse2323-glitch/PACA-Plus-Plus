@@ -35,7 +35,7 @@ def create_security_incident_router(
     """Build incident routes using the application's existing trusted dependencies."""
     router = APIRouter()
 
-    @app.post("/v1/incidents", status_code=201)
+    @router.post("/v1/incidents", status_code=201)
     def create_security_incident(
         payload: SecurityIncidentCreateRequest,
         request: Request,
@@ -66,7 +66,7 @@ def create_security_incident_router(
             raise HTTPException(status_code=503, detail={"code": "incident_store_unavailable"}) from exc
         return _security_incident_payload(row)
     
-    @app.get("/v1/incidents")
+    @router.get("/v1/incidents")
     def list_security_incidents(
         status: Literal["open", "investigating", "contained", "resolved", "closed"] | None = None,
         application_id: UUID | None = None,
@@ -87,7 +87,7 @@ def create_security_incident_router(
             raise HTTPException(status_code=503, detail={"code": "incident_store_unavailable"}) from exc
         return {"items": [_security_incident_payload(row) for row in rows], "limit": limit}
     
-    @app.get("/v1/incidents/{incident_id}/history")
+    @router.get("/v1/incidents/{incident_id}/history")
     def list_security_incident_history(
         incident_id: UUID,
         limit: int = 100,
@@ -112,7 +112,7 @@ def create_security_incident_router(
             raise HTTPException(status_code=503, detail={"code": "incident_store_unavailable"}) from exc
         return {"items": [_security_incident_history_payload(row) for row in rows], "limit": limit}
     
-    @app.get("/v1/incidents/{incident_id}")
+    @router.get("/v1/incidents/{incident_id}")
     def get_security_incident(
         incident_id: UUID,
         principal: Principal = Depends(current_principal),
@@ -129,7 +129,7 @@ def create_security_incident_router(
             raise HTTPException(status_code=404, detail={"code": "incident_not_found"})
         return _security_incident_payload(row)
     
-    @app.patch("/v1/incidents/{incident_id}")
+    @router.patch("/v1/incidents/{incident_id}")
     def update_security_incident(
         incident_id: UUID,
         payload: SecurityIncidentUpdateRequest,
@@ -179,7 +179,7 @@ def create_security_incident_router(
             raise HTTPException(status_code=404, detail={"code": "incident_not_found"})
         return _security_incident_payload(row)
     
-    @app.post("/v1/incidents/{incident_id}/contain")
+    @router.post("/v1/incidents/{incident_id}/contain")
     def contain_security_incident(
         incident_id: UUID,
         payload: SecurityIncidentContainRequest,
