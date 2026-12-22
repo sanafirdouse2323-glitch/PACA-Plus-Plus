@@ -72,9 +72,9 @@ from .schemas import (
     ExecuteRequest,
     OperationRequest,
     SecurityAlertUpdateRequest,
-    SecurityIncidentContainRequest,
-    SecurityIncidentCreateRequest,
-    SecurityIncidentUpdateRequest,
+    SecurityIncidentContainRequest,  # noqa: F401 - compatibility re-export
+    SecurityIncidentCreateRequest,  # noqa: F401 - compatibility re-export
+    SecurityIncidentUpdateRequest,  # noqa: F401 - compatibility re-export
     TenantDirectoryEnforcementRequest,  # noqa: F401 - compatibility re-export
     TenantDirectoryMemberRequest,  # noqa: F401 - compatibility re-export
 )
@@ -95,8 +95,8 @@ from .serializers import (
     _risk_severity,  # noqa: F401 - compatibility re-export
     _security_alert_history_payload,
     _security_alert_payload,
-    _security_incident_history_payload,
-    _security_incident_payload,
+    _security_incident_history_payload,  # noqa: F401 - compatibility re-export
+    _security_incident_payload,  # noqa: F401 - compatibility re-export
     _with_evidence_counts,
 )
 from .store import (
@@ -104,9 +104,9 @@ from .store import (
     AlertVersionConflict,
     ApplicationTransitionError,
     EnterprisePolicyTransitionError,
-    IncidentContainmentBlocked,
-    IncidentUpdateError,
-    IncidentVersionConflict,
+    IncidentContainmentBlocked,  # noqa: F401 - compatibility re-export
+    IncidentUpdateError,  # noqa: F401 - compatibility re-export
+    IncidentVersionConflict,  # noqa: F401 - compatibility re-export
     RiskUpdateError,
     RiskVersionConflict,
     WorkloadApprovalError,
