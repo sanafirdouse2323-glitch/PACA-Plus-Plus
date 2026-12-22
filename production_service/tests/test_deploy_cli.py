@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
+import sys
 import stat
 from unittest.mock import MagicMock, Mock
 
@@ -304,3 +306,26 @@ def test_compose_does_not_override_checked_env_with_ambient_paca_settings(monkey
     environment = captured.call_args.kwargs["env"]
     assert "PACA_SUBJECT_CUTOFFS_JSON" not in environment
     assert "POSTGRES_PASSWORD" not in environment
+
+def test_deployment_helper_import_does_not_require_pyjwt():
+    script = """
+import importlib.abc
+import sys
+
+class BlockPyJWT(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == "jwt" or fullname.startswith("jwt."):
+            raise ModuleNotFoundError("PyJWT intentionally blocked in this test")
+
+sys.meta_path.insert(0, BlockPyJWT())
+import paca_deploy
+assert callable(paca_deploy.validate_configuration)
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=paca_deploy.SERVICE_DIR,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
