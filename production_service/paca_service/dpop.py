@@ -86,10 +86,11 @@ class DPoPValidator:
                     raise ValueError("noncanonical_encoding")
                 if alg == "RS256" and (not decoded or decoded[0] == 0):
                     raise ValueError("noncanonical_rsa_integer")
-            if alg == "ES256":
-                if any(len(base64.urlsafe_b64decode(public_jwk[n] + "=")) != 32
-                       for n in ("x", "y")):
-                    raise ValueError("invalid_ec_coordinate")
+            if alg == "ES256" and any(
+                len(base64.urlsafe_b64decode(public_jwk[n] + "=")) != 32
+                for n in ("x", "y")
+            ):
+                raise ValueError("invalid_ec_coordinate")
             canonical = json.dumps(public_jwk, sort_keys=True, separators=(",", ":"))
             key = key_parser.from_jwk(canonical)
             if alg == "RS256" and not 2048 <= key.key_size <= 4096:
@@ -210,7 +211,7 @@ class DPoPValidator:
         expires_at = math.ceil(payload["iat"] + self.max_clock_skew_seconds) + 1
         try:
             admitted = consume_replay(jkt, payload["jti"], expires_at)
-        except Exception:
+        except Exception:  # noqa: BLE001 - fail closed for any ordinary replay-store failure.
             raise DPoPVerificationError("dpop_replay_store_unavailable") from None
         if admitted is not True:
             raise DPoPVerificationError("dpop_replayed_proof")
