@@ -2,6 +2,10 @@
 
 Scope is sanafirdouse2323-glitch/PACA-Plus-Plus, Railway paca-plus-plus-prototype, production. The gateway enforces OPA decisions. Applications and workloads are the core scope. Agent adapters are optional. The eight domains below group responsibilities within the existing six stages.
 
+## 22 December 2026 · live production evidence
+
+The read-only live reconciliation is recorded in [Production evidence — 22 December 2026](PRODUCTION_EVIDENCE_2026-12-22.md). It supersedes earlier dated Railway snapshots for the live state observed on 22 December. It does not approve deployment, migration, backup namespace changes or sensitive production use.
+
 ## 17 December 2026 · deployment reconciliation
 
 After the treatment exercise, the saved Railway pins and successful deployments for the API, OPA, migration runner and backup runner matched `ff45b71b88e2ee07589c45ee9e8b7734ae1d02d6`. The API passed enforcement readiness. Pre-deployment checks exercised synthetic two-way database isolation with rollback and OPA denial. The migration runner reported migrations disabled. These checks do not establish live isolation between two independently authenticated tenants or revocation for an approved workload.
