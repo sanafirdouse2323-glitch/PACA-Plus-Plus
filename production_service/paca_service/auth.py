@@ -97,10 +97,10 @@ class JWTAuthenticator:
         if not isinstance(token, str) or not token or len(token) > 16384:
             raise AuthenticationError("invalid_bearer_token")
         try:
-            # Read the JOSE header before verification, but do not trust it until
-            # jwt.decode has verified the signature and the issuer/audience claims.
-            header = jwt.get_unverified_header(token)
             signing_key = self.jwks_client.get_signing_key_from_jwt(token)
+            # Read the JOSE header only after the JWKS lookup. It remains
+            # untrusted until jwt.decode verifies signature and issuer/audience.
+            header = jwt.get_unverified_header(token)
             required_claims = ["sub", "exp", "iat", "iss", "aud"]
             if self.token_profile == "rfc9068":
                 required_claims.extend(["client_id", "jti"])
