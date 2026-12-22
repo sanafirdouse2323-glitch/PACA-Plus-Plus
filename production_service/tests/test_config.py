@@ -205,6 +205,20 @@ def test_tenant_context_key_id_is_strictly_validated():
         Settings.from_env(base_env(PACA_TENANT_CONTEXT_KEY_ID="bad key id"))
 
 
+def test_jwt_token_profile_is_explicit_and_defaults_to_oidc_compatibility():
+    default = Settings.from_env(base_env())
+    assert default.jwt_token_profile == "oidc"
+
+    strict = Settings.from_env(base_env(PACA_JWT_TOKEN_PROFILE="rfc9068"))
+    assert strict.jwt_token_profile == "rfc9068"
+
+
+@pytest.mark.parametrize("profile", ["", "auth0", "jwt", "RFC9068-invalid"])
+def test_unknown_jwt_token_profile_is_rejected(profile):
+    with pytest.raises(ConfigurationError, match="PACA_JWT_TOKEN_PROFILE"):
+        Settings.from_env(base_env(PACA_JWT_TOKEN_PROFILE=profile))
+
+
 def test_access_token_purpose_claim_is_configurable_and_defaults_to_access():
     settings = Settings.from_env(base_env())
     assert settings.jwt_token_use_claim == "token_use"
