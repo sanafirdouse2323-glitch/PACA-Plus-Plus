@@ -106,7 +106,7 @@ def test_dashboard_login_restricts_the_issuer_and_escapes_configuration(monkeypa
     assert "client_secret" not in response.text
     assert "sessionStorage" not in response.text
     assert "localStorage" not in response.text
- 
+
 def test_governance_login_requests_identity_scopes_without_action_permissions():
     html = files("paca_service").joinpath("governance.html").read_text(encoding="utf-8")
     assert 'audience: config.audience, scope: "openid profile",' in html
