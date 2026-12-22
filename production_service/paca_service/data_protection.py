@@ -359,25 +359,14 @@ def _matches(text: str) -> list[_Match]:
             span_start, span_end = original_span(match.start(), match.end())
             found.append(_Match(span_start, span_end, "phone", span_start, span_end))
 
-    # Prefer credential/card/PAN/email spans if detector candidates overlap.
-    priority = {
-        "private_key": 0,
-        "credential": 1,
-        "cloud_key": 2,
-        "payment_card": 3,
-        "pan": 4,
-        "iban": 5,
-        "ssn": 6,
-        "email": 7,
-        "phone": 8,
-    }
-    found.sort(key=lambda item: (item.start, priority[item.detector], -(item.end - item.start)))
-    selected: list[_Match] = []
-    for candidate in found:
-        if selected and candidate.start < selected[-1].end:
-            continue
-        selected.append(candidate)
-    return selected
+    # Do not discard overlapping matches before evaluating policy. A
+    # detector with an allow/redact rule must not hide a different detector
+    # whose rule requires blocking, and optional detectors must not mask
+    # configured detectors. Deduplicate identical candidates only.
+    unique = {(item.detector, item.value_start, item.value_end): item for item in found}
+    return sorted(unique.values(), key=lambda item: (
+        item.value_start, item.value_end, item.detector
+    ))
 
 
 def _transform_string(
@@ -408,7 +397,7 @@ def _transform_string(
             blocked = True
         elif action == "redact":
             replacements.append(
-                (match.value_start, match.value_end, f"[REDACTED:{match.detector.upper()}]")
+                (match.value_start, match.value_end, match.detector)
             )
 
     findings = [
@@ -423,10 +412,32 @@ def _transform_string(
     if blocked:
         return text, findings, 0, True
 
+    # Resolve overlaps only after every configured policy action has been
+    # evaluated. Union overlapping redaction spans so no substring leaks
+    # and no replacement is applied using stale offsets.
+    priority = {
+        "private_key": 0, "credential": 1, "cloud_key": 2,
+        "payment_card": 3, "pan": 4, "iban": 5, "ssn": 6,
+        "email": 7, "phone": 8,
+    }
+    merged: list[tuple[int, int, str]] = []
+    for start, end, detector in sorted(
+        replacements, key=lambda item: (item[0], item[1], priority[item[2]])
+    ):
+        if merged and start < merged[-1][1]:
+            previous_start, previous_end, previous_detector = merged[-1]
+            preferred = min(
+                previous_detector, detector,
+                key=lambda detector: priority[detector],
+            )
+            merged[-1] = (previous_start, max(previous_end, end), preferred)
+        else:
+            merged.append((start, end, detector))
+
     result = text
-    for start, end, replacement in reversed(replacements):
-        result = result[:start] + replacement + result[end:]
-    return result, findings, len(replacements), False
+    for start, end, detector in reversed(merged):
+        result = result[:start] + f"[REDACTED:{detector.upper()}]" + result[end:]
+    return result, findings, len(merged), False
 
 
 def _consume_findings(findings: list[dict[str, Any]], budget: list[int]) -> None:
