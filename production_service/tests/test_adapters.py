@@ -215,6 +215,29 @@ def test_http_adapter_never_follows_redirects_and_classifies_uncertain_effects()
             request("document.update", "doc-1", {"name": "x"}, {"resource": {"kind": "document"}})
         )
     adapter.close()
+def test_http_adapter_rejects_dot_segment_resource_ids_before_network_request():
+    observed = []
+    client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda req: observed.append(req) or httpx.Response(200, json={"ok": True})
+        )
+    )
+    adapter = HttpAPIAdapter(
+        "https://internal.example",
+        {"document.read": {"method": "GET", "path": "/v1/documents/{resource_id}", "args_mode": "query"}},
+        bearer_token="test-service-token",
+        timeout_seconds=1,
+        client=client,
+    )
+    for resource_id in (".", ".."):
+        with pytest.raises(EffectRejected, match="unsafe_upstream_resource_identifier"):
+            adapter.execute(
+                request("document.read", resource_id, {}, {"resource": {"kind": "document"}})
+            )
+    assert observed == []
+    adapter.close()
+
+
 def test_http_adapter_rejects_unsafe_route_configuration():
     with pytest.raises(ValueError):
         HttpAPIAdapter(
