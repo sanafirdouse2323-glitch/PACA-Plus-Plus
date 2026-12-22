@@ -429,3 +429,31 @@ def test_unconfigured_optional_detector_does_not_hide_configured_redaction(chann
     assert result.outcome == "redact"
     assert result.value == {"body": "password=[REDACTED:CREDENTIAL]"}
     assert not any(item["detector"] == "cloud_key" for item in result.findings)
+
+
+@pytest.mark.parametrize("channel", ["input", "output"])
+@pytest.mark.parametrize("payload", [
+    {"password": "example@example.test"},
+    {"credentials": {"contact": "example@example.test"}},
+])
+def test_credential_field_redaction_cannot_mask_blocked_child(channel, payload):
+    result = inspect_and_transform(
+        policy(credential="redact", email="block"), payload,
+        channel=channel, action="file.read",
+    )
+    assert result.outcome == "block"
+    assert result.value is None
+    assert any(item["detector"] == "email" and item["action"] == "block"
+               for item in result.findings)
+    assert "example@example.test" not in repr(result.audit_summary(channel=channel))
+
+
+def test_named_credential_redaction_retains_one_marker_if_children_are_permitted():
+    result = inspect_and_transform(
+        policy(credential="redact", email="allow"),
+        {"credentials": {"contact": "example@example.test", "secret": "opaque"}},
+        channel="output", action="file.read",
+    )
+    assert result.outcome == "redact"
+    assert result.value == {"credentials": "[REDACTED:CREDENTIAL]"}
+    assert result.changed_values == 1
