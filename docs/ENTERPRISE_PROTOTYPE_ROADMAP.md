@@ -1,5 +1,8 @@
 # PACA++ Enterprise AI Security — Prototype Scope and Completion Roadmap
 
+> **22 December 2026 · current reconciliation:** GitHub `main` is `1fd65857ed8b4e3970d4655be839b17b290412cf`; its seven latest workflow runs passed. PR #213's bounded DLP detector hardening and PRs #215–#218 are merged. The live Railway production services still run `03229380b301880464895a0cfde6f22119fe7c4c`, seven commits behind `main`; a five-field staged migration-runner patch adds backup-storage variables and must not be deployed as-is. See [22 December production evidence](PRODUCTION_EVIDENCE_2026-12-22.md). The seven core capabilities remain demonstrated only within the bounded prototype scope; the broader 14 composite enterprise gates remain 0/14 fully verified. Independent security review, production/main reconciliation and full enterprise acceptance are still open.
+
+
 > **17 December 2026** — [Current verification record](ENTERPRISE_CONTROLS.md) supersedes older deployment snapshots. Release 658e20d demonstrated synthetic application registration, risk recording and populated recovery. Application approval remains pending.
 
 > **16 December 2026 · Evidence baseline** — The production prototype at `4b9b2791a9f7b627cc4c975f36738885a5fe9d31` supersedes the deployment observations dated 15 December. The API and OPA were online. Backup and migration runner deployments succeeded. The latest migration preflight had writes disabled. Historical maintenance, failed OPA and pending patch references below describe earlier observations. See the [control matrix and verification record](ENTERPRISE_CONTROLS.md) for acceptance limits. Agent adapters remain optional.
