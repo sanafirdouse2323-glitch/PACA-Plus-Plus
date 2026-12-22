@@ -83,12 +83,14 @@ The next safe sequence is:
 
 This section supersedes the variable-inventory statements in Section 3 above where they conflict with the later read-only Railway observation.
 
-The live production migration-runner variable-name inventory contains all of the following names (values were redacted and were not inspected):
+A fresh `list_variables` call and the service description both returned the following names, with values redacted:
 
 - AWS/S3: `AWS_ACCESS_KEY_ID`, `AWS_DEFAULT_REGION`, `AWS_SECRET_ACCESS_KEY`, `S3_BUCKET`, `S3_ENDPOINT`.
 - Backup-specific: `PACA_BACKUP_AUDIT_ONLY`, `PACA_BACKUP_ENCRYPTION_KEY_HEX`, `PACA_BACKUP_ESCROW_CHALLENGE_HEX`, `PACA_BACKUP_ESCROW_ONLY`, `PACA_BACKUP_ESCROW_PUBLIC_KEY_PEM`, `PACA_BACKUP_EXPORT_KEY_HEX`.
 
-The staged patch `96e7b96b-a226-4a70-ab3a-47ee0db4f388` remains `STAGED` and lists the same five AWS/S3 names. Since those five names are already present in the live inventory, the patch must be described as pending set/update operations for existing names—not as proof that the names are absent from the live service, and not as removals. The patch must remain unaccepted; it does not remediate credential isolation.
+**Important reconciliation:** the service is reported as `live-with-staged-changes`. The explicit staged-change diff for patch `96e7b96b-a226-4a70-ab3a-47ee0db4f388` labels all five AWS/S3 entries as `added` with an empty `from` value and redacted `to` value. Therefore the returned name inventory does not, by itself, establish that those five AWS/S3 names exist in the live (pre-patch) service; the list may reflect the staged/effective service view. Treat the five AWS/S3 names as **unresolved live-versus-staged state**, not as confirmed live and not as confirmed absent, until a live-only inventory is obtained after the staged patch is safely withdrawn. The six `PACA_BACKUP_*` names are not among the five staged changes and remain present in the returned service inventory; their live presence should still be rechecked after patch withdrawal.
+
+The staged patch remains `STAGED` and must not be accepted. It does not remediate credential isolation.
 
 The live migration start command still runs a Python parent wrapper with the full service environment, then builds an allowlisted environment for the child process. The current `main` helper contains `_reject_backup_environment` and tests exercise direct entrypoint rejection, but the deployed service is still on source `03229380b301880464895a0cfde6f22119fe7c4c` and its wrapper filters forbidden names before the child receives them. Thus neither the merged code guard nor the child allowlist establishes service-level isolation for the current deployment.
 
