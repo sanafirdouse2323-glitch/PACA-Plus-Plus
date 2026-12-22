@@ -39,6 +39,7 @@ def test_environment_generation_uses_independent_secrets_and_repository_policy(m
     assert values["PACA_JWT_ISSUER"] == "https://id.example.test/realms/paca"
     assert values["PACA_JWT_JWKS_URL"] == "https://id.example.test/realms/paca/keys"
     assert values["PACA_JWT_AUDIENCE"] == "paca-api"
+    assert values["PACA_JWT_TOKEN_PROFILE"] == "oidc"
     assert values["PACA_EXPECTED_POLICY_REVISION"] == paca_deploy.verify_policy_revision()
 
 
