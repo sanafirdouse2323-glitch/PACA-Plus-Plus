@@ -4732,6 +4732,7 @@ def test_internal_monitor_isolates_same_subject_and_rejects_foreign_alert_change
         assert client.get(path, headers=local).json()["status"] == "open"
         assert client.patch(path, headers=local, json=update).status_code == 200
 
+
 def test_security_incident_router_preserves_openapi_contract():
     app, _, _, _ = make_client()
     openapi = app.openapi()
