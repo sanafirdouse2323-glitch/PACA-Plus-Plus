@@ -3,10 +3,12 @@ const assert = require("node:assert/strict");
 const { onExecuteCredentialsExchange } = require("./credentials-exchange.js");
 const audience = "https://paca.test/api";
 const ns = "https://paca.test/claims";
+const opaAudience = "https://paca.test/opa";
 
 function event(clientId = "client-a", tenant = "tenant-a", workload = "workload-a") {
   return {
-    secrets: { PACA_API_AUDIENCE: audience, PACA_CLAIM_NAMESPACE: ns },
+    configuration: { PACA_API_AUDIENCE: audience },
+    secrets: { PACA_CLAIM_NAMESPACE: ns },
     resource_server: { identifier: audience },
     client: { client_id: clientId, is_first_party: true, metadata: {
       paca_enabled: "true", paca_tenant_id: tenant,
@@ -38,14 +40,48 @@ test("approved clients have distinct tenant and workload claims", async () => {
   assert.deepEqual(a.claims[ns + "/tools"], []);
 });
 test("OPA and unrelated audiences receive no PACA identity claims", async () => {
-  for (const identifier of ["https://paca.test/opa", "https://other.test/api"]) {
+  for (const identifier of [opaAudience, "https://other.test/api"]) {
     const e = event();
     e.resource_server.identifier = identifier;
     delete e.client.metadata;
     assert.deepEqual(await run(e), { claims: {}, denials: [] });
   }
 });
-test("missing, disabled and malformed workload metadata fail closed", async () => {
+test("missing or invalid PACA audience configuration never denies unrelated audiences", async () => {
+  for (const identifier of [opaAudience, "https://other.test/api"]) {
+    for (const mutate of [
+      e => delete e.configuration.PACA_API_AUDIENCE,
+      e => { e.configuration.PACA_API_AUDIENCE = "not-a-https-identifier"; },
+      e => { e.configuration.PACA_API_AUDIENCE = ""; },
+    ]) {
+      const e = event();
+      e.resource_server.identifier = identifier;
+      mutate(e);
+      delete e.client.metadata;
+      assert.deepEqual(await run(e), { claims: {}, denials: [] });
+    }
+  }
+});
+test("missing or invalid PACA audience configuration emits no identity claims", async () => {
+  for (const mutate of [
+    e => delete e.configuration.PACA_API_AUDIENCE,
+    e => { e.configuration.PACA_API_AUDIENCE = "not-a-https-identifier"; },
+    e => { e.configuration.PACA_API_AUDIENCE = "https://other.test/api"; },
+  ]) {
+    const e = event();
+    mutate(e);
+    const r = await run(e);
+    assert.deepEqual(r, { claims: {}, denials: [] });
+    // The PACA gateway separately requires tenant_id and token_use claims.
+  }
+});
+test("missing resource-server identity does not deny unrelated M2M exchanges", async () => {
+  const e = event();
+  delete e.resource_server;
+  delete e.secrets.PACA_CLAIM_NAMESPACE;
+  assert.deepEqual(await run(e), { claims: {}, denials: [] });
+});
+test("missing, disabled and malformed workload metadata fail closed for PACA", async () => {
   for (const mutate of [
     e => delete e.client.metadata,
     e => delete e.client.client_id,
@@ -57,7 +93,7 @@ test("missing, disabled and malformed workload metadata fail closed", async () =
     e => e.client.metadata.paca_workload_id = "",
     e => e.client.metadata.paca_department_id = "x".repeat(129),
     e => e.client.metadata.paca_tenant_id = "x".repeat(65),
-    e => delete e.secrets.PACA_API_AUDIENCE,
+    e => delete e.secrets.PACA_CLAIM_NAMESPACE,
     e => e.secrets.PACA_CLAIM_NAMESPACE = ns + "/",
   ]) {
     const e = event();
