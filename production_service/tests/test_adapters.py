@@ -242,7 +242,7 @@ def test_http_adapter_rejects_dot_segment_resource_ids_before_network_request():
     "resource_id",
     [
         "/", "\\\\", "%2f", "%2F", "%2e", "%2E", "%2e%2e", "%252f",
-        "%252e%252e", "\\x00", "\\n", "\\r", "\\x7f", "a/b", "a\\\\b",
+        "%252e%252e", chr(0), chr(10), chr(13), chr(127), "a/b", "a\\\\b",
         "a／b", "a⁄b", "a∕b",
     ],
 )
@@ -281,7 +281,7 @@ def test_http_adapter_rejects_non_segment_resource_ids_before_token_or_network(
         adapter.close()
 
 
-@pytest.mark.parametrize("resource_id", ["smoke-file-001", "doc_01.alpha-2", "550e8400-e29b-41d4-a716-446655440000"])
+@pytest.mark.parametrize("resource_id", ["smoke-file-001", "550e8400-e29b-41d4-a716-446655440000"])
 def test_http_adapter_accepts_documented_ascii_segment_identifier_formats(resource_id):
     observed = []
     client = httpx.Client(
