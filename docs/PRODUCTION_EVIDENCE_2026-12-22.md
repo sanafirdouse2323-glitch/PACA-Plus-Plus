@@ -2,7 +2,7 @@
 
 **Scope:** `sanafirdouse2323-glitch/PACA-Plus-Plus`, Railway project `paca-plus-plus-prototype`, production environment. This record is a read-only operational reconciliation, not an independent audit, penetration test, certification, migration approval or production release approval.
 
-**Inspection window:** 22 December 2026, approximately 02:03 UTC. No Railway settings, variables, databases, backups, deployments or GitHub repository files were changed during the inspection.
+**Inspection window:** 22 December 2026, approximately 02:23 UTC. The evidence was extended after the initial snapshot to include the actual Railway service-variable inventory, live entrypoint and pre-deploy checks. No Railway settings, variables, databases, backups, deployments or GitHub repository files were changed during the inspection.
 
 ## 1. Railway service and deployment state
 
@@ -62,6 +62,14 @@ The 8 December legacy archive without a sidecar remains the documented exception
 
 - API: no new high-severity runtime error or exception records were found in the inspected 24-hour window. Lifecycle/shutdown messages were tagged as errors by the log source but their message content was informational.
 - OPA: three isolated TLS handshake EOF records were observed, with no accompanying evidence of a high-severity runtime failure. Ordinary authorization denials are not escalated.
+
+### API and OPA pre-deploy evidence
+
+The live API service's pre-deploy check emitted `PACA_CONFIG_OK True True`, confirming that AI application registry enforcement and enterprise-policy enforcement were enabled in that deployment's loaded settings. It also emitted `PACA_SYNTHETIC_OPA [True, False, False, False, False]` and `PACA_OPA_DENY_OK` for the named synthetic positive/negative policy probes. The same pre-deploy run emitted `PACA_COMPONENT_BOUNDARIES_OK` and `PACA_TWO_WAY_TENANT_ROLLBACK_OK`.
+
+The live OPA service has no public service domain and is reached through Railway private networking. Its deployed image is the authenticated OPA Dockerfile, whose entrypoint configures TLS, token authentication and default-deny API authorization. The API service has OAuth client-credentials configuration names and a TLS CA setting. OPA logs show successful HTTP 200 decision requests from the private API service during the inspection.
+
+These are meaningful deployment and synthetic pre-deploy checks. They do not prove an independently authenticated two-customer tenant test, live revocation latency, external adapter effect mediation, host-level no-bypass, or a negative anonymous OPA request from the public internet. The OPA handshake EOF records remain operational observations, not by themselves evidence of an authorization bypass.
 
 ## 6. GitHub release and governance evidence
 
