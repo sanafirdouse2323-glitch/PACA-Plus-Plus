@@ -2,6 +2,9 @@
 
 > Dates, commit IDs and deployment observations below describe historical checks. Before applying changes, compare the saved source pins and active deployments for the API, OPA, migration runner and backup runner with the approved release. Check the backup schedule and restore evidence separately.
 
+> **22 December 2026 · current live recheck:** GitHub `main` is `1fd65857ed8b4e3970d4655be839b17b290412cf`; Railway API, OPA, migration and backup services remain on `03229380b301880464895a0cfde6f22119fe7c4c`. The API's pre-deploy checks reported both application-registry and enterprise-policy enforcement enabled, synthetic OPA allow/deny checks passed, and a two-way synthetic tenant rollback check passed. OPA is private-network-only and uses its authenticated TLS image. The migration service nevertheless has pre-existing `PACA_BACKUP_*` variables and a wrapper that filters them only before the child process; service-level secret isolation is not established. The staged AWS/S3 additions must not be deployed. See [22 December production evidence](PRODUCTION_EVIDENCE_2026-12-22.md).
+
+
 > **17 December 2026** — [Current verification record](ENTERPRISE_CONTROLS.md) supersedes older deployment snapshots. Release 658e20d demonstrated synthetic application registration, risk recording and populated recovery. Application approval remains pending.
 
 > **16 December 2026 · Evidence baseline** — The production prototype at `4b9b2791a9f7b627cc4c975f36738885a5fe9d31` supersedes the deployment observations dated 15 December. The API and OPA were online. Backup and migration runner deployments succeeded. The latest migration preflight had writes disabled. Historical maintenance, failed OPA and pending patch references below describe earlier observations. See the [control matrix and verification record](ENTERPRISE_CONTROLS.md) for acceptance limits. Agent adapters remain optional.
