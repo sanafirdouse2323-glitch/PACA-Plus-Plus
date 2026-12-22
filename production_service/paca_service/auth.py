@@ -93,6 +93,9 @@ class JWTAuthenticator:
         if not isinstance(token, str) or not token or len(token) > 16384:
             raise AuthenticationError("invalid_bearer_token")
         try:
+            # Read the JOSE header before verification, but do not trust it until
+            # jwt.decode has verified the signature and the issuer/audience claims.
+            header = jwt.get_unverified_header(token)
             signing_key = self.jwks_client.get_signing_key_from_jwt(token)
             claims = jwt.decode(
                 token,
@@ -109,6 +112,11 @@ class JWTAuthenticator:
             raise IdentityProviderUnavailable("jwks_unavailable") from exc
         except (InvalidTokenError, PyJWKClientError, TypeError, ValueError) as exc:
             raise AuthenticationError("invalid_bearer_token") from exc
+
+        # RFC 9068 access tokens use an explicit access-token media type. The
+        # gateway accepts the same two spellings as the OPA authorization hook.
+        if header.get("typ") not in ("at+jwt", "application/at+jwt"):
+            raise AuthenticationError("invalid_access_token_type")
 
         token_use = self._claim(claims, self.token_use_claim)
         if token_use != self.expected_token_use:
