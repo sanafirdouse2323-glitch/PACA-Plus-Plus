@@ -115,7 +115,10 @@ class JWTAuthenticator:
 
         # RFC 9068 access tokens use an explicit access-token media type. The
         # gateway accepts the same two spellings as the OPA authorization hook.
-        if header.get("typ") not in ("at+jwt", "application/at+jwt"):
+        token_type = header.get("typ")
+        if not isinstance(token_type, str) or token_type.lower() not in (
+            "at+jwt", "application/at+jwt"
+        ):
             raise AuthenticationError("invalid_access_token_type")
 
         token_use = self._claim(claims, self.token_use_claim)
