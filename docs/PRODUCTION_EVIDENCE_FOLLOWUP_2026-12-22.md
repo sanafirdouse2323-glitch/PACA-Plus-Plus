@@ -78,3 +78,18 @@ The next safe sequence is:
 6. Only then execute a controlled deployment with pre/post checks, exact commit verification, rollback rehearsal and fresh isolated restore.
 
 **No world-leading or production-grade claim is justified yet.** The current evidence supports a functional bounded enterprise AI security prototype with meaningful automated checks and selected live operational evidence, alongside explicit unresolved deployment and assurance gates.
+
+## 22 December late live recheck — migration inventory correction
+
+This section supersedes the variable-inventory statements in Section 3 above where they conflict with the later read-only Railway observation.
+
+The live production migration-runner variable-name inventory contains all of the following names (values were redacted and were not inspected):
+
+- AWS/S3: `AWS_ACCESS_KEY_ID`, `AWS_DEFAULT_REGION`, `AWS_SECRET_ACCESS_KEY`, `S3_BUCKET`, `S3_ENDPOINT`.
+- Backup-specific: `PACA_BACKUP_AUDIT_ONLY`, `PACA_BACKUP_ENCRYPTION_KEY_HEX`, `PACA_BACKUP_ESCROW_CHALLENGE_HEX`, `PACA_BACKUP_ESCROW_ONLY`, `PACA_BACKUP_ESCROW_PUBLIC_KEY_PEM`, `PACA_BACKUP_EXPORT_KEY_HEX`.
+
+The staged patch `96e7b96b-a226-4a70-ab3a-47ee0db4f388` remains `STAGED` and lists the same five AWS/S3 names. Since those five names are already present in the live inventory, the patch must be described as pending set/update operations for existing names—not as proof that the names are absent from the live service, and not as removals. The patch must remain unaccepted; it does not remediate credential isolation.
+
+The live migration start command still runs a Python parent wrapper with the full service environment, then builds an allowlisted environment for the child process. The current `main` helper contains `_reject_backup_environment` and tests exercise direct entrypoint rejection, but the deployed service is still on source `03229380b301880464895a0cfde6f22119fe7c4c` and its wrapper filters forbidden names before the child receives them. Thus neither the merged code guard nor the child allowlist establishes service-level isolation for the current deployment.
+
+No secret values were read, copied, logged or changed. No migration-service variable was deleted, blanked or overwritten. No staged patch was accepted or discarded, and no Railway service configuration, deployment, database, backup or object-storage state was changed. The available connected Railway variable actions expose listing and setting but no supported deletion/unset operation or staged-patch discard action. Credential isolation remains open pending an authorised Railway variable-management path and separately reviewed entrypoint change.
