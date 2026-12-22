@@ -4835,7 +4835,7 @@ def test_tool_invoke_is_resource_bound_through_full_authorize_execute_path():
                 "arguments": arguments,
             },
         )
-        assert changed_resource.status_code == 409
+        assert changed_resource.status_code == 404
         assert calls == []
 
         store.resources[("tenant-1", "tool-resource")] = dict(resource)
