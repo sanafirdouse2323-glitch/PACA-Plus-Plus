@@ -124,6 +124,8 @@ class HttpAPIAdapter(ExecutionAdapter):
 
     def execute(self, request: EffectRequest) -> dict[str, Any]:
         route = self._routes[request.action]
+        if "{resource_id}" in route["path"] and request.resource_id in {".", ".."}:
+            raise EffectRejected("unsafe_upstream_resource_identifier")
         path = route["path"].replace("{resource_id}", quote(request.resource_id, safe=""))
         url = self.base_url + path
         headers = {
