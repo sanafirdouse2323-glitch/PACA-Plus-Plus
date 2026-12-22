@@ -88,3 +88,10 @@ These are meaningful deployment and synthetic pre-deploy checks. They do not pro
 **Do not promote the current GitHub `main` revision to Railway production on the strength of green CI alone.** First resolve the staged migration-runner credential patch, complete a release-specific source/configuration diff, validate the exact candidate in an isolated environment, and obtain independent security review. Then run the approved deployment with pre-deployment and post-deployment checks, verify the actual deployed commit and policy revision, and rehearse rollback and recovery.
 
 Open evidence gaps include production/main revision alignment, the unsafe staged credential additions, independent approving review, release artifact publication, and the disabled PITR/absent database backup schedule. The current backup runner and isolated restore evidence are positive operational evidence but do not close those gaps.
+
+
+## Follow-up source-baseline and runtime-log reconciliation — 22 December 2026, 07:20 UTC
+
+This follow-up supersedes the earlier main-branch source pin in Sections 1 and 6 above. Current GitHub `main` is `19a47e059ed57d56df08a4f5cf3fb80f826c8cd4`; the Railway application services remain on `03229380b301880464895a0cfde6f22119fe7c4c`. A fresh GitHub comparison reports main eight commits ahead and zero behind. This remains release drift, not a deployment approval. The earlier `1fd65857ed8b4e3970d4655be839b17b290412cf` / seven-commits-ahead values describe an earlier source snapshot and are superseded.
+
+A one-hour read-only Railway log query ending 2026-12-22 07:20 UTC returned repeated OPA request/response records and API `policy_decision_denied` and `internal_monitor_ok` records. Exact-level error queries for API and OPA returned no rows in that one-hour window. These logs were not correlated into complete authorization traces; they do not establish that every denial was expected or that all protected actions were correctly authorized. Railway variable values were redacted, so the exact API expected-policy revision was not independently read back in this inspection.
