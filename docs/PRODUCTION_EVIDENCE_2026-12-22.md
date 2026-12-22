@@ -63,6 +63,10 @@ The 8 December legacy archive without a sidecar remains the documented exception
 - API: no new high-severity runtime error or exception records were found in the inspected 24-hour window. Lifecycle/shutdown messages were tagged as errors by the log source but their message content was informational.
 - OPA: three isolated TLS handshake EOF records were observed, with no accompanying evidence of a high-severity runtime failure. Ordinary authorization denials are not escalated.
 
+### Monitoring and alert delivery
+
+The live Railway monitor inventory is empty and the project webhook inventory is empty. The dashboard contains 25 `RAILQL_ITEM` query panels, but none has an attached native monitor. Therefore the dashboards provide investigation visibility, not threshold-based alerting or tested notification delivery. The scheduled ChatGPT-side recovery watcher, if enabled, is not a substitute for a native Railway monitor and an independently tested on-call route.
+
 ### API and OPA pre-deploy evidence
 
 The live API service's pre-deploy check emitted `PACA_CONFIG_OK True True`, confirming that AI application registry enforcement and enterprise-policy enforcement were enabled in that deployment's loaded settings. It also emitted `PACA_SYNTHETIC_OPA [True, False, False, False, False]` and `PACA_OPA_DENY_OK` for the named synthetic positive/negative policy probes. The same pre-deploy run emitted `PACA_COMPONENT_BOUNDARIES_OK` and `PACA_TWO_WAY_TENANT_ROLLBACK_OK`.
