@@ -151,3 +151,10 @@ No namespace variables or backup credentials were changed during this inspection
 The absence of native Railway monitors on the current plan and the lack of an independently tested notification route remain operational assurance gaps. Do not upgrade the Railway plan as part of this work.
 
 **Release status: NOT APPROVED.** CI is green for the three listed PR heads, but independent review, migration credential isolation, source/deployment reconciliation and recovery/monitoring assurance remain open.
+
+
+## 8. Follow-up CI confirmation for this reconciliation PR
+
+A later exact-head recheck confirmed that this documentation PR itself also completed its GitHub Actions validation. At head `9dbb51ba1b1784e7b9e18f8fe2af413f1275bbe5`, five workflow suites completed successfully: compiler regression, prototype/hardening, LangGraph adapter, production service and security/supply-chain analysis. The returned job records contained 17 jobs, all with `success` conclusions. This supersedes the earlier observation in the PR description that no workflow runs or combined statuses had yet been returned.
+
+This is CI evidence for the documentation branch only. It does not independently validate the underlying production environment, establish migration credential isolation, verify provider-side backup IAM restrictions, or approve any production rollout. The PR remains subject to independent factual review and merge policy.
