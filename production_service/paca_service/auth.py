@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from typing import Any
 
 import jwt
 from jwt.exceptions import InvalidTokenError, PyJWKClientConnectionError, PyJWKClientError
+
+from paca_service.config import parse_subject_cutoffs_json
 
 
 class AuthenticationError(ValueError):
@@ -57,25 +58,9 @@ class JWTAuthenticator:
         ):
             raise ValueError("invalid_access_token_profile_configuration")
         # Operator-managed emergency cutoff for this issuer. A null cutoff
-        # suspends the subject. Reject ambiguous configuration at startup.
-        self._cutoffs: dict[tuple[str, str], int | None] = {}
-        try:
-            entries = json.loads(subject_cutoffs_json)
-        except (TypeError, ValueError, RecursionError):
-            raise ValueError("invalid_subject_cutoffs") from None
-        if not isinstance(entries, list) or len(entries) > 10000:
-            raise ValueError("invalid_subject_cutoffs")
-        for entry in entries:
-            if not isinstance(entry, list) or len(entry) != 3:
-                raise ValueError("invalid_subject_cutoffs")
-            tenant, subject, cutoff = entry
-            if (
-                not all(isinstance(x, str) and x and x == x.strip() for x in (tenant, subject))
-                or (cutoff is not None and (type(cutoff) is not int or cutoff < 0))
-                or (tenant, subject) in self._cutoffs
-            ):
-                raise ValueError("invalid_subject_cutoffs")
-            self._cutoffs[tenant, subject] = cutoff
+        # suspends the subject. Use the standard-library parser shared with the
+        # offline deployment helper so both paths enforce the same contract.
+        self._cutoffs = parse_subject_cutoffs_json(subject_cutoffs_json)
         self.issuer = issuer
         self.audience = audience
         self.token_use_claim = token_use_claim
