@@ -69,7 +69,7 @@ The 8 December legacy archive without a sidecar remains the documented exception
 - Six latest workflow runs reported success on that exact commit, including production-service, prototype/hardening, LangGraph, compiler, AI security crosswalk and security/supply-chain checks.
 - No published GitHub releases were present at inspection time.
 - Active default-branch ruleset: `Main release protection` (`29455873`). It requires 12 status checks and strict up-to-date checks, but requires zero approving reviews and no CODEOWNER approval. Governance issue [#207](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/issues/207) remains open. Passing CI therefore does not establish independent review.
-- PRs #213–#218 and #214 are merged; the DLP and architecture documentation must still be read within their explicitly bounded claims.
+- PRs #213–#218 are merged; the DLP and architecture documentation must still be read within their explicitly bounded claims.
 
 ## 7. Release decision
 
