@@ -1,6 +1,6 @@
 # PACA++ AI security controls and assurance plan
 
-**Review date:** 19 December 2026  
+**Review date:** 22 December 2026  
 **Repository scope:** `PACA-Plus-Plus` enterprise policy-enforcement gateway. This document does not describe the separate `PACA-Plus-Plus-New` agent-lifecycle repository.
 
 ## Executive assessment
