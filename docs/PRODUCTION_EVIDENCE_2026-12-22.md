@@ -49,7 +49,6 @@ The newest structured `PACA_PROTOTYPE_BACKUP_RESTORE_PASS` record was emitted at
 - The restore record reports successful download and decryption.
 - Restored databases: `postgres` and `railway`.
 - Both database entries report `data_integrity_verified: true` and verification level `snapshot_consistent_logical_data`.
-- Both database integrity checks passed at the recorded snapshot-consistent logical-data verification level.
 
 This is a successful isolated logical restore for the recorded backup. It is not proof of PITR, managed failover, a complete disaster-recovery exercise, or a measured RTO/RPO guarantee.
 
