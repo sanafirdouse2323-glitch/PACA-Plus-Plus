@@ -241,8 +241,8 @@ def test_http_adapter_rejects_dot_segment_resource_ids_before_network_request():
 @pytest.mark.parametrize(
     "resource_id",
     [
-        "/", "\\\\", "%2f", "%2F", "%2e", "%2E", "%2e%2e", "%252f",
-        "%252e%252e", chr(0), chr(10), chr(13), chr(127), "a/b", "a\\\\b",
+        "/", chr(92), chr(92) * 2, "%2f", "%2F", "%2e", "%2E", "%2e%2e", "%252f",
+        "%252e%252e", chr(0), chr(10), chr(13), chr(127), "a/b", "a" + chr(92) + "b",
         "a／b", "a⁄b", "a∕b",
     ],
 )
