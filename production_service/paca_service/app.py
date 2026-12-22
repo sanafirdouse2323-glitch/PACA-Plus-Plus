@@ -43,6 +43,7 @@ from .evidence_vault import (
 )
 from .governance_console import create_governance_console_router
 from .http_boundary import RequestBoundaryMiddleware
+from .incident_routes import create_security_incident_router
 from .inventory import configured_inventory
 from .metrics import render_prometheus_metrics
 from .monitor import internal_monitor
@@ -113,7 +114,6 @@ from .store import (
 )
 from .telemetry import RequestObservabilityMiddleware
 from .tenant_directory_routes import create_tenant_directory_router
-from .incident_routes import create_security_incident_router
 
 logger = logging.getLogger("paca_service")
 
