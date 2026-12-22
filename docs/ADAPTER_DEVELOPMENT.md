@@ -39,6 +39,7 @@ A timeout, dropped connection or malformed response after sending a mutation is 
 
 - `SandboxedFileAdapter`: POSIX no-follow filesystem operations below a configured root, driven by trusted resource metadata.
 - `HttpAPIAdapter`: fixed base URL and route templates, HTTPS and a dedicated bearer or OAuth client-credentials identity for remote upstreams; mutation requests carry the execution ID as the idempotency key.
+  - When a route contains `{resource_id}`, the value is one ASCII path segment matching `[A-Za-z0-9][A-Za-z0-9._~-]{0,255}`, except the exact values `.` and `..`. Slash, backslash, percent-encoding, controls and non-ASCII separators are rejected before token retrieval or network I/O. This is an HTTP-placeholder contract only; it does not constrain resource IDs used by other adapters.
 - `ToolRegistryAdapter`: explicitly registered in-process handlers. A registered handler is privileged code and must be reviewed as part of the trusted computing base.
 
 These are examples/contracts, not a generic connector collection. Email, payment, database and cloud-specific connectors must be developed and tested against their providers' documented effect/idempotency semantics before being advertised as supported.
