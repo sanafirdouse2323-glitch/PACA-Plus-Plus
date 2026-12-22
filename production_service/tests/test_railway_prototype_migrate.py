@@ -1063,13 +1063,45 @@ def test_environment_allowlist_excludes_unrelated_secrets(
     assert child["PACA_RUNTIME_PASSWORD"] == RUNTIME_PASSWORD
 
 
+@pytest.mark.parametrize(
+    "name",
+    [
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+        "AWS_DEFAULT_REGION",
+        "S3_BUCKET",
+        "S3_ENDPOINT",
+        "PACA_BACKUP_ENCRYPTION_KEY_HEX",
+        "PACA_BACKUP_PREFIX",
+    ],
+)
+def test_runtime_audit_rejects_backup_environment(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    monkeypatch.setattr(migration.sys, "argv", ["runner", "--runtime-audit"])
+    monkeypatch.setenv(name, "sentinel")
+    with pytest.raises(
+        migration.MigrationError,
+        match="backup_environment_not_allowed_in_migration_runner",
+    ):
+        migration.main()
+
+
+def test_migration_entrypoint_rejects_backup_environment() -> None:
+    with pytest.raises(
+        migration.MigrationError,
+        match="backup_environment_not_allowed_in_migration_runner",
+    ):
+        migration.migrate({"PACA_BACKUP_PREFIX": "paca-prototype"})
+
+
 def test_isolated_audit_entrypoint(monkeypatch):
     monkeypatch.setattr(migration.sys, "argv", ["runner", "--runtime-audit"])
     monkeypatch.setenv("PACA_RUNTIME_DATABASE_URL", RUNTIME_URL)
     monkeypatch.setenv("DB_CA_PEM", CA_PEM)
     monkeypatch.setenv("PACA_MIGRATION_MODE", "preflight")
     monkeypatch.setenv("DATABASE_URL", ADMIN_URL)
-    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "sentinel")
     calls = []
     monkeypatch.setattr(migration.os, "execve", lambda *args: calls.append(args))
     monkeypatch.setattr(migration, "migrate", lambda env: pytest.fail("unexpected migration"))

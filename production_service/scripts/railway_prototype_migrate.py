@@ -1720,6 +1720,7 @@ def _require_apply_acknowledgements(env: dict[str, str]) -> str:
 
 
 def migrate(env: dict[str, str]) -> dict:
+    _reject_backup_environment(env)
     mode = env.get("PACA_MIGRATION_MODE", "preflight").strip().lower()
     if mode not in {"preflight", "apply"}:
         raise MigrationError("migration_mode_invalid")
@@ -1888,7 +1889,14 @@ def migrate(env: dict[str, str]) -> dict:
         return report
 
 
+def _reject_backup_environment(env: dict[str, str]) -> None:
+    """Fail closed if backup storage credentials/config reach the migration runner."""
+    if any(name.startswith(("AWS_", "S3_", "PACA_BACKUP_")) for name in env):
+        raise MigrationError("backup_environment_not_allowed_in_migration_runner")
+
+
 def _audit_environment(env: dict[str, str]) -> dict[str, str]:
+    _reject_backup_environment(env)
     if env.get("PACA_MIGRATION_MODE", "preflight") != "preflight":
         raise MigrationError("audit_requires_preflight")
     return {
