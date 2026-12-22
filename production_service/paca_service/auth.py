@@ -47,7 +47,10 @@ class JWTAuthenticator:
         expected_token_use: str = "access",
         claim_namespace: str | None = None,
         subject_cutoffs_json: str = "[]",
+        token_profile: str = "oidc",
     ) -> None:
+        if token_profile not in {"oidc", "rfc9068"}:
+            raise ValueError("invalid_access_token_profile_configuration")
         if (
             not isinstance(token_use_claim, str)
             or not token_use_claim
@@ -81,6 +84,7 @@ class JWTAuthenticator:
         self.token_use_claim = token_use_claim
         self.expected_token_use = expected_token_use
         self.claim_namespace = claim_namespace.rstrip("/") if claim_namespace else None
+        self.token_profile = token_profile
         self.jwks_client = jwks_client or jwt.PyJWKClient(
             jwks_url,
             cache_jwk_set=True,
@@ -97,6 +101,9 @@ class JWTAuthenticator:
             # jwt.decode has verified the signature and the issuer/audience claims.
             header = jwt.get_unverified_header(token)
             signing_key = self.jwks_client.get_signing_key_from_jwt(token)
+            required_claims = ["sub", "exp", "iat", "iss", "aud"]
+            if self.token_profile == "rfc9068":
+                required_claims.extend(["client_id", "jti"])
             claims = jwt.decode(
                 token,
                 signing_key.key,
@@ -104,39 +111,43 @@ class JWTAuthenticator:
                 issuer=self.issuer,
                 audience=self.audience,
                 leeway=2,
-                options={"require": [
-                    "sub", "exp", "iat", "iss", "aud", "client_id", "jti",
-                ]},
+                options={"require": required_claims},
             )
         except PyJWKClientConnectionError as exc:
             raise IdentityProviderUnavailable("jwks_unavailable") from exc
         except (InvalidTokenError, PyJWKClientError, TypeError, ValueError) as exc:
             raise AuthenticationError("invalid_bearer_token") from exc
 
-        # RFC 9068 access tokens use an explicit access-token media type. The
-        # gateway accepts the same two spellings as the OPA authorization hook.
-        token_type = header.get("typ")
-        if not isinstance(token_type, str) or token_type.lower() not in (
-            "at+jwt", "application/at+jwt"
-        ):
-            raise AuthenticationError("invalid_access_token_type")
+        # The selected token profile is fixed by trusted server configuration.
+        # Never retry another profile when a token fails this profile's checks.
+        if self.token_profile == "rfc9068":
+            token_type = header.get("typ")
+            if not isinstance(token_type, str) or token_type.lower() not in (
+                "at+jwt", "application/at+jwt"
+            ):
+                raise AuthenticationError("invalid_access_token_type")
 
         token_use = self._claim(claims, self.token_use_claim)
         if token_use != self.expected_token_use:
             raise AuthenticationError("wrong_token_use")
 
         subject = claims.get("sub")
-        client_id = claims.get("client_id")
-        token_id = claims.get("jti")
         tenant_id = self._claim(claims, "tenant_id")
         if not isinstance(subject, str) or not subject.strip():
             raise AuthenticationError("invalid_subject")
-        if not isinstance(client_id, str) or not client_id.strip():
-            raise AuthenticationError("invalid_client_id")
-        if not isinstance(token_id, str) or not token_id.strip():
-            raise AuthenticationError("invalid_token_id")
         if not isinstance(tenant_id, str) or not tenant_id.strip():
             raise AuthenticationError("invalid_tenant_claim")
+        token_id = claims.get("jti")
+        if self.token_profile == "rfc9068":
+            client_id = claims.get("client_id")
+            if not isinstance(client_id, str) or not client_id.strip():
+                raise AuthenticationError("invalid_client_id")
+            if not isinstance(token_id, str) or not token_id.strip():
+                raise AuthenticationError("invalid_token_id")
+        elif token_id is not None and (
+            not isinstance(token_id, str) or not token_id.strip()
+        ):
+            raise AuthenticationError("invalid_token_id")
 
         if (tenant_id, subject) in self._cutoffs:
             cutoff = self._cutoffs[tenant_id, subject]
