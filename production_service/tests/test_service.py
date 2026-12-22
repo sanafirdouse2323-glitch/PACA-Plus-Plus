@@ -4758,7 +4758,7 @@ def test_security_incident_router_preserves_openapi_contract():
     assert update_schema["content"]["application/json"]["schema"] == {
         "$ref": "#/components/schemas/SecurityIncidentUpdateRequest"
     }
-    contain_schema = openapi["paths"]["/v1/incidents/{incident_id}/contain"]["post"]["requestBody"]
+    contain_schema = openapi["paths"][\n        "/v1/incidents/{incident_id}/contain"\n    ]["post"]["requestBody"]
     assert contain_schema["content"]["application/json"]["schema"] == {
         "$ref": "#/components/schemas/SecurityIncidentContainRequest"
     }
