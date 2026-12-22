@@ -109,6 +109,7 @@ Set the inbound API audience to a **different Auth0 API Identifier** from the OP
 - `PACA_JWT_ISSUER`: exact `issuer` from this tenant's discovery document.
 - `PACA_JWT_JWKS_URL`: exact `jwks_uri` from that document.
 - `PACA_JWT_AUDIENCE`: the PACA API's Auth0 API Identifier.
+- `PACA_JWT_TOKEN_PROFILE=rfc9068`: enforce the RFC 9068 JOSE `typ`, `client_id`, and `jti` requirements at the FastAPI gateway. Do not enable this until the PACA Auth0 API has its JWT Profile explicitly set to RFC 9068 and a real issued access token has been checked locally.
 - `PACA_JWT_TOKEN_USE_CLAIM=token_use`.
 - `PACA_JWT_EXPECTED_TOKEN_USE=access`.
 - `PACA_JWT_CLAIM_NAMESPACE`: the exact HTTPS namespace used for the custom claims below, without a trailing slash.
