@@ -153,18 +153,20 @@ class JWTAuthenticator:
             or "\x00" in raw_workload_id
         ):
             raise AuthenticationError("invalid_workload_id_claim")
-        raw_actor_subject = self._claim(claims, "actor_subject")
-        if raw_actor_subject is None and isinstance(claims.get("act"), dict):
-            raw_actor_subject = claims["act"].get("sub")
-        if raw_actor_subject is not None and (
-            not isinstance(raw_actor_subject, str)
-            or not raw_actor_subject
-            or raw_actor_subject != raw_actor_subject.strip()
-            or len(raw_actor_subject) > 256
-            or "\x00" in raw_actor_subject
-            or raw_actor_subject == subject
+        # This gateway implements direct bearer-token authorization, not
+        # OAuth token-exchange delegation. Merely parsing an actor claim
+        # does not bind actor permissions, revocation or permit identity.
+        # Reject even null or malformed declarations rather than silently
+        # interpreting delegated authority as a direct principal.
+        actor_claim = (
+            f"{self.claim_namespace}/actor_subject" if self.claim_namespace else None
+        )
+        if (
+            "act" in claims
+            or "actor_subject" in claims
+            or (actor_claim is not None and actor_claim in claims)
         ):
-            raise AuthenticationError("invalid_actor_subject_claim")
+            raise AuthenticationError("delegated_access_token_unsupported")
         raw_scopes = self._claim(claims, "scopes")
         if raw_scopes is None:
             raw_scopes = claims.get("scope", "")
@@ -188,7 +190,6 @@ class JWTAuthenticator:
             token_id=claims.get("jti") if isinstance(claims.get("jti"), str) else None,
             department_id=raw_department_id,
             workload_id=raw_workload_id,
-            actor_subject=raw_actor_subject,
         )
 
     @staticmethod
