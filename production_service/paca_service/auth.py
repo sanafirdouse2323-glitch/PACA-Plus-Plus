@@ -110,6 +110,12 @@ class JWTAuthenticator:
         except (InvalidTokenError, PyJWKClientError, TypeError, ValueError) as exc:
             raise AuthenticationError("invalid_bearer_token") from exc
 
+        # This gateway accepts bearer tokens only. A confirmation claim (RFC 7800)
+        # requires proof of possession; never silently downgrade it to bearer.
+        # Reject even null/malformed claims until sender binding is supported.
+        if "cnf" in claims:
+            raise AuthenticationError("sender_constrained_token_unsupported")
+
         token_use = self._claim(claims, self.token_use_claim)
         if token_use != self.expected_token_use:
             raise AuthenticationError("wrong_token_use")

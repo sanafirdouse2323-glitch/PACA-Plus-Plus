@@ -15,6 +15,8 @@ verified_claims := claims if {
     header.alg == "RS256"
     is_string(header.typ)
     lower(header.typ) in {"at+jwt", "application/at+jwt"}
+    # OPA uses bearer authentication only. Do not downgrade proof-bound tokens.
+    not "cnf" in object.keys(claims)
     claims.iss == data.paca_opa_auth.issuer
     is_string(claims.jti)
     claims.jti != ""

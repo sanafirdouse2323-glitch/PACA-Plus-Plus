@@ -89,6 +89,20 @@ def test_authenticator_verifies_signature_issuer_audience_and_required_claims(rs
 
 
 @pytest.mark.parametrize(
+    "confirmation",
+    [{"jkt": "test-thumbprint"}, {"x5t#S256": "test-cert-thumbprint"}, {}, None, "invalid"],
+)
+def test_bearer_authenticator_rejects_sender_constrained_tokens(rsa_keys, confirmation):
+    private, public = rsa_keys
+    auth = JWTAuthenticator(
+        ISSUER, AUDIENCE, "https://identity.example.org/jwks", jwks_client=FakeJWKS(public)
+    )
+    with pytest.raises(AuthenticationError, match="sender_constrained_token_unsupported"):
+        auth.authenticate(signed_token(private, cnf=confirmation))
+    assert auth.authenticate(signed_token(private)).subject == "alice"
+
+
+@pytest.mark.parametrize(
     ("scope", "expected"),
     [
         ("openid profile document:read", ("document:read",)),

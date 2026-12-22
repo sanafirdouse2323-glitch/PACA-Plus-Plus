@@ -77,7 +77,7 @@ These settings apply to **PACA++ Prototype API** only, with Identifier `https://
 | JWT profile | **RFC 9068** | Standard JWT access-token profile; the PACA verifier accepts signed RS256 JWT access tokens and checks issuer, audience, subject, expiry and issue time. |
 | JWT signing algorithm | **RS256** | The production verifier pins RS256 and obtains public keys through JWKS. |
 | JWE | **Disabled** | PACA verifies signed JWTs using JWKS and has no JWE decryption path. |
-| Sender-constraining | **Never** for this Development integration | PACA does not yet enforce DPoP or mTLS proof at the FastAPI request boundary. Do not require a sender-constrained token the API cannot validate. Revisit only after end-to-end enforcement and replay protection are implemented. |
+| Sender-constraining | **Never** for this Development integration | PACA does not yet enforce DPoP or mTLS proof at the FastAPI request boundary. The bearer-only gateway and OPA service must reject any access token carrying a `cnf` confirmation claim until proof-of-possession validation is supported. Do not require a sender-constrained token the API cannot validate. Revisit only after end-to-end enforcement and replay protection are implemented. |
 | Enable RBAC | **On** | Evaluate administrator-assigned roles and permissions. |
 | Add Permissions in the Access Token | **On** | Emit Auth0's standard `permissions` array; PACA maps it to the OPA policy scopes. |
 | Allow Offline Access | **Off** initially | Enable only after a refresh-token rotation, storage and revocation design is approved. |
