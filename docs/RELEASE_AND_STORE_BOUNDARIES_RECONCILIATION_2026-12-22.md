@@ -109,7 +109,37 @@ No secret values were inspected, recorded, overwritten or blanked. The available
 
 Until these steps are completed and evidenced, migration credential isolation remains **not established**. No Railway variable or start-command mutation was attempted.
 
-## 6. Release decision and next safe sequence
+## 6. Backup namespace and recovery isolation
+
+The backup-runner implementation on current `main` is not the implementation currently deployed to Railway.
+
+| Source | Blob SHA | Lines |
+|---|---|---:|
+| Current main backup runner | `93ae299dc5177a03ca6bdcabf564ed746cda2033` | 1,775 |
+| Deployed backup runner at production commit | `de6b63f0491acfc57e5684f46e0324bedc8a49d3` | 1,738 |
+
+The current main implementation adds a two-variable namespace-switch control:
+
+- `PACA_BACKUP_PREFIX` selects a validated namespace only when `PACA_BACKUP_NAMESPACE_SWITCH_APPROVED=true`.
+- Without explicit approval, the default remains `paca-prototype`.
+- A prefix alone does not switch the scheduled runner.
+- An explicit false value preserves the legacy namespace; invalid approval values fail closed.
+
+The current Railway backup service variable-name inventory did not contain either `PACA_BACKUP_PREFIX` or `PACA_BACKUP_NAMESPACE_SWITCH_APPROVED`. Therefore the namespace switch is not configured. The deployed backup runner is also still on the older source commit and does not contain the current main implementation. The latest successful backup cron execution is positive evidence for the deployed older runner, not evidence that the newer namespace logic is live.
+
+**Important security distinction:** the namespace code constructs object keys beneath a selected prefix. The inspected S3 client uses the configured access key and secret key for the bucket endpoint; the application code does not itself enforce a prefix-scoped IAM policy. Treat the namespace as application-level object-key separation, not an authorization boundary, unless the object-store provider's bucket/IAM policy independently restricts the credential to the intended bucket and prefix. That provider-side policy was not verified in this inspection.
+
+Before switching namespaces:
+1. Reconcile all historical backup objects, sidecars and orphan objects; preserve potentially recoverable objects.
+2. Complete and review restore evidence for the historical namespace.
+3. Verify provider-side access policy and use credentials restricted to the intended backup bucket/prefix where supported.
+4. Deploy and verify the current backup-runner code in a controlled release.
+5. Only then configure both namespace variables explicitly, run a read-only namespace audit, and verify a new backup plus its evidence sidecar and isolated restore.
+6. Keep the old namespace available until its recovery obligations are resolved; do not silently migrate or delete historical objects.
+
+No namespace variables or backup credentials were changed during this inspection.
+
+## 7. Release decision and next safe sequence
 
 1. Obtain genuine independent human reviews for #220 and #223. Do not self-approve or simulate review.
 2. Resolve the Railway migration variable assignments and staged patch through supported service-variable controls.
