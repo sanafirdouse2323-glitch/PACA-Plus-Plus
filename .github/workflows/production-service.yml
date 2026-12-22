@@ -53,6 +53,8 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: ci/uv.lock
+      - name: Test Auth0 machine identity claim boundary
+        run: node --test production_service/auth0/credentials-exchange.test.js
       - name: Validate versioned OWASP AISVS and ASVS crosswalk
         run: |
           python scripts/check_owasp_review.py

@@ -159,7 +159,19 @@ exports.onExecutePostLogin = async (event, api) => {
 
 Store `PACA_CLAIM_NAMESPACE` as an Action secret and set the same namespace in `PACA_JWT_CLAIM_NAMESPACE`. Enable Auth0 RBAC and the API's Add Permissions in the Access Token option; the backend maps that standard permission array to PACA scopes. Assign `paca_tools` only through administrator-controlled `app_metadata`; the Action rejects a malformed tool list. PACA interprets `admin` as a privileged role; do not assign it unless the Auth0 role assignment is administrator-controlled. The application currently accepts one `tenant_id` per access token; users who belong to multiple tenants need an explicit, trusted tenant-selection design, not a client-supplied tenant claim.
 
-If M2M clients also call the PACA API directly, design and test a separate Credentials Exchange Action that derives each service's tenant identity from administrator-managed client metadata. Do not assume the interactive Post-Login Action runs for client-credentials grants.
+### Machine-to-machine workload identity
+
+Use the version-controlled [Credentials Exchange Action](auth0/credentials-exchange.js) for M2M clients that call the PACA API directly. Auth0 supplies the authenticated client and its administrator-managed metadata to this trigger. Never copy request-body identity fields into access-token claims. The Action does not touch the separate OPA resource server, does not assign privileged human roles, and does not add scopes or tool entitlements.
+
+Before deploying the Action in an isolated development tenant:
+
+1. Record the current active Action version and existing grants. Configure Action secrets `PACA_API_AUDIENCE` and `PACA_CLAIM_NAMESPACE` with the exact PACA API identifier and claim namespace (without a trailing slash), respectively. Missing configuration denies exchanges, including unrelated exchanges if the audience cannot be determined; stage and verify it before activating the Action.
+2. On each explicitly approved first-party M2M application, configure administrator-managed client metadata string values: `paca_enabled=true`, `paca_tenant_id`, `paca_workload_id`, and `paca_department_id`. Use the exact existing, verified workload registry identifiers; do not invent a tenant or department or reuse a demo identity across customers. Keep the Auth0 client grant restricted to the actual operation scopes; never grant the OPA client access to this resource server.
+3. Run `node --test production_service/auth0/credentials-exchange.test.js` locally and in CI. On Auth0, test an approved client, a missing/disabled metadata case, and an OPA token exchange before activating a new version.
+4. Verify with real tokens (without recording tokens or secrets): approved client receives its own identity, a second synthetic tenant receives a different identity, unknown/revoked clients cannot obtain PACA tokens, and OPA still receives the correct short-lived RFC 9068 token. Check gateway registry matching and cross-tenant denial. If any check fails, restore the prior Action version and keep production rollout blocked.
+5. Reconcile API grants with the exact Rego scopes. Add `file:read` and grant it only where approved; remove the legacy `read` only after validating dependent clients. Preserve the governance console's `openid profile` scope boundary.
+
+The Action is a candidate implementation until deployed and verified. It is not evidence that the live Auth0 configuration or workload registry has changed. For production, use a separate tenant with verified configuration, privileged MFA, and a tested token lifetime (target 15–30 minutes for the inbound API; keep the OPA token at most 600 seconds).
 
 ## Required verification before enabling the integration
 
