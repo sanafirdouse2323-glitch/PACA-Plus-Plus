@@ -551,3 +551,38 @@ def test_tenant_subject_cutoff_rejects_previously_valid_signed_token(rsa_keys):
     for invalid in ({}, [["a", "b", True]], [["a", "b", 1], ["a", "b", None]], [["", "b", 0]]):
         with pytest.raises(ValueError, match="invalid_subject_cutoffs"):
             verifier(invalid)
+
+
+@pytest.mark.parametrize("claims", [
+    {"act": {"sub": "alternate-actor"}},
+    {"act": {"sub": "alternate-actor", "act": {"sub": "earlier-actor"}}},
+    {"act": None},
+    {"act": {}},
+    {"act": "alternate-actor"},
+    {"actor_subject": "alternate-actor"},
+    {"actor_subject": None},
+    {"https://claims.example/actor_subject": "alternate-actor"},
+    {"https://claims.example/actor_subject": None},
+    {"act": {"sub": "other"}, "actor_subject": "alternate-actor"},
+])
+def test_direct_bearer_profile_rejects_unsupported_delegation(rsa_keys, claims):
+    private, public = rsa_keys
+    auth = JWTAuthenticator(
+        ISSUER, AUDIENCE, "https://identity.example.org/jwks",
+        jwks_client=FakeJWKS(public), claim_namespace="https://claims.example",
+    )
+    with pytest.raises(AuthenticationError, match="delegated_access_token_unsupported"):
+        auth.authenticate(signed_token(private, roles=["admin"], **claims))
+    assert auth.authenticate(signed_token(private)).subject == "alice"
+
+
+def test_suspended_acting_identity_cannot_use_direct_subject_permissions(rsa_keys):
+    private, public = rsa_keys
+    auth = JWTAuthenticator(
+        ISSUER, AUDIENCE, "https://identity.example.org/jwks",
+        jwks_client=FakeJWKS(public),
+        subject_cutoffs_json=json.dumps([["tenant-1", "suspended-actor", None]]),
+    )
+    with pytest.raises(AuthenticationError, match="delegated_access_token_unsupported"):
+        auth.authenticate(signed_token(private, roles=["admin"], act={"sub": "suspended-actor"}))
+    assert auth.authenticate(signed_token(private)).subject == "alice"
