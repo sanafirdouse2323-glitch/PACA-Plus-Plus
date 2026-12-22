@@ -83,7 +83,7 @@ from .security_analyst import AnalystConfig, SecurityAnalyst
 from .serializers import (
     _application_payload,
     _audit_event_payload,
-    _csv_safe_cell,
+    _csv_safe_cell,  # noqa: F401 - compatibility re-export
     _governance_csv,
     _review_payload,
     _risk_history_payload,
@@ -92,7 +92,7 @@ from .serializers import (
     _risk_mitigation_history_payload,
     _risk_mitigation_payload,
     _risk_payload,
-    _risk_severity,
+    _risk_severity,  # noqa: F401 - compatibility re-export
     _security_alert_history_payload,
     _security_alert_payload,
     _security_incident_history_payload,
