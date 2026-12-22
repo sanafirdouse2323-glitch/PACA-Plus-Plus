@@ -1,10 +1,10 @@
 import base64
 import hashlib
 import json
-from concurrent.futures import ThreadPoolExecutor
-from threading import Lock
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from threading import Lock
 
 import jwt
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
