@@ -66,6 +66,7 @@ authenticator = JWTAuthenticator(
     expected_token_use=settings.jwt_expected_token_use,
     claim_namespace=settings.jwt_claim_namespace,
     subject_cutoffs_json=os.environ.get("PACA_SUBJECT_CUTOFFS_JSON", "[]"),
+    token_profile=settings.jwt_token_profile,
 )
 
 adapters = []
