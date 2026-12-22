@@ -562,21 +562,22 @@ def _walk(
                 if credential_action == "block":
                     blocked = True
                     continue
+                # A named credential field may also contain a value covered
+                # by a stricter configured rule. Inspect its original children
+                # before redacting the field; never release the inspected value.
+                transformed_item, findings, item_changed, item_blocked = _walk(
+                    item,
+                    rules,
+                    channel,
+                    depth=depth + 1,
+                    budget=budget,
+                    finding_budget=finding_budget,
+                )
+                all_findings.extend(findings)
+                blocked = blocked or item_blocked
                 if credential_action == "redact":
                     transformed_item = "[REDACTED:CREDENTIAL]"
                     item_changed = 1
-                    item_blocked = False
-                else:
-                    transformed_item, findings, item_changed, item_blocked = _walk(
-                        item,
-                        rules,
-                        channel,
-                        depth=depth + 1,
-                        budget=budget,
-                        finding_budget=finding_budget,
-                    )
-                    all_findings.extend(findings)
-                    blocked = blocked or item_blocked
                 changed += item_changed
             else:
                 transformed_item, findings, item_changed, item_blocked = _walk(
