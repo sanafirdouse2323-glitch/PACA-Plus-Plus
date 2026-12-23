@@ -790,6 +790,40 @@ CREATE TRIGGER authz_executions_state_guard
     BEFORE INSERT OR UPDATE ON public.authz_executions
     FOR EACH ROW EXECUTE FUNCTION public.paca_guard_authz_execution_state();
 
+CREATE OR REPLACE FUNCTION public.paca_lock_authz_permit_for_execution(
+    p_permit_id uuid,
+    p_tenant_id text,
+    p_principal_id text
+)
+RETURNS SETOF public.authz_permits
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $paca_lock_authz_permit$
+BEGIN
+    IF public.paca_current_tenant_id() IS DISTINCT FROM p_tenant_id
+       OR current_setting('paca.ctx_principal_id', true) IS DISTINCT FROM p_principal_id THEN
+        RAISE EXCEPTION 'permit lock identity does not match signed tenant context'
+            USING ERRCODE = '42501';
+    END IF;
+
+    RETURN QUERY
+    SELECT permit_row.*
+    FROM public.authz_permits AS permit_row
+    WHERE permit_row.permit_id = p_permit_id
+      AND permit_row.tenant_id = p_tenant_id
+      AND permit_row.principal_id = p_principal_id
+    FOR UPDATE OF permit_row;
+END;
+$paca_lock_authz_permit$;
+
+ALTER FUNCTION public.paca_lock_authz_permit_for_execution(uuid, text, text)
+    OWNER TO CURRENT_USER;
+REVOKE ALL ON FUNCTION public.paca_lock_authz_permit_for_execution(uuid, text, text)
+    FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.paca_lock_authz_permit_for_execution(uuid, text, text)
+    TO paca_runtime;
+
 CREATE OR REPLACE FUNCTION public.paca_transition_authz_permit(
     p_permit_id uuid,
     p_tenant_id text,
