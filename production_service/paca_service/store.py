@@ -147,6 +147,7 @@ class PostgresStore:
     def _set_tenant_context(self, conn: Any, tenant_id: str, principal_id: str) -> None:
         """Install a short-lived context signed for this PostgreSQL transaction."""
         try:
+            # The SQL verifier uses the database clock; avoid container clock skew.
             identity = conn.execute(
                 """
                 SELECT
