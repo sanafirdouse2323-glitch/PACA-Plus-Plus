@@ -1159,6 +1159,9 @@ def test_backup_identity_audit_requires_the_exact_read_only_profile_across_all_d
                 "replication": False,
             },
             "effective_memberships": ["pg_read_all_data"],
+            "pg_read_all_data_inherited": True,
+            "pg_read_all_data_set_role_allowed": False,
+            "pg_read_all_data_admin_option": False,
             "databases": [
                 {"name": "analytics", "connect": True, "create": False, "temporary": False},
                 {"name": "railway", "connect": True, "create": False, "temporary": False},
@@ -1246,6 +1249,9 @@ def test_backup_identity_audit_fails_closed_on_privilege_drift(
             "replication": False,
         },
         "effective_memberships": ["pg_read_all_data"],
+            "pg_read_all_data_inherited": True,
+            "pg_read_all_data_set_role_allowed": False,
+            "pg_read_all_data_admin_option": False,
         "databases": [
             {"name": "railway", "connect": True, "create": False, "temporary": False},
         ],
