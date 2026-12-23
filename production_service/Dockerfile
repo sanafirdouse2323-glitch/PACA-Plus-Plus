@@ -7,7 +7,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 RUN groupadd --system paca && useradd --system --gid paca --home-dir /app paca \
     && mkdir -p /app /var/lib/paca/files \
-    && chown -R paca:paca /app /var/lib/paca
+    && chown -R paca:paca /var/lib/paca
 
 WORKDIR /app
 COPY pyproject.toml /app/pyproject.toml
@@ -18,5 +18,8 @@ RUN pip install --no-cache-dir --require-hashes -r /app/requirements.lock \
     && pip uninstall -y setuptools wheel
 
 USER paca
+# Application and installed code must not be mutable by the runtime identity.
+RUN test ! -w /app && test ! -w /app/paca_service \
+    && test -w /var/lib/paca/files
 EXPOSE 8000
 CMD ["sh", "-c", "mkdir -p \"$PROMETHEUS_MULTIPROC_DIR\" && find \"$PROMETHEUS_MULTIPROC_DIR\" -mindepth 1 -maxdepth 1 -type f -delete && exec uvicorn paca_service.bootstrap:app --host 0.0.0.0 --port 8000 --workers 2 --no-access-log"]
