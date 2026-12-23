@@ -1293,6 +1293,7 @@ def test_backup_identity_audit_fails_closed_on_privilege_drift(
     )
     report = {
         "database": "railway",
+        "non_connectable_database_count": 0,
         "server_version_num": 180007,
         "current_user": "paca_backup",
         "session_user": "paca_backup",
