@@ -5,7 +5,7 @@ FROM postgres:18.7-alpine3.25@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf
 
 # Patch the BusyBox packages flagged by the release scan using signed Alpine repositories.
 RUN apk update \
-    && apk add --no-cache busybox=1.38.0-r13 busybox-binsh=1.38.0-r13 ssl_client=1.38.0-r13
+    && apk add --no-cache busybox=1.38.0-r13 ssl_client=1.38.0-r13
 
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
