@@ -148,7 +148,12 @@ class PostgresStore:
         """Install a short-lived context signed for this PostgreSQL transaction."""
         try:
             identity = conn.execute(
-                "SELECT pg_backend_pid() AS backend_pid, pg_current_xact_id()::text AS transaction_id, floor(extract(epoch FROM clock_timestamp()))::bigint AS database_time"
+                """
+                SELECT
+                    pg_backend_pid() AS backend_pid,
+                    pg_current_xact_id()::text AS transaction_id,
+                    floor(extract(epoch FROM clock_timestamp()))::bigint AS database_time
+                """
             ).fetchone()
             issued_at = int(identity["database_time"])
             expires_at = issued_at + 30
