@@ -319,6 +319,345 @@ COMMIT;
 """
 
 
+
+BACKUP_IDENTITY_AUDIT_SQL = r"""
+BEGIN READ ONLY;
+SET LOCAL statement_timeout = '10s';
+SELECT jsonb_build_object(
+    'database', current_database(),
+    'server_version_num', current_setting('server_version_num')::integer,
+    'current_user', current_user,
+    'session_user', session_user,
+    'role', (
+        SELECT jsonb_build_object(
+            'login', rolcanlogin,
+            'superuser', rolsuper,
+            'create_role', rolcreaterole,
+            'create_database', rolcreatedb,
+            'inherit', rolinherit,
+            'bypass_rls', rolbypassrls,
+            'replication', rolreplication
+        )
+        FROM pg_roles
+        WHERE rolname = 'paca_backup'
+    ),
+    'effective_memberships', CASE WHEN to_regrole('paca_backup') IS NOT NULL THEN (
+        SELECT COALESCE(jsonb_agg(role.rolname ORDER BY role.rolname), '[]'::jsonb)
+        FROM pg_roles AS role
+        WHERE role.rolname <> 'paca_backup'
+          AND pg_has_role('paca_backup', role.oid, 'MEMBER')
+    ) ELSE '[]'::jsonb END,
+    'pg_read_all_data_inherited', CASE WHEN to_regrole('paca_backup') IS NOT NULL
+        THEN pg_has_role('paca_backup', 'pg_read_all_data', 'USAGE')
+        ELSE FALSE END,
+    'pg_read_all_data_set_role_allowed', CASE WHEN to_regrole('paca_backup') IS NOT NULL
+        THEN pg_has_role('paca_backup', 'pg_read_all_data', 'SET')
+        ELSE TRUE END,
+    'pg_read_all_data_admin_option', CASE WHEN to_regrole('paca_backup') IS NOT NULL
+        THEN pg_has_role('paca_backup', 'pg_read_all_data', 'MEMBER WITH ADMIN OPTION')
+        ELSE TRUE END,
+    'databases', (
+        SELECT COALESCE(
+            jsonb_agg(
+                jsonb_build_object(
+                    'name', db.datname,
+                    'allow_connections', db.datallowconn,
+                    'connect', CASE WHEN to_regrole('paca_backup') IS NOT NULL
+                        THEN has_database_privilege('paca_backup', db.oid, 'CONNECT')
+                        ELSE FALSE END,
+                    'create', CASE WHEN to_regrole('paca_backup') IS NOT NULL
+                        THEN has_database_privilege('paca_backup', db.oid, 'CREATE')
+                        ELSE FALSE END,
+                    'temporary', CASE WHEN to_regrole('paca_backup') IS NOT NULL
+                        THEN has_database_privilege('paca_backup', db.oid, 'TEMPORARY')
+                        ELSE FALSE END
+                )
+                ORDER BY db.datname
+            ),
+            '[]'::jsonb
+        )
+        FROM pg_database AS db
+        WHERE NOT db.datistemplate
+    ),
+    'non_connectable_database_count', (
+        SELECT count(*)
+        FROM pg_database AS db
+        WHERE NOT db.datistemplate AND NOT db.datallowconn
+    ),
+    'database_privileges', jsonb_build_object(
+        'connect', CASE WHEN to_regrole('paca_backup') IS NOT NULL
+            THEN has_database_privilege('paca_backup', current_database(), 'CONNECT')
+            ELSE FALSE END,
+        'create', CASE WHEN to_regrole('paca_backup') IS NOT NULL
+            THEN has_database_privilege('paca_backup', current_database(), 'CREATE')
+            ELSE FALSE END,
+        'temporary', CASE WHEN to_regrole('paca_backup') IS NOT NULL
+            THEN has_database_privilege('paca_backup', current_database(), 'TEMPORARY')
+            ELSE FALSE END
+    ),
+    'schema_count', (
+        SELECT count(*)
+        FROM pg_namespace AS ns
+        WHERE ns.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND ns.nspname NOT LIKE 'pg_%'
+    ),
+    'schema_usage_missing', (
+        SELECT count(*)
+        FROM pg_namespace AS ns
+        WHERE ns.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND ns.nspname NOT LIKE 'pg_%'
+          AND CASE WHEN to_regrole('paca_backup') IS NOT NULL
+              THEN NOT has_schema_privilege('paca_backup', ns.oid, 'USAGE')
+              ELSE TRUE END
+    ),
+    'schema_create_grants', (
+        SELECT count(*)
+        FROM pg_namespace AS ns
+        WHERE ns.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND ns.nspname NOT LIKE 'pg_%'
+          AND CASE WHEN to_regrole('paca_backup') IS NOT NULL
+              THEN has_schema_privilege('paca_backup', ns.oid, 'CREATE')
+              ELSE TRUE END
+    ),
+    'relation_count', (
+        SELECT count(*)
+        FROM pg_class AS rel
+        JOIN pg_namespace AS ns ON ns.oid = rel.relnamespace
+        WHERE ns.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND ns.nspname NOT LIKE 'pg_%'
+          AND rel.relkind IN ('r', 'p', 'v', 'm', 'f')
+    ),
+    'relation_select_missing', (
+        SELECT count(*)
+        FROM pg_class AS rel
+        JOIN pg_namespace AS ns ON ns.oid = rel.relnamespace
+        WHERE ns.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND ns.nspname NOT LIKE 'pg_%'
+          AND rel.relkind IN ('r', 'p', 'v', 'm', 'f')
+          AND CASE WHEN to_regrole('paca_backup') IS NOT NULL
+              THEN NOT has_table_privilege('paca_backup', rel.oid, 'SELECT')
+              ELSE TRUE END
+    ),
+    'relation_write_privileges', (
+        SELECT count(*)
+        FROM pg_class AS rel
+        JOIN pg_namespace AS ns ON ns.oid = rel.relnamespace
+        WHERE ns.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND ns.nspname NOT LIKE 'pg_%'
+          AND rel.relkind IN ('r', 'p', 'v', 'm', 'f')
+          AND CASE WHEN to_regrole('paca_backup') IS NOT NULL
+              THEN (
+                  has_table_privilege('paca_backup', rel.oid, 'INSERT')
+                  OR has_table_privilege('paca_backup', rel.oid, 'UPDATE')
+                  OR has_table_privilege('paca_backup', rel.oid, 'DELETE')
+                  OR has_table_privilege('paca_backup', rel.oid, 'TRUNCATE')
+                  OR has_table_privilege('paca_backup', rel.oid, 'REFERENCES')
+                  OR has_table_privilege('paca_backup', rel.oid, 'TRIGGER')
+                  OR has_table_privilege('paca_backup', rel.oid, 'MAINTAIN')
+                  OR has_any_column_privilege('paca_backup', rel.oid, 'INSERT')
+                  OR has_any_column_privilege('paca_backup', rel.oid, 'UPDATE')
+                  OR has_any_column_privilege('paca_backup', rel.oid, 'REFERENCES')
+              )
+              ELSE TRUE END
+    ),
+    'relation_maintain_privileges', (
+        SELECT count(*)
+        FROM pg_class AS rel
+        JOIN pg_namespace AS ns ON ns.oid = rel.relnamespace
+        WHERE ns.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND ns.nspname NOT LIKE 'pg_%'
+          AND rel.relkind IN ('r', 'p', 'v', 'm', 'f')
+          AND CASE WHEN to_regrole('paca_backup') IS NOT NULL
+              THEN has_table_privilege('paca_backup', rel.oid, 'MAINTAIN')
+              ELSE TRUE END
+    ),
+    'foreign_table_count', (
+        SELECT count(*)
+        FROM pg_class AS rel
+        JOIN pg_namespace AS ns ON ns.oid = rel.relnamespace
+        WHERE rel.relkind = 'f'
+          AND ns.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND ns.nspname NOT LIKE 'pg_%'
+    ),
+    'sequence_count', (
+        SELECT count(*)
+        FROM pg_class AS seq
+        JOIN pg_namespace AS ns ON ns.oid = seq.relnamespace
+        WHERE seq.relkind = 'S'
+          AND ns.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND ns.nspname NOT LIKE 'pg_%'
+    ),
+    'sequence_select_missing', (
+        SELECT count(*)
+        FROM pg_class AS seq
+        JOIN pg_namespace AS ns ON ns.oid = seq.relnamespace
+        WHERE seq.relkind = 'S'
+          AND ns.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND ns.nspname NOT LIKE 'pg_%'
+          AND CASE WHEN to_regrole('paca_backup') IS NOT NULL
+              THEN NOT has_sequence_privilege('paca_backup', seq.oid, 'SELECT')
+              ELSE TRUE END
+    ),
+    'sequence_write_privileges', (
+        SELECT count(*)
+        FROM pg_class AS seq
+        JOIN pg_namespace AS ns ON ns.oid = seq.relnamespace
+        WHERE seq.relkind = 'S'
+          AND ns.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND ns.nspname NOT LIKE 'pg_%'
+          AND CASE WHEN to_regrole('paca_backup') IS NOT NULL
+              THEN (
+                  has_sequence_privilege('paca_backup', seq.oid, 'USAGE')
+                  OR has_sequence_privilege('paca_backup', seq.oid, 'UPDATE')
+              )
+              ELSE TRUE END
+    ),
+    'large_object_count', (
+        SELECT count(*) FROM pg_largeobject_metadata
+    ),
+    'large_object_select_missing', (
+        SELECT count(*)
+        FROM pg_largeobject_metadata AS large_object
+        WHERE CASE WHEN to_regrole('paca_backup') IS NOT NULL
+            THEN NOT has_largeobject_privilege('paca_backup', large_object.oid, 'SELECT')
+            ELSE TRUE END
+    ),
+    'large_object_update_privileges', (
+        SELECT count(*)
+        FROM pg_largeobject_metadata AS large_object
+        WHERE CASE WHEN to_regrole('paca_backup') IS NOT NULL
+            THEN has_largeobject_privilege('paca_backup', large_object.oid, 'UPDATE')
+            ELSE TRUE END
+    ),
+    'security_definer_execute_count', (
+        SELECT count(*)
+        FROM pg_proc AS proc
+        JOIN pg_namespace AS ns ON ns.oid = proc.pronamespace
+        WHERE proc.prosecdef
+          AND ns.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND ns.nspname NOT LIKE 'pg_%'
+          AND CASE WHEN to_regrole('paca_backup') IS NOT NULL
+              THEN has_function_privilege('paca_backup', proc.oid, 'EXECUTE')
+              ELSE TRUE END
+    ),
+    'grant_option_count', (
+        SELECT count(*)
+        FROM pg_database AS db
+        CROSS JOIN LATERAL aclexplode(db.datacl) AS acl
+        WHERE db.datallowconn AND NOT db.datistemplate
+          AND acl.grantee IN (
+              0,
+              COALESCE(to_regrole('paca_backup')::oid, 0),
+              COALESCE(to_regrole('pg_read_all_data')::oid, 0)
+          )
+          AND acl.is_grantable
+    ) + (
+        SELECT count(*)
+        FROM pg_namespace AS ns
+        CROSS JOIN LATERAL aclexplode(ns.nspacl) AS acl
+        WHERE ns.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND ns.nspname NOT LIKE 'pg_%'
+          AND acl.grantee IN (
+              0,
+              COALESCE(to_regrole('paca_backup')::oid, 0),
+              COALESCE(to_regrole('pg_read_all_data')::oid, 0)
+          )
+          AND acl.is_grantable
+    ) + (
+        SELECT count(*)
+        FROM pg_class AS rel
+        JOIN pg_namespace AS ns ON ns.oid = rel.relnamespace
+        CROSS JOIN LATERAL aclexplode(rel.relacl) AS acl
+        WHERE ns.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND ns.nspname NOT LIKE 'pg_%'
+          AND rel.relkind IN ('r', 'p', 'v', 'm', 'S')
+          AND acl.grantee IN (
+              0,
+              COALESCE(to_regrole('paca_backup')::oid, 0),
+              COALESCE(to_regrole('pg_read_all_data')::oid, 0)
+          )
+          AND acl.is_grantable
+    ) + (
+        SELECT count(*)
+        FROM pg_attribute AS attribute
+        JOIN pg_class AS rel ON rel.oid = attribute.attrelid
+        JOIN pg_namespace AS ns ON ns.oid = rel.relnamespace
+        CROSS JOIN LATERAL aclexplode(
+            attribute.attacl
+        ) AS acl
+        WHERE attribute.attnum > 0
+          AND NOT attribute.attisdropped
+          AND ns.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND ns.nspname NOT LIKE 'pg_%'
+          AND rel.relkind IN ('r', 'p', 'v', 'm')
+          AND acl.grantee IN (
+              0,
+              COALESCE(to_regrole('paca_backup')::oid, 0),
+              COALESCE(to_regrole('pg_read_all_data')::oid, 0)
+          )
+          AND acl.is_grantable
+    ) + (
+        SELECT count(*)
+        FROM pg_proc AS proc
+        JOIN pg_namespace AS ns ON ns.oid = proc.pronamespace
+        CROSS JOIN LATERAL aclexplode(
+            proc.proacl
+        ) AS acl
+        WHERE ns.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND ns.nspname NOT LIKE 'pg_%'
+          AND acl.grantee IN (
+              0,
+              COALESCE(to_regrole('paca_backup')::oid, 0),
+              COALESCE(to_regrole('pg_read_all_data')::oid, 0)
+          )
+          AND acl.is_grantable
+    ) + (
+        SELECT count(*)
+        FROM pg_largeobject_metadata AS large_object
+        CROSS JOIN LATERAL aclexplode(
+            large_object.lomacl
+        ) AS acl
+        WHERE acl.grantee IN (
+              0,
+              COALESCE(to_regrole('paca_backup')::oid, 0),
+              COALESCE(to_regrole('pg_read_all_data')::oid, 0)
+          )
+          AND acl.is_grantable
+    ),
+    'owned_object_count', (
+        SELECT
+            (SELECT count(*) FROM pg_database
+             WHERE datdba = to_regrole('paca_backup'))
+          + (SELECT count(*) FROM pg_namespace
+             WHERE nspowner = to_regrole('paca_backup'))
+          + (SELECT count(*) FROM pg_class
+             WHERE relowner = to_regrole('paca_backup'))
+          + (SELECT count(*) FROM pg_proc
+             WHERE proowner = to_regrole('paca_backup'))
+          + (SELECT count(*) FROM pg_type
+             WHERE typowner = to_regrole('paca_backup'))
+          + (SELECT count(*) FROM pg_largeobject_metadata
+             WHERE lomowner = to_regrole('paca_backup'))
+          + (SELECT count(*) FROM pg_extension
+             WHERE extowner = to_regrole('paca_backup'))
+          + (SELECT count(*) FROM pg_foreign_server
+             WHERE srvowner = to_regrole('paca_backup'))
+          + (SELECT count(*) FROM pg_foreign_data_wrapper
+             WHERE fdwowner = to_regrole('paca_backup'))
+          + (SELECT count(*) FROM pg_tablespace
+             WHERE spcowner = to_regrole('paca_backup'))
+          + (SELECT count(*) FROM pg_publication
+             WHERE pubowner = to_regrole('paca_backup'))
+          + (SELECT count(*) FROM pg_language
+             WHERE lanowner = to_regrole('paca_backup'))
+          + (SELECT count(*) FROM pg_event_trigger
+             WHERE evtowner = to_regrole('paca_backup'))
+    )
+)::text;
+COMMIT;
+"""
+
+
 def terminate_for_cleanup(signum: int, _frame) -> None:
     """Turn orchestrator termination into a catchable cleanup path."""
     raise KeyboardInterrupt(f"received termination signal {signum}")
@@ -612,6 +951,163 @@ def audit_pre_upgrade_privileges_read_only(database_url: str, ca_pem: str) -> di
             "changes_applied": False,
             "sensitive_key_material_returned": False,
             "connection_credentials_returned": False,
+        }
+
+
+
+def audit_backup_identity_read_only(database_url: str, ca_pem: str) -> dict[str, object]:
+    """Verify the dedicated backup login has only enumerated read access in every database.
+
+    The approved profile is intentionally powerful in confidentiality terms:
+    BYPASSRLS plus pg_read_all_data can read every tenant's rows. It must be
+    isolated as a backup-only identity and must never be used by the API.
+    """
+    with tempfile.TemporaryDirectory(prefix="paca-backup-identity-audit-") as temporary:
+        ca_path = write_ca_certificate(ca_pem, Path(temporary) / "railway-postgres-ca.pem")
+        secure_url = secure_database_uri(database_url, str(ca_path))
+
+        def inspect_database(target_url: str) -> dict[str, object]:
+            result = run([
+                "psql", "--no-psqlrc", "--quiet", "--tuples-only", "--no-align",
+                "--set=ON_ERROR_STOP=1", "--dbname", target_url, "-c",
+                BACKUP_IDENTITY_AUDIT_SQL,
+            ])
+            output = [
+                line.strip()
+                for line in result.stdout.splitlines()
+                if line.strip().startswith("{") and line.strip().endswith("}")
+            ]
+            if len(output) != 1:
+                raise RuntimeError("backup identity audit returned an unexpected result shape")
+            try:
+                report = json.loads(output[0])
+            except json.JSONDecodeError:
+                raise RuntimeError("backup identity audit returned invalid JSON") from None
+            if not isinstance(report, dict):
+                raise TypeError("backup identity audit returned an invalid document")
+            return report
+
+        first = inspect_database(secure_url)
+        role = first.get("role")
+        if first.get("current_user") != "paca_backup" or first.get("session_user") != "paca_backup":
+            raise RuntimeError("backup database URL must authenticate directly as paca_backup")
+        if not isinstance(role, dict):
+            raise TypeError("dedicated paca_backup role metadata is not an object")
+        if first.get("server_version_num", 0) < 180000:
+            raise RuntimeError("dedicated backup audit requires PostgreSQL 18 or newer")
+        if (
+            role.get("login") is not True
+            or role.get("superuser") is not False
+            or role.get("create_role") is not False
+            or role.get("create_database") is not False
+            or role.get("inherit") is not True
+            or role.get("bypass_rls") is not True
+            or role.get("replication") is not False
+        ):
+            raise RuntimeError("paca_backup role attributes do not match the constrained read-only profile")
+        if (
+            first.get("effective_memberships") != ["pg_read_all_data"]
+            or first.get("pg_read_all_data_inherited") is not True
+            or first.get("pg_read_all_data_set_role_allowed") is not False
+            or first.get("pg_read_all_data_admin_option") is not False
+        ):
+            raise RuntimeError(
+                "paca_backup must inherit only pg_read_all_data without SET ROLE or admin option"
+            )
+
+        if first.get("non_connectable_database_count") != 0:
+            raise RuntimeError("backup identity audit found non-template databases with connections disabled")
+
+        databases = first.get("databases")
+        if not isinstance(databases, list) or not databases:
+            raise RuntimeError("backup identity audit found no connectable non-template databases")
+        names: list[str] = []
+        for database in databases:
+            if not isinstance(database, dict):
+                raise TypeError("backup identity audit database inventory entry is not an object")
+            name = database.get("name")
+            if not isinstance(name, str) or not name or name in names:
+                raise RuntimeError("backup identity audit found an invalid or duplicate database name")
+            if (
+                database.get("allow_connections") is not True
+                or database.get("connect") is not True
+                or database.get("create") is not False
+                or not isinstance(database.get("temporary"), bool)
+            ):
+                raise RuntimeError("paca_backup database CONNECT/CREATE privileges are unsafe")
+            names.append(name)
+
+        current_database = first.get("database")
+        if current_database not in names:
+            raise RuntimeError("backup identity audit connection database is outside the dump inventory")
+
+        database_inventory = {
+            entry["name"]: entry for entry in databases
+        }
+        temporary_database_privilege_databases = sorted(
+            name for name, entry in database_inventory.items()
+            if entry["temporary"] is True
+        )
+        inspected: list[dict[str, object]] = []
+        for name in sorted(names):
+            report = first if name == current_database else inspect_database(
+                database_uri(secure_url, name, str(ca_path))
+            )
+            if report.get("database") != name:
+                raise RuntimeError("backup identity audit connected to an unexpected database")
+            if report.get("current_user") != "paca_backup" or report.get("session_user") != "paca_backup":
+                raise RuntimeError("backup identity changed across database connections")
+            db_privileges = report.get("database_privileges")
+            if (
+                not isinstance(db_privileges, dict)
+                or db_privileges.get("connect") is not True
+                or db_privileges.get("create") is not False
+                or not isinstance(db_privileges.get("temporary"), bool)
+                or db_privileges.get("temporary") is not database_inventory[name]["temporary"]
+            ):
+                raise RuntimeError(f"paca_backup database privileges are unsafe or inconsistent in {name}")
+            required_zero_counts = (
+                "schema_usage_missing",
+                "schema_create_grants",
+                "relation_select_missing",
+                "relation_write_privileges",
+                "relation_maintain_privileges",
+                "foreign_table_count",
+                "sequence_select_missing",
+                "sequence_write_privileges",
+                "large_object_select_missing",
+                "large_object_update_privileges",
+                "security_definer_execute_count",
+                "grant_option_count",
+                "owned_object_count",
+            )
+            if any(report.get(field) != 0 for field in required_zero_counts):
+                raise RuntimeError(f"paca_backup read/write privileges are incomplete or unsafe in {name}")
+            inspected.append({
+                "database": name,
+                "schemas_checked": report.get("schema_count"),
+                "relations_checked": report.get("relation_count"),
+                "sequences_checked": report.get("sequence_count"),
+                "large_objects_checked": report.get("large_object_count"),
+            })
+
+        return {
+            "event": "PACA_PROTOTYPE_BACKUP_IDENTITY_AUDIT_PASS",
+            "backup_role": "paca_backup",
+            "effective_memberships": ["pg_read_all_data"],
+            "bypass_rls_enabled": True,
+            "tested_databases": inspected,
+            "temporary_database_privilege_databases": temporary_database_privilege_databases,
+            "temporary_database_privilege_is_session_scoped": True,
+            "all_tenant_data_readable": True,
+            "persistent_database_write_privileges_detected": False,
+            "security_definer_functions_executable": False,
+            "changes_applied": False,
+            "credentials_returned": False,
+            "risk_statement": (
+                "BYPASSRLS and pg_read_all_data permit reading data across tenant boundaries; "
+                "keep this credential isolated to the backup runner and restrict access to its encrypted outputs."
+            ),
         }
 
 
@@ -1533,12 +2029,26 @@ def main() -> None:
         "PACA_PREUPGRADE_PRIVILEGE_AUDIT_ONLY", ""
     ).strip().lower()
     database_audit_only = os.environ.get("PACA_DATABASE_AUDIT_ONLY", "").strip().lower()
+    backup_identity_audit_only = os.environ.get(
+        "PACA_BACKUP_IDENTITY_AUDIT_ONLY", ""
+    ).strip().lower()
     if preupgrade_audit_only not in {"", "true", "false"}:
         raise RuntimeError("PACA_PREUPGRADE_PRIVILEGE_AUDIT_ONLY must be true or false")
     if database_audit_only not in {"", "true", "false"}:
         raise RuntimeError("PACA_DATABASE_AUDIT_ONLY must be true or false")
-    if preupgrade_audit_only == "true" and database_audit_only == "true":
+    if backup_identity_audit_only not in {"", "true", "false"}:
+        raise RuntimeError("PACA_BACKUP_IDENTITY_AUDIT_ONLY must be true or false")
+    if sum(value == "true" for value in (
+        preupgrade_audit_only, database_audit_only, backup_identity_audit_only
+    )) > 1:
         raise RuntimeError("select only one read-only database audit mode")
+    if backup_identity_audit_only == "true":
+        identity_audit = audit_backup_identity_read_only(
+            required("PACA_BACKUP_DATABASE_URL"),
+            required("DB_CA_PEM"),
+        )
+        print(json.dumps(identity_audit, separators=(",", ":"), sort_keys=True), flush=True)
+        return
     if preupgrade_audit_only == "true":
         inventory = audit_pre_upgrade_privileges_read_only(
             required("DATABASE_URL"),
