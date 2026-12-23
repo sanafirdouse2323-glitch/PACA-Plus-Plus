@@ -1129,6 +1129,186 @@ def test_preupgrade_privilege_audit_refuses_untrusted_database_identity(
     assert calls == 1
 
 
+
+def test_backup_identity_audit_requires_the_exact_read_only_profile_across_all_databases(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ca_pem = (
+        "-----BEGIN CERTIFICATE-----\n"
+        "ZmFrZS1jZXJ0aWZpY2F0ZS1kYXRh\n"
+        "-----END CERTIFICATE-----\n"
+    )
+    captured_databases: list[str] = []
+
+    def fake_run(args: list[str], *, stdout=None, env=None):
+        database_url = args[args.index("--dbname") + 1]
+        database = unquote(urlsplit(database_url).path.lstrip("/"))
+        captured_databases.append(database)
+        report = {
+            "database": database,
+            "server_version_num": 180007,
+            "current_user": "paca_backup",
+            "session_user": "paca_backup",
+            "role": {
+                "login": True,
+                "superuser": False,
+                "create_role": False,
+                "create_database": False,
+                "inherit": True,
+                "bypass_rls": True,
+                "replication": False,
+            },
+            "effective_memberships": ["pg_read_all_data"],
+            "databases": [
+                {"name": "analytics", "connect": True, "create": False, "temporary": False},
+                {"name": "railway", "connect": True, "create": False, "temporary": False},
+            ],
+            "database_privileges": {"connect": True, "create": False, "temporary": False},
+            "schema_count": 2,
+            "schema_usage_missing": 0,
+            "schema_create_grants": 0,
+            "relation_count": 12,
+            "relation_select_missing": 0,
+            "relation_write_privileges": 0,
+            "foreign_table_count": 0,
+            "sequence_count": 4,
+            "sequence_select_missing": 0,
+            "sequence_write_privileges": 0,
+            "large_object_count": 2,
+            "large_object_select_missing": 0,
+            "large_object_update_privileges": 0,
+            "security_definer_execute_count": 0,
+        }
+        return SimpleNamespace(stdout=json.dumps(report) + "\n")
+
+    monkeypatch.setattr(backup, "run", fake_run)
+    result = backup.audit_backup_identity_read_only(
+        "postgresql://paca_backup:secret@db.example:5432/railway",
+        ca_pem,
+    )
+
+    assert captured_databases == ["railway", "analytics"]
+    assert result["event"] == "PACA_PROTOTYPE_BACKUP_IDENTITY_AUDIT_PASS"
+    assert result["tested_databases"] == [
+        {
+            "database": "analytics",
+            "schemas_checked": 2,
+            "relations_checked": 12,
+            "sequences_checked": 4,
+            "large_objects_checked": 2,
+        },
+        {
+            "database": "railway",
+            "schemas_checked": 2,
+            "relations_checked": 12,
+            "sequences_checked": 4,
+            "large_objects_checked": 2,
+        },
+    ]
+    assert result["changes_applied"] is False
+    assert "secret" not in json.dumps(result)
+
+
+@pytest.mark.parametrize(
+    ("report_field", "report_value", "expected_error"),
+    [
+        ("effective_memberships", ["pg_read_all_data", "pg_write_all_data"],
+         "must inherit only the pg_read_all_data"),
+        ("relation_write_privileges", 1,
+         "read/write privileges are incomplete or unsafe"),
+        ("large_object_select_missing", 1,
+         "read/write privileges are incomplete or unsafe"),
+        ("large_object_update_privileges", 1,
+         "read/write privileges are incomplete or unsafe"),
+        ("security_definer_execute_count", 1,
+         "read/write privileges are incomplete or unsafe"),
+    ],
+)
+def test_backup_identity_audit_fails_closed_on_privilege_drift(
+    monkeypatch: pytest.MonkeyPatch,
+    report_field: str,
+    report_value: object,
+    expected_error: str,
+) -> None:
+    ca_pem = (
+        "-----BEGIN CERTIFICATE-----\n"
+        "ZmFrZS1jZXJ0aWZpY2F0ZS1kYXRh\n"
+        "-----END CERTIFICATE-----\n"
+    )
+    report = {
+        "database": "railway",
+        "server_version_num": 180007,
+        "current_user": "paca_backup",
+        "session_user": "paca_backup",
+        "role": {
+            "login": True, "superuser": False, "create_role": False,
+            "create_database": False, "inherit": True, "bypass_rls": True,
+            "replication": False,
+        },
+        "effective_memberships": ["pg_read_all_data"],
+        "databases": [
+            {"name": "railway", "connect": True, "create": False, "temporary": False},
+        ],
+        "database_privileges": {"connect": True, "create": False, "temporary": False},
+        "schema_count": 1, "schema_usage_missing": 0, "schema_create_grants": 0,
+        "relation_count": 2, "relation_select_missing": 0, "relation_write_privileges": 0,
+        "foreign_table_count": 0, "sequence_count": 1, "sequence_select_missing": 0,
+        "sequence_write_privileges": 0, "large_object_count": 0,
+        "large_object_select_missing": 0, "large_object_update_privileges": 0,
+        "security_definer_execute_count": 0,
+    }
+    report[report_field] = report_value
+    monkeypatch.setattr(
+        backup,
+        "run",
+        lambda *_args, **_kwargs: SimpleNamespace(stdout=json.dumps(report) + "\n"),
+    )
+
+    with pytest.raises(RuntimeError, match=expected_error):
+        backup.audit_backup_identity_read_only(
+            "postgresql://paca_backup:secret@db.example:5432/railway",
+            ca_pem,
+        )
+
+
+def test_main_backup_identity_audit_is_isolated_from_backup_and_admin_modes(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("PACA_PREUPGRADE_PRIVILEGE_AUDIT_ONLY", "false")
+    monkeypatch.setenv("PACA_DATABASE_AUDIT_ONLY", "false")
+    monkeypatch.setenv("PACA_BACKUP_IDENTITY_AUDIT_ONLY", "true")
+    monkeypatch.setenv(
+        "PACA_BACKUP_DATABASE_URL",
+        "postgresql://paca_backup:secret@db.example:5432/railway",
+    )
+    monkeypatch.setenv("DB_CA_PEM", "private certificate material")
+    monkeypatch.setattr(backup.signal, "signal", lambda *_args: None)
+    expected = {
+        "event": "PACA_PROTOTYPE_BACKUP_IDENTITY_AUDIT_PASS",
+        "changes_applied": False,
+    }
+    captured: dict[str, object] = {}
+
+    def fake_audit(database_url: str, ca_pem: str) -> dict[str, object]:
+        captured["database_url"] = database_url
+        captured["ca_pem"] = ca_pem
+        return expected
+
+    monkeypatch.setattr(backup, "audit_backup_identity_read_only", fake_audit)
+    monkeypatch.setattr(
+        backup,
+        "create_s3_client",
+        lambda *_args: (_ for _ in ()).throw(AssertionError("identity audit must not enter backup mode")),
+    )
+
+    backup.main()
+
+    assert captured["database_url"] == "postgresql://paca_backup:secret@db.example:5432/railway"
+    assert captured["ca_pem"] == "private certificate material"
+    assert json.loads(capsys.readouterr().out) == expected
+
+
 def test_main_preupgrade_audit_mode_does_not_enter_backup_or_other_audit_modes(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
