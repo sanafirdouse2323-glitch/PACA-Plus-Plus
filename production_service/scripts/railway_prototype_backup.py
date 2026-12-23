@@ -341,12 +341,12 @@ SELECT jsonb_build_object(
         FROM pg_roles
         WHERE rolname = 'paca_backup'
     ),
-    'effective_memberships', (
+    'effective_memberships', CASE WHEN to_regrole('paca_backup') IS NOT NULL THEN (
         SELECT COALESCE(jsonb_agg(role.rolname ORDER BY role.rolname), '[]'::jsonb)
         FROM pg_roles AS role
         WHERE role.rolname <> 'paca_backup'
           AND pg_has_role('paca_backup', role.oid, 'MEMBER')
-    ),
+    ) ELSE '[]'::jsonb END,
     'pg_read_all_data_inherited', CASE WHEN to_regrole('paca_backup') IS NOT NULL
         THEN pg_has_role('paca_backup', 'pg_read_all_data', 'USAGE')
         ELSE FALSE END,
