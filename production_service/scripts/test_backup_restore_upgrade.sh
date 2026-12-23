@@ -1253,6 +1253,8 @@ SELECT
           'public.paca_transition_authz_permit(uuid,text,text,text)','EXECUTE')
       AND has_function_privilege('paca_runtime',
           'public.paca_finish_authz_execution(uuid,text,text,text,jsonb,text,text)','EXECUTE')
+      AND has_function_privilege('paca_runtime',
+          'public.paca_lock_authz_permit_for_execution(uuid,text,text)','EXECUTE')
       AND NOT has_function_privilege('paca_runtime',
           'public.paca_guard_authz_permit_state()','EXECUTE')
       AND NOT has_function_privilege('paca_runtime',
