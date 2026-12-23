@@ -534,6 +534,40 @@ SELECT jsonb_build_object(
               THEN has_function_privilege('paca_backup', proc.oid, 'EXECUTE')
               ELSE TRUE END
     ),
+    'grant_option_count', (
+        SELECT count(*)
+        FROM pg_database AS db
+        CROSS JOIN LATERAL aclexplode(COALESCE(db.datacl, ARRAY[]::aclitem[])) AS acl
+        WHERE db.datallowconn AND NOT db.datistemplate
+          AND acl.grantee IN (0, COALESCE(to_regrole('paca_backup')::oid, 0))
+          AND acl.is_grantable
+    ) + (
+        SELECT count(*)
+        FROM pg_namespace AS ns
+        CROSS JOIN LATERAL aclexplode(COALESCE(ns.nspacl, ARRAY[]::aclitem[])) AS acl
+        WHERE ns.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND ns.nspname NOT LIKE 'pg_%'
+          AND acl.grantee IN (0, COALESCE(to_regrole('paca_backup')::oid, 0))
+          AND acl.is_grantable
+    ) + (
+        SELECT count(*)
+        FROM pg_class AS rel
+        JOIN pg_namespace AS ns ON ns.oid = rel.relnamespace
+        CROSS JOIN LATERAL aclexplode(COALESCE(rel.relacl, ARRAY[]::aclitem[])) AS acl
+        WHERE ns.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND ns.nspname NOT LIKE 'pg_%'
+          AND rel.relkind IN ('r', 'p', 'v', 'm', 'S')
+          AND acl.grantee IN (0, COALESCE(to_regrole('paca_backup')::oid, 0))
+          AND acl.is_grantable
+    ) + (
+        SELECT count(*)
+        FROM pg_largeobject_metadata AS large_object
+        CROSS JOIN LATERAL aclexplode(
+            COALESCE(large_object.lomacl, ARRAY[]::aclitem[])
+        ) AS acl
+        WHERE acl.grantee IN (0, COALESCE(to_regrole('paca_backup')::oid, 0))
+          AND acl.is_grantable
+    ),
     'owned_object_count', (
         SELECT
             (SELECT count(*) FROM pg_database
@@ -976,6 +1010,7 @@ def audit_backup_identity_read_only(database_url: str, ca_pem: str) -> dict[str,
                 "large_object_select_missing",
                 "large_object_update_privileges",
                 "security_definer_execute_count",
+                "grant_option_count",
                 "owned_object_count",
             )
             if any(report.get(field) != 0 for field in required_zero_counts):
