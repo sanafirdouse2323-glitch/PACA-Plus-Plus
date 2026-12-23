@@ -169,7 +169,10 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
     assert "security" not in document_principal.roles
     assert len({principal.subject, fraud_principal.subject, document_principal.subject}) == 3
 
-    resource_id = "oidc-e2e-" + uuid.uuid4().hex
+    # The file adapter returns this synthetic ID in its inspected output.
+    # Preserve UUID uniqueness without randomly generating numeric PII patterns.
+    fixture_id = uuid.uuid4().hex.translate(str.maketrans("0123456789", "ghijklmnop"))
+    resource_id = "oidc-e2e-" + fixture_id
     other_id = resource_id + "-tenant-b"
     denied_resource_id = resource_id + "-wrong-owner"
     fraud_resource_id = resource_id + "-fraud"
