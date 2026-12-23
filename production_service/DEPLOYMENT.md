@@ -507,3 +507,17 @@ event_resource_id to the original columns. Parse by header. Compare the export
 ID with the response X-Request-ID and the corresponding authorization event.
 A limited snapshot may omit that event. Authorization does not establish client
 receipt or cryptographic authenticity. Preserve reports privately.
+
+## Migration runner: mandatory direct guarded entrypoint
+
+The Railway migration service must invoke the guarded migration script directly. Do not place a shell or Python wrapper in front of it that filters, renames, or drops environment variables before the script starts. The guard must inspect the original service environment, including names that a wrapper might otherwise hide from the child process.
+
+Use this exact Railway start command for the read-only runtime audit:
+
+```sh
+/opt/paca-venv/bin/python -I -B /app/railway_prototype_migrate.py --runtime-audit
+```
+
+The `--runtime-audit` entrypoint must fail closed if any `AWS_*`, `S3_*`, or `PACA_BACKUP_*` variable is present. Do not work around that rejection by clearing variables in a wrapper or passing a reduced environment. Remove backup-only assignments from the migration service using a supported Railway variable-deletion operation, and verify the migration and backup service variable-name inventories independently before running the audit.
+
+This repository instruction does not itself change Railway configuration or delete existing variables. A staged Railway patch containing AWS/S3 variable additions must not be accepted as a credential-isolation fix. After correcting the live service configuration, verify the exact deployed start command, run the read-only audit, and retain redacted deployment evidence. Do not run schema-apply mode as part of this credential-boundary check.
