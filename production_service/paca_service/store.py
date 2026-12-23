@@ -2101,7 +2101,6 @@ class PostgresStore:
                     SELECT execution_id, request_digest, status, result_json, error_code
                     FROM authz_executions
                     WHERE tenant_id = %s AND principal_id = %s AND idempotency_key = %s
-                    FOR UPDATE
                     """,
                     (tenant_id, principal_id, idempotency_key),
                 ).fetchone()
@@ -2112,7 +2111,6 @@ class PostgresStore:
                     """
                     SELECT * FROM authz_permits
                     WHERE permit_id = %s AND tenant_id = %s AND principal_id = %s
-                    FOR UPDATE
                     """,
                     (permit_uuid, tenant_id, principal_id),
                 ).fetchone()
@@ -2132,7 +2130,7 @@ class PostgresStore:
                     prior_by_permit = conn.execute(
                         """
                         SELECT execution_id, idempotency_key, request_digest, status, result_json, error_code
-                        FROM authz_executions WHERE permit_id = %s FOR UPDATE
+                        FROM authz_executions WHERE permit_id = %s
                         """,
                         (permit_uuid,),
                     ).fetchone()
@@ -2249,7 +2247,7 @@ class PostgresStore:
                         FROM authz_executions
                         WHERE permit_id = %s OR
                               (tenant_id = %s AND principal_id = %s AND idempotency_key = %s)
-                        ORDER BY created_at DESC LIMIT 1 FOR UPDATE
+                        ORDER BY created_at DESC LIMIT 1
                         """,
                         (permit_uuid, tenant_id, principal_id, idempotency_key),
                     ).fetchone()
