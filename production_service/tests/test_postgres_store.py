@@ -654,18 +654,10 @@ class TestPostgresStoreIntegration:
     def test_stale_execution_is_classified_unknown_not_automatically_retried(self):
         claim = self.claim("stale-key")
         assert claim.disposition == "claimed"
-        # Only the trusted database owner can perform this test fixture
-        # maintenance update; the runtime role cannot rewrite execution age.
-        with psycopg.connect(ADMIN_DATABASE_URL) as admin:
-            admin.execute(
-                """UPDATE authz_executions
-                   SET started_at = now() - interval '10 minutes'
-                   WHERE execution_id = %s AND tenant_id = %s AND principal_id = %s""",
-                (claim.execution_id, self.tenant_id, self.principal_id),
-            )
         # Global recovery is an explicit table-owner operation, never a
         # call made with the application's restricted runtime connection or
-        # an unrelated administrator login.
+        # an unrelated administrator login. The same owner login performs the
+        # test-fixture age change and the recovery transaction.
         with psycopg.connect(ADMIN_DATABASE_URL) as admin:
             owner_session = admin.execute(
                 """
@@ -675,6 +667,12 @@ class TestPostgresStoreIntegration:
                 """
             ).fetchone()[0]
             assert owner_session is True
+            admin.execute(
+                """UPDATE authz_executions
+                   SET started_at = now() - interval '10 minutes'
+                   WHERE execution_id = %s AND tenant_id = %s AND principal_id = %s""",
+                (claim.execution_id, self.tenant_id, self.principal_id),
+            )
             changed = admin.execute(
                 "SELECT public.paca_mark_stale_executions_unknown(%s)",
                 (120,),
