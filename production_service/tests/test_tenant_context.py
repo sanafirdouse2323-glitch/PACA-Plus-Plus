@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from paca_service.store import PostgresStore
 from paca_service.tenant_context import (
     TenantContextError,
     sign_tenant_context,
@@ -78,3 +79,46 @@ def test_context_rejects_control_characters_and_invalid_transaction_ids():
         TenantContextError, tenant_context_message, "t", "p", 1, "not-an-xid", 100, 130, "v1"
     )
     assert "transaction ID" in str(xid_error)
+
+def test_store_uses_database_clock_for_signed_tenant_context():
+    class Result:
+        def __init__(self, row=None):
+            self.row = row
+
+        def fetchone(self):
+            return self.row
+
+    class Connection:
+        def __init__(self):
+            self.calls = []
+
+        def execute(self, query, params=None):
+            self.calls.append((query, params))
+            if len(self.calls) == 1:
+                return Result({
+                    "backend_pid": 1234,
+                    "transaction_id": "987654",
+                    "database_time": 1_800_000_000,
+                })
+            return Result()
+
+    store = PostgresStore("postgresql://unused", KEY, "v1", pool=object())
+    connection = Connection()
+    store._set_tenant_context(connection, "tenant-a", "principal-a")
+
+    identity_query, _ = connection.calls[0]
+    assert "clock_timestamp()" in identity_query
+    _, params = connection.calls[1]
+    assert params[:7] == (
+        "tenant-a",
+        "principal-a",
+        1234,
+        "987654",
+        1_800_000_000,
+        1_800_000_030,
+        "v1",
+    )
+    assert params[7] == sign_tenant_context(
+        KEY, "tenant-a", "principal-a", 1234, "987654",
+        1_800_000_000, 1_800_000_030, "v1",
+    )
