@@ -69,6 +69,15 @@ authenticator = JWTAuthenticator(
     token_profile=settings.jwt_token_profile,
 )
 
+# Only emit validated choices and flags. Never serialize Settings or token data.
+logging.getLogger("paca_service").info(
+    "PACA_GATEWAY_CONFIG jwt_profile=%s registry=%s enterprise_policy=%s opa_oauth=%s",
+    settings.jwt_token_profile,
+    settings.enforce_ai_application_registry,
+    settings.enforce_enterprise_policy,
+    opa_token_provider is not None,
+)
+
 adapters = []
 if settings.api_routes:
     api_token_provider = (

@@ -1939,3 +1939,23 @@ def test_reconcile_refuses_object_from_another_namespace() -> None:
             object(), "test-bucket", bytes(32),
             "paca-plus-plus/postgres-20261208T000000Z.pacaenc", "paca-test"
         )
+
+
+@pytest.mark.parametrize("failure", [RuntimeError("sensitive-test-marker"), KeyboardInterrupt()])
+def test_runner_failure_signal_is_redacted(monkeypatch, capsys, failure):
+    def fail():
+        raise failure
+
+    monkeypatch.setattr(backup, "main", fail)
+    assert backup.run_cli() == 1
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert json.loads(captured.out) == {
+        "event": "PACA_BACKUP_RUNNER_FAILED", "error_type": type(failure).__name__,
+    }
+
+
+def test_runner_success_does_not_manufacture_restore_evidence(monkeypatch, capsys):
+    monkeypatch.setattr(backup, "main", lambda: None)
+    assert backup.run_cli() == 0
+    assert capsys.readouterr().out == ""
