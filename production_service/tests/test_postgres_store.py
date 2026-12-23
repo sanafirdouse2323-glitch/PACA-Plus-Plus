@@ -529,12 +529,15 @@ class TestPostgresStoreIntegration:
 
         # The FK is valid for this other-principal permit. The database trigger
         # must still reject using it from a transaction signed for this principal.
-        with pytest.raises(InsufficientPrivilege), self.store.pool.connection() as conn:
-            with conn.transaction():
-                self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
-                conn.execute(
-                    """
-                    INSERT INTO authz_executions
+        with (
+            pytest.raises(InsufficientPrivilege),
+            self.store.pool.connection() as conn,
+            conn.transaction(),
+        ):
+            self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
+            conn.execute(
+                """
+                INSERT INTO authz_executions
                         (execution_id, permit_id, tenant_id, principal_id,
                          idempotency_key, request_digest, status)
                     VALUES (%s, %s, %s, %s, %s, %s, 'executing')
@@ -552,12 +555,15 @@ class TestPostgresStoreIntegration:
             self.permit.permit_id, self.tenant_id, self.principal_id,
             "test_permit_revoked_before_execution", "test-request",
         )
-        with pytest.raises(psycopg.errors.CheckViolation), self.store.pool.connection() as conn:
-            with conn.transaction():
-                self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
-                conn.execute(
-                    """
-                    INSERT INTO authz_executions
+        with (
+            pytest.raises(psycopg.errors.CheckViolation),
+            self.store.pool.connection() as conn,
+            conn.transaction(),
+        ):
+            self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
+            conn.execute(
+                """
+                INSERT INTO authz_executions
                         (execution_id, permit_id, tenant_id, principal_id,
                          idempotency_key, request_digest, status)
                     VALUES (%s, %s, %s, %s, %s, %s, 'executing')
