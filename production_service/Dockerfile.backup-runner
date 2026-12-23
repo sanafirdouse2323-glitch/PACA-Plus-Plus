@@ -7,15 +7,19 @@ FROM postgres:18.7-alpine3.25@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf
 RUN apk update \
     && apk add --no-cache busybox=1.38.0-r13 ssl_client=1.38.0-r13
 
-
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 
 # ENTRYPOINT is cleared below. The upstream server privilege helper is unused.
+# Pin Alpine's system setuptools: Trivy found the ensurepip/system Python
+# distribution at 70.3.0 (CVE-2025-47273); the signed v3.25 repository
+# publishes 84.0.0-r0. Keep the scanner gate enabled and verify the installed
+# distribution instead of suppressing or waiving the finding.
 RUN rm -f /usr/local/bin/gosu \
     && ! command -v gosu \
-    && apk add --no-cache bash ca-certificates python3 py3-pip setpriv coreutils \
+    && apk add --no-cache bash ca-certificates python3 py3-pip py3-setuptools=84.0.0-r0 setpriv coreutils \
+    && python3 -c 'import setuptools; assert setuptools.__version__ == "84.0.0", setuptools.__version__' \
     && command -v setpriv
 
 COPY production_service/requirements-backup-runner.lock /tmp/requirements-backup-runner.lock
