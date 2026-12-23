@@ -7,15 +7,18 @@ FROM postgres:18.7-alpine3.25@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf
 RUN apk update \
     && apk add --no-cache busybox=1.38.0-r13 ssl_client=1.38.0-r13
 
-
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PYTHONPYCACHEPREFIX=/tmp/paca-pycache
 
 # ENTRYPOINT is cleared below. The upstream server privilege helper is unused.
+# Trivy identified Alpine's system setuptools 70.3.0 (CVE-2025-47273).
+# Pin the fixed signed-repository package and assert the installed version;
+# do not suppress the finding or weaken the image vulnerability gate.
 RUN rm -f /usr/local/bin/gosu \
     && ! command -v gosu \
-    && apk add --no-cache bash ca-certificates python3 py3-pip coreutils \
+    && apk add --no-cache bash ca-certificates python3 py3-pip py3-setuptools=84.0.0-r0 coreutils \
+    && python3 -c 'import setuptools; assert setuptools.__version__ == "84.0.0", setuptools.__version__' \
     && python3 -m venv /opt/paca-venv
 
 WORKDIR /app
