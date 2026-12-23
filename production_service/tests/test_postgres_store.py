@@ -255,7 +255,9 @@ class TestPostgresStoreIntegration:
             ("ai_applications", "ai_applications_no_direct_update"),
             ("ai_applications", "ai_applications_pending_registration_only"),
             ("authz_executions", "authz_executions_workload_binding_immutable"),
+            ("authz_executions", "authz_executions_state_guard"),
             ("authz_permits", "authz_permits_workload_binding_immutable"),
+            ("authz_permits", "authz_permits_state_guard"),
         }
         with self.store.pool.connection() as conn:
             policies = conn.execute(
@@ -435,13 +437,86 @@ class TestPostgresStoreIntegration:
         assert replay.disposition == "replayed_success"
         assert replay.execution_id == execution_id
         assert replay.result == {"ok": True}
+        completed_permit = self.store.get_permit(
+            self.permit.permit_id, self.tenant_id, self.principal_id
+        )
+        assert completed_permit is not None
+        assert completed_permit.status == "succeeded"
+
+    def test_runtime_cannot_directly_mutate_permit_or_execution_state(self):
+        claim = self.claim("direct-update-guard-" + uuid4().hex)
+        assert claim.disposition == "claimed"
+
+        with pytest.raises(InsufficientPrivilege), self.store.pool.connection() as conn:
+            conn.execute(
+                """
+                UPDATE authz_executions
+                SET status = 'succeeded', result_json = '{"forged": true}'::jsonb
+                WHERE execution_id = %s
+                """,
+                (claim.execution_id,),
+            )
+
+        with pytest.raises(InsufficientPrivilege), self.store.pool.connection() as conn:
+            conn.execute(
+                "UPDATE authz_permits SET status = 'revoked' WHERE permit_id = %s",
+                (self.permit.permit_id,),
+            )
+
+        # The supported finalisation entry point performs both state changes
+        # atomically, and the permit must agree with the terminal execution.
+        self.store.finish_execution(
+            execution_id=claim.execution_id, tenant_id=self.tenant_id,
+            principal_id=self.principal_id, outcome="succeeded",
+            result={"ok": True}, error_code=None, request_id="test-request",
+        )
+        completed = self.store.get_execution_status(
+            claim.execution_id, self.tenant_id, self.principal_id
+        )
+        permit = self.store.get_permit(self.permit.permit_id, self.tenant_id, self.principal_id)
+        assert completed is not None and completed["status"] == "succeeded"
+        assert permit is not None and permit.status == "succeeded"
+
+    def test_database_finalisation_rejects_inconsistent_terminal_payload(self):
+        claim = self.claim("invalid-final-payload-" + uuid4().hex)
+        assert claim.disposition == "claimed"
+
+        with pytest.raises(psycopg.errors.InvalidParameterValue), self.store.pool.connection() as conn:
+            self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
+            conn.execute(
+                """
+                SELECT public.paca_finish_authz_execution(
+                    %s, %s, %s, 'succeeded', NULL, NULL, %s
+                )
+                """,
+                (claim.execution_id, self.tenant_id, self.principal_id, "test-request"),
+            )
+
+        still_executing = self.store.get_execution_status(
+            claim.execution_id, self.tenant_id, self.principal_id
+        )
+        assert still_executing is not None
+        assert still_executing["status"] == "executing"
+
+        self.store.finish_execution(
+            execution_id=claim.execution_id, tenant_id=self.tenant_id,
+            principal_id=self.principal_id, outcome="unknown",
+            result=None, error_code="test_uncertain_outcome", request_id="test-request",
+        )
+        terminal = self.store.get_execution_status(
+            claim.execution_id, self.tenant_id, self.principal_id
+        )
+        permit = self.store.get_permit(self.permit.permit_id, self.tenant_id, self.principal_id)
+        assert terminal is not None and terminal["status"] == "unknown"
+        assert permit is not None and permit.status == "unknown"
 
     def test_stale_execution_is_classified_unknown_not_automatically_retried(self):
         claim = self.claim("stale-key")
         assert claim.disposition == "claimed"
-        with self.store.pool.connection() as conn, conn.transaction():
-            self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
-            conn.execute(
+        # Only the trusted database owner can perform this test fixture
+        # maintenance update; the runtime role cannot rewrite execution age.
+        with psycopg.connect(ADMIN_DATABASE_URL) as admin:
+            admin.execute(
                 """UPDATE authz_executions
                    SET started_at = now() - interval '10 minutes'
                    WHERE execution_id = %s AND tenant_id = %s AND principal_id = %s""",
@@ -499,6 +574,10 @@ class TestPostgresStoreIntegration:
                     has_table_privilege(current_user, 'protected_resources', 'DELETE') AS can_delete_resources,
                     has_table_privilege(current_user, 'authz_permits', 'DELETE') AS can_delete_permits,
                     has_table_privilege(current_user, 'authz_executions', 'DELETE') AS can_delete_executions,
+                    has_table_privilege(current_user, 'authz_permits', 'UPDATE') AS can_update_permits,
+                    has_table_privilege(current_user, 'authz_executions', 'UPDATE') AS can_update_executions,
+                    has_any_column_privilege(current_user, 'authz_permits', 'UPDATE') AS can_update_permit_columns,
+                    has_any_column_privilege(current_user, 'authz_executions', 'UPDATE') AS can_update_execution_columns,
                     has_table_privilege(current_user, 'audit_events', 'UPDATE') AS can_update_audit,
                     has_table_privilege(current_user, 'audit_events', 'DELETE') AS can_delete_audit,
                     has_function_privilege(
@@ -512,6 +591,10 @@ class TestPostgresStoreIntegration:
         assert grants["can_delete_resources"] is False
         assert grants["can_delete_permits"] is False
         assert grants["can_delete_executions"] is False
+        assert grants["can_update_permits"] is False
+        assert grants["can_update_executions"] is False
+        assert grants["can_update_permit_columns"] is False
+        assert grants["can_update_execution_columns"] is False
         assert grants["can_update_audit"] is False
         assert grants["can_delete_audit"] is False
         assert grants["can_call_audit_trigger_function"] is False
@@ -557,6 +640,8 @@ class TestPostgresStoreIntegration:
                     'paca_lock_resource_for_execution',
                     'paca_lock_ai_application_for_execution',
                     'paca_mark_stale_executions_unknown',
+                    'paca_transition_authz_permit',
+                    'paca_finish_authz_execution',
                     'paca_context_is_valid',
                     'paca_current_tenant_id',
                     'paca_set_tenant_context',
@@ -570,6 +655,8 @@ class TestPostgresStoreIntegration:
             "paca_lock_resource_for_execution",
             "paca_lock_ai_application_for_execution",
             "paca_mark_stale_executions_unknown",
+            "paca_transition_authz_permit",
+            "paca_finish_authz_execution",
             "paca_context_is_valid",
             "paca_current_tenant_id",
             "paca_set_tenant_context",
