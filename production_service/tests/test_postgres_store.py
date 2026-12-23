@@ -510,6 +510,80 @@ class TestPostgresStoreIntegration:
         assert terminal is not None and terminal["status"] == "unknown"
         assert permit is not None and permit.status == "unknown"
 
+    def test_execution_finalisation_rolls_back_when_audit_insert_fails(self):
+        claim = self.claim("audit-failure-atomicity-" + uuid4().hex)
+        assert claim.disposition == "claimed"
+
+        suffix = uuid4().hex
+        function_name = "paca_test_reject_execution_audit_" + suffix
+        trigger_name = "paca_test_reject_execution_audit_" + suffix
+        function_identifier = psycopg.sql.Identifier(function_name)
+        trigger_identifier = psycopg.sql.Identifier(trigger_name)
+
+        with psycopg.connect(ADMIN_DATABASE_URL) as admin:
+            admin.execute(
+                psycopg.sql.SQL(
+                    """
+                    CREATE FUNCTION public.{}()
+                    RETURNS trigger
+                    LANGUAGE plpgsql
+                    AS $test_audit_failure$
+                    BEGIN
+                        IF NEW.event_type = 'execution_succeeded' THEN
+                            RAISE EXCEPTION 'test_audit_sink_unavailable';
+                        END IF;
+                        RETURN NEW;
+                    END;
+                    $test_audit_failure$
+                    """
+                ).format(function_identifier)
+            )
+            admin.execute(
+                psycopg.sql.SQL(
+                    """
+                    CREATE TRIGGER {}
+                    BEFORE INSERT ON public.audit_events
+                    FOR EACH ROW EXECUTE FUNCTION public.{}()
+                    """
+                ).format(trigger_identifier, function_identifier)
+            )
+
+        try:
+            with pytest.raises(psycopg.Error, match="test_audit_sink_unavailable"):
+                self.store.finish_execution(
+                    execution_id=claim.execution_id, tenant_id=self.tenant_id,
+                    principal_id=self.principal_id, outcome="succeeded",
+                    result={"effect": "completed"}, error_code=None,
+                    request_id="test-audit-failure",
+                )
+        finally:
+            with psycopg.connect(ADMIN_DATABASE_URL) as admin:
+                admin.execute(
+                    psycopg.sql.SQL("DROP TRIGGER IF EXISTS {} ON public.audit_events")
+                    .format(trigger_identifier)
+                )
+                admin.execute(
+                    psycopg.sql.SQL("DROP FUNCTION IF EXISTS public.{}()")
+                    .format(function_identifier)
+                )
+
+        execution = self.store.get_execution_status(
+            claim.execution_id, self.tenant_id, self.principal_id
+        )
+        permit = self.store.get_permit(
+            self.permit.permit_id, self.tenant_id, self.principal_id
+        )
+        assert execution is not None and execution["status"] == "executing"
+        assert permit is not None and permit.status == "executing"
+
+        # Restore a terminal, conservative state after proving rollback.
+        self.store.finish_execution(
+            execution_id=claim.execution_id, tenant_id=self.tenant_id,
+            principal_id=self.principal_id, outcome="unknown",
+            result=None, error_code="audit_finalisation_failed",
+            request_id="test-audit-failure-recovery",
+        )
+
     def test_stale_execution_is_classified_unknown_not_automatically_retried(self):
         claim = self.claim("stale-key")
         assert claim.disposition == "claimed"
