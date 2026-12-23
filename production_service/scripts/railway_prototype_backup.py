@@ -992,7 +992,7 @@ def audit_backup_identity_read_only(database_url: str, ca_pem: str) -> dict[str,
         if first.get("current_user") != "paca_backup" or first.get("session_user") != "paca_backup":
             raise RuntimeError("backup database URL must authenticate directly as paca_backup")
         if not isinstance(role, dict):
-            raise RuntimeError("dedicated paca_backup role does not exist or is not visible")
+            raise TypeError("dedicated paca_backup role metadata is not an object")
         if first.get("server_version_num", 0) < 180000:
             raise RuntimeError("dedicated backup audit requires PostgreSQL 18 or newer")
         if (
@@ -1024,7 +1024,7 @@ def audit_backup_identity_read_only(database_url: str, ca_pem: str) -> dict[str,
         names: list[str] = []
         for database in databases:
             if not isinstance(database, dict):
-                raise RuntimeError("backup identity audit returned an invalid database inventory")
+                raise TypeError("backup identity audit database inventory entry is not an object")
             name = database.get("name")
             if not isinstance(name, str) or not name or name in names:
                 raise RuntimeError("backup identity audit found an invalid or duplicate database name")
