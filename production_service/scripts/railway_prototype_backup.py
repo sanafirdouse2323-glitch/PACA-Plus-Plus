@@ -539,7 +539,11 @@ SELECT jsonb_build_object(
         FROM pg_database AS db
         CROSS JOIN LATERAL aclexplode(COALESCE(db.datacl, ARRAY[]::aclitem[])) AS acl
         WHERE db.datallowconn AND NOT db.datistemplate
-          AND acl.grantee IN (0, COALESCE(to_regrole('paca_backup')::oid, 0))
+          AND acl.grantee IN (
+              0,
+              COALESCE(to_regrole('paca_backup')::oid, 0),
+              COALESCE(to_regrole('pg_read_all_data')::oid, 0)
+          )
           AND acl.is_grantable
     ) + (
         SELECT count(*)
@@ -547,7 +551,11 @@ SELECT jsonb_build_object(
         CROSS JOIN LATERAL aclexplode(COALESCE(ns.nspacl, ARRAY[]::aclitem[])) AS acl
         WHERE ns.nspname NOT IN ('pg_catalog', 'information_schema')
           AND ns.nspname NOT LIKE 'pg_%'
-          AND acl.grantee IN (0, COALESCE(to_regrole('paca_backup')::oid, 0))
+          AND acl.grantee IN (
+              0,
+              COALESCE(to_regrole('paca_backup')::oid, 0),
+              COALESCE(to_regrole('pg_read_all_data')::oid, 0)
+          )
           AND acl.is_grantable
     ) + (
         SELECT count(*)
@@ -557,7 +565,11 @@ SELECT jsonb_build_object(
         WHERE ns.nspname NOT IN ('pg_catalog', 'information_schema')
           AND ns.nspname NOT LIKE 'pg_%'
           AND rel.relkind IN ('r', 'p', 'v', 'm', 'S')
-          AND acl.grantee IN (0, COALESCE(to_regrole('paca_backup')::oid, 0))
+          AND acl.grantee IN (
+              0,
+              COALESCE(to_regrole('paca_backup')::oid, 0),
+              COALESCE(to_regrole('pg_read_all_data')::oid, 0)
+          )
           AND acl.is_grantable
     ) + (
         SELECT count(*)
@@ -565,7 +577,11 @@ SELECT jsonb_build_object(
         CROSS JOIN LATERAL aclexplode(
             COALESCE(large_object.lomacl, ARRAY[]::aclitem[])
         ) AS acl
-        WHERE acl.grantee IN (0, COALESCE(to_regrole('paca_backup')::oid, 0))
+        WHERE acl.grantee IN (
+              0,
+              COALESCE(to_regrole('paca_backup')::oid, 0),
+              COALESCE(to_regrole('pg_read_all_data')::oid, 0)
+          )
           AND acl.is_grantable
     ),
     'owned_object_count', (
