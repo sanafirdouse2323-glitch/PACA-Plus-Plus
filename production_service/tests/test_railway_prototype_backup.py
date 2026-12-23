@@ -1130,6 +1130,35 @@ def test_preupgrade_privilege_audit_refuses_untrusted_database_identity(
 
 
 
+
+def test_backup_identity_audit_sql_executes_read_only_on_postgresql_18() -> None:
+    database_url = os.environ.get("PACA_TEST_ADMIN_DATABASE_URL", "").strip()
+    if not database_url:
+        pytest.skip("PACA_TEST_ADMIN_DATABASE_URL is not configured")
+    server_version = int(backup.scalar(database_url, "SHOW server_version_num"))
+    if server_version < 180000:
+        pytest.skip("backup identity audit requires PostgreSQL 18 or newer")
+
+    result = backup.run([
+        "psql", "--no-psqlrc", "--tuples-only", "--no-align",
+        "--set=ON_ERROR_STOP=1", "--dbname", database_url, "-c",
+        backup.BACKUP_IDENTITY_AUDIT_SQL,
+    ])
+    output = [
+        line.strip()
+        for line in result.stdout.splitlines()
+        if line.strip().startswith("{") and line.strip().endswith("}")
+    ]
+    assert len(output) == 1
+    report = json.loads(output[0])
+    assert report["server_version_num"] >= 180000
+    assert report["current_user"] == report["session_user"]
+    assert isinstance(report["schema_count"], int)
+    assert isinstance(report["relation_maintain_privileges"], int)
+    assert isinstance(report["owned_object_count"], int)
+    assert isinstance(report["large_object_select_missing"], int)
+
+
 def test_backup_identity_audit_requires_the_exact_read_only_profile_across_all_databases(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
