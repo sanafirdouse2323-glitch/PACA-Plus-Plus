@@ -3,10 +3,10 @@
 # unauthenticated local-development OPA image and must not be substituted
 # without the required runtime identity, TLS and API-client configuration.
 FROM scratch AS opa-amd64
-ADD --checksum=sha256:287fd4055e516c612d6beaf04d29413cdea2c3bcbac57d8e0b385f83ec025c5b https://github.com/open-policy-agent/opa/releases/download/v1.23.2/opa_linux_amd64_static /opa
+ADD --checksum=sha256:eb9f15fa31dcef64b0becae753dbd3e27ec6fe7641748614d4ea7903af50bd1c https://github.com/open-policy-agent/opa/releases/download/v1.23.3/opa_linux_amd64_static /opa
 
 FROM scratch AS opa-arm64
-ADD --checksum=sha256:180f52928b6463ea98c00888bcc2b099cfe2a0bbe1ba167d30c3fe9a1ea050cb https://github.com/open-policy-agent/opa/releases/download/v1.23.2/opa_linux_arm64_static /opa
+ADD --checksum=sha256:74ebcc877967025eefbf609436ae620470ddb6a504547d577b717c5610fc85c5 https://github.com/open-policy-agent/opa/releases/download/v1.23.3/opa_linux_arm64_static /opa
 
 FROM opa-${TARGETARCH} AS selected-opa
 
