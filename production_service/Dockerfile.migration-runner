@@ -3,6 +3,12 @@
 # Keep the PostgreSQL major/minor base aligned with the Railway PostgreSQL service.
 FROM postgres:18.7-alpine3.25@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
 
+# Update BusyBox using this pinned base's signed Alpine release repositories.
+# Do not install packages from another Alpine branch. CI independently blocks
+# critical and fixable high vulnerabilities, even if the fixed build is unavailable.
+RUN apk upgrade --no-cache busybox busybox-binsh ssl_client
+
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PYTHONPYCACHEPREFIX=/tmp/paca-pycache
@@ -10,8 +16,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 # ENTRYPOINT is cleared below. The upstream server privilege helper is unused.
 RUN rm -f /usr/local/bin/gosu \
     && ! command -v gosu \
-    && apk add --no-cache bash ca-certificates python3 py3-pip coreutils \
-    && python3 -m venv /opt/paca-venv
+    && apk add --no-cache bash ca-certificates python3 coreutils \
+    && python3 -m venv --without-pip /opt/paca-venv \
+    && /opt/paca-venv/bin/python -c 'from importlib.util import find_spec; assert find_spec("pip") is None; import ssl, json'
 
 WORKDIR /app
 # The migration helper hashes this exact Dockerfile as part of its execution bundle.

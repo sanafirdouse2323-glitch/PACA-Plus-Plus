@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 
 import httpx
@@ -18,6 +19,7 @@ from paca_service.adapters import (
     ToolRegistryAdapter,
 )
 from paca_service.auth import Principal
+from paca_service.context import AuthorizationContextProvider, ResourceNotFound
 from paca_service.service_tokens import ClientCredentialsTokenProvider
 
 
@@ -102,6 +104,7 @@ def test_sandboxed_file_adapter_rejects_fifo_without_blocking():
 import sys
 from paca_service.adapters import EffectRejected, EffectRequest, SandboxedFileAdapter
 from paca_service.auth import Principal
+from paca_service.context import AuthorizationContextProvider, ResourceNotFound
 
 adapter = SandboxedFileAdapter(sys.argv[1])
 principal = Principal("alice", "tenant-1", (), (), ())
@@ -147,7 +150,11 @@ def test_sandboxed_file_create_does_not_overwrite_existing_files():
 def test_tool_registry_only_dispatches_registered_tool_names():
     tools = ToolRegistryAdapter()
     tools.register("text.word_count", lambda data, req: {"words": len(data["text"].split())})
-    ctx = {"resource": {"kind": "tool"}}
+    ctx = {"resource": {
+        "id": "tool-resource", "tenant_id": "tenant-1",
+        "kind": "tool", "status": "active",
+        "attributes": {"tool_name": "text.word_count"},
+    }}
     assert tools.supports("tool.invoke", {"name": "text.word_count"}, ctx)
     assert not tools.supports("tool.invoke", {"name": "shell.run"}, ctx)
     result = tools.execute(
@@ -158,6 +165,88 @@ def test_tool_registry_only_dispatches_registered_tool_names():
         )
     )
     assert result == {"words": 3}
+
+
+
+@pytest.mark.parametrize("attributes", [
+    {},
+    {"tool_name": "text.different"},
+    {"tool_name": ["text.word_count"]},
+])
+def test_tool_authorization_requires_explicit_resource_binding(attributes):
+    row = {
+        "resource_id": "tool-resource", "tenant_id": "tenant-1",
+        "owner_id": "alice", "kind": "tool", "status": "active",
+        "attributes": attributes,
+    }
+
+    class Store:
+        def fetch_resource(self, tenant_id, principal_id, resource_id):
+            return row
+
+    provider = AuthorizationContextProvider(Store())
+    principal = request("tool.invoke", "tool-resource", {}, {}).principal
+    with pytest.raises(ResourceNotFound):
+        provider.build(
+            principal, "tool.invoke", "tool-resource", {"name": "text.word_count"}
+        )
+
+
+def test_tool_resource_binding_rejects_substitution_before_any_handler_effect():
+    tools = ToolRegistryAdapter()
+    effects = []
+    tools.register("text.word_count", lambda data, req: effects.append(req) or {"ok": True})
+    tools.register("text.other", lambda data, req: effects.append(req) or {"ok": True})
+    ctx = {"resource": {
+        "id": "tool-resource", "tenant_id": "tenant-1",
+        "kind": "tool", "status": "active",
+        "attributes": {"tool_name": "text.other"},
+    }}
+    args = {"name": "text.word_count", "input": {"text": "safe"}}
+    assert not tools.supports("tool.invoke", args, ctx)
+    with pytest.raises(EffectRejected, match="tool_resource_or_principal_mismatch"):
+        tools.execute(request("tool.invoke", "tool-resource", args, ctx))
+    assert effects == []
+
+
+@pytest.mark.parametrize("action, resource_id, tenant, status", [
+    ("file.read", "tool-resource", "tenant-1", "active"),
+    ("tool.invoke", "different-resource", "tenant-1", "active"),
+    ("tool.invoke", "tool-resource", "tenant-2", "active"),
+    ("tool.invoke", "tool-resource", "tenant-1", "inactive"),
+])
+def test_tool_adapter_rechecks_action_resource_tenant_and_status(
+    action, resource_id, tenant, status
+):
+    tools = ToolRegistryAdapter()
+    effects = []
+    tools.register("text.word_count", lambda data, req: effects.append(req) or {"ok": True})
+    ctx = {"resource": {
+        "id": "tool-resource", "tenant_id": tenant, "kind": "tool", "status": status,
+        "attributes": {"tool_name": "text.word_count"},
+    }}
+    with pytest.raises(EffectRejected, match="tool_resource_or_principal_mismatch"):
+        tools.execute(request(action, resource_id, {"name": "text.word_count"}, ctx))
+    assert effects == []
+
+
+@pytest.mark.parametrize("claims", [{"tools": ()}, {"scopes": ()}])
+def test_tool_adapter_rechecks_verified_tool_and_scope_claims(claims):
+    tools = ToolRegistryAdapter()
+    effects = []
+    tools.register("text.word_count", lambda data, req: effects.append(req) or {"ok": True})
+    ctx = {"resource": {
+        "id": "tool-resource", "tenant_id": "tenant-1",
+        "kind": "tool", "status": "active",
+        "attributes": {"tool_name": "text.word_count"},
+    }}
+    req = request("tool.invoke", "tool-resource", {"name": "text.word_count"}, ctx)
+    req = replace(req, principal=replace(req.principal, **claims))
+    with pytest.raises(EffectRejected, match="tool_resource_or_principal_mismatch"):
+        tools.execute(req)
+    assert effects == []
+
+
 def test_http_adapter_uses_configured_host_and_stable_downstream_idempotency_key():
     observed = []
     def responder(req: httpx.Request) -> httpx.Response:

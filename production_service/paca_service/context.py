@@ -4,6 +4,7 @@ from typing import Any, Protocol
 
 from .auth import Principal
 from .inventory import restriction
+from .security import tool_resource_matches
 
 
 class ResourceNotFound(LookupError):
@@ -114,6 +115,22 @@ class AuthorizationContextProvider:
             denied = restriction(principal.tenant_id, application, attributes)
             if denied:
                 raise WorkloadNotApproved(denied)
+        resource = {
+            "id": row["resource_id"],
+            "tenant_id": row["tenant_id"],
+            "owner_id": row["owner_id"],
+            "kind": row["kind"],
+            "status": row["status"],
+            "attributes": attributes,
+        }
+        # Tool permissions alone do not authorize substituting a different
+        # resource record with weaker department or data-scope restrictions.
+        if action == "tool.invoke" and not (
+            resource["id"] == resource_id
+            and resource["tenant_id"] == principal.tenant_id
+            and tool_resource_matches(resource, arguments)
+        ):
+            raise ResourceNotFound("resource_not_found")
         return {
             "principal": {
                 "id": principal.subject,
@@ -123,14 +140,7 @@ class AuthorizationContextProvider:
                 "tools": list(principal.tools),
             },
             "action": action,
-            "resource": {
-                "id": row["resource_id"],
-                "tenant_id": row["tenant_id"],
-                "owner_id": row["owner_id"],
-                "kind": row["kind"],
-                "status": row["status"],
-                "attributes": attributes,
-            },
+            "resource": resource,
             **({"workload": workload_context} if workload_context is not None else {}),
             **({"enterprise_policy": enterprise_policy} if enterprise_policy is not None else {}),
             "arguments": arguments,

@@ -23,7 +23,7 @@ def b64url(value: bytes) -> str:
     return base64.urlsafe_b64encode(value).rstrip(b"=").decode("ascii")
 
 
-def signed_token(private_key: pathlib.Path, modulus: str, audience: str) -> str:
+def signed_token(private_key: pathlib.Path, modulus: str, audience: str, **extra_claims: object) -> str:
     now = int(time.time())
     header = b64url(json.dumps(
         {"alg": "RS256", "typ": "at+jwt", "kid": "paca-ci-key"},
@@ -39,6 +39,7 @@ def signed_token(private_key: pathlib.Path, modulus: str, audience: str) -> str:
             "iat": now - 2,
             "jti": "paca-ci-token-" + str(now),
             "exp": now + 300,
+            **extra_claims,
         },
         separators=(",", ":"),
     ).encode())
@@ -266,6 +267,10 @@ def main() -> None:
             bad_audience = signed_token(signing_key, modulus, "https://wrong.example.org/")
             if http_status(endpoint, context, bad_audience)[0] != 401:
                 raise SystemExit("OPA accepted a JWT with the wrong audience")
+            for confirmation in ({"jkt": "test-thumbprint"}, {"x5t#S256": "test-cert-thumbprint"}, None):
+                bound = signed_token(signing_key, modulus, AUDIENCE, cnf=confirmation)
+                if http_status(endpoint, context, bound)[0] != 401:
+                    raise SystemExit("OPA accepted a sender-constrained JWT as a bearer token")
             valid_status, response = http_status(endpoint, context, good)
             if valid_status != 200:
                 raise SystemExit(

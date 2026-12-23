@@ -380,3 +380,80 @@ def test_nfkc_and_invisible_format_characters_do_not_bypass_sensitive_field_name
     )
     assert phone_result.outcome == "redact"
     assert phone_result.value == {phone_key: "[REDACTED:PHONE]"}
+
+
+@pytest.mark.parametrize("channel", ["input", "output"])
+@pytest.mark.parametrize(
+    "payload, detector",
+    [
+        ("password=example@example.test", "email"),
+        ("password=078-05-1120", "ssn"),
+        ("password=AKIAIOSFODNN7EXAMPLE", "cloud_key"),
+    ],
+)
+def test_overlapping_redaction_cannot_mask_a_block_rule(channel, payload, detector):
+    definition = policy(credential="redact", email="block")
+    result = inspect_and_transform(
+        definition, {"body": payload}, channel=channel, action="file.read"
+    )
+    assert result.outcome == "block"
+    assert result.value is None
+    assert any(item["detector"] == detector and item["action"] == "block"
+               for item in result.findings)
+    assert payload not in repr(result.audit_summary(channel=channel))
+
+
+@pytest.mark.parametrize("channel", ["input", "output"])
+def test_overlapping_redactions_cover_the_union_without_stale_offsets(channel):
+    # The credential span ends before the email span. Both must be removed.
+    payload = "Bearer abcdefgh12345@example.test then user2@example.test"
+    result = inspect_and_transform(
+        policy(credential="redact", email="redact"),
+        {"body": payload}, channel=channel, action="file.read",
+    )
+    assert result.outcome == "redact"
+    assert result.value == {"body": "[REDACTED:CREDENTIAL] then [REDACTED:EMAIL]"}
+    assert result.changed_values == 2
+
+
+@pytest.mark.parametrize("channel", ["input", "output"])
+def test_unconfigured_optional_detector_does_not_hide_configured_redaction(channel):
+    definition = policy(credential="redact")
+    definition["data_protection"] = [
+        rule for rule in definition["data_protection"] if rule["detector"] != "cloud_key"
+    ]
+    result = inspect_and_transform(
+        definition, {"body": "password=AKIAIOSFODNN7EXAMPLE"},
+        channel=channel, action="file.read",
+    )
+    assert result.outcome == "redact"
+    assert result.value == {"body": "password=[REDACTED:CREDENTIAL]"}
+    assert not any(item["detector"] == "cloud_key" for item in result.findings)
+
+
+@pytest.mark.parametrize("channel", ["input", "output"])
+@pytest.mark.parametrize("payload", [
+    {"password": "example@example.test"},
+    {"credentials": {"contact": "example@example.test"}},
+])
+def test_credential_field_redaction_cannot_mask_blocked_child(channel, payload):
+    result = inspect_and_transform(
+        policy(credential="redact", email="block"), payload,
+        channel=channel, action="file.read",
+    )
+    assert result.outcome == "block"
+    assert result.value is None
+    assert any(item["detector"] == "email" and item["action"] == "block"
+               for item in result.findings)
+    assert "example@example.test" not in repr(result.audit_summary(channel=channel))
+
+
+def test_named_credential_redaction_retains_one_marker_if_children_are_permitted():
+    result = inspect_and_transform(
+        policy(credential="redact", email="allow"),
+        {"credentials": {"contact": "example@example.test", "secret": "opaque"}},
+        channel="output", action="file.read",
+    )
+    assert result.outcome == "redact"
+    assert result.value == {"credentials": "[REDACTED:CREDENTIAL]"}
+    assert result.changed_values == 1

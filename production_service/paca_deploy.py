@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from paca_service.config import ConfigurationError, Settings
+from paca_service.config import ConfigurationError, Settings, parse_subject_cutoffs_json
 
 SERVICE_DIR = Path(__file__).resolve().parent
 ENV_EXAMPLE = SERVICE_DIR / ".env.example"
@@ -291,19 +291,48 @@ def write_env(content: str) -> None:
 
 
 def read_env() -> dict[str, str]:
+    """Read the supported literal subset of Compose dotenv syntax.
+
+    Single-quoted values may span lines (for public CA PEM). Reject interpolation
+    and ambiguous escaping rather than validating a different value from Compose.
+    """
     values: dict[str, str] = {}
-    for number, raw in enumerate(ENV_FILE.read_text(encoding="utf-8").splitlines(), 1):
+    lines = iter(enumerate(ENV_FILE.read_text(encoding="utf-8").splitlines(), 1))
+    for number, raw in lines:
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
         if "=" not in line:
             raise DeployError(f"Invalid .env syntax on line {number}.")
         key, value = line.split("=", 1)
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+            raise DeployError(f"Invalid .env key on line {number}.")
         if key in values:
             raise DeployError(f"Duplicate .env key: {key}.")
-        values[key.strip()] = value.strip().strip("'").strip('"')
+        value = value.strip()
+        if value.startswith("'"):
+            # Support literal single-quoted values, including newline-delimited
+            # PEM. Preserve interior JSON quotes; reject unsupported escaping.
+            literal = value[1:]
+            while "'" not in literal:
+                try:
+                    _, continuation = next(lines)
+                except StopIteration:
+                    raise DeployError(f"Unterminated .env value for {key}.") from None
+                literal += "\n" + continuation
+            if not literal.endswith("'") or "'" in literal[:-1] or "\\" in literal:
+                raise DeployError(f"Unsupported quoted .env value for {key}.")
+            value = literal[:-1]
+        elif value.startswith('"'):
+            if len(value) < 2 or not value.endswith('"') or any(
+                char in value[1:-1] for char in ('"', "$", "\\")
+            ):
+                raise DeployError(f"Unsupported quoted .env value for {key}; use single quotes.")
+            value = value[1:-1]
+        elif "$" in value or re.search(r"\s#", value):
+            raise DeployError(f"Unsupported interpolation or inline comment for {key}; use single quotes.")
+        values[key] = value
     return values
-
 
 def validate_configuration(values: dict[str, str]) -> None:
     for key in ("POSTGRES_PASSWORD", "PACA_RUNTIME_PASSWORD"):
@@ -311,6 +340,9 @@ def validate_configuration(values: dict[str, str]) -> None:
             raise DeployError(f"{key} must contain at least 32 characters.")
     if values["POSTGRES_PASSWORD"] == values["PACA_RUNTIME_PASSWORD"]:
         raise DeployError("Database administrator and runtime passwords must be different.")
+
+    if values.get("PACA_DATABASE_SSLROOTCERT_PEM", "").strip():
+        raise DeployError("The bundled local database does not support external TLS configuration; use the separately managed database profile.")
 
     # Compose constructs this URL from the generated hexadecimal runtime password.
     values = dict(values)
@@ -322,7 +354,10 @@ def validate_configuration(values: dict[str, str]) -> None:
     revision = verify_policy_revision()
     try:
         settings = Settings.from_env(values)
-    except ConfigurationError as exc:
+        # Validate revocation data with the shared standard-library parser;
+        # the deployment helper must remain usable before PyJWT is installed.
+        parse_subject_cutoffs_json(values.get("PACA_SUBJECT_CUTOFFS_JSON", "[]"))
+    except (ConfigurationError, ValueError) as exc:
         raise DeployError(f"Deployment configuration is invalid: {exc}") from exc
     if settings.expected_policy_revision != revision:
         raise DeployError(
@@ -337,7 +372,11 @@ def compose(*arguments: str) -> None:
         *arguments,
     ]
     try:
-        result = subprocess.run(command, cwd=SERVICE_DIR, check=False)
+        # Compose gives ambient shell variables precedence over --env-file.
+        # The helper validates the .env file, so use that same source at launch.
+        environment = {key: value for key, value in os.environ.items()
+                       if not key.startswith("PACA_") and key != "POSTGRES_PASSWORD"}
+        result = subprocess.run(command, cwd=SERVICE_DIR, check=False, env=environment)
     except FileNotFoundError as exc:
         raise DeployError("Install Docker Engine/Desktop with Docker Compose v2 first.") from exc
     if result.returncode:

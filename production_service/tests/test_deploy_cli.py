@@ -4,6 +4,8 @@ import json
 import os
 import shutil
 import stat
+import subprocess
+import sys
 from unittest.mock import MagicMock, Mock
 
 import pytest
@@ -250,3 +252,80 @@ def test_compose_forwards_oauth_audience_indicators():
 
     assert "PACA_OPA_OAUTH_AUDIENCE: ${PACA_OPA_OAUTH_AUDIENCE:-}" in compose_text
     assert "PACA_API_OAUTH_AUDIENCE: ${PACA_API_OAUTH_AUDIENCE:-}" in compose_text
+
+
+def test_compose_forwards_security_critical_optional_settings():
+    compose_text = (paca_deploy.SERVICE_DIR / "compose.yaml").read_text(encoding="utf-8")
+    for setting, default in (
+        ("PACA_OPA_TLS_CA_PEM", ""),
+        ("PACA_SUBJECT_CUTOFFS_JSON", "[]"),
+        ("PACA_EVIDENCE_ENCRYPTION_KEY_HEX", ""),
+        ("PACA_EVIDENCE_ENCRYPTION_KEY_ID", "v1"),
+    ):
+        assert setting + ": ${" + setting + ":-" + default + "}" in compose_text
+
+
+def test_configuration_rejects_malformed_revocation_list_before_launch(monkeypatch):
+    values = sample_environment(monkeypatch)
+    values["PACA_SUBJECT_CUTOFFS_JSON"] = '[["tenant-a","subject-a",null]]'
+    paca_deploy.validate_configuration(values)
+    values["PACA_SUBJECT_CUTOFFS_JSON"] = '[["tenant-a","subject-a",true]]'
+    with pytest.raises(paca_deploy.DeployError, match="invalid_subject_cutoffs"):
+        paca_deploy.validate_configuration(values)
+
+
+def test_read_env_preserves_literal_multiline_pem_and_json(tmp_path, monkeypatch):
+    path = tmp_path / ".env"
+    path.write_text(
+        "PACA_OPA_TLS_CA_PEM='-----BEGIN CERTIFICATE-----\n"
+        "fixture\n-----END CERTIFICATE-----'\n"
+        "PACA_SUBJECT_CUTOFFS_JSON='[[\"tenant\",\"subject\",null]]'\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(paca_deploy, "ENV_FILE", path)
+    values = paca_deploy.read_env()
+    assert values["PACA_OPA_TLS_CA_PEM"] == "-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----"
+    assert json.loads(values["PACA_SUBJECT_CUTOFFS_JSON"]) == [["tenant", "subject", None]]
+
+
+@pytest.mark.parametrize("content", ["PACA_KEY=$HOME\n", "PACA_KEY='unclosed\n", "PACA_KEY=a\nPACA_KEY=b\n"])
+def test_read_env_rejects_ambiguous_values(tmp_path, monkeypatch, content):
+    path = tmp_path / ".env"
+    path.write_text(content, encoding="utf-8")
+    monkeypatch.setattr(paca_deploy, "ENV_FILE", path)
+    with pytest.raises(paca_deploy.DeployError):
+        paca_deploy.read_env()
+
+
+def test_compose_does_not_override_checked_env_with_ambient_paca_settings(monkeypatch):
+    monkeypatch.setenv("PACA_SUBJECT_CUTOFFS_JSON", "[]")
+    monkeypatch.setenv("POSTGRES_PASSWORD", "ambient")
+    captured = Mock(return_value=Mock(returncode=0))
+    monkeypatch.setattr(paca_deploy.subprocess, "run", captured)
+    paca_deploy.compose("config", "--quiet")
+    environment = captured.call_args.kwargs["env"]
+    assert "PACA_SUBJECT_CUTOFFS_JSON" not in environment
+    assert "POSTGRES_PASSWORD" not in environment
+
+def test_deployment_helper_import_does_not_require_pyjwt():
+    script = """
+import importlib.abc
+import sys
+
+class BlockPyJWT(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == "jwt" or fullname.startswith("jwt."):
+            raise ModuleNotFoundError("PyJWT intentionally blocked in this test")
+
+sys.meta_path.insert(0, BlockPyJWT())
+import paca_deploy
+assert callable(paca_deploy.validate_configuration)
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=paca_deploy.SERVICE_DIR,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr

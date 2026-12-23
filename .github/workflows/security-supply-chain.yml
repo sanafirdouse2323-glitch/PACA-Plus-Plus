@@ -393,7 +393,7 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Block critical vulnerabilities and fail closed on scanner errors
+      - name: Block critical and fixable high vulnerabilities; fail closed on scanner errors
         shell: bash
         run: |
           set -euo pipefail
@@ -404,6 +404,12 @@ jobs:
             docker image inspect --format '{{.Id}}' "$image:ci"
             if ! trivy image --image-src docker --scanners vuln --severity CRITICAL --ignore-unfixed=false --ignorefile /dev/null --exit-code 1 "$image:ci"; then
               echo "::error::Critical finding or incomplete scan for $image"
+              failed=1
+            fi
+            # High severity findings with distribution/vendor fixes are also release blockers.
+            # All unfixed high findings remain visible in the full SARIF inventory above.
+            if ! trivy image --image-src docker --scanners vuln --severity HIGH --ignore-unfixed=true --ignorefile /dev/null --exit-code 1 "$image:ci"; then
+              echo "::error::Fixable high finding or incomplete scan for $image"
               failed=1
             fi
             echo "::endgroup::"

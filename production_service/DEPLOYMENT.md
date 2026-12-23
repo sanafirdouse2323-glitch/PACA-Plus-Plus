@@ -477,6 +477,14 @@ The check requires the distinct API denial codes for an unapproved workload and 
 ### Emergency subject suspension and token invalidation
 
 The API reads the optional `PACA_SUBJECT_CUTOFFS_JSON` on process startup.
+For the local Compose helper, `.env` is the canonical PACA settings source;
+ambient PACA variables and `POSTGRES_PASSWORD` cannot override it at launch.
+Use literal single-quoted values for JSON containing interpolation characters or
+multiline public CA PEM. The helper rejects ambiguous interpolation and validates
+the cutoff list before starting containers. Compose forwards the cutoff list,
+private OPA CA, and evidence encryption key/id to the API, not the database or OPA.
+The bundled database remains a private local Docker service; external PostgreSQL
+TLS configuration belongs to the separately managed deployment profile.
 Use a private configuration value containing an array of triples. Each triple
 contains the exact verified tenant ID, JWT subject and either a UTC Unix second
 or JSON null. For example, `[["test-tenant","test-subject",null]]` suspends
