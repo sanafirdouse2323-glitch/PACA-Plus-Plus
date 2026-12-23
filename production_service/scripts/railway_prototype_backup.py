@@ -354,7 +354,7 @@ SELECT jsonb_build_object(
         THEN pg_has_role('paca_backup', 'pg_read_all_data', 'SET')
         ELSE TRUE END,
     'pg_read_all_data_admin_option', CASE WHEN to_regrole('paca_backup') IS NOT NULL
-        THEN pg_has_role('paca_backup', 'pg_read_all_data', 'WITH ADMIN OPTION')
+        THEN pg_has_role('paca_backup', 'pg_read_all_data', 'MEMBER WITH ADMIN OPTION')
         ELSE TRUE END,
     'databases', (
         SELECT COALESCE(
@@ -521,6 +521,35 @@ SELECT jsonb_build_object(
           AND CASE WHEN to_regrole('paca_backup') IS NOT NULL
               THEN has_function_privilege('paca_backup', proc.oid, 'EXECUTE')
               ELSE TRUE END
+    ),
+    'owned_object_count', (
+        SELECT
+            (SELECT count(*) FROM pg_database
+             WHERE datdba = to_regrole('paca_backup'))
+          + (SELECT count(*) FROM pg_namespace
+             WHERE nspowner = to_regrole('paca_backup'))
+          + (SELECT count(*) FROM pg_class
+             WHERE relowner = to_regrole('paca_backup'))
+          + (SELECT count(*) FROM pg_proc
+             WHERE proowner = to_regrole('paca_backup'))
+          + (SELECT count(*) FROM pg_type
+             WHERE typowner = to_regrole('paca_backup'))
+          + (SELECT count(*) FROM pg_largeobject_metadata
+             WHERE lomowner = to_regrole('paca_backup'))
+          + (SELECT count(*) FROM pg_extension
+             WHERE extowner = to_regrole('paca_backup'))
+          + (SELECT count(*) FROM pg_foreign_server
+             WHERE srvowner = to_regrole('paca_backup'))
+          + (SELECT count(*) FROM pg_foreign_data_wrapper
+             WHERE fdwowner = to_regrole('paca_backup'))
+          + (SELECT count(*) FROM pg_tablespace
+             WHERE spcowner = to_regrole('paca_backup'))
+          + (SELECT count(*) FROM pg_publication
+             WHERE pubowner = to_regrole('paca_backup'))
+          + (SELECT count(*) FROM pg_language
+             WHERE lanowner = to_regrole('paca_backup'))
+          + (SELECT count(*) FROM pg_event_trigger
+             WHERE evtowner = to_regrole('paca_backup'))
     )
 )::text;
 COMMIT;
@@ -934,6 +963,7 @@ def audit_backup_identity_read_only(database_url: str, ca_pem: str) -> dict[str,
                 "large_object_select_missing",
                 "large_object_update_privileges",
                 "security_definer_execute_count",
+                "owned_object_count",
             )
             if any(report.get(field) != 0 for field in required_zero_counts):
                 raise RuntimeError(f"paca_backup read/write privileges are incomplete or unsafe in {name}")
