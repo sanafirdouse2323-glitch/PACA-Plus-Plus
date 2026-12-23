@@ -599,9 +599,23 @@ BEGIN
         RETURN NEW;
     END IF;
 
-    IF public.paca_current_tenant_id() IS DISTINCT FROM NEW.tenant_id
-       OR current_setting('paca.ctx_principal_id', true) IS DISTINCT FROM NEW.principal_id THEN
-        RAISE EXCEPTION 'permit transition identity does not match signed tenant context'
+    IF public.paca_current_tenant_id() IS DISTINCT FROM NEW.tenant_id THEN
+        RAISE EXCEPTION 'permit transition tenant does not match signed tenant context'
+            USING ERRCODE = '42501';
+    END IF;
+
+    -- Direct runtime updates have no UPDATE grant. Runtime-callable definer
+    -- transitions validate the signed principal at their entry point. A
+    -- trusted governance definer such as paca_review_ai_application also
+    -- validates the signed reviewer, then revokes permits belonging to a
+    -- different workload principal in the same tenant. Do not compare that
+    -- permit's principal to the human reviewer here.
+    IF current_user IS DISTINCT FROM (
+        SELECT pg_get_userbyid(c.relowner)
+        FROM pg_catalog.pg_class AS c
+        WHERE c.oid = 'public.authz_permits'::regclass
+    ) AND current_setting('paca.ctx_principal_id', true) IS DISTINCT FROM NEW.principal_id THEN
+        RAISE EXCEPTION 'permit transition principal does not match signed tenant context'
             USING ERRCODE = '42501';
     END IF;
 
