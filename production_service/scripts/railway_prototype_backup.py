@@ -447,10 +447,22 @@ SELECT jsonb_build_object(
                   OR has_table_privilege('paca_backup', rel.oid, 'TRUNCATE')
                   OR has_table_privilege('paca_backup', rel.oid, 'REFERENCES')
                   OR has_table_privilege('paca_backup', rel.oid, 'TRIGGER')
+                  OR has_table_privilege('paca_backup', rel.oid, 'MAINTAIN')
                   OR has_any_column_privilege('paca_backup', rel.oid, 'INSERT')
                   OR has_any_column_privilege('paca_backup', rel.oid, 'UPDATE')
                   OR has_any_column_privilege('paca_backup', rel.oid, 'REFERENCES')
               )
+              ELSE TRUE END
+    ),
+    'relation_maintain_privileges', (
+        SELECT count(*)
+        FROM pg_class AS rel
+        JOIN pg_namespace AS ns ON ns.oid = rel.relnamespace
+        WHERE ns.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND ns.nspname NOT LIKE 'pg_%'
+          AND rel.relkind IN ('r', 'p', 'v', 'm', 'f')
+          AND CASE WHEN to_regrole('paca_backup') IS NOT NULL
+              THEN has_table_privilege('paca_backup', rel.oid, 'MAINTAIN')
               ELSE TRUE END
     ),
     'foreign_table_count', (
@@ -957,6 +969,7 @@ def audit_backup_identity_read_only(database_url: str, ca_pem: str) -> dict[str,
                 "schema_create_grants",
                 "relation_select_missing",
                 "relation_write_privileges",
+                "relation_maintain_privileges",
                 "foreign_table_count",
                 "sequence_select_missing",
                 "sequence_write_privileges",
