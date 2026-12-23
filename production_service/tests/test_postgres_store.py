@@ -477,6 +477,36 @@ class TestPostgresStoreIntegration:
         assert completed is not None and completed["status"] == "succeeded"
         assert permit is not None and permit.status == "succeeded"
 
+    def test_signed_permit_lock_serializes_competing_claim_or_revocation(self):
+        with self.store.pool.connection() as locker, locker.transaction():
+            self.store._set_tenant_context(locker, self.tenant_id, self.principal_id)
+            locked = locker.execute(
+                """
+                SELECT permit_id
+                FROM public.paca_lock_authz_permit_for_execution(%s, %s, %s)
+                """,
+                (self.permit.permit_id, self.tenant_id, self.principal_id),
+            ).fetchone()
+            assert locked is not None
+            assert str(locked["permit_id"]) == self.permit.permit_id
+
+            with self.store.pool.connection() as contender, contender.transaction():
+                self.store._set_tenant_context(contender, self.tenant_id, self.principal_id)
+                contender.execute("SET LOCAL lock_timeout = '100ms'")
+                with pytest.raises(psycopg.errors.LockNotAvailable):
+                    contender.execute(
+                        """
+                        SELECT permit_id
+                        FROM public.paca_lock_authz_permit_for_execution(%s, %s, %s)
+                        """,
+                        (self.permit.permit_id, self.tenant_id, self.principal_id),
+                    )
+
+        still_issued = self.store.get_permit(
+            self.permit.permit_id, self.tenant_id, self.principal_id
+        )
+        assert still_issued is not None and still_issued.status == "issued"
+
     def test_execution_insert_must_match_signed_principal_and_issued_permit(self):
         other_principal = "other-principal-" + uuid4().hex
         other_context = {
