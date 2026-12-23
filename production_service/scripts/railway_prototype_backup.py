@@ -361,6 +361,7 @@ SELECT jsonb_build_object(
             jsonb_agg(
                 jsonb_build_object(
                     'name', db.datname,
+                    'allow_connections', db.datallowconn,
                     'connect', CASE WHEN to_regrole('paca_backup') IS NOT NULL
                         THEN has_database_privilege('paca_backup', db.oid, 'CONNECT')
                         ELSE FALSE END,
@@ -376,7 +377,12 @@ SELECT jsonb_build_object(
             '[]'::jsonb
         )
         FROM pg_database AS db
-        WHERE db.datallowconn AND NOT db.datistemplate
+        WHERE NOT db.datistemplate
+    ),
+    'non_connectable_database_count', (
+        SELECT count(*)
+        FROM pg_database AS db
+        WHERE NOT db.datistemplate AND NOT db.datallowconn
     ),
     'database_privileges', jsonb_build_object(
         'connect', CASE WHEN to_regrole('paca_backup') IS NOT NULL
@@ -975,6 +981,9 @@ def audit_backup_identity_read_only(database_url: str, ca_pem: str) -> dict[str,
                 "paca_backup must inherit only pg_read_all_data without SET ROLE or admin option"
             )
 
+        if first.get("non_connectable_database_count") != 0:
+            raise RuntimeError("backup identity audit found non-template databases with connections disabled")
+
         databases = first.get("databases")
         if not isinstance(databases, list) or not databases:
             raise RuntimeError("backup identity audit found no connectable non-template databases")
@@ -986,7 +995,8 @@ def audit_backup_identity_read_only(database_url: str, ca_pem: str) -> dict[str,
             if not isinstance(name, str) or not name or name in names:
                 raise RuntimeError("backup identity audit found an invalid or duplicate database name")
             if (
-                database.get("connect") is not True
+                database.get("allow_connections") is not True
+                or database.get("connect") is not True
                 or database.get("create") is not False
                 or not isinstance(database.get("temporary"), bool)
             ):
