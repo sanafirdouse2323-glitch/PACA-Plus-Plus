@@ -36,7 +36,8 @@ COPY langgraph_adapter.py /opt/paca-host/agent/langgraph_adapter.py
 COPY operation_ledger.py /opt/paca-host/agent/operation_ledger.py
 COPY paca_client.py /opt/paca-host/agent/paca_client.py
 COPY security_harness/production_agent_probe.py /opt/paca-host/production_agent_probe.py
-RUN chown -R 10001:10001 /opt/paca-host
-
 USER 10001:10001
+# Preserve root ownership even outside the read-only-rootfs demo topology.
+RUN test ! -w /opt/paca-host && test ! -w /opt/paca-host/agent \
+    && test ! -w /opt/paca-host/.venv
 CMD ["python", "/opt/paca-host/production_agent_probe.py"]
