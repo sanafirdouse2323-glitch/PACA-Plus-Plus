@@ -1155,6 +1155,7 @@ def test_backup_identity_audit_sql_executes_read_only_on_postgresql_18() -> None
     assert report["current_user"] == report["session_user"]
     assert isinstance(report["schema_count"], int)
     assert isinstance(report["relation_maintain_privileges"], int)
+    assert isinstance(report["grant_option_count"], int)
     assert isinstance(report["owned_object_count"], int)
     assert isinstance(report["large_object_select_missing"], int)
 
@@ -1211,7 +1212,8 @@ def test_backup_identity_audit_requires_the_exact_read_only_profile_across_all_d
             "large_object_select_missing": 0,
             "large_object_update_privileges": 0,
             "security_definer_execute_count": 0,
-        "owned_object_count": 0,
+        "grant_option_count": 0,
+            "owned_object_count": 0,
         }
         return SimpleNamespace(stdout=json.dumps(report) + "\n")
 
@@ -1258,6 +1260,8 @@ def test_backup_identity_audit_requires_the_exact_read_only_profile_across_all_d
          "read/write privileges are incomplete or unsafe"),
         ("security_definer_execute_count", 1,
          "read/write privileges are incomplete or unsafe"),
+        ("grant_option_count", 1,
+         "read/write privileges are incomplete or unsafe"),
         ("owned_object_count", 1,
          "read/write privileges are incomplete or unsafe"),
         ("pg_read_all_data_set_role_allowed", True,
@@ -1302,7 +1306,8 @@ def test_backup_identity_audit_fails_closed_on_privilege_drift(
         "sequence_write_privileges": 0, "large_object_count": 0,
         "large_object_select_missing": 0, "large_object_update_privileges": 0,
         "security_definer_execute_count": 0,
-        "owned_object_count": 0,
+        "grant_option_count": 0,
+            "owned_object_count": 0,
     }
     report[report_field] = report_value
     monkeypatch.setattr(
