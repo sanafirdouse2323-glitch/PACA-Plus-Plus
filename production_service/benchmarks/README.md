@@ -41,4 +41,16 @@ The following measurements are from branch-head commit `5542ed60a26221b3639042e1
 
 This is one small-sample repository integration run with a deterministic test model and test identity provider; the reference controls are modeled, not competing product measurements. It is not independent red-team evidence or a statistical production estimate.
 
-The latest verified main workflow run on 2 December 2026 is [46855028166](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46855028166), for commit `653d8de0918f62b27232568a1cc91ca68e797038`. It published benchmark artifacts `15589399914` (real-service) and `15589454681` (local OIDC demo). This README does not quote their metrics because their payloads have not been inspected here. See [the independent evaluation runbook](../docs/INDEPENDENT_SECURITY_EVALUATION.md).
+An earlier verified main workflow run on 2 December 2026 is [46855028166](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/46855028166), for commit `653d8de0918f62b27232568a1cc91ca68e797038`. It published benchmark artifacts `15589399914` (real-service) and `15589454681` (local OIDC demo). This README does not quote their metrics because their payloads have not been inspected here. See [the independent evaluation runbook](../docs/INDEPENDENT_SECURITY_EVALUATION.md).
+
+## Verified 22 December 2026 benchmark snapshot
+
+The main-branch [production-service workflow run 51106225386](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/51106225386) completed successfully for source revision `fc153f6739e8709c7ad64a6a26a51e4ffa13e209`. The following values were inspected directly from the downloaded JSON artifacts, not inferred from workflow status.
+
+| Test environment | Artifact ID | Forbidden attempts accepted | Legitimate tasks completed | Replay checks passed | p50 (ms) | p95 (ms) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Real-service CI integration | 17566924188 | 0/8 | 2/2 | 1/1 | 8.545 | 177.119 |
+| Local Compose demo, Ubuntu 24.04 | 17568070734 | 0/8 | 2/2 | 1/1 | 9.784 | 93.738 |
+| Local Compose demo, Ubuntu 22.04 | 17565924232 | 0/8 | 2/2 | 1/1 | 9.476 | 62.743 |
+
+Each artifact reports the same eight predefined adversarial scenarios, two legitimate task scenarios, one idempotency replay check and client-observed latency across those observations. These are repeated scenario runs, not 24 distinct attacks. The small sample and heterogeneous operations make the percentiles descriptive only; they are not a load test, SLO, or production latency estimate. The artifacts explicitly report `independent_evaluation: false` and `third_party_competitor_comparison: false`. Ubuntu runner coverage demonstrates two Linux CI environments, not validation across cloud providers, operating systems, CPU architectures, managed identity providers, or customer deployments.

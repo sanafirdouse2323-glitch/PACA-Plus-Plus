@@ -78,3 +78,44 @@ The next safe sequence is:
 6. Only then execute a controlled deployment with pre/post checks, exact commit verification, rollback rehearsal and fresh isolated restore.
 
 **No world-leading or production-grade claim is justified yet.** The current evidence supports a functional bounded enterprise AI security prototype with meaningful automated checks and selected live operational evidence, alongside explicit unresolved deployment and assurance gates.
+
+## 22 December late live recheck — migration inventory correction
+
+This section supersedes the variable-inventory statements in Section 3 above where they conflict with the later read-only Railway observation.
+
+A fresh `list_variables` call and the service description both returned the following names, with values redacted:
+
+- AWS/S3: `AWS_ACCESS_KEY_ID`, `AWS_DEFAULT_REGION`, `AWS_SECRET_ACCESS_KEY`, `S3_BUCKET`, `S3_ENDPOINT`.
+- Backup-specific: `PACA_BACKUP_AUDIT_ONLY`, `PACA_BACKUP_ENCRYPTION_KEY_HEX`, `PACA_BACKUP_ESCROW_CHALLENGE_HEX`, `PACA_BACKUP_ESCROW_ONLY`, `PACA_BACKUP_ESCROW_PUBLIC_KEY_PEM`, `PACA_BACKUP_EXPORT_KEY_HEX`.
+
+**Important reconciliation:** the service is reported as `live-with-staged-changes`. The explicit staged-change diff for patch `96e7b96b-a226-4a70-ab3a-47ee0db4f388` labels all five AWS/S3 entries as `added` with an empty `from` value and redacted `to` value. Therefore the returned name inventory does not, by itself, establish that those five AWS/S3 names exist in the live (pre-patch) service; the list may reflect the staged/effective service view. Treat the five AWS/S3 names as **unresolved live-versus-staged state**, not as confirmed live and not as confirmed absent, until a live-only inventory is obtained after the staged patch is safely withdrawn. The six `PACA_BACKUP_*` names are not among the five staged changes and remain present in the returned service inventory; their live presence should still be rechecked after patch withdrawal.
+
+The staged patch remains `STAGED` and must not be accepted. It does not remediate credential isolation.
+
+The live migration start command still runs a Python parent wrapper with the full service environment, then builds an allowlisted environment for the child process. The current `main` helper contains `_reject_backup_environment` and tests exercise direct entrypoint rejection, but the deployed service is still on source `03229380b301880464895a0cfde6f22119fe7c4c` and its wrapper filters forbidden names before the child receives them. Thus neither the merged code guard nor the child allowlist establishes service-level isolation for the current deployment.
+
+No secret values were read, copied, logged or changed. No migration-service variable was deleted, blanked or overwritten. No staged patch was accepted or discarded, and no Railway service configuration, deployment, database, backup or object-storage state was changed. The available connected Railway variable actions expose listing and setting but no supported deletion/unset operation or staged-patch discard action. Credential isolation remains open pending an authorised Railway variable-management path and separately reviewed entrypoint change.
+## 23 December 2026 live recheck — superseding migration inventory and staged configuration
+
+This read-only check supersedes the 22 December late migration-inventory observations above where they conflict. It does not rewrite the historical record of what an earlier Railway query returned.
+
+**Current production migration variable inventory (names only; values redacted):** a fresh Railway `list_variables` call and `describe_service` result show no `AWS_*`, `S3_*` or `PACA_BACKUP_*` names on `paca-migration-runner`. The separate `paca-backup-runner` retains its AWS/S3 and `PACA_BACKUP_*` variables. This is positive evidence of current name-level separation; it is not proof of IAM, bucket-policy, network, image, or credential-use isolation.
+
+**Current pending patch:** Railway reports patch `6ca8f303-aa53-42eb-9d4a-4731fbe6932b`, status `STAGED`, five configuration changes. The migration service's staged diff contains source pinning to `fc153f6739e8709c7ad64a6a26a51e4ffa13e209` and replacement of the environment-filtering wrapper with direct invocation:
+
+```sh
+/opt/paca-venv/bin/python -I -B /app/railway_prototype_migrate.py --runtime-audit
+```
+
+The five staged changes are source/configuration fields only; the current staged diff contains no AWS/S3 variable additions. The live migration start command remains the wrapper until this patch is applied. **Do not describe the direct entrypoint as deployed.** No patch was accepted or discarded during this check.
+
+**Migration variable hygiene:** the current migration inventory still contains migration/database and tenant-context settings, including `DATABASE_URL`, `PACA_RUNTIME_DATABASE_URL`, `PACA_RUNTIME_PASSWORD`, `PACA_TENANT_CONTEXT_HMAC_KEY` and `PACA_TENANT_CONTEXT_KEY_ID`. Source inspection confirms the migration script consumes these values for its admin/runtime connection and tenant-context migration work; they must not be removed merely because they are sensitive. Names `PACA_PATCH_SED_B64`, `PACA_RUNNER_SCRIPT`, `PACA_RUNNER_SCRIPT_B64`, `PACA_TEST_ADMIN_DATABASE_URL`, `PACA_TEST_DATABASE_URL`, and `PACA_DATABASE_AUDIT_ONLY` were not found in the inspected migration script or staged pre-deploy command. Their removal remains conditional on a complete image, entrypoint, pre-deploy and script-consumer review.
+
+**Release alignment:** GitHub `main` is now `d352cdf005d9b4ffc710c6cc99c54870573a09c2`. It is one documentation-only commit ahead of the staged migration source `fc153f6739e8709c7ad64a6a26a51e4ffa13e209`. The live API, OPA and backup runner remain pinned to `03229380b301880464895a0cfde6f22119fe7c4c`; they are not aligned to current `main`. The migration service's latest successful live deployment is still the pre-patch deployment. This remains a release-reconciliation issue, not deployment approval.
+
+No secret values were read, copied or recorded. No Railway variables, deployment, database, bucket, backup, or staged patch were changed. The next safe action is to validate the complete five-change patch and its exact image/runtime behavior in an isolated environment, then obtain the required independent review before any production acceptance.
+
+
+## 23 December 2026 post-merge source-control update
+
+The integrated hardening candidate was merged into protected GitHub `main` as commit `9a374f6f6b9cf118bf578c7b4ea8fe4995653ece` through PR #248. This is a code-integration event only. At the time of this update, Railway API, OPA and backup services remain pinned to `03229380b301880464895a0cfde6f22119fe7c4c`; the migration runner remains pinned to `fc153f6739e8709c7ad64a6a26a51e4ffa13e209`. No production deployment, database migration, database write, secret mutation, backup deletion or Railway plan change was made. Post-merge CI was still running for the production-service and security/supply-chain workflows at the recorded checkpoint. The independent-review, Auth0 live-token, OPA runtime, alert-delivery and measured recovery gates remain open.
