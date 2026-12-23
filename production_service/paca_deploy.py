@@ -259,6 +259,7 @@ def make_environment(discovery: dict[str, str], audience: str) -> str:
         "PACA_JWT_ISSUER": discovery["issuer"],
         "PACA_JWT_AUDIENCE": audience,
         "PACA_JWT_JWKS_URL": discovery["jwks_uri"],
+        "PACA_JWT_TOKEN_PROFILE": "oidc",
         "PACA_JWT_TOKEN_USE_CLAIM": "token_use",
         "PACA_JWT_EXPECTED_TOKEN_USE": "access",
         "PACA_OPA_URL": "http://opa:8181",
