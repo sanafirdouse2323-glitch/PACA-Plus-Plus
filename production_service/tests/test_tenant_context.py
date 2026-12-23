@@ -80,6 +80,7 @@ def test_context_rejects_control_characters_and_invalid_transaction_ids():
     )
     assert "transaction ID" in str(xid_error)
 
+
 def test_store_uses_database_clock_for_signed_tenant_context():
     class Result:
         def __init__(self, row=None):
@@ -119,6 +120,12 @@ def test_store_uses_database_clock_for_signed_tenant_context():
         "v1",
     )
     assert params[7] == sign_tenant_context(
-        KEY, "tenant-a", "principal-a", 1234, "987654",
-        1_800_000_000, 1_800_000_030, "v1",
+        KEY,
+        "tenant-a",
+        "principal-a",
+        1234,
+        "987654",
+        1_800_000_000,
+        1_800_000_030,
+        "v1",
     )
