@@ -159,6 +159,45 @@ mock_decode(token) := [{"typ": "at+jwt", "alg": "RS256"}, {
     "jti": "reversed-lifetime-token-id",
 }, "signature"] if token == "exp-before-iat-token"
 
+# These tokens carry otherwise valid signed claims. A null cnf is malformed,
+# not a reason to treat a proof-bound token as an ordinary bearer token.
+mock_decode(token) := [header, object.union(claims, {"cnf": confirmation}), signature] if {
+    token in {"dpop-bound-token", "mtls-bound-token", "null-cnf-token"}
+    [header, claims, signature] := base_bound_fixture
+    confirmation := {"dpop-bound-token": {"jkt": "test-thumbprint"},
+                     "mtls-bound-token": {"x5t#S256": "test-cert-thumbprint"},
+                     "null-cnf-token": null}[token]
+}
+
+
+# The OPA M2M gate must reject delegated actor claims just like the API gateway.
+mock_decode(token) := [header, object.union(claims, extra), signature] if {
+    token in {
+        "delegated-act-token",
+        "plain-actor-subject-token",
+        "namespaced-actor-subject-token",
+    }
+    [header, claims, signature] := base_bound_fixture
+    extra := {
+        "delegated-act-token": {"act": {"sub": "delegated-actor"}},
+        "plain-actor-subject-token": {"actor_subject": "delegated-actor"},
+        "namespaced-actor-subject-token": {
+            "https://claims.example/actor_subject": "delegated-actor"
+        },
+    }[token]
+}
+
+base_bound_fixture := [{"typ": "at+jwt", "alg": "RS256"}, {
+    "iss": "https://identity.example.org/",
+    "client_id": "paca-opa-client",
+    "sub": "paca-opa-client@clients",
+    "aud": "https://opa.example.org/",
+    "scope": "opa.decide",
+    "iat": 2050000000,
+    "exp": 2050000300,
+    "jti": "bound-token-id",
+}, "signature"]
+
 mock_verify(token, _) := true if {
     token in {
         "valid-token",
@@ -173,6 +212,12 @@ mock_verify(token, _) := true if {
         "future-nbf-token",
         "missing-jti-token",
         "exp-before-iat-token",
+        "dpop-bound-token",
+        "mtls-bound-token",
+        "null-cnf-token",
+        "delegated-act-token",
+        "plain-actor-subject-token",
+        "namespaced-actor-subject-token",
     }
 }
 
@@ -370,4 +415,38 @@ test_denies_expiry_before_issue_time if {
         with time.now_ns as mock_now_ns
         with io.jwt.decode as mock_decode
         with io.jwt.verify_rs256 as mock_verify
+}
+
+test_denies_sender_constrained_tokens_even_with_valid_signature if {
+    every token in {"dpop-bound-token", "mtls-bound-token", "null-cnf-token"} {
+        not authz.allow
+            with input as {
+                "identity": token,
+                "method": "POST",
+                "path": ["v1", "data", "paca", "authz", "decision"],
+            }
+            with data.paca_opa_auth as authz_data
+            with time.now_ns as mock_now_ns
+            with io.jwt.decode as mock_decode
+            with io.jwt.verify_rs256 as mock_verify
+    }
+}
+
+test_denies_delegated_actor_claims_even_with_valid_signature if {
+    every token in {
+        "delegated-act-token",
+        "plain-actor-subject-token",
+        "namespaced-actor-subject-token",
+    } {
+        not authz.allow
+            with input as {
+                "identity": token,
+                "method": "POST",
+                "path": ["v1", "data", "paca", "authz", "decision"],
+            }
+            with data.paca_opa_auth as authz_data
+            with time.now_ns as mock_now_ns
+            with io.jwt.decode as mock_decode
+            with io.jwt.verify_rs256 as mock_verify
+    }
 }

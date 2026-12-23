@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from typing import Any
 
 import jwt
 from jwt.exceptions import InvalidTokenError, PyJWKClientConnectionError, PyJWKClientError
+
+from paca_service.config import parse_subject_cutoffs_json
 
 
 class AuthenticationError(ValueError):
@@ -57,25 +58,9 @@ class JWTAuthenticator:
         ):
             raise ValueError("invalid_access_token_profile_configuration")
         # Operator-managed emergency cutoff for this issuer. A null cutoff
-        # suspends the subject. Reject ambiguous configuration at startup.
-        self._cutoffs: dict[tuple[str, str], int | None] = {}
-        try:
-            entries = json.loads(subject_cutoffs_json)
-        except (TypeError, ValueError, RecursionError):
-            raise ValueError("invalid_subject_cutoffs") from None
-        if not isinstance(entries, list) or len(entries) > 10000:
-            raise ValueError("invalid_subject_cutoffs")
-        for entry in entries:
-            if not isinstance(entry, list) or len(entry) != 3:
-                raise ValueError("invalid_subject_cutoffs")
-            tenant, subject, cutoff = entry
-            if (
-                not all(isinstance(x, str) and x and x == x.strip() for x in (tenant, subject))
-                or (cutoff is not None and (type(cutoff) is not int or cutoff < 0))
-                or (tenant, subject) in self._cutoffs
-            ):
-                raise ValueError("invalid_subject_cutoffs")
-            self._cutoffs[tenant, subject] = cutoff
+        # suspends the subject. Use the standard-library parser shared with the
+        # offline deployment helper so both paths enforce the same contract.
+        self._cutoffs = parse_subject_cutoffs_json(subject_cutoffs_json)
         self.issuer = issuer
         self.audience = audience
         self.token_use_claim = token_use_claim
@@ -109,6 +94,12 @@ class JWTAuthenticator:
             raise IdentityProviderUnavailable("jwks_unavailable") from exc
         except (InvalidTokenError, PyJWKClientError, TypeError, ValueError) as exc:
             raise AuthenticationError("invalid_bearer_token") from exc
+
+        # This gateway accepts bearer tokens only. A confirmation claim (RFC 7800)
+        # requires proof of possession; never silently downgrade it to bearer.
+        # Reject even null/malformed claims until sender binding is supported.
+        if "cnf" in claims:
+            raise AuthenticationError("sender_constrained_token_unsupported")
 
         token_use = self._claim(claims, self.token_use_claim)
         if token_use != self.expected_token_use:
@@ -147,18 +138,20 @@ class JWTAuthenticator:
             or "\x00" in raw_workload_id
         ):
             raise AuthenticationError("invalid_workload_id_claim")
-        raw_actor_subject = self._claim(claims, "actor_subject")
-        if raw_actor_subject is None and isinstance(claims.get("act"), dict):
-            raw_actor_subject = claims["act"].get("sub")
-        if raw_actor_subject is not None and (
-            not isinstance(raw_actor_subject, str)
-            or not raw_actor_subject
-            or raw_actor_subject != raw_actor_subject.strip()
-            or len(raw_actor_subject) > 256
-            or "\x00" in raw_actor_subject
-            or raw_actor_subject == subject
+        # This gateway implements direct bearer-token authorization, not
+        # OAuth token-exchange delegation. Merely parsing an actor claim
+        # does not bind actor permissions, revocation or permit identity.
+        # Reject even null or malformed declarations rather than silently
+        # interpreting delegated authority as a direct principal.
+        actor_claim = (
+            f"{self.claim_namespace}/actor_subject" if self.claim_namespace else None
+        )
+        if (
+            "act" in claims
+            or "actor_subject" in claims
+            or (actor_claim is not None and actor_claim in claims)
         ):
-            raise AuthenticationError("invalid_actor_subject_claim")
+            raise AuthenticationError("delegated_access_token_unsupported")
         raw_scopes = self._claim(claims, "scopes")
         if raw_scopes is None:
             raw_scopes = claims.get("scope", "")
@@ -182,7 +175,6 @@ class JWTAuthenticator:
             token_id=claims.get("jti") if isinstance(claims.get("jti"), str) else None,
             department_id=raw_department_id,
             workload_id=raw_workload_id,
-            actor_subject=raw_actor_subject,
         )
 
     @staticmethod

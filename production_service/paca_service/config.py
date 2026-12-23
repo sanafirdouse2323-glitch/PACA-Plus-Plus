@@ -13,6 +13,30 @@ from urllib.parse import parse_qs, unquote, urlsplit
 class ConfigurationError(RuntimeError):
     """Raised when security-critical configuration is missing or invalid."""
 
+def parse_subject_cutoffs_json(subject_cutoffs_json: str) -> dict[tuple[str, str], int | None]:
+    """Parse bounded operator-managed subject revocations without third-party imports."""
+    cutoffs: dict[tuple[str, str], int | None] = {}
+    try:
+        entries = json.loads(subject_cutoffs_json)
+    except (TypeError, ValueError, RecursionError):
+        raise ValueError("invalid_subject_cutoffs") from None
+    if not isinstance(entries, list) or len(entries) > 10000:
+        raise ValueError("invalid_subject_cutoffs")
+    for entry in entries:
+        if not isinstance(entry, list) or len(entry) != 3:
+            raise ValueError("invalid_subject_cutoffs")
+        tenant, subject, cutoff = entry
+        if (
+            not all(isinstance(x, str) and x and x == x.strip() for x in (tenant, subject))
+            or (cutoff is not None and (type(cutoff) is not int or cutoff < 0))
+            or (tenant, subject) in cutoffs
+        ):
+            raise ValueError("invalid_subject_cutoffs")
+        cutoffs[tenant, subject] = cutoff
+    return cutoffs
+
+
+
 
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 

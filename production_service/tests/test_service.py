@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
-from paca_service.adapters import AdapterRouter
+from paca_service.adapters import AdapterRouter, ToolRegistryAdapter
 from paca_service.app import create_app
 from paca_service.auth import AuthenticationError, Principal
 from paca_service.config import Settings
@@ -4764,3 +4764,105 @@ def test_security_incident_router_preserves_openapi_contract():
     assert contain_schema["content"]["application/json"]["schema"] == {
         "$ref": "#/components/schemas/SecurityIncidentContainRequest"
     }
+
+def test_tool_invoke_is_resource_bound_through_full_authorize_execute_path():
+    store = FakeStore()
+    resource = {
+        "tenant_id": "tenant-1",
+        "resource_id": "tool-resource",
+        "owner_id": "alice",
+        "kind": "tool",
+        "status": "active",
+        "attributes": {"tool_name": "text.word_count"},
+    }
+    store.resources[("tenant-1", "tool-resource")] = dict(resource)
+
+    calls = []
+    tools = ToolRegistryAdapter()
+    tools.register(
+        "text.word_count",
+        lambda data, request: calls.append(request) or {
+            "word_count": len(data["text"].split())
+        },
+    )
+
+    class ToolScopeAuthenticator(FakeAuthenticator):
+        def authenticate(self, token: str) -> Principal:
+            principal = super().authenticate(token)
+            return replace(
+                principal,
+                scopes=("tool:invoke",),
+                tools=("text.word_count",),
+            )
+
+    opa = FakeOPA()
+    app = create_app(
+        settings=make_settings(),
+        store=store,
+        opa=opa,  # type: ignore[arg-type]
+        authenticator=ToolScopeAuthenticator(),  # type: ignore[arg-type]
+        adapter_router=AdapterRouter([tools]),
+    )
+    arguments = {
+        "name": "text.word_count",
+        "input": {"text": "one two three"},
+    }
+
+    with TestClient(app) as client:
+        authorization = client.post(
+            "/v1/authorizations",
+            headers=auth_headers(),
+            json={
+                "action": "tool.invoke",
+                "resource_id": "tool-resource",
+                "arguments": arguments,
+            },
+        )
+        assert authorization.status_code == 201, authorization.text
+
+        # A resource/tool substitution after authorization must invalidate the
+        # permit before the adapter is dispatched.
+        store.resources[("tenant-1", "tool-resource")]["attributes"] = {
+            "tool_name": "text.other"
+        }
+        changed_resource = client.post(
+            "/v1/executions",
+            headers={**auth_headers(), "Idempotency-Key": "tool-resource-substitution"},
+            json={
+                "permit_id": authorization.json()["permit_id"],
+                "action": "tool.invoke",
+                "resource_id": "tool-resource",
+                "arguments": arguments,
+            },
+        )
+        assert changed_resource.status_code == 404
+        assert calls == []
+
+        store.resources[("tenant-1", "tool-resource")] = dict(resource)
+        authorized_again = client.post(
+            "/v1/authorizations",
+            headers=auth_headers(),
+            json={
+                "action": "tool.invoke",
+                "resource_id": "tool-resource",
+                "arguments": arguments,
+            },
+        )
+        assert authorized_again.status_code == 201, authorized_again.text
+
+        executed = client.post(
+            "/v1/executions",
+            headers={**auth_headers(), "Idempotency-Key": "tool-resource-bound-success"},
+            json={
+                "permit_id": authorized_again.json()["permit_id"],
+                "action": "tool.invoke",
+                "resource_id": "tool-resource",
+                "arguments": arguments,
+            },
+        )
+
+    assert executed.status_code == 200, executed.text
+    assert executed.json()["result"] == {"word_count": 3}
+    assert len(calls) == 1
+    assert calls[0].context["resource"]["attributes"]["tool_name"] == "text.word_count"
+    assert opa.inputs[-1]["arguments"] == arguments
