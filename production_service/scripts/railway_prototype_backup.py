@@ -579,6 +579,40 @@ SELECT jsonb_build_object(
           AND acl.is_grantable
     ) + (
         SELECT count(*)
+        FROM pg_attribute AS attribute
+        JOIN pg_class AS rel ON rel.oid = attribute.attrelid
+        JOIN pg_namespace AS ns ON ns.oid = rel.relnamespace
+        CROSS JOIN LATERAL aclexplode(
+            COALESCE(attribute.attacl, ARRAY[]::aclitem[])
+        ) AS acl
+        WHERE attribute.attnum > 0
+          AND NOT attribute.attisdropped
+          AND ns.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND ns.nspname NOT LIKE 'pg_%'
+          AND rel.relkind IN ('r', 'p', 'v', 'm')
+          AND acl.grantee IN (
+              0,
+              COALESCE(to_regrole('paca_backup')::oid, 0),
+              COALESCE(to_regrole('pg_read_all_data')::oid, 0)
+          )
+          AND acl.is_grantable
+    ) + (
+        SELECT count(*)
+        FROM pg_proc AS proc
+        JOIN pg_namespace AS ns ON ns.oid = proc.pronamespace
+        CROSS JOIN LATERAL aclexplode(
+            COALESCE(proc.proacl, ARRAY[]::aclitem[])
+        ) AS acl
+        WHERE ns.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND ns.nspname NOT LIKE 'pg_%'
+          AND acl.grantee IN (
+              0,
+              COALESCE(to_regrole('paca_backup')::oid, 0),
+              COALESCE(to_regrole('pg_read_all_data')::oid, 0)
+          )
+          AND acl.is_grantable
+    ) + (
+        SELECT count(*)
         FROM pg_largeobject_metadata AS large_object
         CROSS JOIN LATERAL aclexplode(
             COALESCE(large_object.lomacl, ARRAY[]::aclitem[])
