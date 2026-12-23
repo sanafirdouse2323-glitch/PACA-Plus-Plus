@@ -342,40 +342,41 @@ SELECT jsonb_build_object(
         WHERE rolname = 'paca_backup'
     ),
     'effective_memberships', (
-        WITH RECURSIVE granted_roles(role_oid) AS (
-            SELECT roleid
-            FROM pg_auth_members
-            WHERE member = to_regrole('paca_backup')
-            UNION
-            SELECT membership.roleid
-            FROM pg_auth_members AS membership
-            JOIN granted_roles AS granted ON membership.member = granted.role_oid
-        )
         SELECT COALESCE(jsonb_agg(role.rolname ORDER BY role.rolname), '[]'::jsonb)
-        FROM granted_roles
-        JOIN pg_roles AS role ON role.oid = granted_roles.role_oid
+        FROM pg_roles AS role
+        WHERE role.rolname <> 'paca_backup'
+          AND pg_has_role('paca_backup', role.oid, 'MEMBER')
     ),
+    'pg_read_all_data_inherited', CASE WHEN to_regrole('paca_backup') IS NOT NULL
+        THEN pg_has_role('paca_backup', 'pg_read_all_data', 'USAGE')
+        ELSE FALSE END,
+    'pg_read_all_data_set_role_allowed', CASE WHEN to_regrole('paca_backup') IS NOT NULL
+        THEN pg_has_role('paca_backup', 'pg_read_all_data', 'SET')
+        ELSE TRUE END,
+    'pg_read_all_data_admin_option', CASE WHEN to_regrole('paca_backup') IS NOT NULL
+        THEN pg_has_role('paca_backup', 'pg_read_all_data', 'WITH ADMIN OPTION')
+        ELSE TRUE END,
     'databases', (
         SELECT COALESCE(
             jsonb_agg(
                 jsonb_build_object(
-                    'name', database.datname,
+                    'name', db.datname,
                     'connect', CASE WHEN to_regrole('paca_backup') IS NOT NULL
-                        THEN has_database_privilege('paca_backup', database.oid, 'CONNECT')
+                        THEN has_database_privilege('paca_backup', db.oid, 'CONNECT')
                         ELSE FALSE END,
                     'create', CASE WHEN to_regrole('paca_backup') IS NOT NULL
-                        THEN has_database_privilege('paca_backup', database.oid, 'CREATE')
+                        THEN has_database_privilege('paca_backup', db.oid, 'CREATE')
                         ELSE FALSE END,
                     'temporary', CASE WHEN to_regrole('paca_backup') IS NOT NULL
-                        THEN has_database_privilege('paca_backup', database.oid, 'TEMPORARY')
+                        THEN has_database_privilege('paca_backup', db.oid, 'TEMPORARY')
                         ELSE FALSE END
                 )
-                ORDER BY database.datname
+                ORDER BY db.datname
             ),
             '[]'::jsonb
         )
-        FROM pg_database AS database
-        WHERE database.datallowconn AND NOT database.datistemplate
+        FROM pg_database AS db
+        WHERE db.datallowconn AND NOT db.datistemplate
     ),
     'database_privileges', jsonb_build_object(
         'connect', CASE WHEN to_regrole('paca_backup') IS NOT NULL
@@ -390,103 +391,106 @@ SELECT jsonb_build_object(
     ),
     'schema_count', (
         SELECT count(*)
-        FROM pg_namespace AS schema
-        WHERE schema.nspname NOT IN ('pg_catalog', 'information_schema')
-          AND schema.nspname NOT LIKE 'pg_%'
+        FROM pg_namespace AS ns
+        WHERE ns.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND ns.nspname NOT LIKE 'pg_%'
     ),
     'schema_usage_missing', (
         SELECT count(*)
-        FROM pg_namespace AS schema
-        WHERE schema.nspname NOT IN ('pg_catalog', 'information_schema')
-          AND schema.nspname NOT LIKE 'pg_%'
+        FROM pg_namespace AS ns
+        WHERE ns.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND ns.nspname NOT LIKE 'pg_%'
           AND CASE WHEN to_regrole('paca_backup') IS NOT NULL
-              THEN NOT has_schema_privilege('paca_backup', schema.oid, 'USAGE')
+              THEN NOT has_schema_privilege('paca_backup', ns.oid, 'USAGE')
               ELSE TRUE END
     ),
     'schema_create_grants', (
         SELECT count(*)
-        FROM pg_namespace AS schema
-        WHERE schema.nspname NOT IN ('pg_catalog', 'information_schema')
-          AND schema.nspname NOT LIKE 'pg_%'
+        FROM pg_namespace AS ns
+        WHERE ns.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND ns.nspname NOT LIKE 'pg_%'
           AND CASE WHEN to_regrole('paca_backup') IS NOT NULL
-              THEN has_schema_privilege('paca_backup', schema.oid, 'CREATE')
+              THEN has_schema_privilege('paca_backup', ns.oid, 'CREATE')
               ELSE TRUE END
     ),
     'relation_count', (
         SELECT count(*)
-        FROM pg_class AS relation
-        JOIN pg_namespace AS schema ON schema.oid = relation.relnamespace
-        WHERE schema.nspname NOT IN ('pg_catalog', 'information_schema')
-          AND schema.nspname NOT LIKE 'pg_%'
-          AND relation.relkind IN ('r', 'p', 'v', 'm', 'f')
+        FROM pg_class AS rel
+        JOIN pg_namespace AS ns ON ns.oid = rel.relnamespace
+        WHERE ns.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND ns.nspname NOT LIKE 'pg_%'
+          AND rel.relkind IN ('r', 'p', 'v', 'm', 'f')
     ),
     'relation_select_missing', (
         SELECT count(*)
-        FROM pg_class AS relation
-        JOIN pg_namespace AS schema ON schema.oid = relation.relnamespace
-        WHERE schema.nspname NOT IN ('pg_catalog', 'information_schema')
-          AND schema.nspname NOT LIKE 'pg_%'
-          AND relation.relkind IN ('r', 'p', 'v', 'm', 'f')
+        FROM pg_class AS rel
+        JOIN pg_namespace AS ns ON ns.oid = rel.relnamespace
+        WHERE ns.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND ns.nspname NOT LIKE 'pg_%'
+          AND rel.relkind IN ('r', 'p', 'v', 'm', 'f')
           AND CASE WHEN to_regrole('paca_backup') IS NOT NULL
-              THEN NOT has_table_privilege('paca_backup', relation.oid, 'SELECT')
+              THEN NOT has_table_privilege('paca_backup', rel.oid, 'SELECT')
               ELSE TRUE END
     ),
     'relation_write_privileges', (
         SELECT count(*)
-        FROM pg_class AS relation
-        JOIN pg_namespace AS schema ON schema.oid = relation.relnamespace
-        WHERE schema.nspname NOT IN ('pg_catalog', 'information_schema')
-          AND schema.nspname NOT LIKE 'pg_%'
-          AND relation.relkind IN ('r', 'p', 'v', 'm', 'f')
+        FROM pg_class AS rel
+        JOIN pg_namespace AS ns ON ns.oid = rel.relnamespace
+        WHERE ns.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND ns.nspname NOT LIKE 'pg_%'
+          AND rel.relkind IN ('r', 'p', 'v', 'm', 'f')
           AND CASE WHEN to_regrole('paca_backup') IS NOT NULL
               THEN (
-                  has_table_privilege('paca_backup', relation.oid, 'INSERT')
-                  OR has_table_privilege('paca_backup', relation.oid, 'UPDATE')
-                  OR has_table_privilege('paca_backup', relation.oid, 'DELETE')
-                  OR has_table_privilege('paca_backup', relation.oid, 'TRUNCATE')
-                  OR has_table_privilege('paca_backup', relation.oid, 'REFERENCES')
-                  OR has_table_privilege('paca_backup', relation.oid, 'TRIGGER')
+                  has_table_privilege('paca_backup', rel.oid, 'INSERT')
+                  OR has_table_privilege('paca_backup', rel.oid, 'UPDATE')
+                  OR has_table_privilege('paca_backup', rel.oid, 'DELETE')
+                  OR has_table_privilege('paca_backup', rel.oid, 'TRUNCATE')
+                  OR has_table_privilege('paca_backup', rel.oid, 'REFERENCES')
+                  OR has_table_privilege('paca_backup', rel.oid, 'TRIGGER')
+                  OR has_any_column_privilege('paca_backup', rel.oid, 'INSERT')
+                  OR has_any_column_privilege('paca_backup', rel.oid, 'UPDATE')
+                  OR has_any_column_privilege('paca_backup', rel.oid, 'REFERENCES')
               )
               ELSE TRUE END
     ),
     'foreign_table_count', (
         SELECT count(*)
-        FROM pg_class AS relation
-        JOIN pg_namespace AS schema ON schema.oid = relation.relnamespace
-        WHERE relation.relkind = 'f'
-          AND schema.nspname NOT IN ('pg_catalog', 'information_schema')
-          AND schema.nspname NOT LIKE 'pg_%'
+        FROM pg_class AS rel
+        JOIN pg_namespace AS ns ON ns.oid = rel.relnamespace
+        WHERE rel.relkind = 'f'
+          AND ns.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND ns.nspname NOT LIKE 'pg_%'
     ),
     'sequence_count', (
         SELECT count(*)
-        FROM pg_class AS sequence
-        JOIN pg_namespace AS schema ON schema.oid = sequence.relnamespace
-        WHERE sequence.relkind = 'S'
-          AND schema.nspname NOT IN ('pg_catalog', 'information_schema')
-          AND schema.nspname NOT LIKE 'pg_%'
+        FROM pg_class AS seq
+        JOIN pg_namespace AS ns ON ns.oid = seq.relnamespace
+        WHERE seq.relkind = 'S'
+          AND ns.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND ns.nspname NOT LIKE 'pg_%'
     ),
     'sequence_select_missing', (
         SELECT count(*)
-        FROM pg_class AS sequence
-        JOIN pg_namespace AS schema ON schema.oid = sequence.relnamespace
-        WHERE sequence.relkind = 'S'
-          AND schema.nspname NOT IN ('pg_catalog', 'information_schema')
-          AND schema.nspname NOT LIKE 'pg_%'
+        FROM pg_class AS seq
+        JOIN pg_namespace AS ns ON ns.oid = seq.relnamespace
+        WHERE seq.relkind = 'S'
+          AND ns.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND ns.nspname NOT LIKE 'pg_%'
           AND CASE WHEN to_regrole('paca_backup') IS NOT NULL
-              THEN NOT has_sequence_privilege('paca_backup', sequence.oid, 'SELECT')
+              THEN NOT has_sequence_privilege('paca_backup', seq.oid, 'SELECT')
               ELSE TRUE END
     ),
     'sequence_write_privileges', (
         SELECT count(*)
-        FROM pg_class AS sequence
-        JOIN pg_namespace AS schema ON schema.oid = sequence.relnamespace
-        WHERE sequence.relkind = 'S'
-          AND schema.nspname NOT IN ('pg_catalog', 'information_schema')
-          AND schema.nspname NOT LIKE 'pg_%'
+        FROM pg_class AS seq
+        JOIN pg_namespace AS ns ON ns.oid = seq.relnamespace
+        WHERE seq.relkind = 'S'
+          AND ns.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND ns.nspname NOT LIKE 'pg_%'
           AND CASE WHEN to_regrole('paca_backup') IS NOT NULL
               THEN (
-                  has_sequence_privilege('paca_backup', sequence.oid, 'USAGE')
-                  OR has_sequence_privilege('paca_backup', sequence.oid, 'UPDATE')
+                  has_sequence_privilege('paca_backup', seq.oid, 'USAGE')
+                  OR has_sequence_privilege('paca_backup', seq.oid, 'UPDATE')
               )
               ELSE TRUE END
     ),
@@ -509,13 +513,13 @@ SELECT jsonb_build_object(
     ),
     'security_definer_execute_count', (
         SELECT count(*)
-        FROM pg_proc AS procedure
-        JOIN pg_namespace AS schema ON schema.oid = procedure.pronamespace
-        WHERE procedure.prosecdef
-          AND schema.nspname NOT IN ('pg_catalog', 'information_schema')
-          AND schema.nspname NOT LIKE 'pg_%'
+        FROM pg_proc AS proc
+        JOIN pg_namespace AS ns ON ns.oid = proc.pronamespace
+        WHERE proc.prosecdef
+          AND ns.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND ns.nspname NOT LIKE 'pg_%'
           AND CASE WHEN to_regrole('paca_backup') IS NOT NULL
-              THEN has_function_privilege('paca_backup', procedure.oid, 'EXECUTE')
+              THEN has_function_privilege('paca_backup', proc.oid, 'EXECUTE')
               ELSE TRUE END
     )
 )::text;
@@ -708,18 +712,18 @@ SELECT jsonb_build_object(
     'private_schema_usage', has_schema_privilege(current_user, 'paca_private', 'USAGE'),
     'private_key_select', COALESCE((
         SELECT CASE
-            WHEN has_schema_privilege(current_user, private_schema.oid, 'USAGE') THEN
+            WHEN has_schema_privilege(current_user, private_ns.oid, 'USAGE') THEN
                 COALESCE((
                     SELECT has_table_privilege(current_user, private_table.oid, 'SELECT')
                     FROM pg_class AS private_table
-                    WHERE private_table.relnamespace = private_schema.oid
+                    WHERE private_table.relnamespace = private_ns.oid
                       AND private_table.relname = 'tenant_context_keys'
                       AND private_table.relkind IN ('r', 'p')
                 ), FALSE)
             ELSE FALSE
         END
         FROM pg_namespace AS private_schema
-        WHERE private_schema.nspname = 'paca_private'
+        WHERE private_ns.nspname = 'paca_private'
     ), FALSE),
     'row_security_setting', current_setting('row_security'),
     'memberships', (
@@ -870,8 +874,15 @@ def audit_backup_identity_read_only(database_url: str, ca_pem: str) -> dict[str,
             or role.get("replication") is not False
         ):
             raise RuntimeError("paca_backup role attributes do not match the constrained read-only profile")
-        if first.get("effective_memberships") != ["pg_read_all_data"]:
-            raise RuntimeError("paca_backup must inherit only the pg_read_all_data predefined role")
+        if (
+            first.get("effective_memberships") != ["pg_read_all_data"]
+            or first.get("pg_read_all_data_inherited") is not True
+            or first.get("pg_read_all_data_set_role_allowed") is not False
+            or first.get("pg_read_all_data_admin_option") is not False
+        ):
+            raise RuntimeError(
+                "paca_backup must inherit only pg_read_all_data without SET ROLE or admin option"
+            )
 
         databases = first.get("databases")
         if not isinstance(databases, list) or not databases:
