@@ -16,8 +16,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 # ENTRYPOINT is cleared below. The upstream server privilege helper is unused.
 RUN rm -f /usr/local/bin/gosu \
     && ! command -v gosu \
-    && apk add --no-cache bash ca-certificates python3 py3-pip coreutils \
-    && python3 -m venv /opt/paca-venv
+    && apk add --no-cache bash ca-certificates python3 coreutils \
+    && python3 -m venv --without-pip /opt/paca-venv \
+    && /opt/paca-venv/bin/python -c 'from importlib.util import find_spec; assert find_spec("pip") is None; import ssl, json'
 
 WORKDIR /app
 # The migration helper hashes this exact Dockerfile as part of its execution bundle.

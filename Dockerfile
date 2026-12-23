@@ -26,7 +26,10 @@ COPY production_service/requirements.lock /app/requirements.lock
 COPY production_service/paca_service /app/paca_service
 RUN pip install --no-cache-dir --require-hashes -r /app/requirements.lock \
     && pip install --no-cache-dir --no-build-isolation --no-deps . \
-    && pip uninstall -y setuptools wheel
+    && pip uninstall -y setuptools wheel \
+    && python -m pip uninstall -y pip \
+    && python -c 'import ensurepip, pathlib, shutil; shutil.rmtree(pathlib.Path(ensurepip.__file__).parent)' \
+    && python -c 'from importlib.util import find_spec; assert find_spec("pip") is None and find_spec("ensurepip") is None; import uvicorn, fastapi, psycopg, paca_service'
 
 USER paca
 # Application and installed code must not be mutable by the runtime identity.
