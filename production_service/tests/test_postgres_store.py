@@ -479,13 +479,18 @@ class TestPostgresStoreIntegration:
 
     def test_execution_insert_must_match_signed_principal_and_issued_permit(self):
         other_principal = "other-principal-" + uuid4().hex
+        other_context = {
+            **self.context,
+            "principal": {**self.context["principal"], "id": other_principal},
+        }
+        other_context_digest = canonical_digest(other_context)
         other_permit = self.store.issue_permit(
             tenant_id=self.tenant_id,
             principal_id=other_principal,
             action="file.read",
             resource_id=self.resource_id,
             arguments_digest=self.arguments_digest,
-            context_digest=self.context_digest,
+            context_digest=other_context_digest,
             policy_revision="test-revision",
             decision_id="other-principal-decision",
             ttl_seconds=60,
