@@ -706,13 +706,13 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/production_service
         run: uv run --project ci --locked --no-sync pytest production_service/tests -q
-      - name: Build and verify the pinned OPA 1.23.2 service image
+      - name: Build and verify the pinned OPA 1.23.3 service image
         run: |
           set -euo pipefail
           docker build --file production_service/opa/Dockerfile --tag paca-opa:ci .
           version="$(docker run --rm --entrypoint /opa paca-opa:ci version)"
           printf '%s\n' "$version"
-          grep -Fq "Version: 1.23.2" <<< "$version"
+          grep -Fq "Version: 1.23.3" <<< "$version"
           # Build the other supported architecture as well. This does not run
           # the ARM binary; the immutable upstream SHA-256 is verified by
           # BuildKit and the resulting image metadata must report linux/arm64.
@@ -1168,7 +1168,7 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6 (Node 24)
-      - name: Build pinned OPA 1.23.2 policy image
+      - name: Build pinned OPA 1.23.3 policy image
         run: docker build --file production_service/opa/Dockerfile --tag paca-opa:ci .
       - name: Build authenticated Railway OPA runtime image
         run: docker build --file production_service/opa/Dockerfile.railway-authenticated --tag paca-opa-auth:ci .

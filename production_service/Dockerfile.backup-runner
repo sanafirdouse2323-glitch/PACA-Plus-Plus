@@ -3,6 +3,12 @@
 # Pin the multi-platform index digest; update only through a reviewed dependency change.
 FROM postgres:18.7-alpine3.25@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
 
+# Update BusyBox using this pinned base's signed Alpine release repositories.
+# Do not install packages from another Alpine branch. CI independently blocks
+# critical and fixable high vulnerabilities, even if the fixed build is unavailable.
+RUN apk upgrade --no-cache busybox busybox-binsh ssl_client
+
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
