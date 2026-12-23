@@ -1193,10 +1193,10 @@ def test_backup_identity_audit_requires_the_exact_read_only_profile_across_all_d
         "pg_read_all_data_set_role_allowed": False,
         "pg_read_all_data_admin_option": False,
             "databases": [
-                {"name": "analytics", "connect": True, "create": False, "temporary": False},
+                {"name": "analytics", "connect": True, "create": False, "temporary": True},
                 {"name": "railway", "connect": True, "create": False, "temporary": False},
             ],
-            "database_privileges": {"connect": True, "create": False, "temporary": False},
+            "database_privileges": {"connect": True, "create": False, "temporary": database == "analytics"},
             "schema_count": 2,
             "schema_usage_missing": 0,
             "schema_create_grants": 0,
@@ -1241,6 +1241,8 @@ def test_backup_identity_audit_requires_the_exact_read_only_profile_across_all_d
             "large_objects_checked": 2,
         },
     ]
+    assert result["temporary_database_privilege_databases"] == ["analytics"]
+    assert result["temporary_database_privilege_is_session_scoped"] is True
     assert result["changes_applied"] is False
     assert "secret" not in json.dumps(result)
 
