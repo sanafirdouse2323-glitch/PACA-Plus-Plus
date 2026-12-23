@@ -663,9 +663,18 @@ class TestPostgresStoreIntegration:
                    WHERE execution_id = %s AND tenant_id = %s AND principal_id = %s""",
                 (claim.execution_id, self.tenant_id, self.principal_id),
             )
-        # Global recovery is an explicit administrator operation, never a
-        # call made with the application's restricted runtime connection.
+        # Global recovery is an explicit table-owner operation, never a
+        # call made with the application's restricted runtime connection or
+        # an unrelated administrator login.
         with psycopg.connect(ADMIN_DATABASE_URL) as admin:
+            owner_session = admin.execute(
+                """
+                SELECT current_user = pg_get_userbyid(relation.relowner)
+                FROM pg_class AS relation
+                WHERE relation.oid = 'public.authz_permits'::regclass
+                """
+            ).fetchone()[0]
+            assert owner_session is True
             changed = admin.execute(
                 "SELECT public.paca_mark_stale_executions_unknown(%s)",
                 (120,),
