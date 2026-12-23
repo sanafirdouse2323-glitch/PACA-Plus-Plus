@@ -543,7 +543,7 @@ SELECT jsonb_build_object(
     'grant_option_count', (
         SELECT count(*)
         FROM pg_database AS db
-        CROSS JOIN LATERAL aclexplode(COALESCE(db.datacl, ARRAY[]::aclitem[])) AS acl
+        CROSS JOIN LATERAL aclexplode(db.datacl) AS acl
         WHERE db.datallowconn AND NOT db.datistemplate
           AND acl.grantee IN (
               0,
@@ -554,7 +554,7 @@ SELECT jsonb_build_object(
     ) + (
         SELECT count(*)
         FROM pg_namespace AS ns
-        CROSS JOIN LATERAL aclexplode(COALESCE(ns.nspacl, ARRAY[]::aclitem[])) AS acl
+        CROSS JOIN LATERAL aclexplode(ns.nspacl) AS acl
         WHERE ns.nspname NOT IN ('pg_catalog', 'information_schema')
           AND ns.nspname NOT LIKE 'pg_%'
           AND acl.grantee IN (
@@ -567,7 +567,7 @@ SELECT jsonb_build_object(
         SELECT count(*)
         FROM pg_class AS rel
         JOIN pg_namespace AS ns ON ns.oid = rel.relnamespace
-        CROSS JOIN LATERAL aclexplode(COALESCE(rel.relacl, ARRAY[]::aclitem[])) AS acl
+        CROSS JOIN LATERAL aclexplode(rel.relacl) AS acl
         WHERE ns.nspname NOT IN ('pg_catalog', 'information_schema')
           AND ns.nspname NOT LIKE 'pg_%'
           AND rel.relkind IN ('r', 'p', 'v', 'm', 'S')
@@ -583,7 +583,7 @@ SELECT jsonb_build_object(
         JOIN pg_class AS rel ON rel.oid = attribute.attrelid
         JOIN pg_namespace AS ns ON ns.oid = rel.relnamespace
         CROSS JOIN LATERAL aclexplode(
-            COALESCE(attribute.attacl, ARRAY[]::aclitem[])
+            attribute.attacl
         ) AS acl
         WHERE attribute.attnum > 0
           AND NOT attribute.attisdropped
@@ -601,7 +601,7 @@ SELECT jsonb_build_object(
         FROM pg_proc AS proc
         JOIN pg_namespace AS ns ON ns.oid = proc.pronamespace
         CROSS JOIN LATERAL aclexplode(
-            COALESCE(proc.proacl, ARRAY[]::aclitem[])
+            proc.proacl
         ) AS acl
         WHERE ns.nspname NOT IN ('pg_catalog', 'information_schema')
           AND ns.nspname NOT LIKE 'pg_%'
@@ -615,7 +615,7 @@ SELECT jsonb_build_object(
         SELECT count(*)
         FROM pg_largeobject_metadata AS large_object
         CROSS JOIN LATERAL aclexplode(
-            COALESCE(large_object.lomacl, ARRAY[]::aclitem[])
+            large_object.lomacl
         ) AS acl
         WHERE acl.grantee IN (
               0,
