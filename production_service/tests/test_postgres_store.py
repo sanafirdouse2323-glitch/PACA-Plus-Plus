@@ -477,6 +477,68 @@ class TestPostgresStoreIntegration:
         assert completed is not None and completed["status"] == "succeeded"
         assert permit is not None and permit.status == "succeeded"
 
+    def test_execution_insert_must_match_signed_principal_and_issued_permit(self):
+        other_principal = "other-principal-" + uuid4().hex
+        other_permit = self.store.issue_permit(
+            tenant_id=self.tenant_id,
+            principal_id=other_principal,
+            action="file.read",
+            resource_id=self.resource_id,
+            arguments_digest=self.arguments_digest,
+            context_digest=self.context_digest,
+            policy_revision="test-revision",
+            decision_id="other-principal-decision",
+            ttl_seconds=60,
+            request_id="other-principal-permit",
+        )
+
+        # The FK is valid for this other-principal permit. The database trigger
+        # must still reject using it from a transaction signed for this principal.
+        with pytest.raises(InsufficientPrivilege), self.store.pool.connection() as conn:
+            with conn.transaction():
+                self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
+                conn.execute(
+                    """
+                    INSERT INTO authz_executions
+                        (execution_id, permit_id, tenant_id, principal_id,
+                         idempotency_key, request_digest, status)
+                    VALUES (%s, %s, %s, %s, %s, %s, 'executing')
+                    """,
+                    (
+                        uuid4(), other_permit.permit_id, self.tenant_id,
+                        other_principal, "wrong-principal-" + uuid4().hex,
+                        "d" * 64,
+                    ),
+                )
+
+        # A revoked permit cannot be paired with a newly inserted execution
+        # even when tenant and principal context are otherwise correct.
+        self.store.revoke_permit(
+            self.permit.permit_id, self.tenant_id, self.principal_id,
+            "test_permit_revoked_before_execution", "test-request",
+        )
+        with pytest.raises(psycopg.errors.CheckViolation), self.store.pool.connection() as conn:
+            with conn.transaction():
+                self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
+                conn.execute(
+                    """
+                    INSERT INTO authz_executions
+                        (execution_id, permit_id, tenant_id, principal_id,
+                         idempotency_key, request_digest, status)
+                    VALUES (%s, %s, %s, %s, %s, %s, 'executing')
+                    """,
+                    (
+                        uuid4(), self.permit.permit_id, self.tenant_id,
+                        self.principal_id, "revoked-permit-" + uuid4().hex,
+                        "e" * 64,
+                    ),
+                )
+
+        stored = self.store.get_permit(
+            self.permit.permit_id, self.tenant_id, self.principal_id
+        )
+        assert stored is not None and stored.status == "revoked"
+
     def test_database_finalisation_rejects_inconsistent_terminal_payload(self):
         claim = self.claim("invalid-final-payload-" + uuid4().hex)
         assert claim.disposition == "claimed"
