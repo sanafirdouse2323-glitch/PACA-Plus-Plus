@@ -1196,7 +1196,11 @@ def test_backup_identity_audit_requires_the_exact_read_only_profile_across_all_d
                 {"name": "analytics", "connect": True, "create": False, "temporary": True},
                 {"name": "railway", "connect": True, "create": False, "temporary": False},
             ],
-            "database_privileges": {"connect": True, "create": False, "temporary": database == "analytics"},
+            "database_privileges": {
+                "connect": True,
+                "create": False,
+                "temporary": database == "analytics",
+            },
             "schema_count": 2,
             "schema_usage_missing": 0,
             "schema_create_grants": 0,
@@ -1213,7 +1217,7 @@ def test_backup_identity_audit_requires_the_exact_read_only_profile_across_all_d
             "large_object_update_privileges": 0,
             "security_definer_execute_count": 0,
         "grant_option_count": 0,
-            "owned_object_count": 0,
+        "owned_object_count": 0,
         }
         return SimpleNamespace(stdout=json.dumps(report) + "\n")
 
