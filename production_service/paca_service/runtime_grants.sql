@@ -667,6 +667,7 @@ $paca_permit_state_guard$;
 CREATE OR REPLACE FUNCTION public.paca_guard_authz_execution_state()
 RETURNS trigger
 LANGUAGE plpgsql
+SECURITY DEFINER
 SET search_path = pg_catalog, public
 AS $paca_execution_state_guard$
 DECLARE
