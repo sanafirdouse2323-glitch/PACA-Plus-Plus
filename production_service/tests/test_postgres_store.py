@@ -538,16 +538,16 @@ class TestPostgresStoreIntegration:
             conn.execute(
                 """
                 INSERT INTO authz_executions
-                        (execution_id, permit_id, tenant_id, principal_id,
-                         idempotency_key, request_digest, status)
-                    VALUES (%s, %s, %s, %s, %s, %s, 'executing')
-                    """,
-                    (
-                        uuid4(), other_permit.permit_id, self.tenant_id,
-                        other_principal, "wrong-principal-" + uuid4().hex,
-                        "d" * 64,
-                    ),
-                )
+                    (execution_id, permit_id, tenant_id, principal_id,
+                     idempotency_key, request_digest, status)
+                VALUES (%s, %s, %s, %s, %s, %s, 'executing')
+                """,
+                (
+                    uuid4(), other_permit.permit_id, self.tenant_id,
+                    other_principal, "wrong-principal-" + uuid4().hex,
+                    "d" * 64,
+                ),
+            )
 
         # A revoked permit cannot be paired with a newly inserted execution
         # even when tenant and principal context are otherwise correct.
@@ -564,16 +564,16 @@ class TestPostgresStoreIntegration:
             conn.execute(
                 """
                 INSERT INTO authz_executions
-                        (execution_id, permit_id, tenant_id, principal_id,
-                         idempotency_key, request_digest, status)
-                    VALUES (%s, %s, %s, %s, %s, %s, 'executing')
-                    """,
-                    (
-                        uuid4(), self.permit.permit_id, self.tenant_id,
-                        self.principal_id, "revoked-permit-" + uuid4().hex,
-                        "e" * 64,
-                    ),
-                )
+                    (execution_id, permit_id, tenant_id, principal_id,
+                     idempotency_key, request_digest, status)
+                VALUES (%s, %s, %s, %s, %s, %s, 'executing')
+                """,
+                (
+                    uuid4(), self.permit.permit_id, self.tenant_id,
+                    self.principal_id, "revoked-permit-" + uuid4().hex,
+                    "e" * 64,
+                ),
+            )
 
         stored = self.store.get_permit(
             self.permit.permit_id, self.tenant_id, self.principal_id
