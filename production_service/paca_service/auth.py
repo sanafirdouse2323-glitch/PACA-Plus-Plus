@@ -48,7 +48,10 @@ class JWTAuthenticator:
         expected_token_use: str = "access",
         claim_namespace: str | None = None,
         subject_cutoffs_json: str = "[]",
+        token_profile: str = "oidc",
     ) -> None:
+        if token_profile not in {"oidc", "rfc9068"}:
+            raise ValueError("invalid_access_token_profile_configuration")
         if (
             not isinstance(token_use_claim, str)
             or not token_use_claim
@@ -66,6 +69,7 @@ class JWTAuthenticator:
         self.token_use_claim = token_use_claim
         self.expected_token_use = expected_token_use
         self.claim_namespace = claim_namespace.rstrip("/") if claim_namespace else None
+        self.token_profile = token_profile
         self.jwks_client = jwks_client or jwt.PyJWKClient(
             jwks_url,
             cache_jwk_set=True,
@@ -79,6 +83,11 @@ class JWTAuthenticator:
             raise AuthenticationError("invalid_bearer_token")
         try:
             signing_key = self.jwks_client.get_signing_key_from_jwt(token)
+            # Header values are untrusted until the signature is verified below.
+            header = jwt.get_unverified_header(token)
+            required_claims = ["sub", "exp", "iat", "iss", "aud"]
+            if self.token_profile == "rfc9068":
+                required_claims.extend(["client_id", "jti"])
             claims = jwt.decode(
                 token,
                 signing_key.key,
@@ -86,14 +95,19 @@ class JWTAuthenticator:
                 issuer=self.issuer,
                 audience=self.audience,
                 leeway=2,
-                options={"require": [
-                    "sub", "exp", "iat", "iss", "aud",
-                ]},
+                options={"require": required_claims},
             )
         except PyJWKClientConnectionError as exc:
             raise IdentityProviderUnavailable("jwks_unavailable") from exc
         except (InvalidTokenError, PyJWKClientError, TypeError, ValueError) as exc:
             raise AuthenticationError("invalid_bearer_token") from exc
+
+        if self.token_profile == "rfc9068":
+            token_type = header.get("typ")
+            if not isinstance(token_type, str) or token_type.lower() not in (
+                "at+jwt", "application/at+jwt"
+            ):
+                raise AuthenticationError("invalid_access_token_type")
 
         # This gateway accepts bearer tokens only. A confirmation claim (RFC 7800)
         # requires proof of possession; never silently downgrade it to bearer.
@@ -111,6 +125,17 @@ class JWTAuthenticator:
             raise AuthenticationError("invalid_subject")
         if not isinstance(tenant_id, str) or not tenant_id.strip():
             raise AuthenticationError("invalid_tenant_claim")
+        token_id = claims.get("jti")
+        if self.token_profile == "rfc9068":
+            client_id = claims.get("client_id")
+            if not isinstance(client_id, str) or not client_id.strip():
+                raise AuthenticationError("invalid_client_id")
+            if not isinstance(token_id, str) or not token_id.strip():
+                raise AuthenticationError("invalid_token_id")
+        elif token_id is not None and (
+            not isinstance(token_id, str) or not token_id.strip()
+        ):
+            raise AuthenticationError("invalid_token_id")
 
         if (tenant_id, subject) in self._cutoffs:
             cutoff = self._cutoffs[tenant_id, subject]
@@ -172,7 +197,7 @@ class JWTAuthenticator:
             roles=roles,
             scopes=scopes,
             tools=tools,
-            token_id=claims.get("jti") if isinstance(claims.get("jti"), str) else None,
+            token_id=token_id,
             department_id=raw_department_id,
             workload_id=raw_workload_id,
         )
