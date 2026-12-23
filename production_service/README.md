@@ -63,6 +63,7 @@ Set:
 - `PACA_JWT_ISSUER` to the exact `issuer` value in that document (including path and trailing-slash behavior exactly as published).
 - `PACA_JWT_JWKS_URL` to the exact `jwks_uri` value in that document.
 - `PACA_JWT_AUDIENCE` to the API audience configured in the access token; in the example below this is `paca-api`.
+- `PACA_JWT_TOKEN_PROFILE` to exactly one profile: `oidc` for the checked-in Keycloak/general OIDC setup, or `rfc9068` for strict RFC 9068 access tokens. For Auth0, use `rfc9068` only after the API's Access Token Profile is explicitly set to RFC 9068 and a real issued access token has been verified.
 
 The provider must issue **RS256-signed access tokens** with `sub`, `iss`, `aud`, `exp`, `iat`, a trusted `tenant_id` claim, and the configured access-only marker (by default `token_use=access`). The marker must not appear in ID tokens. The service also reads optional string-list `roles` and `tools` claims, and authorization scopes from a string-list `scopes` claim or the standard space-delimited `scope` claim. Do not accept tenant membership or privileged roles from user-editable profile fields. Provision/map them through administrator-controlled identity attributes, groups, app roles, or an equivalent trusted authorization source. The OPA policy in this repository currently expects the resource owner to equal the verified token's `sub` (unless a trusted `admin` role applies).
 
