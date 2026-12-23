@@ -574,12 +574,35 @@ AS $paca_permit_state_guard$
 DECLARE
     linked_execution_status text;
 BEGIN
+    -- The runtime may create a permit only for the tenant/principal in
+    -- the signed transaction context. The table RLS policy alone is tenant-scoped.
     IF TG_OP = 'INSERT' THEN
         IF NEW.status IS DISTINCT FROM 'issued' THEN
             RAISE EXCEPTION 'new authorization permits must start issued'
                 USING ERRCODE = '22023';
         END IF;
+        IF public.paca_current_tenant_id() IS DISTINCT FROM NEW.tenant_id
+           OR current_setting('paca.ctx_principal_id', true) IS DISTINCT FROM NEW.principal_id THEN
+            RAISE EXCEPTION 'permit identity does not match signed tenant context'
+                USING ERRCODE = '42501';
+        END IF;
         RETURN NEW;
+    END IF;
+
+    -- The trusted database owner performs the explicit cross-tenant recovery
+    -- sweep; application SECURITY DEFINER transitions retain runtime session_user.
+    IF session_user = (
+        SELECT pg_get_userbyid(c.relowner)
+        FROM pg_catalog.pg_class AS c
+        WHERE c.oid = 'public.authz_permits'::regclass
+    ) THEN
+        RETURN NEW;
+    END IF;
+
+    IF public.paca_current_tenant_id() IS DISTINCT FROM NEW.tenant_id
+       OR current_setting('paca.ctx_principal_id', true) IS DISTINCT FROM NEW.principal_id THEN
+        RAISE EXCEPTION 'permit transition identity does not match signed tenant context'
+            USING ERRCODE = '42501';
     END IF;
 
     IF ROW(
@@ -646,6 +669,9 @@ RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = pg_catalog, public
 AS $paca_execution_state_guard$
+DECLARE
+    permit_status text;
+    permit_workload_application_id uuid;
 BEGIN
     IF TG_OP = 'INSERT' THEN
         IF NEW.status IS DISTINCT FROM 'executing'
@@ -654,6 +680,41 @@ BEGIN
            OR NEW.finished_at IS NOT NULL THEN
             RAISE EXCEPTION 'new execution claims must start in a clean executing state'
                 USING ERRCODE = '22023';
+        END IF;
+        IF public.paca_current_tenant_id() IS DISTINCT FROM NEW.tenant_id
+           OR current_setting('paca.ctx_principal_id', true) IS DISTINCT FROM NEW.principal_id THEN
+            RAISE EXCEPTION 'execution identity does not match signed tenant context'
+                USING ERRCODE = '42501';
+        END IF;
+
+        SELECT p.status, p.workload_application_id
+        INTO permit_status, permit_workload_application_id
+        FROM public.authz_permits AS p
+        WHERE p.permit_id = NEW.permit_id
+          AND p.tenant_id = NEW.tenant_id
+          AND p.principal_id = NEW.principal_id
+        FOR UPDATE;
+        IF NOT FOUND OR permit_status IS DISTINCT FROM 'issued' THEN
+            RAISE EXCEPTION 'execution claim requires a matching issued permit'
+                USING ERRCODE = '23514';
+        END IF;
+        IF permit_workload_application_id IS DISTINCT FROM NEW.workload_application_id THEN
+            RAISE EXCEPTION 'execution workload binding does not match its permit'
+                USING ERRCODE = '23514';
+        END IF;
+        IF (NEW.workload_application_id IS NULL) IS DISTINCT FROM (NEW.workload_subject IS NULL) THEN
+            RAISE EXCEPTION 'workload subject and application binding must both be present or absent'
+                USING ERRCODE = '23514';
+        END IF;
+        IF NEW.workload_application_id IS NOT NULL AND NOT EXISTS (
+            SELECT 1
+            FROM public.ai_applications AS application
+            WHERE application.tenant_id = NEW.tenant_id
+              AND application.application_id = NEW.workload_application_id
+              AND application.workload_subject = NEW.workload_subject
+        ) THEN
+            RAISE EXCEPTION 'execution workload subject does not match its registered application'
+                USING ERRCODE = '23514';
         END IF;
         RETURN NEW;
     END IF;
