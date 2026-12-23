@@ -35,7 +35,13 @@ class FakeJWKS:
         return SimpleNamespace(key=self.key)
 
 
-def signed_token(private_key, kid: str = "test-key", omit_claim: str | None = None, **overrides):
+def signed_token(
+    private_key,
+    kid: str = "test-key",
+    omit_claim: str | None = None,
+    token_type: str | list[str] | None = "JWT",
+    **overrides,
+):
     now = datetime.now(UTC)
     payload = {
         "iss": ISSUER,
@@ -43,6 +49,7 @@ def signed_token(private_key, kid: str = "test-key", omit_claim: str | None = No
         "sub": "alice",
         "tenant_id": "tenant-1",
         "token_use": "access",
+        "client_id": "paca-test-client",
         "roles": ["analyst"],
         "scope": "file:read tool:invoke",
         "tools": ["text.word_count"],
@@ -53,7 +60,10 @@ def signed_token(private_key, kid: str = "test-key", omit_claim: str | None = No
     payload.update(overrides)
     if omit_claim is not None:
         payload.pop(omit_claim, None)
-    return jwt.encode(payload, private_key, algorithm="RS256", headers={"kid": kid})
+    headers = {"kid": kid}
+    if token_type is not None:
+        headers["typ"] = token_type
+    return jwt.encode(payload, private_key, algorithm="RS256", headers=headers)
 
 
 
@@ -86,6 +96,63 @@ def test_authenticator_verifies_signature_issuer_audience_and_required_claims(rs
         auth.authenticate(signed_token(private, aud="another-api"))
     with pytest.raises(AuthenticationError):
         auth.authenticate(signed_token(private, tenant_id=""))
+
+
+def test_authenticator_defaults_to_compatibility_oidc_profile(rsa_keys):
+    private, public = rsa_keys
+    auth = JWTAuthenticator(
+        ISSUER, AUDIENCE, "https://identity.example.org/jwks", jwks_client=FakeJWKS(public)
+    )
+    assert auth.token_profile == "oidc"
+    assert auth.authenticate(signed_token(private, token_type="JWT")).subject == "alice"
+
+
+@pytest.mark.parametrize(
+    "token_type",
+    ["at+jwt", "application/at+jwt", "AT+JWT", "APPLICATION/AT+JWT"],
+)
+def test_authenticator_accepts_rfc9068_access_token_types(rsa_keys, token_type):
+    private, public = rsa_keys
+    auth = JWTAuthenticator(
+        ISSUER, AUDIENCE, "https://identity.example.org/jwks",
+        jwks_client=FakeJWKS(public), token_profile="rfc9068",
+    )
+    assert auth.authenticate(signed_token(private, token_type=token_type)).subject == "alice"
+
+
+@pytest.mark.parametrize(
+    "token_type", [None, "JWT", "application/jwt", "", ["at+jwt"]]
+)
+def test_authenticator_rejects_non_rfc9068_access_token_types(rsa_keys, token_type):
+    private, public = rsa_keys
+    auth = JWTAuthenticator(
+        ISSUER, AUDIENCE, "https://identity.example.org/jwks",
+        jwks_client=FakeJWKS(public), token_profile="rfc9068",
+    )
+    with pytest.raises(AuthenticationError, match="invalid_access_token_type"):
+        auth.authenticate(signed_token(private, token_type=token_type))
+
+
+@pytest.mark.parametrize("missing_claim", ["client_id", "jti"])
+def test_rfc9068_requires_client_id_and_jti(rsa_keys, missing_claim):
+    private, public = rsa_keys
+    auth = JWTAuthenticator(
+        ISSUER, AUDIENCE, "https://identity.example.org/jwks",
+        jwks_client=FakeJWKS(public), token_profile="rfc9068",
+    )
+    with pytest.raises(AuthenticationError):
+        auth.authenticate(signed_token(private, omit_claim=missing_claim, token_type="at+jwt"))
+
+
+@pytest.mark.parametrize("claims", [{"client_id": ""}, {"client_id": 7}, {"jti": ""}, {"jti": 7}])
+def test_rfc9068_rejects_malformed_client_and_token_identifiers(rsa_keys, claims):
+    private, public = rsa_keys
+    auth = JWTAuthenticator(
+        ISSUER, AUDIENCE, "https://identity.example.org/jwks",
+        jwks_client=FakeJWKS(public), token_profile="rfc9068",
+    )
+    with pytest.raises(AuthenticationError):
+        auth.authenticate(signed_token(private, token_type="at+jwt", **claims))
 
 
 @pytest.mark.parametrize(
