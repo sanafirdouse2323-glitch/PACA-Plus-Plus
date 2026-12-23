@@ -102,13 +102,14 @@ The separate OPA resource server must have a **different Identifier** from this 
 
 ## Auth0 tokens presented to the PACA API
 
-The API's inbound `JWTAuthenticator` has a separate claim contract from the OPA M2M client. It requires an RS256 token with the exact configured issuer and API audience, `sub`, `exp`, `iat`, a trusted `tenant_id`, and an access-token-only marker (`token_use=access` by default). Optional roles, tools and scopes are parsed only from validated claims.
+The API's inbound `JWTAuthenticator` has a separate claim contract from the OPA M2M client. In `rfc9068` mode it verifies RS256 and the exact configured issuer/audience, requires JOSE `typ=at+jwt` (or `application/at+jwt`), and requires non-empty `sub`, `client_id`, `jti`, `exp`, and `iat`. PACA additionally requires a trusted `tenant_id` and its configured access-purpose marker (`token_use=access` by default); these are application-specific claims, not RFC 9068 claims. The profile is fixed at startup and there is no fallback from strict validation to compatibility validation. Auth0's default token profile uses `typ=JWT` and `azp`, not the RFC 9068 `typ`/`client_id` contract, so it will correctly fail strict mode.
 
 Set the inbound API audience to a **different Auth0 API Identifier** from the OPA audience. Configure:
 
 - `PACA_JWT_ISSUER`: exact `issuer` from this tenant's discovery document.
 - `PACA_JWT_JWKS_URL`: exact `jwks_uri` from that document.
 - `PACA_JWT_AUDIENCE`: the PACA API's Auth0 API Identifier.
+- `PACA_JWT_TOKEN_PROFILE=rfc9068`: set only after the Auth0 API Access Token Profile is explicitly configured for RFC 9068 and an actual issued token has been inspected.
 - `PACA_JWT_TOKEN_USE_CLAIM=token_use`.
 - `PACA_JWT_EXPECTED_TOKEN_USE=access`.
 - `PACA_JWT_CLAIM_NAMESPACE`: the exact HTTPS namespace used for the custom claims below, without a trailing slash.
