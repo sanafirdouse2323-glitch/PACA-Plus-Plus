@@ -3,6 +3,10 @@
 # Keep the PostgreSQL major/minor base aligned with the Railway PostgreSQL service.
 FROM postgres:18.7-alpine3.25@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
 
+# Patch the BusyBox packages flagged by the release scan using signed Alpine repositories.
+RUN apk add --no-cache busybox=1.38.0-r12 busybox-binsh=1.38.0-r12 ssl_client=1.38.0-r12
+
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PYTHONPYCACHEPREFIX=/tmp/paca-pycache

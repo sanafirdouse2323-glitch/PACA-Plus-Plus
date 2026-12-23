@@ -12,6 +12,18 @@ FROM opa-${TARGETARCH} AS selected-opa
 
 FROM python:3.13-slim@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90 AS runtime
 
+# Patch release-scan findings without changing the pinned base image digest.
+# Exact vendor-fixed versions; the release scan must confirm the installed state.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends --only-upgrade \
+        libc-bin=2.41-12+deb13u6 libc6=2.41-12+deb13u6 \
+        libssl3t64=3.5.10-1~deb13u1 openssl=3.5.10-1~deb13u1 \
+        openssl-provider-legacy=3.5.10-1~deb13u1 libzstd1=1.5.7+dfsg-1+deb13u1 \
+        login.defs=1:4.17.5-0+deb13u1 passwd=1:4.17.5-0+deb13u1 \
+        zlib1g=1:1.3.dfsg+really1.3.1-1+deb13u1 \
+    && rm -rf /var/lib/apt/lists/*
+
+
 RUN groupadd --system --gid 10001 opa \
     && useradd --system --uid 10001 --gid opa --home-dir /nonexistent --shell /usr/sbin/nologin opa \
     && mkdir -p /bundle /run/opa \
