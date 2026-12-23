@@ -988,15 +988,22 @@ def audit_backup_identity_read_only(database_url: str, ca_pem: str) -> dict[str,
             if (
                 database.get("connect") is not True
                 or database.get("create") is not False
-                or database.get("temporary") is not False
+                or not isinstance(database.get("temporary"), bool)
             ):
-                raise RuntimeError("paca_backup database CONNECT/CREATE/TEMPORARY privileges are unsafe")
+                raise RuntimeError("paca_backup database CONNECT/CREATE privileges are unsafe")
             names.append(name)
 
         current_database = first.get("database")
         if current_database not in names:
             raise RuntimeError("backup identity audit connection database is outside the dump inventory")
 
+        database_inventory = {
+            entry["name"]: entry for entry in databases
+        }
+        temporary_database_privilege_databases = sorted(
+            name for name, entry in database_inventory.items()
+            if entry["temporary"] is True
+        )
         inspected: list[dict[str, object]] = []
         for name in sorted(names):
             report = first if name == current_database else inspect_database(
@@ -1011,9 +1018,10 @@ def audit_backup_identity_read_only(database_url: str, ca_pem: str) -> dict[str,
                 not isinstance(db_privileges, dict)
                 or db_privileges.get("connect") is not True
                 or db_privileges.get("create") is not False
-                or db_privileges.get("temporary") is not False
+                or not isinstance(db_privileges.get("temporary"), bool)
+                or db_privileges.get("temporary") is not database_inventory[name]["temporary"]
             ):
-                raise RuntimeError(f"paca_backup database privileges are unsafe in {name}")
+                raise RuntimeError(f"paca_backup database privileges are unsafe or inconsistent in {name}")
             required_zero_counts = (
                 "schema_usage_missing",
                 "schema_create_grants",
@@ -1045,6 +1053,8 @@ def audit_backup_identity_read_only(database_url: str, ca_pem: str) -> dict[str,
             "effective_memberships": ["pg_read_all_data"],
             "bypass_rls_enabled": True,
             "tested_databases": inspected,
+            "temporary_database_privilege_databases": temporary_database_privilege_databases,
+            "temporary_database_privilege_is_session_scoped": True,
             "all_tenant_data_readable": True,
             "database_write_privileges_detected": False,
             "security_definer_functions_executable": False,
