@@ -1159,9 +1159,9 @@ def test_backup_identity_audit_requires_the_exact_read_only_profile_across_all_d
                 "replication": False,
             },
             "effective_memberships": ["pg_read_all_data"],
-            "pg_read_all_data_inherited": True,
-            "pg_read_all_data_set_role_allowed": False,
-            "pg_read_all_data_admin_option": False,
+        "pg_read_all_data_inherited": True,
+        "pg_read_all_data_set_role_allowed": False,
+        "pg_read_all_data_admin_option": False,
             "databases": [
                 {"name": "analytics", "connect": True, "create": False, "temporary": False},
                 {"name": "railway", "connect": True, "create": False, "temporary": False},
@@ -1173,6 +1173,7 @@ def test_backup_identity_audit_requires_the_exact_read_only_profile_across_all_d
             "relation_count": 12,
             "relation_select_missing": 0,
             "relation_write_privileges": 0,
+            "relation_maintain_privileges": 0,
             "foreign_table_count": 0,
             "sequence_count": 4,
             "sequence_select_missing": 0,
@@ -1181,7 +1182,7 @@ def test_backup_identity_audit_requires_the_exact_read_only_profile_across_all_d
             "large_object_select_missing": 0,
             "large_object_update_privileges": 0,
             "security_definer_execute_count": 0,
-            "owned_object_count": 0,
+        "owned_object_count": 0,
         }
         return SimpleNamespace(stdout=json.dumps(report) + "\n")
 
@@ -1220,7 +1221,7 @@ def test_backup_identity_audit_requires_the_exact_read_only_profile_across_all_d
          "must inherit only pg_read_all_data"),
         ("relation_write_privileges", 1,
          "read/write privileges are incomplete or unsafe"),
-        ("relation_write_privileges", 1,
+        ("relation_maintain_privileges", 1,
          "read/write privileges are incomplete or unsafe"),
         ("large_object_select_missing", 1,
          "read/write privileges are incomplete or unsafe"),
@@ -1267,6 +1268,7 @@ def test_backup_identity_audit_fails_closed_on_privilege_drift(
         "database_privileges": {"connect": True, "create": False, "temporary": False},
         "schema_count": 1, "schema_usage_missing": 0, "schema_create_grants": 0,
         "relation_count": 2, "relation_select_missing": 0, "relation_write_privileges": 0,
+            "relation_maintain_privileges": 0,
         "foreign_table_count": 0, "sequence_count": 1, "sequence_select_missing": 0,
         "sequence_write_privileges": 0, "large_object_count": 0,
         "large_object_select_missing": 0, "large_object_update_privileges": 0,
