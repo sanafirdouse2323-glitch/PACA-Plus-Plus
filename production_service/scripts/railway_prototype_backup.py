@@ -2290,7 +2290,7 @@ def run_cli() -> int:
             "event": "PACA_BACKUP_RUNNER_FAILED",
             "error_type": type(exc).__name__,
         }, separators=(",", ":")), flush=True)
-        return 1
+        raise SystemExit(1) from exc
     return 0
 
 

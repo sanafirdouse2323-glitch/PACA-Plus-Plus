@@ -1947,7 +1947,9 @@ def test_runner_failure_signal_is_redacted(monkeypatch, capsys, failure):
         raise failure
 
     monkeypatch.setattr(backup, "main", fail)
-    assert backup.run_cli() == 1
+    with pytest.raises(SystemExit) as exit_status:
+        backup.run_cli()
+    assert exit_status.value.code == 1
     captured = capsys.readouterr()
     assert captured.err == ""
     assert json.loads(captured.out) == {
