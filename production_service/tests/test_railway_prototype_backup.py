@@ -1297,12 +1297,12 @@ def test_backup_identity_audit_fails_closed_on_privilege_drift(
         "database_privileges": {"connect": True, "create": False, "temporary": False},
         "schema_count": 1, "schema_usage_missing": 0, "schema_create_grants": 0,
         "relation_count": 2, "relation_select_missing": 0, "relation_write_privileges": 0,
-            "relation_maintain_privileges": 0,
+        "relation_maintain_privileges": 0,
         "foreign_table_count": 0, "sequence_count": 1, "sequence_select_missing": 0,
         "sequence_write_privileges": 0, "large_object_count": 0,
         "large_object_select_missing": 0, "large_object_update_privileges": 0,
         "security_definer_execute_count": 0,
-            "owned_object_count": 0,
+        "owned_object_count": 0,
     }
     report[report_field] = report_value
     monkeypatch.setattr(
