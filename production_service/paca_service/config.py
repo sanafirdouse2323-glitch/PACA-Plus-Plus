@@ -251,6 +251,7 @@ class Settings:
     file_root: str | None
     database_sslrootcert_pem: str = field(default="", repr=False)
     opa_tls_ca_pem: str | None = field(default=None, repr=False)
+    jwt_token_profile: str = "oidc"
     jwt_token_use_claim: str = "token_use"
     jwt_expected_token_use: str = "access"
     jwt_claim_namespace: str | None = None
@@ -417,6 +418,11 @@ class Settings:
         ):
             raise ConfigurationError("PACA_JWT_ISSUER must be an absolute HTTPS URL without credentials/query/fragment.")
         audience = _required(env, "PACA_JWT_AUDIENCE")
+        token_profile = env.get("PACA_JWT_TOKEN_PROFILE", "oidc").strip().lower()
+        if token_profile not in {"oidc", "rfc9068"}:
+            raise ConfigurationError(
+                "PACA_JWT_TOKEN_PROFILE must be either 'oidc' or 'rfc9068'."
+            )
         token_use_claim = env.get("PACA_JWT_TOKEN_USE_CLAIM", "token_use").strip()
         expected_token_use = env.get("PACA_JWT_EXPECTED_TOKEN_USE", "access").strip()
         if (
@@ -618,6 +624,7 @@ class Settings:
             file_root=env.get("PACA_FILE_ROOT", "").strip() or None,
             database_sslrootcert_pem=database_sslrootcert_pem,
             opa_tls_ca_pem=opa_tls_ca_pem,
+            jwt_token_profile=token_profile,
             jwt_token_use_claim=token_use_claim,
             jwt_expected_token_use=expected_token_use,
             jwt_claim_namespace=claim_namespace,
