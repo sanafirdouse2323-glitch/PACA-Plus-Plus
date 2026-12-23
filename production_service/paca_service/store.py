@@ -2109,8 +2109,9 @@ class PostgresStore:
 
                 permit = conn.execute(
                     """
-                    SELECT * FROM authz_permits
-                    WHERE permit_id = %s AND tenant_id = %s AND principal_id = %s
+                    SELECT * FROM public.paca_lock_authz_permit_for_execution(
+                        %s, %s, %s
+                    )
                     """,
                     (permit_uuid, tenant_id, principal_id),
                 ).fetchone()
