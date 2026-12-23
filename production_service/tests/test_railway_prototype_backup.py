@@ -901,6 +901,7 @@ def test_database_audit_verifies_hmac_and_actual_api_runtime_login(
     fingerprint = hashlib.sha256(hmac_key).hexdigest()
     admin_report = {
         "database": "railway",
+        "non_connectable_database_count": 0,
         "runtime_role": {"exists": True, "superuser": False},
         "tenant_context_key_store": {
             "row_count": 1,
@@ -1176,6 +1177,7 @@ def test_backup_identity_audit_requires_the_exact_read_only_profile_across_all_d
         captured_databases.append(database)
         report = {
             "database": database,
+            "non_connectable_database_count": 0,
             "server_version_num": 180007,
             "current_user": "paca_backup",
             "session_user": "paca_backup",
@@ -1193,8 +1195,8 @@ def test_backup_identity_audit_requires_the_exact_read_only_profile_across_all_d
         "pg_read_all_data_set_role_allowed": False,
         "pg_read_all_data_admin_option": False,
             "databases": [
-                {"name": "analytics", "connect": True, "create": False, "temporary": True},
-                {"name": "railway", "connect": True, "create": False, "temporary": False},
+                {"name": "analytics", "allow_connections": True, "connect": True, "create": False, "temporary": True},
+                {"name": "railway", "allow_connections": True, "connect": True, "create": False, "temporary": False},
             ],
             "database_privileges": {
                 "connect": True,
@@ -1270,6 +1272,8 @@ def test_backup_identity_audit_requires_the_exact_read_only_profile_across_all_d
          "read/write privileges are incomplete or unsafe"),
         ("owned_object_count", 1,
          "read/write privileges are incomplete or unsafe"),
+        ("non_connectable_database_count", 1,
+         "found non-template databases with connections disabled"),
         ("pg_read_all_data_set_role_allowed", True,
          "must inherit only pg_read_all_data"),
         ("pg_read_all_data_admin_option", True,
@@ -1302,7 +1306,7 @@ def test_backup_identity_audit_fails_closed_on_privilege_drift(
             "pg_read_all_data_set_role_allowed": False,
             "pg_read_all_data_admin_option": False,
         "databases": [
-            {"name": "railway", "connect": True, "create": False, "temporary": False},
+            {"name": "railway", "allow_connections": True, "connect": True, "create": False, "temporary": False},
         ],
         "database_privileges": {"connect": True, "create": False, "temporary": False},
         "schema_count": 1, "schema_usage_missing": 0, "schema_create_grants": 0,
