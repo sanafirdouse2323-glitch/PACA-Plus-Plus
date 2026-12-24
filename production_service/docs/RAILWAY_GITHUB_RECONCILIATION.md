@@ -41,10 +41,18 @@ document. It is a read-only snapshot, not authorization to change production.
 - The staged Railway patch
   `85e2bcf4-0cc8-49bb-9884-6ef807849aa3` has four
   `source.checkSuites: false → true` changes and remains unaccepted.
-- PostgreSQL has one manual 18 December volume backup, no native schedule,
-  and PITR disabled. Historical application-level restore events are
-  recorded separately; the latest cron status does not independently
-  establish a complete encrypted restore.
+- The S3 backup bucket lists 45 encrypted archive objects and 44 paired
+  encrypted evidence sidecars. The latest 23 December 20:33 UTC archive has
+  a sidecar; the deployed source uploads it only after archive
+  download/decryption, isolated restore and v2 logical-data fingerprint
+  checks, then verifies the sidecar authentication round-trip. This is
+  strong code-path-correlated latest restore evidence, but the encrypted
+  sidecar payload was not decrypted in this audit.
+- The 8 December archive
+  `paca-prototype/postgres-20261208T064518Z.pacaenc` is the only archive
+  without a sidecar and remains unresolved. The reconciliation path is
+  non-destructive and was not run. PostgreSQL has one manual 18 December
+  volume backup, no native schedule, and PITR disabled.
 - Railway native monitors: zero. Project webhooks: zero.
 - Main's active ruleset requires 12 status checks but zero approving
   reviews. Independent security review is not enforced.
