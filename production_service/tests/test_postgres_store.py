@@ -381,7 +381,12 @@ class TestPostgresStoreIntegration:
         # execution row; this must fail even though B is the active RLS context.
         with self.store.pool.connection() as conn, conn.transaction():
             self.store._set_tenant_context(conn, other_tenant, other_principal)
-            with pytest.raises(psycopg.errors.ForeignKeyViolation), conn.transaction():
+            # The new execution-state trigger rejects the unmatched
+            # tenant/principal/permit tuple before the foreign-key layer.
+            with pytest.raises(
+                psycopg.errors.CheckViolation,
+                match="execution claim requires a matching issued permit",
+            ), conn.transaction():
                 conn.execute(
                         """
                         INSERT INTO authz_executions
@@ -4211,7 +4216,10 @@ class TestPostgresStoreIntegration:
         application = self._create_approved_incident_workload()
         app_id = application["application_id"]
         workload_context = dict(self.context)
-        workload_context["workload"] = {"application_id": str(app_id)}
+        workload_context["workload"] = {
+            "application_id": str(app_id),
+            "subject": application["workload_subject"],
+        }
         workload_context_digest = canonical_digest(workload_context)
         permit = self.store.issue_permit(
             tenant_id=self.tenant_id,
