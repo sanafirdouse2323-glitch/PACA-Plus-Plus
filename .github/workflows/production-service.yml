@@ -161,7 +161,7 @@ jobs:
                   server("pg_ctl", "-D", data, "-m", "fast", "-w", "stop")
               started = time.monotonic()
               result = b.restore_test(root, {"format":"paca-postgresql-prototype-backup-v2",
-                                             "databases":[item]})["restored_databases"][0]
+                                             "bootstrap_role":"fixture", "databases":[item]})["restored_databases"][0]
               assert result["data_integrity_verified"] and result["row_count"] == 1
               print("Isolated logical restore seconds", round(time.monotonic() - started, 3))
           PY
