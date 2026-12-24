@@ -561,6 +561,426 @@ $paca_lock$;
 REVOKE ALL ON FUNCTION public.paca_lock_resource_for_execution(text, text) FROM PUBLIC, paca_runtime;
 GRANT EXECUTE ON FUNCTION public.paca_lock_resource_for_execution(text, text) TO paca_runtime;
 
+-- State guards are independent of the Python store. The runtime can create a
+-- one-time execution claim, but only SECURITY DEFINER transitions may finish it.
+-- Trusted database administrators retain the ability to perform controlled
+-- maintenance; ordinary runtime sessions cannot rewrite execution identity or
+-- move records backwards.
+CREATE OR REPLACE FUNCTION public.paca_guard_authz_permit_state()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public
+AS $paca_permit_state_guard$
+DECLARE
+    linked_execution_status text;
+BEGIN
+    -- The runtime may create a permit only for the tenant/principal in
+    -- the signed transaction context. The table RLS policy alone is tenant-scoped.
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.status IS DISTINCT FROM 'issued' THEN
+            RAISE EXCEPTION 'new authorization permits must start issued'
+                USING ERRCODE = '22023';
+        END IF;
+        IF public.paca_current_tenant_id() IS DISTINCT FROM NEW.tenant_id
+           OR current_setting('paca.ctx_principal_id', true) IS DISTINCT FROM NEW.principal_id THEN
+            RAISE EXCEPTION 'permit identity does not match signed tenant context'
+                USING ERRCODE = '42501';
+        END IF;
+        RETURN NEW;
+    END IF;
+
+    -- The trusted database owner performs the explicit cross-tenant recovery
+    -- sweep; application SECURITY DEFINER transitions retain runtime session_user.
+    IF session_user = (
+        SELECT pg_get_userbyid(c.relowner)
+        FROM pg_catalog.pg_class AS c
+        WHERE c.oid = 'public.authz_permits'::regclass
+    ) THEN
+        RETURN NEW;
+    END IF;
+
+    IF public.paca_current_tenant_id() IS DISTINCT FROM NEW.tenant_id THEN
+        RAISE EXCEPTION 'permit transition tenant does not match signed tenant context'
+            USING ERRCODE = '42501';
+    END IF;
+
+    -- Direct runtime updates have no UPDATE grant. Runtime-callable definer
+    -- transitions validate the signed principal at their entry point. A
+    -- trusted governance definer such as paca_review_ai_application also
+    -- validates the signed reviewer, then revokes permits belonging to a
+    -- different workload principal in the same tenant. Do not compare that
+    -- permit's principal to the human reviewer here.
+    IF current_user IS DISTINCT FROM (
+        SELECT pg_get_userbyid(c.relowner)
+        FROM pg_catalog.pg_class AS c
+        WHERE c.oid = 'public.authz_permits'::regclass
+    ) AND current_setting('paca.ctx_principal_id', true) IS DISTINCT FROM NEW.principal_id THEN
+        RAISE EXCEPTION 'permit transition principal does not match signed tenant context'
+            USING ERRCODE = '42501';
+    END IF;
+
+    IF ROW(
+        NEW.permit_id, NEW.tenant_id, NEW.principal_id, NEW.action,
+        NEW.resource_id, NEW.arguments_digest, NEW.context_digest,
+        NEW.policy_revision, NEW.decision_id, NEW.expires_at,
+        NEW.created_at, NEW.workload_application_id
+    ) IS DISTINCT FROM ROW(
+        OLD.permit_id, OLD.tenant_id, OLD.principal_id, OLD.action,
+        OLD.resource_id, OLD.arguments_digest, OLD.context_digest,
+        OLD.policy_revision, OLD.decision_id, OLD.expires_at,
+        OLD.created_at, OLD.workload_application_id
+    ) THEN
+        RAISE EXCEPTION 'authorization permit identity and decision fields are immutable'
+            USING ERRCODE = '42501';
+    END IF;
+
+    IF OLD.status = NEW.status THEN
+        RAISE EXCEPTION 'authorization permit state must make a valid forward transition'
+            USING ERRCODE = '22023';
+    END IF;
+
+    IF OLD.status = 'issued' AND NEW.status IN ('executing', 'revoked', 'expired') THEN
+        IF NEW.status = 'executing' THEN
+            SELECT e.status INTO linked_execution_status
+            FROM public.authz_executions AS e
+            WHERE e.permit_id = OLD.permit_id
+              AND e.tenant_id = OLD.tenant_id
+              AND e.principal_id = OLD.principal_id;
+            IF linked_execution_status IS DISTINCT FROM 'executing' THEN
+                RAISE EXCEPTION 'permit cannot enter executing without its matching execution claim'
+                    USING ERRCODE = '23514';
+            END IF;
+        ELSIF EXISTS (
+            SELECT 1 FROM public.authz_executions AS e
+            WHERE e.permit_id = OLD.permit_id
+        ) THEN
+            RAISE EXCEPTION 'a permit with an execution record cannot be revoked or expired from issued'
+                USING ERRCODE = '23514';
+        END IF;
+    ELSIF OLD.status = 'executing' AND NEW.status IN ('succeeded', 'failed', 'unknown') THEN
+        SELECT e.status INTO linked_execution_status
+        FROM public.authz_executions AS e
+        WHERE e.permit_id = OLD.permit_id
+          AND e.tenant_id = OLD.tenant_id
+          AND e.principal_id = OLD.principal_id;
+        IF linked_execution_status IS DISTINCT FROM NEW.status THEN
+            RAISE EXCEPTION 'permit terminal state must match its execution record'
+                USING ERRCODE = '23514';
+        END IF;
+    ELSE
+        RAISE EXCEPTION 'authorization permit transition not permitted: % -> %',
+            OLD.status, NEW.status
+            USING ERRCODE = '22023';
+    END IF;
+
+    NEW.updated_at := now();
+    RETURN NEW;
+END;
+$paca_permit_state_guard$;
+
+CREATE OR REPLACE FUNCTION public.paca_guard_authz_execution_state()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $paca_execution_state_guard$
+DECLARE
+    permit_status text;
+    permit_workload_application_id uuid;
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.status IS DISTINCT FROM 'executing'
+           OR NEW.result_json IS NOT NULL
+           OR NEW.error_code IS NOT NULL
+           OR NEW.finished_at IS NOT NULL THEN
+            RAISE EXCEPTION 'new execution claims must start in a clean executing state'
+                USING ERRCODE = '22023';
+        END IF;
+        IF public.paca_current_tenant_id() IS DISTINCT FROM NEW.tenant_id
+           OR current_setting('paca.ctx_principal_id', true) IS DISTINCT FROM NEW.principal_id THEN
+            RAISE EXCEPTION 'execution identity does not match signed tenant context'
+                USING ERRCODE = '42501';
+        END IF;
+
+        SELECT p.status, p.workload_application_id
+        INTO permit_status, permit_workload_application_id
+        FROM public.authz_permits AS p
+        WHERE p.permit_id = NEW.permit_id
+          AND p.tenant_id = NEW.tenant_id
+          AND p.principal_id = NEW.principal_id
+        FOR UPDATE;
+        IF NOT FOUND OR permit_status IS DISTINCT FROM 'issued' THEN
+            RAISE EXCEPTION 'execution claim requires a matching issued permit'
+                USING ERRCODE = '23514';
+        END IF;
+        IF permit_workload_application_id IS DISTINCT FROM NEW.workload_application_id THEN
+            RAISE EXCEPTION 'execution workload binding does not match its permit'
+                USING ERRCODE = '23514';
+        END IF;
+        IF (NEW.workload_application_id IS NULL) IS DISTINCT FROM (NEW.workload_subject IS NULL) THEN
+            RAISE EXCEPTION 'workload subject and application binding must both be present or absent'
+                USING ERRCODE = '23514';
+        END IF;
+        IF NEW.workload_application_id IS NOT NULL AND NOT EXISTS (
+            SELECT 1
+            FROM public.ai_applications AS application
+            WHERE application.tenant_id = NEW.tenant_id
+              AND application.application_id = NEW.workload_application_id
+              AND application.workload_subject = NEW.workload_subject
+        ) THEN
+            RAISE EXCEPTION 'execution workload subject does not match its registered application'
+                USING ERRCODE = '23514';
+        END IF;
+        RETURN NEW;
+    END IF;
+
+    -- The owning database login may perform explicit maintenance. A
+    -- SECURITY DEFINER routine invoked by paca_runtime retains paca_runtime
+    -- as session_user and therefore does not receive this maintenance bypass.
+    IF session_user = (
+        SELECT pg_get_userbyid(c.relowner)
+        FROM pg_catalog.pg_class AS c
+        WHERE c.oid = 'public.authz_executions'::regclass
+    ) THEN
+        RETURN NEW;
+    END IF;
+
+    IF ROW(
+        NEW.execution_id, NEW.permit_id, NEW.tenant_id, NEW.principal_id,
+        NEW.workload_subject, NEW.workload_application_id, NEW.idempotency_key,
+        NEW.request_digest, NEW.created_at, NEW.started_at
+    ) IS DISTINCT FROM ROW(
+        OLD.execution_id, OLD.permit_id, OLD.tenant_id, OLD.principal_id,
+        OLD.workload_subject, OLD.workload_application_id, OLD.idempotency_key,
+        OLD.request_digest, OLD.created_at, OLD.started_at
+    ) THEN
+        RAISE EXCEPTION 'execution identity, request binding and start time are immutable'
+            USING ERRCODE = '42501';
+    END IF;
+
+    IF OLD.status IS DISTINCT FROM 'executing'
+       OR NEW.status NOT IN ('succeeded', 'failed', 'unknown') THEN
+        RAISE EXCEPTION 'execution state transition not permitted: % -> %',
+            OLD.status, NEW.status
+            USING ERRCODE = '22023';
+    END IF;
+
+    IF NEW.status = 'succeeded' AND (
+        NEW.result_json IS NULL
+        OR jsonb_typeof(NEW.result_json) IS DISTINCT FROM 'object'
+        OR NEW.error_code IS NOT NULL
+    ) THEN
+        RAISE EXCEPTION 'successful executions require an object result and no error code'
+            USING ERRCODE = '22023';
+    ELSIF NEW.status = 'failed' AND (
+        NEW.result_json IS NULL
+        OR jsonb_typeof(NEW.result_json) IS DISTINCT FROM 'object'
+        OR NEW.error_code IS NULL
+        OR btrim(NEW.error_code) = ''
+    ) THEN
+        RAISE EXCEPTION 'failed executions require an object result and an error code'
+            USING ERRCODE = '22023';
+    ELSIF NEW.status = 'unknown' AND (
+        NEW.result_json IS NOT NULL
+        OR NEW.error_code IS NULL
+        OR btrim(NEW.error_code) = ''
+    ) THEN
+        RAISE EXCEPTION 'unknown executions cannot publish a result and require an error code'
+            USING ERRCODE = '22023';
+    END IF;
+
+    NEW.finished_at := now();
+    RETURN NEW;
+END;
+$paca_execution_state_guard$;
+
+DROP TRIGGER IF EXISTS authz_permits_state_guard ON public.authz_permits;
+CREATE TRIGGER authz_permits_state_guard
+    BEFORE INSERT OR UPDATE ON public.authz_permits
+    FOR EACH ROW EXECUTE FUNCTION public.paca_guard_authz_permit_state();
+
+DROP TRIGGER IF EXISTS authz_executions_state_guard ON public.authz_executions;
+CREATE TRIGGER authz_executions_state_guard
+    BEFORE INSERT OR UPDATE ON public.authz_executions
+    FOR EACH ROW EXECUTE FUNCTION public.paca_guard_authz_execution_state();
+
+CREATE OR REPLACE FUNCTION public.paca_lock_authz_permit_for_execution(
+    p_permit_id uuid,
+    p_tenant_id text,
+    p_principal_id text
+)
+RETURNS SETOF public.authz_permits
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $paca_lock_authz_permit$
+BEGIN
+    IF public.paca_current_tenant_id() IS DISTINCT FROM p_tenant_id
+       OR current_setting('paca.ctx_principal_id', true) IS DISTINCT FROM p_principal_id THEN
+        RAISE EXCEPTION 'permit lock identity does not match signed tenant context'
+            USING ERRCODE = '42501';
+    END IF;
+
+    RETURN QUERY
+    SELECT permit_row.*
+    FROM public.authz_permits AS permit_row
+    WHERE permit_row.permit_id = p_permit_id
+      AND permit_row.tenant_id = p_tenant_id
+      AND permit_row.principal_id = p_principal_id
+    FOR UPDATE OF permit_row;
+END;
+$paca_lock_authz_permit$;
+
+ALTER FUNCTION public.paca_lock_authz_permit_for_execution(uuid, text, text)
+    OWNER TO CURRENT_USER;
+REVOKE ALL ON FUNCTION public.paca_lock_authz_permit_for_execution(uuid, text, text)
+    FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.paca_lock_authz_permit_for_execution(uuid, text, text)
+    TO paca_runtime;
+
+CREATE OR REPLACE FUNCTION public.paca_transition_authz_permit(
+    p_permit_id uuid,
+    p_tenant_id text,
+    p_principal_id text,
+    p_new_status text
+)
+RETURNS TABLE (
+    action text,
+    resource_id text,
+    policy_revision text,
+    arguments_digest character(64),
+    context_digest character(64)
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $paca_transition_permit$
+BEGIN
+    IF public.paca_current_tenant_id() IS DISTINCT FROM p_tenant_id
+       OR current_setting('paca.ctx_principal_id', true) IS DISTINCT FROM p_principal_id THEN
+        RAISE EXCEPTION 'permit transition identity does not match signed tenant context'
+            USING ERRCODE = '42501';
+    END IF;
+    IF p_new_status NOT IN ('executing', 'revoked', 'expired') THEN
+        RAISE EXCEPTION 'unsupported permit transition target'
+            USING ERRCODE = '22023';
+    END IF;
+
+    RETURN QUERY
+    UPDATE public.authz_permits AS p
+    SET status = p_new_status
+    WHERE p.permit_id = p_permit_id
+      AND p.tenant_id = p_tenant_id
+      AND p.principal_id = p_principal_id
+      AND p.status = 'issued'
+    RETURNING p.action, p.resource_id, p.policy_revision,
+              p.arguments_digest, p.context_digest;
+END;
+$paca_transition_permit$;
+
+CREATE OR REPLACE FUNCTION public.paca_finish_authz_execution(
+    p_execution_id uuid,
+    p_tenant_id text,
+    p_principal_id text,
+    p_outcome text,
+    p_result jsonb,
+    p_error_code text,
+    p_request_id text
+)
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $paca_finish_execution$
+DECLARE
+    execution_row record;
+BEGIN
+    IF public.paca_current_tenant_id() IS DISTINCT FROM p_tenant_id
+       OR current_setting('paca.ctx_principal_id', true) IS DISTINCT FROM p_principal_id THEN
+        RAISE EXCEPTION 'execution finalisation identity does not match signed tenant context'
+            USING ERRCODE = '42501';
+    END IF;
+    IF p_outcome NOT IN ('succeeded', 'failed', 'unknown') THEN
+        RAISE EXCEPTION 'invalid execution outcome'
+            USING ERRCODE = '22023';
+    END IF;
+    IF p_outcome = 'succeeded' AND (
+        p_result IS NULL OR jsonb_typeof(p_result) IS DISTINCT FROM 'object'
+        OR p_error_code IS NOT NULL
+    ) THEN
+        RAISE EXCEPTION 'invalid successful execution result'
+            USING ERRCODE = '22023';
+    ELSIF p_outcome = 'failed' AND (
+        p_result IS NULL OR jsonb_typeof(p_result) IS DISTINCT FROM 'object'
+        OR p_error_code IS NULL OR btrim(p_error_code) = ''
+    ) THEN
+        RAISE EXCEPTION 'invalid failed execution result'
+            USING ERRCODE = '22023';
+    ELSIF p_outcome = 'unknown' AND (
+        p_result IS NOT NULL OR p_error_code IS NULL OR btrim(p_error_code) = ''
+    ) THEN
+        RAISE EXCEPTION 'invalid unknown execution result'
+            USING ERRCODE = '22023';
+    END IF;
+
+    SELECT e.permit_id, e.tenant_id, e.principal_id
+    INTO execution_row
+    FROM public.authz_executions AS e
+    WHERE e.execution_id = p_execution_id
+      AND e.tenant_id = p_tenant_id
+      AND e.principal_id = p_principal_id
+      AND e.status = 'executing'
+    FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'execution is not in an executable finalisation state'
+            USING ERRCODE = '55000';
+    END IF;
+
+    UPDATE public.authz_executions
+    SET status = p_outcome,
+        result_json = p_result,
+        error_code = p_error_code
+    WHERE execution_id = p_execution_id
+      AND tenant_id = p_tenant_id
+      AND principal_id = p_principal_id
+      AND status = 'executing';
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'execution state changed before finalisation'
+            USING ERRCODE = '55000';
+    END IF;
+
+    UPDATE public.authz_permits
+    SET status = p_outcome
+    WHERE permit_id = execution_row.permit_id
+      AND tenant_id = p_tenant_id
+      AND principal_id = p_principal_id
+      AND status = 'executing';
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'permit state changed before execution finalisation'
+            USING ERRCODE = '55000';
+    END IF;
+
+    INSERT INTO public.audit_events (
+        request_id, tenant_id, principal_id, event_type,
+        permit_id, execution_id, reason_code
+    ) VALUES (
+        p_request_id, p_tenant_id, p_principal_id, 'execution_' || p_outcome,
+        execution_row.permit_id, p_execution_id, p_error_code
+    );
+END;
+$paca_finish_execution$;
+
+ALTER FUNCTION public.paca_guard_authz_permit_state() OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_guard_authz_execution_state() OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_transition_authz_permit(uuid, text, text, text) OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_finish_authz_execution(uuid, text, text, text, jsonb, text, text)
+    OWNER TO CURRENT_USER;
+REVOKE ALL ON FUNCTION public.paca_guard_authz_permit_state() FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_guard_authz_execution_state() FROM PUBLIC, paca_runtime;
+REVOKE ALL ON FUNCTION public.paca_transition_authz_permit(uuid, text, text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.paca_finish_authz_execution(uuid, text, text, text, jsonb, text, text)
+    FROM PUBLIC;
+
 -- Stale-execution recovery is a cross-tenant administrative operation.
 -- Keep it bounded and SECURITY DEFINER, but do not grant EXECUTE to paca_runtime;
 -- ordinary application-role queries remain subject to tenant RLS policies.
@@ -645,8 +1065,21 @@ GRANT USAGE ON SCHEMA public TO paca_runtime;
 -- Resource records are provisioned by a trusted administrative process.
 -- The API runtime may read records but must not create or alter authorization facts.
 GRANT SELECT ON protected_resources TO paca_runtime;
-GRANT SELECT, INSERT, UPDATE ON authz_permits TO paca_runtime;
-GRANT SELECT, INSERT, UPDATE ON authz_executions TO paca_runtime;
+GRANT SELECT ON authz_permits, authz_executions TO paca_runtime;
+GRANT INSERT (
+    permit_id, tenant_id, principal_id, action, resource_id, arguments_digest,
+    context_digest, policy_revision, decision_id, status, expires_at,
+    workload_application_id
+) ON authz_permits TO paca_runtime;
+GRANT INSERT (
+    execution_id, permit_id, tenant_id, principal_id, workload_subject,
+    workload_application_id, idempotency_key, request_digest, status
+) ON authz_executions TO paca_runtime;
+GRANT EXECUTE ON FUNCTION public.paca_transition_authz_permit(uuid, text, text, text)
+    TO paca_runtime;
+GRANT EXECUTE ON FUNCTION public.paca_finish_authz_execution(
+    uuid, text, text, text, jsonb, text, text
+) TO paca_runtime;
 GRANT SELECT, INSERT ON audit_events TO paca_runtime;
 GRANT USAGE, SELECT ON SEQUENCE audit_events_event_id_seq TO paca_runtime;
 -- Registration is an insert-only operation for the runtime role. The

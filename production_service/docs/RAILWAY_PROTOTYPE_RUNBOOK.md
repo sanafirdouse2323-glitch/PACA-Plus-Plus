@@ -6,15 +6,90 @@ This runbook is for the Railway prototype project only. It does not turn the
 prototype into a production deployment and it never replaces separate
 database-administrator, identity-provider, or incident-response controls.
 
-> **Current-state pointer — 13 December 2026:** the dated operational snapshots
-> below are historical. The live service mapping, PR source pin, authenticated
-> OPA target and runner responsibilities are summarized in
-> [RAILWAY_GITHUB_RECONCILIATION.md](RAILWAY_GITHUB_RECONCILIATION.md).
-> The staged Railway patch remains unaccepted. This runbook does not authorize
-> patch acceptance, API/OPA deployment, secret changes, database DDL or
-> migration apply.
+> **Current-state pointer — 24 December 2026:** the read-only production
+> snapshot below supersedes the older dated operational snapshots in this
+> runbook. Historical verifier results remain historical; do not treat them as
+> current production evidence. The current release-assurance blockers are
+> tracked in [issue #250](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/issues/250)
+> and the dedicated-backup-principal draft [PR #259](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/pull/259).
 
-## Current services and Stage 1 status
+## Current verified snapshot — 24 December 2026
+
+This snapshot was read from GitHub and the connected Railway production
+environment. It is an observation, not authorization to change production.
+
+- **GitHub main:** `b6c2e52c6a4d2921135882814e359f2b92276ee9`.
+- **Railway source alignment:** API, OPA, migration runner and backup runner
+  deployment metadata all report that exact commit SHA. Their latest
+  deployments are successful.
+- **API:** live source is `sanafirdouse2323-glitch/PACA-Plus-Plus`, branch
+  `main`, root `production_service`; start command runs
+  `uvicorn paca_service.bootstrap:app`. Its configured pre-deploy command
+  exercises synthetic OPA allow/deny, component restrictions and two-way
+  PostgreSQL tenant isolation checks. A passing pre-deploy check is not a
+  substitute for external production authorization testing.
+- **OPA:** live source uses
+  `production_service/opa/Dockerfile.railway-authenticated`. The repository
+  entrypoint configures HTTPS/TLS, OPA token authentication and basic
+  authorization. Actual Production token acceptance, key rotation and Auth0
+  tenant configuration have not been independently verified.
+- **Migration runner:** live start command is the isolated direct guarded
+  entrypoint
+  `/opt/paca-venv/bin/python -I -B /app/railway_prototype_migrate.py --runtime-audit`.
+  Its live variable-name inventory contains no `AWS_*`, `S3_*` or
+  `PACA_BACKUP_*` names. This is a read-only runtime audit; it does not
+  demonstrate a dedicated migration login or authorize migration apply.
+- **Backup runner:** live command is
+  `/opt/paca-venv/bin/python /app/railway_prototype_backup.py`, scheduled at
+  `30 20 * * *`. The current normal backup path uses `DATABASE_URL`;
+  the live variable-name inventory does not include
+  `PACA_BACKUP_DATABASE_URL`. The read-only identity-audit mode expects that
+  dedicated DSN, but the production backup principal has not been verified.
+  Draft PR #259 changes the normal backup path to require the dedicated
+  `paca_backup` login and intentionally fails closed without it. Do not merge
+  or deploy that PR until the DBA and authorized Railway configuration
+  prerequisites are complete.
+- **Staged Railway configuration:** patch
+  `85e2bcf4-0cc8-49bb-9884-6ef807849aa3` remains staged with four changes,
+  each changing `source.checkSuites` from `false` to `true` on API, OPA,
+  migration and backup services. It has not been accepted or deployed.
+- **Encrypted object backup/restore evidence:** the live
+  `paca-prod-backups/paca-prototype/` bucket contains 45 encrypted archive
+  objects and 44 encrypted evidence sidecars. The latest archive was uploaded
+  at 23 December 2026 20:33:53 UTC (43,959 bytes) with its paired encrypted
+  evidence sidecar at 20:33:56 UTC (1,147 bytes). The deployed backup source
+  uploads that sidecar only after downloading and decrypting the archive,
+  completing an isolated local PostgreSQL restore, verifying the v2
+  snapshot-consistent logical-data fingerprint for each database, and
+  downloading/decrypting the sidecar to verify its authentication. This is
+  strong code-path-correlated evidence of the latest encrypted backup/restore
+  completing; the encrypted evidence payload itself was not decrypted or
+  inspected in this read-only check.
+- **Orphan backup:** the archive
+  `paca-prototype/postgres-20261208T064518Z.pacaenc` remains present
+  (14,093 bytes) with no paired `.evidence.pacaenc` sidecar. It is the only
+  one of 45 archives missing a sidecar. The checked-in reconciliation path is
+  non-destructive and can attempt authenticated decrypt/restore and evidence
+  creation; this run did not invoke it. Do not delete, overwrite or silently
+  classify the orphan as recovered.
+- **PostgreSQL native recovery:** the live PostgreSQL volume has one manual
+  Railway backup from 18 December 2026; no native backup schedule is
+  configured and PITR is disabled. This native volume backup is separate
+  from the application-managed encrypted S3 archive chain.
+- **Monitoring:** the current Railway inventory reports zero native monitors
+  and zero project webhooks. A dashboard query is not alert delivery.
+- **Recent log window:** the latest inspected one-hour window returned no
+  matching API `internal_monitor_failed`, PostgreSQL invalid signed tenant
+  context, or API/OPA HTTP 5xx rows. This is a limited observation window,
+  not a 24-hour or long-duration reliability certification.
+- **Auth0:** no connected Auth0 Production management source is available.
+  Production tenant, Action, client, token, audience, scope and policy
+  settings remain unverified.
+
+No production variables, database roles, migrations, backups, plans, monitors,
+webhooks or deployments were changed as part of this snapshot.
+
+## Historical service snapshot — 13 December 2026 (superseded)
 
 The following is the latest read-only live snapshot for the
 `paca-plus-plus-prototype` production environment.

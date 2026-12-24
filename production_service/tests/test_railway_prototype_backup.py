@@ -12,7 +12,7 @@ import tarfile
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.parse import parse_qsl, unquote, urlsplit
+from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit, urlunsplit
 
 import psycopg
 import pytest
@@ -1338,6 +1338,7 @@ def test_main_backup_identity_audit_is_isolated_from_backup_and_admin_modes(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.setenv("PACA_PREUPGRADE_PRIVILEGE_AUDIT_ONLY", "false")
     monkeypatch.setenv("PACA_DATABASE_AUDIT_ONLY", "false")
     monkeypatch.setenv("PACA_BACKUP_IDENTITY_AUDIT_ONLY", "true")
@@ -1372,40 +1373,48 @@ def test_main_backup_identity_audit_is_isolated_from_backup_and_admin_modes(
     assert json.loads(capsys.readouterr().out) == expected
 
 
-def test_main_preupgrade_audit_mode_does_not_enter_backup_or_other_audit_modes(
+def test_backup_runner_rejects_administrator_audit_mode(
     monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
 ) -> None:
     monkeypatch.setenv("PACA_PREUPGRADE_PRIVILEGE_AUDIT_ONLY", "true")
     monkeypatch.setenv("PACA_DATABASE_AUDIT_ONLY", "false")
-    monkeypatch.setenv("PACA_BACKUP_AUDIT_ONLY", "true")
-    monkeypatch.setenv("PACA_BACKUP_ESCROW_ONLY", "false")
     monkeypatch.setenv("DATABASE_URL", "postgresql://postgres@db.example/railway")
+    monkeypatch.setattr(backup.signal, "signal", lambda *_args: None)
+
+    with pytest.raises(
+        RuntimeError,
+        match="administrator database audits must run outside the backup runner",
+    ):
+        backup.main()
+
+
+def test_backup_runner_rejects_administrator_database_url_even_with_backup_identity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name in (
+        "PACA_PREUPGRADE_PRIVILEGE_AUDIT_ONLY",
+        "PACA_DATABASE_AUDIT_ONLY",
+        "PACA_BACKUP_AUDIT_ONLY",
+        "PACA_BACKUP_RECONCILE_ORPHAN_KEY",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv(
+        "DATABASE_URL",
+        "postgresql://postgres:admin-only@db.example/railway",
+    )
+    monkeypatch.setenv(
+        "PACA_BACKUP_DATABASE_URL",
+        "postgresql://paca_backup:backup-only@db.example/railway",
+    )
+    monkeypatch.setenv("PACA_BACKUP_IDENTITY_AUDIT_ONLY", "true")
     monkeypatch.setenv("DB_CA_PEM", "private certificate material")
     monkeypatch.setattr(backup.signal, "signal", lambda *_args: None)
-    expected = {
-        "event": "PACA_PROTOTYPE_PREUPGRADE_PRIVILEGE_AUDIT_PASS",
-        "changes_applied": False,
-    }
-    captured: dict[str, object] = {}
 
-    def fake_audit(database_url: str, ca_pem: str) -> dict[str, object]:
-        captured["database_url"] = database_url
-        captured["ca_pem"] = ca_pem
-        return expected
-
-    monkeypatch.setattr(backup, "audit_pre_upgrade_privileges_read_only", fake_audit)
-    monkeypatch.setattr(
-        backup, "create_s3_client",
-        lambda *_args: (_ for _ in ()).throw(AssertionError("backup mode must not run")),
-    )
-
-    backup.main()
-
-    assert captured["database_url"] == "postgresql://postgres@db.example/railway"
-    assert captured["ca_pem"] == "private certificate material"
-    output = json.loads(capsys.readouterr().out)
-    assert output == expected
+    with pytest.raises(
+        RuntimeError,
+        match="administrator DATABASE_URL is forbidden in backup runner",
+    ):
+        backup.main()
 
 
 def test_main_rejects_conflicting_read_only_database_audit_modes(
@@ -1961,3 +1970,191 @@ def test_runner_success_does_not_manufacture_restore_evidence(monkeypatch, capsy
     monkeypatch.setattr(backup, "main", lambda: None)
     assert backup.run_cli() == 0
     assert capsys.readouterr().out == ""
+
+
+def test_backup_database_identity_requires_dedicated_login_without_revealing_url() -> None:
+    backup.validate_backup_database_identity(
+        "postgresql://paca_backup:nonprinted-password@db.example.test:5432/railway"
+    )
+    with pytest.raises(RuntimeError, match="backup_database_role_mismatch") as exc:
+        backup.validate_backup_database_identity(
+            "postgresql://postgres:nonprinted-password@db.example.test:5432/railway"
+        )
+    assert "nonprinted-password" not in str(exc.value)
+
+
+def test_backup_database_identity_rejects_malformed_urls() -> None:
+    for value in (
+        "",
+        "https://paca_backup:password@db.example.test/railway",
+        "postgresql://paca_backup@db.example.test/railway",
+        "postgresql://paca_backup:password@db.example.test/",
+    ):
+        with pytest.raises(RuntimeError, match="backup_database_url_invalid"):
+            backup.validate_backup_database_identity(value)
+
+
+def test_normal_backup_requires_dedicated_database_url_and_never_falls_back_to_database_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name in (
+        "PACA_PREUPGRADE_PRIVILEGE_AUDIT_ONLY",
+        "PACA_DATABASE_AUDIT_ONLY",
+        "PACA_BACKUP_IDENTITY_AUDIT_ONLY",
+        "PACA_BACKUP_ESCROW_ONLY",
+        "PACA_BACKUP_AUDIT_ONLY",
+        "PACA_BACKUP_RECONCILE_ORPHAN_KEY",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("PACA_BACKUP_ENCRYPTION_KEY_HEX", "ab" * 32)
+    monkeypatch.setenv("S3_BUCKET", "synthetic-bucket")
+    monkeypatch.setenv("S3_ENDPOINT", "https://objects.example.test")
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "synthetic-access")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "synthetic-secret")
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("PACA_BACKUP_DATABASE_URL", raising=False)
+    monkeypatch.setattr(backup.signal, "signal", lambda *_args: None)
+    monkeypatch.setattr(
+        backup,
+        "create_s3_client",
+        lambda *_args: (_ for _ in ()).throw(
+            AssertionError("backup must validate its database principal before creating the S3 client")
+        ),
+    )
+
+    with pytest.raises(
+        RuntimeError, match="required configuration missing: PACA_BACKUP_DATABASE_URL"
+    ):
+        backup.main()
+
+def test_dedicated_backup_login_can_export_all_databases_and_rls_protected_rows(
+    tmp_path: Path,
+) -> None:
+    """Prove the exact non-superuser backup profile can run the export commands."""
+    admin_url = os.environ.get("PACA_TEST_ADMIN_DATABASE_URL", "").strip()
+    if not admin_url:
+        pytest.skip("requires the PostgreSQL 18 CI administrator fixture")
+
+    parts = urlsplit(admin_url)
+    if not parts.hostname:
+        pytest.skip("PostgreSQL CI fixture must expose a TCP host for the backup-role export test")
+    password = uuid.uuid4().hex
+    schema_name = "paca_backup_export_" + uuid.uuid4().hex
+    marker = "backup-rls-export-" + uuid.uuid4().hex
+    database_names: list[str] = []
+    role_created = False
+
+    try:
+        with psycopg.connect(admin_url, autocommit=True) as admin:
+            if admin.execute(
+                "SELECT 1 FROM pg_roles WHERE rolname = 'paca_backup'"
+            ).fetchone():
+                pytest.fail("PostgreSQL CI fixture unexpectedly already contains paca_backup")
+            admin.execute(
+                sql.SQL(
+                    "CREATE ROLE paca_backup LOGIN PASSWORD {} BYPASSRLS "
+                    "NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION"
+                ).format(sql.Literal(password))
+            )
+            role_created = True
+            admin.execute("GRANT pg_read_all_data TO paca_backup")
+            database_names = [
+                row[0]
+                for row in admin.execute(
+                    """
+                    SELECT datname FROM pg_database
+                    WHERE datallowconn AND NOT datistemplate
+                    ORDER BY datname
+                    """
+                ).fetchall()
+            ]
+            for database in database_names:
+                admin.execute(
+                    sql.SQL("GRANT CONNECT ON DATABASE {} TO paca_backup").format(
+                        sql.Identifier(database)
+                    )
+                )
+            admin.execute(
+                sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema_name))
+            )
+            admin.execute(
+                sql.SQL(
+                    "CREATE TABLE {}.{} (tenant_id text NOT NULL, payload text NOT NULL)"
+                ).format(sql.Identifier(schema_name), sql.Identifier("snapshot_rows"))
+            )
+            admin.execute(
+                sql.SQL("ALTER TABLE {}.{} ENABLE ROW LEVEL SECURITY").format(
+                    sql.Identifier(schema_name), sql.Identifier("snapshot_rows")
+                )
+            )
+            # No policy is installed: an ordinary reader sees zero rows. The
+            # dedicated backup role is explicitly BYPASSRLS and must export it.
+            admin.execute(
+                sql.SQL("INSERT INTO {}.{} VALUES (%s, %s)").format(
+                    sql.Identifier(schema_name), sql.Identifier("snapshot_rows")
+                ),
+                ("tenant-isolated", marker),
+            )
+
+        query = dict(parse_qsl(parts.query, keep_blank_values=True))
+        query["sslmode"] = "disable"  # CI-only local PostgreSQL service.
+        host = parts.hostname
+        if ":" in host:
+            host = f"[{host}]"
+        if parts.port is not None:
+            host = f"{host}:{parts.port}"
+        netloc = f"paca_backup:{quote(password, safe='')}@{host}"
+        backup_urls = {
+            database: urlunsplit(
+                (parts.scheme, netloc, "/" + quote(database, safe=""), urlencode(query), "")
+            )
+            for database in database_names
+        }
+        if not backup_urls:
+            pytest.fail("PostgreSQL CI fixture has no connectable databases")
+
+        globals_dump = backup.run(
+            [
+                "pg_dumpall", "--no-password", "--globals-only",
+                "--no-role-passwords", "--dbname", backup_urls[database_names[0]],
+            ]
+        ).stdout
+        assert "CREATE ROLE paca_backup" in globals_dump
+        assert password not in globals_dump
+
+        for database, database_url in backup_urls.items():
+            archive = tmp_path / (quote(database, safe="") + ".dump")
+            backup.run(
+                [
+                    "pg_dump", "--no-password", "--format=custom",
+                    "--file", str(archive), "--dbname", database_url,
+                ]
+            )
+            assert archive.is_file() and archive.stat().st_size > 0
+
+            if database == parts.path.lstrip("/"):
+                restored_sql = tmp_path / "restored-data.sql"
+                backup.run(
+                    [
+                        "pg_restore", "--data-only", "--file",
+                        str(restored_sql), str(archive),
+                    ]
+                )
+                assert marker in restored_sql.read_text(encoding="utf-8")
+
+    finally:
+        if role_created:
+            with psycopg.connect(admin_url, autocommit=True) as admin:
+                admin.execute(
+                    sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(
+                        sql.Identifier(schema_name)
+                    )
+                )
+                for database in database_names:
+                    admin.execute(
+                        sql.SQL("REVOKE CONNECT ON DATABASE {} FROM paca_backup").format(
+                            sql.Identifier(database)
+                        )
+                    )
+                admin.execute("REVOKE pg_read_all_data FROM paca_backup")
+                admin.execute("DROP ROLE paca_backup")
