@@ -36,10 +36,22 @@ deployment summaries below; those summaries remain historical evidence only.
 - Railway patch `85e2bcf4-0cc8-49bb-9884-6ef807849aa3` remains staged with
   four non-destructive `source.checkSuites: false → true` changes. It has
   not been accepted or deployed.
-- PostgreSQL has one manual volume backup dated 18 December, no native
-  backup schedule and PITR disabled. Historical 18/19 December application
-  restore evidence is retained as historical evidence; the 23 December
-  cron status alone does not prove a completed encrypted backup and restore.
+- The S3 backup bucket currently lists 45 encrypted archive objects and
+  44 encrypted evidence sidecars. The latest archive (23 December 20:33:53
+  UTC, 43,959 bytes) has a paired encrypted sidecar (20:33:56 UTC, 1,147
+  bytes). The deployed source uploads the sidecar only after archive
+  download/decryption, isolated PostgreSQL restore, v2 logical-data
+  fingerprint verification, and a sidecar authentication round-trip. This
+  is strong code-path-correlated evidence of the latest backup/restore
+  completing; the encrypted sidecar payload was not decrypted in this audit.
+- The 8 December archive
+  `paca-prototype/postgres-20261208T064518Z.pacaenc` (14,093 bytes) is the
+  only one of 45 archives without a paired evidence sidecar. It remains an
+  unresolved orphan; the checked-in reconciliation path is non-destructive
+  and was not invoked. No object was deleted or overwritten.
+- PostgreSQL has one manual Railway volume backup dated 18 December, no
+  native backup schedule and PITR disabled. This is separate from the
+  application-managed encrypted S3 backup chain.
 - Railway native monitors and project webhooks: zero. Dashboard query panels
   are not alert delivery.
 - The active main ruleset requires all 12 CI contexts but currently requires
