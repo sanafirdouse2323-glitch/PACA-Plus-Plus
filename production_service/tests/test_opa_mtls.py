@@ -10,13 +10,14 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-from paca_service.config import ConfigurationError, Settings
-from paca_service.opa_tls import client_tls_context
 from production_service.opa.remote_auth.railway_entrypoint import (
     StartupConfigurationError,
     prepare_runtime,
 )
 from production_service.scripts.test_mtls_opa_container import b64file, context, credentials
+
+from paca_service.config import ConfigurationError, Settings
+from paca_service.opa_tls import client_tls_context
 
 
 class OpaMutualTlsTests(unittest.TestCase):
@@ -117,9 +118,11 @@ class OpaMutualTlsTests(unittest.TestCase):
             thread = threading.Thread(target=peer, daemon=True)
             thread.start()
             try:
-                with socket.create_connection(listener.getsockname(), timeout=3) as conn:
-                    with client.wrap_socket(conn, server_hostname=host) as tls:
-                        result = tls.recv(2)
+                with (
+                    socket.create_connection(listener.getsockname(), timeout=3) as conn,
+                    client.wrap_socket(conn, server_hostname=host) as tls,
+                ):
+                    result = tls.recv(2)
             except (OSError, ssl.SSLError):
                 result = None
             thread.join(5)

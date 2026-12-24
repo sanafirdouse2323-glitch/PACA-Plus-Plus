@@ -12,8 +12,9 @@ import tempfile
 import time
 import urllib.error
 
-from paca_service.opa_tls import client_tls_context
 from production_service.scripts.test_authenticated_opa_container import IMAGE, http_status
+
+from paca_service.opa_tls import client_tls_context
 
 
 def openssl(*args: str) -> None:
