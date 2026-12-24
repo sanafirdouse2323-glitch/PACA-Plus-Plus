@@ -4325,7 +4325,10 @@ class TestPostgresStoreIntegration:
         application = self._create_approved_incident_workload()
         app_id = application["application_id"]
         workload_context = dict(self.context)
-        workload_context["workload"] = {"application_id": str(app_id)}
+        workload_context["workload"] = {
+            "application_id": str(app_id),
+            "subject": application["workload_subject"],
+        }
         workload_context_digest = canonical_digest(workload_context)
         permit = self.store.issue_permit(
             tenant_id=self.tenant_id,
