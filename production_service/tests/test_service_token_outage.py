@@ -1,6 +1,6 @@
 """Exercise per-provider OAuth backoff without a live identity provider."""
-from concurrent.futures import ThreadPoolExecutor
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 
