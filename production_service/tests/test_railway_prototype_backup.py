@@ -1965,6 +1965,15 @@ def test_backup_database_identity_rejects_malformed_urls() -> None:
 def test_normal_backup_requires_dedicated_database_url_and_never_falls_back_to_database_url(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    for name in (
+        "PACA_PREUPGRADE_PRIVILEGE_AUDIT_ONLY",
+        "PACA_DATABASE_AUDIT_ONLY",
+        "PACA_BACKUP_IDENTITY_AUDIT_ONLY",
+        "PACA_BACKUP_ESCROW_ONLY",
+        "PACA_BACKUP_AUDIT_ONLY",
+        "PACA_BACKUP_RECONCILE_ORPHAN_KEY",
+    ):
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("PACA_BACKUP_ENCRYPTION_KEY_HEX", "ab" * 32)
     monkeypatch.setenv("S3_BUCKET", "synthetic-bucket")
     monkeypatch.setenv("S3_ENDPOINT", "https://objects.example.test")
