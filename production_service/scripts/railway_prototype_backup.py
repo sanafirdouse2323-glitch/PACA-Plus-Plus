@@ -1969,7 +1969,26 @@ def restore_test(bundle_dir: Path, manifest: dict) -> dict:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     try:
-        run(postgres_os_command(["initdb", "-D", str(data_dir), "--username=paca_restore_admin",
+        # PG18 checks GRANTED BY against the bootstrap role (OID 10). Keep
+        # that identity in the disposable cluster and replay every grant.
+        admin = "paca_restore_admin"
+        globals_path = bundle_dir / "globals.sql"
+        if "bootstrap_role" in manifest:
+            admin = manifest["bootstrap_role"]
+            if not isinstance(admin, str) or not re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", admin):
+                raise RuntimeError("unsupported PostgreSQL bootstrap role name")
+            lines = globals_path.read_bytes().splitlines(keepends=True)
+            declarations = [
+                line for line in lines
+                if line.rstrip(b"\r\n") in (f"CREATE ROLE {admin};".encode(), f'CREATE ROLE "{admin}";'.encode())
+            ]
+            if len(declarations) != 1:
+                raise RuntimeError("expected exactly one bootstrap role declaration")
+            # initdb already created this role. Preserve the original archive.
+            lines.remove(declarations[0])
+            globals_path = root / "restore-globals.sql"
+            globals_path.write_bytes(b"".join(lines))
+        run(postgres_os_command(["initdb", "-D", str(data_dir), f"--username={admin}",
              "--auth-local=trust", "--auth-host=reject", "--no-instructions"]), env=restore_env)
         run(postgres_os_command(["pg_ctl", "-D", str(data_dir),
              "-l", str(root / "postgres.log"), "-o",
@@ -1977,18 +1996,18 @@ def restore_test(bundle_dir: Path, manifest: dict) -> dict:
             env=restore_env)
         run(["psql", "--no-psqlrc", "--set=ON_ERROR_STOP=1",
              "--host", str(socket_dir), "--port", str(port),
-             "--username", "paca_restore_admin", "--dbname", "postgres",
-             "--file", str(bundle_dir / "globals.sql")], env=restore_env)
+             "--username", admin, "--dbname", "postgres",
+             "--file", str(globals_path)], env=restore_env)
         restored = []
         for index, entry in enumerate(databases):
             target = f"paca_restore_{index:03d}"
             run(["createdb", "--host", str(socket_dir), "--port", str(port),
-                 "--username", "paca_restore_admin", target], env=restore_env)
+                 "--username", admin, target], env=restore_env)
             run(["pg_restore", "--exit-on-error",
                  "--host", str(socket_dir), "--port", str(port), "--username",
-                 "paca_restore_admin", "--dbname", target, str(bundle_dir / entry["archive"])], env=restore_env)
+                 admin, "--dbname", target, str(bundle_dir / entry["archive"])], env=restore_env)
             target_url = (
-                f"postgresql://paca_restore_admin@/{target}?host="
+                f"postgresql://{admin}@/{target}?host="
                 f"{quote(str(socket_dir), safe='')}&port={port}&sslmode=disable"
             )
             restored_count = object_count(target_url, env=restore_env)
@@ -2170,6 +2189,7 @@ def main() -> None:
             "format": "paca-postgresql-prototype-backup-v2",
             "created_at": datetime.now(UTC).isoformat(),
             "server_version": scalar(database_url, "SHOW server_version"),
+            "bootstrap_role": scalar(database_url, "SELECT rolname FROM pg_roles WHERE oid = 10"),
             "databases": databases,
             "globals_file": "globals.sql",
         }
