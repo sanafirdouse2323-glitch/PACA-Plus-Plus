@@ -2027,6 +2027,20 @@ def test_normal_backup_requires_dedicated_database_url_and_never_falls_back_to_d
     ):
         backup.main()
 
+
+    monkeypatch.setenv("PACA_BACKUP_DATABASE_URL", "postgresql://paca_backup:fixture@db.example/railway")
+    monkeypatch.setenv("DB_CA_PEM", "fixture-ca")
+
+    def reject_drift(url: str, ca: str) -> None:
+        assert url == "postgresql://paca_backup:fixture@db.example/railway"
+        assert ca == "fixture-ca"
+        raise RuntimeError("unexpected write grant")
+
+    monkeypatch.setattr(backup, "audit_backup_identity_read_only", reject_drift)
+    with pytest.raises(RuntimeError, match="unexpected write grant"):
+        backup.main()
+
+
 def test_dedicated_backup_login_can_export_all_databases_and_rls_protected_rows(
     tmp_path: Path,
 ) -> None:

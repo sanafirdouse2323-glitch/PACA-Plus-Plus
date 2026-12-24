@@ -105,7 +105,7 @@ jobs:
           '
       - name: Recover a fingerprinted snapshot inside the isolated backup image
         run: |
-          docker run --rm -i --network none --entrypoint /opt/paca-venv/bin/python paca-backup-runner:ci - <<'PY'
+          docker run --rm -i --network none -v "$PWD/production_service/ops/create_backup_role.sql:/tmp/create_backup_role.sql:ro" --entrypoint /opt/paca-venv/bin/python paca-backup-runner:ci - <<'PY'
           import os, pwd, shutil, tempfile, time
           from pathlib import Path
           import railway_prototype_backup as b
@@ -131,9 +131,8 @@ jobs:
                   from unittest.mock import patch
                   def admin(sql):
                       b.run(["psql", "-X", "-v", "ON_ERROR_STOP=1", "-d", url, "-c", sql], env=env)
-                  admin("CREATE ROLE paca_backup LOGIN INHERIT BYPASSRLS NOSUPERUSER NOCREATEDB "
-                        "NOCREATEROLE NOREPLICATION; GRANT pg_read_all_data TO paca_backup "
-                        "WITH INHERIT TRUE, SET FALSE, ADMIN FALSE; ALTER TABLE marker ENABLE ROW LEVEL SECURITY")
+                  admin(Path("/tmp/create_backup_role.sql").read_text())
+                  admin("ALTER TABLE marker ENABLE ROW LEVEL SECURITY")
                   reader = url.replace("fixture@", "paca_backup@")
                   with patch.object(b, "secure_database_uri", side_effect=lambda uri, ca: uri):
                       pem = "-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----"

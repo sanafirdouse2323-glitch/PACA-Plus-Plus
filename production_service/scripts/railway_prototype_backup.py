@@ -2084,8 +2084,10 @@ def main() -> None:
     if os.environ.get("DATABASE_URL"):
         raise RuntimeError("administrator DATABASE_URL is forbidden in backup runner")
     if backup_identity_audit_only == "true":
+        audit_url = required("PACA_BACKUP_DATABASE_URL")
+        validate_backup_database_identity(audit_url)
         identity_audit = audit_backup_identity_read_only(
-            required("PACA_BACKUP_DATABASE_URL"),
+            audit_url,
             required("DB_CA_PEM"),
         )
         print(json.dumps(identity_audit, separators=(",", ":"), sort_keys=True), flush=True)
@@ -2114,6 +2116,12 @@ def main() -> None:
     if audit_only != "true" and not reconcile_orphan_key:
         database_url = required("PACA_BACKUP_DATABASE_URL")
         validate_backup_database_identity(database_url)
+        # Verify current grants on every scheduled run, before object storage.
+        identity = audit_backup_identity_read_only(database_url, required("DB_CA_PEM"))
+        inventory = identity["tested_databases"]
+        if not isinstance(inventory, list) or not inventory:
+            raise RuntimeError("empty backup identity inventory")
+        audited = {item["database"] for item in inventory}
 
     bucket, endpoint = required("S3_BUCKET"), required("S3_ENDPOINT")
     access_key, secret_key = required("AWS_ACCESS_KEY_ID"), required("AWS_SECRET_ACCESS_KEY")
@@ -2156,6 +2164,8 @@ def main() -> None:
         if not names:
             raise RuntimeError("no connectable PostgreSQL databases found")
 
+        if set(names) != audited or len(names) != len(audited):
+            raise RuntimeError("database inventory changed after backup identity audit")
         databases = []
         for index, name in enumerate(names):
             archive = f"database-{index:03d}.dump"
