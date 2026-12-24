@@ -2058,29 +2058,18 @@ def main() -> None:
         preupgrade_audit_only, database_audit_only, backup_identity_audit_only
     )) > 1:
         raise RuntimeError("select only one read-only database audit mode")
+    if preupgrade_audit_only == "true" or database_audit_only == "true":
+        raise RuntimeError(
+            "administrator database audits must run outside the backup runner"
+        )
+    if os.environ.get("DATABASE_URL"):
+        raise RuntimeError("administrator DATABASE_URL is forbidden in backup runner")
     if backup_identity_audit_only == "true":
         identity_audit = audit_backup_identity_read_only(
             required("PACA_BACKUP_DATABASE_URL"),
             required("DB_CA_PEM"),
         )
         print(json.dumps(identity_audit, separators=(",", ":"), sort_keys=True), flush=True)
-        return
-    if preupgrade_audit_only == "true":
-        inventory = audit_pre_upgrade_privileges_read_only(
-            required("DATABASE_URL"),
-            required("DB_CA_PEM"),
-        )
-        print(json.dumps(inventory, separators=(",", ":"), sort_keys=True), flush=True)
-        return
-    if database_audit_only == "true":
-        database_audit = audit_database_read_only(
-            required("DATABASE_URL"),
-            required("DB_CA_PEM"),
-            required("PACA_TENANT_CONTEXT_HMAC_KEY"),
-            required("PACA_TENANT_CONTEXT_KEY_ID"),
-            required("PACA_RUNTIME_DATABASE_URL"),
-        )
-        print(json.dumps(database_audit, separators=(",", ":"), sort_keys=True), flush=True)
         return
 
     # The encryption key is deliberately stored as a Railway service secret,
