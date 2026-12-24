@@ -14,11 +14,12 @@ if [[ "${1:-}" == "--quickstart" && $# == 1 ]]; then
   fi
   # Preserve the validated Docker config and non-secret CI provenance only.
   # All other inherited credentials, proxy variables and test overrides are removed.
-  safe_env=()
+  # Older Bash versions treat an empty array as unset under nounset.
+  safe_env=("PATH=$PATH" "HOME=$HOME" "LANG=C.UTF-8")
   [[ -z "${DOCKER_CONFIG:-}" ]] || safe_env+=("DOCKER_CONFIG=$DOCKER_CONFIG")
   [[ -z "${GITHUB_SHA:-}" ]] || safe_env+=("GITHUB_SHA=$GITHUB_SHA")
   [[ -z "${GITHUB_RUN_ID:-}" ]] || safe_env+=("GITHUB_RUN_ID=$GITHUB_RUN_ID")
-  exec env -i PATH="$PATH" HOME="$HOME" LANG=C.UTF-8 "${safe_env[@]}" \
+  exec env -i "${safe_env[@]}" \
     PACA_DEMO_POSTGRES_PORT="${PACA_DEMO_POSTGRES_PORT:-55432}" \
     PACA_DEMO_OPA_PORT="${PACA_DEMO_OPA_PORT:-18181}" \
     PACA_DEMO_KEYCLOAK_PORT="${PACA_DEMO_KEYCLOAK_PORT:-18081}" \
