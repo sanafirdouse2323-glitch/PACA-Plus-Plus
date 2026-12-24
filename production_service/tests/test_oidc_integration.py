@@ -1208,7 +1208,12 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                                 "params": {"name": "paca_read", "arguments": {}},
                             })["result"]
                             assert read["isError"] is denied
-                            assert (content in read["content"][0]["text"]) is (not denied)
+                            if denied:
+                                assert read["content"] == [{"type": "text", "text": "Read unavailable"}]
+                            else:
+                                assert json.loads(read["content"][0]["text"]) == {
+                                    "untrusted_record": "Synthetic case contact: [REDACTED:EMAIL]"
+                                }
                         recording_paca_client = RecordingPACAClient(
                             f"http://127.0.0.1:{policy_bridge.server_port}",
                             access_token=token,

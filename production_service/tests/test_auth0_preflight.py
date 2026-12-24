@@ -1,9 +1,9 @@
 import json
 import sys
 import unittest
+from io import StringIO
 from types import SimpleNamespace
 from unittest.mock import patch
-from io import StringIO
 
 from paca_service.auth0_preflight import compare, main
 
@@ -11,8 +11,10 @@ from paca_service.auth0_preflight import compare, main
 class IdentityPreflightTests(unittest.TestCase):
     def setUp(self):
         issuer = "https://example.test/"
-        self.args = dict(issuer=issuer, audience="gateway", opa_audience="policy",
-                         profile="auth0", client_id="decision")
+        self.args = {
+            "issuer": issuer, "audience": "gateway", "opa_audience": "policy",
+            "profile": "auth0", "client_id": "decision",
+        }
         self.settings = SimpleNamespace(
             jwt_issuer=issuer, jwt_jwks_url=issuer + ".well-known/jwks.json",
             jwt_audience="gateway", jwt_token_profile="oidc", jwt_claim_namespace="https://claims.test",
