@@ -53,10 +53,29 @@ environment. It is an observation, not authorization to change production.
   `85e2bcf4-0cc8-49bb-9884-6ef807849aa3` remains staged with four changes,
   each changing `source.checkSuites` from `false` to `true` on API, OPA,
   migration and backup services. It has not been accepted or deployed.
-- **PostgreSQL recovery:** the live PostgreSQL volume has one manual backup
-  from 18 December 2026; no native backup schedule is configured and PITR is
-  disabled. The historical application-level restore claim is not
-  independently corroborated by the current Railway log evidence.
+- **Encrypted object backup/restore evidence:** the live
+  `paca-prod-backups/paca-prototype/` bucket contains 45 encrypted archive
+  objects and 44 encrypted evidence sidecars. The latest archive was uploaded
+  at 23 December 2026 20:33:53 UTC (43,959 bytes) with its paired encrypted
+  evidence sidecar at 20:33:56 UTC (1,147 bytes). The deployed backup source
+  uploads that sidecar only after downloading and decrypting the archive,
+  completing an isolated local PostgreSQL restore, verifying the v2
+  snapshot-consistent logical-data fingerprint for each database, and
+  downloading/decrypting the sidecar to verify its authentication. This is
+  strong code-path-correlated evidence of the latest encrypted backup/restore
+  completing; the encrypted evidence payload itself was not decrypted or
+  inspected in this read-only check.
+- **Orphan backup:** the archive
+  `paca-prototype/postgres-20261208T064518Z.pacaenc` remains present
+  (14,093 bytes) with no paired `.evidence.pacaenc` sidecar. It is the only
+  one of 45 archives missing a sidecar. The checked-in reconciliation path is
+  non-destructive and can attempt authenticated decrypt/restore and evidence
+  creation; this run did not invoke it. Do not delete, overwrite or silently
+  classify the orphan as recovered.
+- **PostgreSQL native recovery:** the live PostgreSQL volume has one manual
+  Railway backup from 18 December 2026; no native backup schedule is
+  configured and PITR is disabled. This native volume backup is separate
+  from the application-managed encrypted S3 archive chain.
 - **Monitoring:** the current Railway inventory reports zero native monitors
   and zero project webhooks. A dashboard query is not alert delivery.
 - **Recent log window:** the latest inspected one-hour window returned no
