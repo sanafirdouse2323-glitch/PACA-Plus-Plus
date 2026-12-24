@@ -507,6 +507,10 @@ class Settings:
         # accidental credential reuse rather than relying only on documentation.
         opa_oauth_target = opa_oauth_audience or opa_oauth_resource
         api_oauth_target = api_oauth_audience or api_oauth_resource
+        if opa_oauth_target and opa_oauth_target == audience:
+            raise ConfigurationError(
+                "Gateway and OPA OAuth audiences must be different."
+            )
         if opa_oauth_target and api_oauth_target and hmac.compare_digest(
             opa_oauth_target.encode("utf-8"),
             api_oauth_target.encode("utf-8"),

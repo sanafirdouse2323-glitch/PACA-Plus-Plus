@@ -21,6 +21,7 @@ from agent.langgraph_adapter import (
     PACAOperation,
     build_paca_langgraph_agent,
 )
+from agent.mcp_stdio import Session as MCPSession
 from agent.operation_ledger import PostgresOperationLedger
 from agent.paca_client import PACAClient
 from fastapi.testclient import TestClient
@@ -169,7 +170,10 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
     assert "security" not in document_principal.roles
     assert len({principal.subject, fraud_principal.subject, document_principal.subject}) == 3
 
-    resource_id = "oidc-e2e-" + uuid.uuid4().hex
+    # The file adapter returns this synthetic ID in its inspected output.
+    # Preserve UUID uniqueness without randomly generating numeric PII patterns.
+    fixture_id = uuid.uuid4().hex.translate(str.maketrans("0123456789", "ghijklmnop"))
+    resource_id = "oidc-e2e-" + fixture_id
     other_id = resource_id + "-tenant-b"
     denied_resource_id = resource_id + "-wrong-owner"
     fraud_resource_id = resource_id + "-fraud"
@@ -1187,6 +1191,24 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                     )
                     policy_operation_ledger.open()
                     try:
+                        # Exercise the same two-phase gateway using the workload's real OIDC token.
+                        mcp_client = PACAClient(
+                            f"http://127.0.0.1:{policy_bridge.server_port}", access_token=token,
+                        )
+                        for bound_resource, denied in ((resource_id, False), (other_id, True)):
+                            mcp = MCPSession(mcp_client, bound_resource)
+                            mcp.dispatch({
+                                "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                                "params": {"protocolVersion": "2025-11-25", "capabilities": {},
+                                           "clientInfo": {"name": "fixture", "version": "1"}},
+                            })
+                            mcp.dispatch({"jsonrpc": "2.0", "method": "notifications/initialized"})
+                            read = mcp.dispatch({
+                                "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                                "params": {"name": "paca_read", "arguments": {}},
+                            })["result"]
+                            assert read["isError"] is denied
+                            assert (content in read["content"][0]["text"]) is (not denied)
                         recording_paca_client = RecordingPACAClient(
                             f"http://127.0.0.1:{policy_bridge.server_port}",
                             access_token=token,

@@ -10,8 +10,10 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: paca-security-supply-chain-${{ github.ref }}
-  cancel-in-progress: true
+  # Coalesce superseded PR runs only. Each push/scheduled/manual run has its
+  # own group so a later revision cannot cancel a release security scan.
+  group: paca-security-supply-chain-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
