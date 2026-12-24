@@ -1372,40 +1372,48 @@ def test_main_backup_identity_audit_is_isolated_from_backup_and_admin_modes(
     assert json.loads(capsys.readouterr().out) == expected
 
 
-def test_main_preupgrade_audit_mode_does_not_enter_backup_or_other_audit_modes(
+def test_backup_runner_rejects_administrator_audit_mode(
     monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
 ) -> None:
     monkeypatch.setenv("PACA_PREUPGRADE_PRIVILEGE_AUDIT_ONLY", "true")
     monkeypatch.setenv("PACA_DATABASE_AUDIT_ONLY", "false")
-    monkeypatch.setenv("PACA_BACKUP_AUDIT_ONLY", "true")
-    monkeypatch.setenv("PACA_BACKUP_ESCROW_ONLY", "false")
     monkeypatch.setenv("DATABASE_URL", "postgresql://postgres@db.example/railway")
+    monkeypatch.setattr(backup.signal, "signal", lambda *_args: None)
+
+    with pytest.raises(
+        RuntimeError,
+        match="administrator database audits must run outside the backup runner",
+    ):
+        backup.main()
+
+
+def test_backup_runner_rejects_administrator_database_url_even_with_backup_identity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name in (
+        "PACA_PREUPGRADE_PRIVILEGE_AUDIT_ONLY",
+        "PACA_DATABASE_AUDIT_ONLY",
+        "PACA_BACKUP_AUDIT_ONLY",
+        "PACA_BACKUP_RECONCILE_ORPHAN_KEY",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv(
+        "DATABASE_URL",
+        "postgresql://postgres:admin-only@db.example/railway",
+    )
+    monkeypatch.setenv(
+        "PACA_BACKUP_DATABASE_URL",
+        "postgresql://paca_backup:backup-only@db.example/railway",
+    )
+    monkeypatch.setenv("PACA_BACKUP_IDENTITY_AUDIT_ONLY", "true")
     monkeypatch.setenv("DB_CA_PEM", "private certificate material")
     monkeypatch.setattr(backup.signal, "signal", lambda *_args: None)
-    expected = {
-        "event": "PACA_PROTOTYPE_PREUPGRADE_PRIVILEGE_AUDIT_PASS",
-        "changes_applied": False,
-    }
-    captured: dict[str, object] = {}
 
-    def fake_audit(database_url: str, ca_pem: str) -> dict[str, object]:
-        captured["database_url"] = database_url
-        captured["ca_pem"] = ca_pem
-        return expected
-
-    monkeypatch.setattr(backup, "audit_pre_upgrade_privileges_read_only", fake_audit)
-    monkeypatch.setattr(
-        backup, "create_s3_client",
-        lambda *_args: (_ for _ in ()).throw(AssertionError("backup mode must not run")),
-    )
-
-    backup.main()
-
-    assert captured["database_url"] == "postgresql://postgres@db.example/railway"
-    assert captured["ca_pem"] == "private certificate material"
-    output = json.loads(capsys.readouterr().out)
-    assert output == expected
+    with pytest.raises(
+        RuntimeError,
+        match="administrator DATABASE_URL is forbidden in backup runner",
+    ):
+        backup.main()
 
 
 def test_main_rejects_conflicting_read_only_database_audit_modes(
@@ -1979,10 +1987,7 @@ def test_normal_backup_requires_dedicated_database_url_and_never_falls_back_to_d
     monkeypatch.setenv("S3_ENDPOINT", "https://objects.example.test")
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "synthetic-access")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "synthetic-secret")
-    monkeypatch.setenv(
-        "DATABASE_URL",
-        "postgresql://postgres:must-not-be-used@db.example.test:5432/railway",
-    )
+    monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.delenv("PACA_BACKUP_DATABASE_URL", raising=False)
     monkeypatch.setattr(backup.signal, "signal", lambda *_args: None)
     monkeypatch.setattr(
