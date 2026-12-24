@@ -118,6 +118,9 @@ jobs:
               try:
                   b.run(["psql", "-X", "-v", "ON_ERROR_STOP=1", "-d", url, "-c",
                          "CREATE TABLE marker(id integer); INSERT INTO marker VALUES(1)"], env=env)
+                  b.run(["psql", "-X", "-v", "ON_ERROR_STOP=1", "-d", url, "-c",
+                         "CREATE ROLE backup_fixture NOLOGIN; GRANT pg_read_all_data TO backup_fixture "
+                         "WITH INHERIT TRUE, SET FALSE, ADMIN FALSE"], env=env)
                   b.run(["pg_dump", "-Fc", "-f", str(root / "source.dump"), url], env=env)
                   b.run(["pg_dumpall", "--globals-only", "--no-role-passwords",
                          "-d", url, "-f", str(root / "globals.sql")], env=env)
@@ -128,9 +131,12 @@ jobs:
                   assert b.fingerprint_database_url(url)["row_count"] == 2
               finally:
                   server("pg_ctl", "-D", data, "-m", "fast", "-w", "stop")
+              original = (root / "globals.sql").read_bytes()
+              assert b"GRANTED BY" in original
               started = time.monotonic()
               result = b.restore_test(root, {"format":"paca-postgresql-prototype-backup-v2",
-                                             "databases":[item]})["restored_databases"][0]
+                                             "bootstrap_role":"fixture", "databases":[item]})["restored_databases"][0]
+              assert (root / "globals.sql").read_bytes() == original
               assert result["data_integrity_verified"] and result["row_count"] == 1
               print("Isolated logical restore seconds", round(time.monotonic() - started, 3))
           PY
