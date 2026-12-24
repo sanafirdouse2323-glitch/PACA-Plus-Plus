@@ -2110,13 +2110,13 @@ def main() -> None:
     timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     object_key, evidence_key = backup_object_keys(timestamp, namespace)
     work = Path(tempfile.mkdtemp(prefix="paca-encrypted-backup-"))
-    ca_path = write_ca_certificate(ca_pem, work / "railway-postgres-ca.pem")
-    database_url = secure_database_uri(database_url, str(ca_path))
     backup_put_returned_success = False
     evidence_put_returned_success = False
     # The S3 client was created above so audit and backup modes share the
     # exact same endpoint, credentials and addressing configuration.
     try:
+        ca_path = write_ca_certificate(ca_pem, work / "railway-postgres-ca.pem")
+        database_url = secure_database_uri(database_url, str(ca_path))
         listed = run([
             "psql", "--no-psqlrc", "--tuples-only", "--no-align",
             "--set=ON_ERROR_STOP=1", "--dbname", database_url, "-c",
@@ -2280,5 +2280,19 @@ def main() -> None:
         shutil.rmtree(work, ignore_errors=True)
 
 
+def run_cli() -> int:
+    # Configuration and storage initialization can fail before an object key
+    # exists. Emit one terminal signal for all unsuccessful runner modes.
+    try:
+        main()
+    except (Exception, KeyboardInterrupt) as exc:
+        print(json.dumps({
+            "event": "PACA_BACKUP_RUNNER_FAILED",
+            "error_type": type(exc).__name__,
+        }, separators=(",", ":")), flush=True)
+        raise SystemExit(1) from exc
+    return 0
+
+
 if __name__ == "__main__":
-    main()
+    raise SystemExit(run_cli())

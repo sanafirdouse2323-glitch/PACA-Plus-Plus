@@ -1,16 +1,63 @@
 # PACA++ — Enterprise AI Security
 
-**Product vision:** an integrated enterprise AI security prototype for AI-system inventory, governance, policy control, data protection, access enforcement, risk management, monitoring and incident response.
+[Prototype quickstart and operator checks](docs/PROTOTYPE_QUICKSTART.md)
 
-**Existing enforcement foundation:** Policy-Aware Authorization and Controlled Action. The current repository contains a substantial authorization gateway and related reference components; the broader enterprise governance capabilities are a target to build, not a claim that they are all implemented today.
+
+**Product vision:** an open-architecture enterprise AI security prototype for AI-system inventory, governance, policy control, data protection, access enforcement, risk management, monitoring and incident response.
+
+**Existing enforcement foundation:** Policy-Aware Authorization and Controlled Action. The current repository contains a substantial authorization gateway and related reference components; selected governance capabilities are already implemented; additional enterprise coverage and assurance remain targets, not claims of completion.
 
 PACA++ is a security-engineering prototype for policy-aware authorization at the boundary where an application or AI agent attempts a protected action. The gateway binds authorization decisions to the authenticated principal, tenant, action, resource, arguments, trusted context and policy revision.
 
 **Status:** enterprise AI security prototype intended for technical demonstration, portfolio review and controlled evaluation. It is not independently security-assessed, formally verified, standards-certified or approved for sensitive production deployment. Passing CI demonstrates only the specific tests that ran on the exact commit.
 
-**Public interactive walkthrough:** the `demo_site/` page is a self-contained visitor demo with synthetic workload governance, policy lifecycle, action authorization, data-protection, incident and audit exercises. It is hosted as an isolated service in the existing Railway project `PACA-Plus-Plus-Demo`; it does not connect to PACA's API, OPA, PostgreSQL, an identity provider or a model. **Live public demo:** [https://paca-ai-security-demo-production.up.railway.app](https://paca-ai-security-demo-production.up.railway.app) · Uses synthetic, browser-local scenarios only; no live tenant data is exposed. See [the public demo guide](docs/PUBLIC_DEMO.md). The authenticated FastAPI `/governance` console remains a separate operator interface and is not exposed as a public data dashboard.
+**Public interactive walkthrough:** the `demo_site/` page is a self-contained visitor demo with synthetic workload governance, policy lifecycle, action authorization, data-protection, incident and audit exercises. It does not connect to the PACA API, OPA, PostgreSQL, an identity provider or a model. The standalone demo is available in source for local evaluation; no separate live demo service is claimed. See [the public demo guide](docs/PUBLIC_DEMO.md). The authenticated FastAPI `/governance` console is a separate operator interface, not a public data dashboard.
 
 **Operator console.** Open `/governance` on the API origin. Use configured Auth0 sign-in or a short-lived PACA API access token. The API checks tenant and role for each request. `auditor`, `security` and `admin` can read reports. A read role alone grants no write access. See the [operator guide](production_service/README.md#governance-access-and-monitoring).
+
+## Product positioning: security for AI, with optional security intelligence
+
+PACA++ is an **Open-Architecture Enterprise AI Security Platform (prototype)**. Its primary purpose is to secure AI systems and their operations inside enterprises. The terminology below is a practical distinction for this project, not a universal industry taxonomy: “AI Enterprise Security” on its own can be ambiguous.
+
+| Dimension | AI-powered enterprise cybersecurity (security using AI) | Enterprise AI security (security for AI) |
+|---|---|---|
+| Objective | Use AI to defend conventional enterprise systems | Protect enterprise AI systems and their operations |
+| Role of AI | Detection, analysis or response technology | A workload, application or model being protected |
+| Typical threats | Phishing, malware, network intrusions and account compromise | Prompt injection, sensitive-data leakage, excessive agency, unsafe tools and cross-tenant access |
+| Typical operators | SOC analysts and infrastructure security teams | AI engineers, application security, identity, platform and governance teams |
+| Fit with PACA++ | Optional advisory intelligence; a general SOC platform would require substantial new scope | Primary purpose; builds on the existing enforcement gateway |
+
+**Why this direction:** neither category is inherently better. Enterprise AI security makes the best use of PACA++'s existing policy engine, identity validation, tenant boundaries, permit-bound execution and governance. Extending the gateway into antivirus, endpoint detection, phishing or network intrusion detection would add complexity without strengthening its core guarantees.
+
+| Capability positioning | PACA++ fit |
+|---|---|
+| Enterprise AI security | Primary product category |
+| Enterprise AI runtime security | Core technical specialization |
+| AI governance, risk and incident management | Supporting security capabilities |
+| AI agent security | One integration use case; not the whole product |
+| AI agent lifecycle management | Outside the product's purpose |
+| AI-powered enterprise cybersecurity | Optional advisory capabilities, not a general-purpose cyber defense platform |
+
+### Layered design and minimal architecture
+
+| Layer | Technology | Why it is retained |
+|---|---|---|
+| Core enforcement | Python / FastAPI | Validate identity and handle policy-aware authorization and controlled execution |
+| Policy decisions | OPA / Rego | Independent, versioned and deterministic policy evaluation |
+| Durable state | PostgreSQL | Tenant isolation, permits, operation state, governance and audit evidence |
+| Identity | Standard OIDC / OAuth 2.0; Auth0 for the hosted prototype | Replaceable identity provider; separate human and workload identities |
+| Deployment and verification | Docker, Railway, GitHub Actions | Portable containers, managed prototype hosting and repeatable CI |
+| Optional integrations | LangGraph adapter, security analyst and future threat-screening connectors | Integrate AI workloads or advisory intelligence without giving a model authority to approve actions |
+
+Keep the enforcement decision independent of any model output. AI-assisted threat analysis, anomaly detection, incident triage and remediation recommendations may enhance the platform; only configured policies and trusted authorization state may permit protected effects. The existing advisory triage is bounded and cannot contain incidents autonomously. Additional intelligence providers are planned integrations, not claims of shipped functionality.
+
+The repository is not an agent lifecycle platform, model trainer, general SOC suite or a universal interception layer. Model-independent enforcement is effective only where all protected effects are mediated and alternative execution paths are constrained. Experimental and legacy packages are not extra production services.
+
+### Integrated release contract
+
+GitHub is the source and test authority; Railway hosts the API, private authenticated OPA, PostgreSQL and separated migration/backup runners; Auth0 issues audience-scoped identity tokens. A release requires reconciliation of the exact source revision, policy revision, identity/token contract, runtime settings, security scans, tenant-boundary tests and recovery evidence. Do not promote merely because a service reports healthy. Require independent review and CI before release, isolate credentials and rehearse rollback. The [integrated release gate](production_service/INTEGRATED_RELEASE_GATE.md) and [repository governance](docs/REPOSITORY_GOVERNANCE.md) document the operating boundaries.
+
+Use [OWASP AISVS](https://github.com/OWASP/AISVS/releases), [OWASP ASVS](https://asvs.owasp.org/), [NIST AI RMF](https://www.nist.gov/itl/ai-risk-management-framework), [NIST Zero Trust Architecture](https://csrc.nist.gov/pubs/sp/800/207/final) and [OAuth security best current practice (RFC 9700)](https://www.rfc-editor.org/rfc/rfc9700) as engineering and verification references. The [AI controls and assurance plan](docs/AI_SECURITY_CONTROLS_AND_ASSURANCE_PLAN.md) and [versioned OWASP register](docs/OWASP_REVIEW.csv) track evidence and gaps. Mapping a requirement is not a verified pass or certification.
 
 ## Enterprise AI Security prototype roadmap
 
@@ -61,7 +108,7 @@ A local PostgreSQL transaction cannot atomically commit an arbitrary remote HTTP
 
 | Path | Responsibility | Important boundary |
 |---|---|---|
-| `production_service/` | FastAPI gateway; RS256 OIDC access-token validation; OPA/Rego decisions; PostgreSQL permits, executions and tenant RLS; configured file/tool/HTTP adapters; separately configured OPA and downstream service credentials | Client credentials only add an outbound Authorization header. A remote OPA server must independently enable token/TLS authentication and a reviewed default-deny `system.authz` policy; the checked-in OPA image does not enable that server-side control. Keep it within a trusted private-service boundary until this is configured and tested. This is not a complete IAM platform or a guarantee that every host effect is mediated. |
+| `production_service/` | FastAPI gateway; RS256 OIDC access-token validation; OPA/Rego decisions; PostgreSQL permits, executions and tenant RLS; configured file/tool/HTTP adapters; separately configured OPA and downstream service credentials | Client credentials only add an outbound Authorization header. A remote OPA server must independently enable token/TLS authentication and a reviewed default-deny `system.authz` policy; the local OPA image does not enable that server-side control; the separate authenticated Railway image is intended to do so. Keep it within a trusted private-service boundary until this is configured and tested. This is not a complete IAM platform or a guarantee that every host effect is mediated. |
 | `agent/` | Standard-library PACA client and LangGraph `StateGraph`/`ToolNode` adapter with a PostgreSQL operation ledger | The journal is scoped to gateway-verified tenant/principal identity; a durable dispatch marker controls safe pre-dispatch permit renewal. The production-service CI includes a Keycloak-issued access-token flow through the FastAPI gateway, real OPA and gateway PostgreSQL, followed by a deterministic LangGraph model using PostgreSQL checkpointing, framework storage and a separately permissioned PostgreSQL operation ledger. Separate LangGraph tests use deterministic gateway doubles for restart and concurrency cases. A separate Docker harness tests one declared network topology; neither proves arbitrary host applications cannot bypass the gateway. |
 | `prototype/` | Separate Python authorization/agent reference prototype, including a legacy in-memory engine and a distinct OPA/OIDC hardening path; shared hardening core and SQLite permit store are split into focused modules | Its stores, identity model and PostgreSQL isolation properties are not interchangeable with `production_service/`. Read its own threat and coverage documents. |
 | `compiler/` | Experimental parser/emitter for a deliberately limited policy subset, tested by the compiler regression workflow | Not a standards-compliant ALFA/UCON+ compiler; generated Cedar/ASP text is not proven semantically equivalent. |
@@ -131,7 +178,7 @@ uv run --project ci --locked --no-sync ruff check production_service
 
 On Windows, the POSIX filesystem-hardening cases are expected to be unavailable because the platform does not provide `O_NOFOLLOW`, FIFOs, Unix permission bits or unrestricted symlink creation. Run those cases in Linux/WSL or the repository's Docker/CI environment; do not weaken the adapter to make them pass on Windows.
 
-The latest implementation validation for the PR #134 integration (11 December 2026) targets merge commit `d480b138b0f16192858ced4027453ba359130413`. The compiler regression, interactive demo, production-service, prototype/hardening and LangGraph adapter push workflows passed: [compiler run 48735974601](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/48735974601), [interactive demo run 48735974514](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/48735974514), [production service run 48735974576](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/48735974576), [prototype/hardening run 48735974526](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/48735974526), and [LangGraph adapter run 48735974550](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/48735974550). The separate [security and supply-chain run 48735974519](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/48735974519) also completed successfully, including dependency-lock generation, CodeQL, all five Python dependency-audit jobs, container vulnerability inventory and SBOM generation. Its Trivy scans remain report-only (`exit-code: 0`) and ignore unfixed findings; a green workflow is not a blocking severity gate or proof that every image finding has been independently dispositioned. These are disposable CI results, not evidence of a live Railway deployment, live database backup/restore, customer-data validation, independent security assessment, certification or production approval.
+Implementation validation snapshot (23 December 2026): `b6c2e52c6a4d2921135882814e359f2b92276ee9` passed all five triggered GitHub Actions workflow suites, including [production-service checks](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/51323127599) (785 passed, 2 skipped, 20 subtests passed) and [security and supply-chain checks](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions/runs/51323127750). Container scans block critical and vendor-fixable high findings; unfixed high findings still require disposition. This is historical exact-revision evidence, not a claim about subsequent commits or independently verified enterprise readiness. Check [current Actions](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/actions) and the live deployment before release.
 
 The legacy policy-engine tests are installed and run separately by `.github/workflows/paca-fuzzer.yml`; they validate only that experimental package. The LangGraph integration dependencies are defined in `agent/pyproject.toml` and `agent/uv.lock`, with tests in `agent/langgraph_tests/`. The host-isolation harness is run from the repository root with:
 
