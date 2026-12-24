@@ -126,12 +126,35 @@ jobs:
               try:
                   b.run(["psql", "-X", "-v", "ON_ERROR_STOP=1", "-d", url, "-c",
                          "CREATE TABLE marker(id integer); INSERT INTO marker VALUES(1)"], env=env)
-                  b.run(["pg_dump", "-Fc", "-f", str(root / "source.dump"), url], env=env)
+                  # Use the disposable Unix socket only. Exercise real role grants,
+                  # RLS, runner SQL, dump and restore without any cloud credentials.
+                  from unittest.mock import patch
+                  def admin(sql):
+                      b.run(["psql", "-X", "-v", "ON_ERROR_STOP=1", "-d", url, "-c", sql], env=env)
+                  admin("CREATE ROLE paca_backup LOGIN INHERIT BYPASSRLS NOSUPERUSER NOCREATEDB "
+                        "NOCREATEROLE NOREPLICATION; GRANT pg_read_all_data TO paca_backup "
+                        "WITH INHERIT TRUE, SET FALSE, ADMIN FALSE; ALTER TABLE marker ENABLE ROW LEVEL SECURITY")
+                  reader = url.replace("fixture@", "paca_backup@")
+                  with patch.object(b, "secure_database_uri", side_effect=lambda uri, ca: uri):
+                      pem = "-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----"
+                      report = b.audit_backup_identity_read_only(reader, pem)
+                      assert [d["database"] for d in report["tested_databases"]] == ["postgres"]
+                      admin("GRANT INSERT ON marker TO paca_backup")
+                      try:
+                          b.audit_backup_identity_read_only(reader, pem)
+                      except RuntimeError as error:
+                          assert "read/write privileges" in str(error)
+                      else:
+                          raise AssertionError("backup audit accepted a persistent write grant")
+                      admin("REVOKE INSERT ON marker FROM paca_backup")
+                      b.audit_backup_identity_read_only(reader, pem)
+                  print("Backup role accepted, write grant rejected, read-only profile restored")
+                  b.run(["pg_dump", "-Fc", "-f", str(root / "source.dump"), reader], env=env)
                   b.run(["pg_dumpall", "--globals-only", "--no-role-passwords",
-                         "-d", url, "-f", str(root / "globals.sql")], env=env)
+                         "-d", reader, "-f", str(root / "globals.sql")], env=env)
                   item = dict(name="postgres", archive="source.dump",
-                              user_object_count=b.object_count(url, env=env),
-                              data_fingerprint=b.fingerprint_database_url(url))
+                              user_object_count=b.object_count(reader, env=env),
+                              data_fingerprint=b.fingerprint_database_url(reader))
                   b.run(["psql", "-X", "-d", url, "-c", "INSERT INTO marker VALUES(2)"], env=env)
                   assert b.fingerprint_database_url(url)["row_count"] == 2
               finally:
