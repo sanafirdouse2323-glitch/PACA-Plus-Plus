@@ -81,9 +81,14 @@ and the current Railway runbook.
   [#259](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/pull/259)
   proposes a fail-closed source correction but requires DBA and authorized
   Railway configuration prerequisites before merge/deployment.
-- PostgreSQL PITR and native scheduled volume backups are disabled/absent.
-  A Railway cron success is not proof of a completed encrypted backup and
-  isolated restore.
+- The S3 backup bucket lists 45 encrypted archives and 44 encrypted
+  evidence sidecars. The latest 23 December 20:33 UTC archive has a paired
+  sidecar. The deployed code writes that sidecar only after isolated restore
+  and snapshot-consistent logical-data fingerprint verification; the
+  encrypted sidecar payload was not decrypted during this audit. One
+  8 December archive remains without a sidecar and requires non-destructive
+  reconciliation. PostgreSQL PITR and native scheduled volume backups are
+  disabled/absent.
 - Railway native monitors and project webhooks are absent. Alert delivery
   is not verified.
 - Main ruleset requires 12 status checks but zero approving reviews.
