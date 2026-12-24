@@ -1939,3 +1939,53 @@ def test_reconcile_refuses_object_from_another_namespace() -> None:
             object(), "test-bucket", bytes(32),
             "paca-plus-plus/postgres-20261208T000000Z.pacaenc", "paca-test"
         )
+
+def test_backup_database_identity_requires_dedicated_login_without_revealing_url() -> None:
+    backup.validate_backup_database_identity(
+        "postgresql://paca_backup:nonprinted-password@db.example.test:5432/railway"
+    )
+    with pytest.raises(RuntimeError, match="backup_database_role_mismatch") as exc:
+        backup.validate_backup_database_identity(
+            "postgresql://postgres:nonprinted-password@db.example.test:5432/railway"
+        )
+    assert "nonprinted-password" not in str(exc.value)
+
+
+def test_backup_database_identity_rejects_malformed_urls() -> None:
+    for value in (
+        "",
+        "https://paca_backup:password@db.example.test/railway",
+        "postgresql://paca_backup@db.example.test/railway",
+        "postgresql://paca_backup:password@db.example.test/",
+    ):
+        with pytest.raises(RuntimeError, match="backup_database_url_invalid"):
+            backup.validate_backup_database_identity(value)
+
+
+def test_normal_backup_requires_dedicated_database_url_and_never_falls_back_to_database_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PACA_BACKUP_ENCRYPTION_KEY_HEX", "ab" * 32)
+    monkeypatch.setenv("S3_BUCKET", "synthetic-bucket")
+    monkeypatch.setenv("S3_ENDPOINT", "https://objects.example.test")
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "synthetic-access")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "synthetic-secret")
+    monkeypatch.setenv(
+        "DATABASE_URL",
+        "postgresql://postgres:must-not-be-used@db.example.test:5432/railway",
+    )
+    monkeypatch.delenv("PACA_BACKUP_DATABASE_URL", raising=False)
+    monkeypatch.setattr(backup.signal, "signal", lambda *_args: None)
+    monkeypatch.setattr(
+        backup,
+        "create_s3_client",
+        lambda *_args: (_ for _ in ()).throw(
+            AssertionError("backup must validate its database principal before creating the S3 client")
+        ),
+    )
+
+    with pytest.raises(
+        RuntimeError, match="required configuration missing: PACA_BACKUP_DATABASE_URL"
+    ):
+        backup.main()
+
