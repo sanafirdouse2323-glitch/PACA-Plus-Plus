@@ -12,7 +12,7 @@ import tarfile
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.parse import parse_qsl, unquote, urlsplit
+from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit, urlunsplit
 
 import psycopg
 import pytest
@@ -1997,4 +1997,136 @@ def test_normal_backup_requires_dedicated_database_url_and_never_falls_back_to_d
         RuntimeError, match="required configuration missing: PACA_BACKUP_DATABASE_URL"
     ):
         backup.main()
+
+def test_dedicated_backup_login_can_export_all_databases_and_rls_protected_rows(
+    tmp_path: Path,
+) -> None:
+    """Prove the exact non-superuser backup profile can run the export commands."""
+    admin_url = os.environ.get("PACA_TEST_ADMIN_DATABASE_URL", "").strip()
+    if not admin_url:
+        pytest.skip("requires the PostgreSQL 18 CI administrator fixture")
+
+    parts = urlsplit(admin_url)
+    if not parts.hostname:
+        pytest.skip("PostgreSQL CI fixture must expose a TCP host for the backup-role export test")
+    password = uuid.uuid4().hex
+    schema_name = "paca_backup_export_" + uuid.uuid4().hex
+    marker = "backup-rls-export-" + uuid.uuid4().hex
+    database_names: list[str] = []
+    role_created = False
+
+    try:
+        with psycopg.connect(admin_url, autocommit=True) as admin:
+            if admin.execute(
+                "SELECT 1 FROM pg_roles WHERE rolname = 'paca_backup'"
+            ).fetchone():
+                pytest.fail("PostgreSQL CI fixture unexpectedly already contains paca_backup")
+            admin.execute(
+                sql.SQL(
+                    "CREATE ROLE paca_backup LOGIN PASSWORD {} BYPASSRLS "
+                    "NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION"
+                ).format(sql.Literal(password))
+            )
+            role_created = True
+            admin.execute("GRANT pg_read_all_data TO paca_backup")
+            database_names = [
+                row[0]
+                for row in admin.execute(
+                    """
+                    SELECT datname FROM pg_database
+                    WHERE datallowconn AND NOT datistemplate
+                    ORDER BY datname
+                    """
+                ).fetchall()
+            ]
+            for database in database_names:
+                admin.execute(
+                    sql.SQL("GRANT CONNECT ON DATABASE {} TO paca_backup").format(
+                        sql.Identifier(database)
+                    )
+                )
+            admin.execute(
+                sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema_name))
+            )
+            admin.execute(
+                sql.SQL(
+                    "CREATE TABLE {}.{} (tenant_id text NOT NULL, payload text NOT NULL)"
+                ).format(sql.Identifier(schema_name), sql.Identifier("snapshot_rows"))
+            )
+            admin.execute(
+                sql.SQL("ALTER TABLE {}.{} ENABLE ROW LEVEL SECURITY").format(
+                    sql.Identifier(schema_name), sql.Identifier("snapshot_rows")
+                )
+            )
+            # No policy is installed: an ordinary reader sees zero rows. The
+            # dedicated backup role is explicitly BYPASSRLS and must export it.
+            admin.execute(
+                sql.SQL("INSERT INTO {}.{} VALUES (%s, %s)").format(
+                    sql.Identifier(schema_name), sql.Identifier("snapshot_rows")
+                ),
+                ("tenant-isolated", marker),
+            )
+
+        query = dict(parse_qsl(parts.query, keep_blank_values=True))
+        query["sslmode"] = "disable"  # CI-only local PostgreSQL service.
+        host = parts.hostname
+        if ":" in host:
+            host = f"[{host}]"
+        if parts.port is not None:
+            host = f"{host}:{parts.port}"
+        netloc = f"paca_backup:{quote(password, safe='')}@{host}"
+        backup_urls = {
+            database: urlunsplit(
+                (parts.scheme, netloc, "/" + quote(database, safe=""), urlencode(query), "")
+            )
+            for database in database_names
+        }
+        if not backup_urls:
+            pytest.fail("PostgreSQL CI fixture has no connectable databases")
+
+        globals_dump = backup.run(
+            [
+                "pg_dumpall", "--no-password", "--globals-only",
+                "--no-role-passwords", "--dbname", backup_urls[database_names[0]],
+            ]
+        ).stdout
+        assert "CREATE ROLE paca_backup" in globals_dump
+        assert password not in globals_dump
+
+        for database, database_url in backup_urls.items():
+            archive = tmp_path / (quote(database, safe="") + ".dump")
+            backup.run(
+                [
+                    "pg_dump", "--no-password", "--format=custom",
+                    "--file", str(archive), "--dbname", database_url,
+                ]
+            )
+            assert archive.is_file() and archive.stat().st_size > 0
+
+            if database == parts.path.lstrip("/"):
+                restored_sql = tmp_path / "restored-data.sql"
+                backup.run(
+                    [
+                        "pg_restore", "--data-only", "--file",
+                        str(restored_sql), str(archive),
+                    ]
+                )
+                assert marker in restored_sql.read_text(encoding="utf-8")
+
+    finally:
+        if role_created:
+            with psycopg.connect(admin_url, autocommit=True) as admin:
+                admin.execute(
+                    sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(
+                        sql.Identifier(schema_name)
+                    )
+                )
+                for database in database_names:
+                    admin.execute(
+                        sql.SQL("REVOKE CONNECT ON DATABASE {} FROM paca_backup").format(
+                            sql.Identifier(database)
+                        )
+                    )
+                admin.execute("REVOKE pg_read_all_data FROM paca_backup")
+                admin.execute("DROP ROLE paca_backup")
 
