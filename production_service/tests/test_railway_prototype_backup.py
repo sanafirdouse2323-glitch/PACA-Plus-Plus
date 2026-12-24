@@ -1338,6 +1338,7 @@ def test_main_backup_identity_audit_is_isolated_from_backup_and_admin_modes(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.setenv("PACA_PREUPGRADE_PRIVILEGE_AUDIT_ONLY", "false")
     monkeypatch.setenv("PACA_DATABASE_AUDIT_ONLY", "false")
     monkeypatch.setenv("PACA_BACKUP_IDENTITY_AUDIT_ONLY", "true")
