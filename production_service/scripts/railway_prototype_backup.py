@@ -670,6 +670,22 @@ def required(name: str) -> str:
     return value
 
 
+def validate_backup_database_identity(database_url: str) -> None:
+    """Require the dedicated, non-application backup login; never fall back to admin DSNs."""
+    parts = urlsplit(database_url)
+    if (
+        parts.scheme not in {"postgres", "postgresql"}
+        or not parts.hostname
+        or not parts.username
+        or not parts.password
+        or not parts.path
+        or parts.path == "/"
+    ):
+        raise RuntimeError("backup_database_url_invalid")
+    if unquote(parts.username) != "paca_backup":
+        raise RuntimeError("backup_database_role_mismatch")
+
+
 def run(args: list[str], *, stdout=None, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
     source_env = env.copy() if env is not None else os.environ.copy()
     process_env = _subprocess_environment(source_env)
@@ -2082,13 +2098,18 @@ def main() -> None:
         raise RuntimeError("PACA_BACKUP_ESCROW_ONLY must be true or false")
 
     namespace = backup_namespace()
-    bucket, endpoint = required("S3_BUCKET"), required("S3_ENDPOINT")
-    access_key, secret_key = required("AWS_ACCESS_KEY_ID"), required("AWS_SECRET_ACCESS_KEY")
-    s3 = create_s3_client(bucket, endpoint, access_key, secret_key)
     audit_only = os.environ.get("PACA_BACKUP_AUDIT_ONLY", "").strip().lower()
     if audit_only not in {"", "true", "false"}:
         raise RuntimeError("PACA_BACKUP_AUDIT_ONLY must be true or false")
     reconcile_orphan_key = os.environ.get("PACA_BACKUP_RECONCILE_ORPHAN_KEY", "").strip()
+    database_url: str | None = None
+    if audit_only != "true" and not reconcile_orphan_key:
+        database_url = required("PACA_BACKUP_DATABASE_URL")
+        validate_backup_database_identity(database_url)
+
+    bucket, endpoint = required("S3_BUCKET"), required("S3_ENDPOINT")
+    access_key, secret_key = required("AWS_ACCESS_KEY_ID"), required("AWS_SECRET_ACCESS_KEY")
+    s3 = create_s3_client(bucket, endpoint, access_key, secret_key)
     if reconcile_orphan_key:
         if audit_only == "true":
             raise RuntimeError("orphan_reconciliation_conflicts_with_audit_only")
@@ -2102,7 +2123,8 @@ def main() -> None:
         raise RuntimeError("PACA_BACKUP_AUDIT_ONLY must be true or false")
 
     ca_pem = required("DB_CA_PEM")
-    database_url = required("DATABASE_URL")
+    if database_url is None:
+        raise RuntimeError("backup_database_url_not_initialized")
 
     for binary in ("pg_dump", "pg_dumpall", "psql", "pg_restore", "initdb", "pg_ctl", "createdb"):
         require_binary(binary)
