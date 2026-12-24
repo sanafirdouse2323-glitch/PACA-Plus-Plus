@@ -9,6 +9,8 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from .opa_tls import client_tls_context
+
 
 class ConfigurationError(RuntimeError):
     """Raised when security-critical configuration is missing or invalid."""
@@ -251,6 +253,8 @@ class Settings:
     file_root: str | None
     database_sslrootcert_pem: str = field(default="", repr=False)
     opa_tls_ca_pem: str | None = field(default=None, repr=False)
+    opa_tls_client_cert_pem_b64: str | None = field(default=None, repr=False)
+    opa_tls_client_key_pem_b64: str | None = field(default=None, repr=False)
     jwt_token_profile: str = "oidc"
     jwt_token_use_claim: str = "token_use"
     jwt_expected_token_use: str = "access"
@@ -382,6 +386,18 @@ class Settings:
                 raise ConfigurationError(
                     "PACA_OPA_TLS_CA_PEM must contain valid PEM-encoded CA certificates."
                 ) from exc
+        opa_tls_client_cert = env.get("PACA_OPA_TLS_CLIENT_CERT_PEM_B64", "") or None
+        opa_tls_client_key = env.get("PACA_OPA_TLS_CLIENT_KEY_PEM_B64", "") or None
+        opa_mtls = opa_tls_client_cert is not None or opa_tls_client_key is not None
+        if opa_mtls:
+            if not (opa_tls_client_cert and opa_tls_client_key and opa_tls_ca_pem):
+                raise ConfigurationError("OPA mTLS requires the client certificate, key and dedicated server CA.")
+            if opa_bearer_token or opa_oauth_token_url:
+                raise ConfigurationError("OPA mTLS cannot be combined with bearer or OAuth credentials.")
+            try:
+                client_tls_context(opa_tls_ca_pem, opa_tls_client_cert, opa_tls_client_key)
+            except ValueError:
+                raise ConfigurationError("OPA mTLS certificate, key or CA is invalid.") from None
         opa_parts = urlsplit(opa_url)
         opa_host = (opa_parts.hostname or "").lower().rstrip(".")
         is_private_opa = is_trusted_private_opa_url(opa_url)
@@ -401,9 +417,10 @@ class Settings:
             not is_private_opa
             and not opa_bearer_token
             and opa_oauth_token_url is None
+            and not opa_mtls
         ):
             raise ConfigurationError(
-                "Remote OPA requires PACA_OPA_BEARER_TOKEN or the PACA_OPA_OAUTH_* client-credentials settings."
+                "Remote OPA requires PACA_OPA_BEARER_TOKEN or the PACA_OPA_OAUTH_* client-credentials settings, or mTLS."
             )
 
         issuer = _required(env, "PACA_JWT_ISSUER")
@@ -624,6 +641,8 @@ class Settings:
             file_root=env.get("PACA_FILE_ROOT", "").strip() or None,
             database_sslrootcert_pem=database_sslrootcert_pem,
             opa_tls_ca_pem=opa_tls_ca_pem,
+            opa_tls_client_cert_pem_b64=opa_tls_client_cert,
+            opa_tls_client_key_pem_b64=opa_tls_client_key,
             jwt_token_profile=token_profile,
             jwt_token_use_claim=token_use_claim,
             jwt_expected_token_use=expected_token_use,
