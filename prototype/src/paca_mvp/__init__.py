@@ -32,7 +32,7 @@ __all__ = [
     "AuditDeliveryError", "AuditOutboxWorker", "HTTPSAuditSink",
     "AgentBoundaryError", "AgentToolBoundary", "AgentToolResult", "ApprovalRequired",
     "ArgumentSpec", "ToolSpec", "build_ticket_create_boundary",
-    "ContentBoundaryError", "ProvenancedDocument", "ProvenanceAuthority", "RetrievalResult",
+    "ContentBoundaryError", "ProvenancedDocument", "ProvenanceAuthority", "ScopedProvenanceAuthority", "RetrievalResult",
     "filter_retrieval", "OutputDecision", "OutputBoundary", "OutputBlocked", "GuardedAgentPipeline",
     "InterAgentBoundaryError", "InterAgentMessage", "InterAgentMessageBoundary",
     "AgentRuntimeError", "AuthenticatedInterAgentEnvelope", "AgentContextItem", "ModelToolCall",
@@ -40,7 +40,7 @@ __all__ = [
 ]
 
 from .content_boundary import (
-    ContentBoundaryError, ProvenancedDocument, ProvenanceAuthority, RetrievalResult,
+    ContentBoundaryError, ProvenancedDocument, ProvenanceAuthority, ScopedProvenanceAuthority, RetrievalResult,
     filter_retrieval, OutputDecision, OutputBoundary, OutputBlocked, GuardedAgentPipeline,
 )
 
