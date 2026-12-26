@@ -1816,17 +1816,13 @@ def migrate(env: dict[str, str]) -> dict:
         ):
             raise MigrationError("runtime_database_target_or_password_mismatch")
 
-        admin_env = _child_environment(
-            admin_database,
-            str(ca_path),
-            {
-                "POSTGRES_USER": "postgres",
-                "POSTGRES_DB": expected_database,
-                "PACA_RUNTIME_PASSWORD": runtime_password,
-                "PACA_TENANT_CONTEXT_HMAC_KEY": hmac_key,
-                "PACA_TENANT_CONTEXT_KEY_ID": key_id,
-            },
-        )
+        # Keep the preflight admin environment free of bootstrap material for
+        # all schema SQL. Only the two shell scripts need POSTGRES_USER/DB.
+        bootstrap = {"POSTGRES_USER": "postgres", "POSTGRES_DB": expected_database}
+        key_settings = {
+            "PACA_TENANT_CONTEXT_HMAC_KEY": hmac_key,
+            "PACA_TENANT_CONTEXT_KEY_ID": key_id,
+        }
         runtime_env = _child_environment(runtime_database, str(ca_path))
 
         # These exact bootstrap scripts are copied from db-init. They must run
@@ -1837,7 +1833,9 @@ def migrate(env: dict[str, str]) -> dict:
         os.chmod(runtime_role_script, 0o600)
         _run(
             ["bash", str(runtime_role_script)],
-            admin_env,
+            _child_environment(
+                admin_database, str(ca_path), {**bootstrap, "PACA_RUNTIME_PASSWORD": runtime_password}
+            ),
             label="runtime_role_bootstrap",
             timeout=60,
         )
@@ -1862,7 +1860,7 @@ def migrate(env: dict[str, str]) -> dict:
         os.chmod(key_bootstrap_script, 0o600)
         _run(
             ["bash", str(key_bootstrap_script)],
-            admin_env,
+            _child_environment(admin_database, str(ca_path), {**bootstrap, **key_settings}),
             label="tenant_context_key_provisioning",
             timeout=60,
         )
@@ -1870,7 +1868,8 @@ def migrate(env: dict[str, str]) -> dict:
         verification = _verify_postflight(
             admin_database,
             runtime_database,
-            admin_env,
+            # POSTFLIGHT_SQL compares the configured key with its stored value.
+            _child_environment(admin_database, str(ca_path), key_settings),
             runtime_env,
             expected_database,
             key_id,

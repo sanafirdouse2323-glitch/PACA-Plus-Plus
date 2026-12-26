@@ -670,6 +670,22 @@ def required(name: str) -> str:
     return value
 
 
+def validate_backup_database_identity(database_url: str) -> None:
+    """Require the dedicated, non-application backup login; never fall back to admin DSNs."""
+    parts = urlsplit(database_url)
+    if (
+        parts.scheme not in {"postgres", "postgresql"}
+        or not parts.hostname
+        or not parts.username
+        or not parts.password
+        or not parts.path
+        or parts.path == "/"
+    ):
+        raise RuntimeError("backup_database_url_invalid")
+    if unquote(parts.username) != "paca_backup":
+        raise RuntimeError("backup_database_role_mismatch")
+
+
 def run(args: list[str], *, stdout=None, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
     source_env = env.copy() if env is not None else os.environ.copy()
     process_env = _subprocess_environment(source_env)
@@ -1969,7 +1985,26 @@ def restore_test(bundle_dir: Path, manifest: dict) -> dict:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     try:
-        run(postgres_os_command(["initdb", "-D", str(data_dir), "--username=paca_restore_admin",
+        # PG18 checks GRANTED BY against the bootstrap role (OID 10). Keep
+        # that identity in the disposable cluster and replay every grant.
+        admin = "paca_restore_admin"
+        globals_path = bundle_dir / "globals.sql"
+        if "bootstrap_role" in manifest:
+            admin = manifest["bootstrap_role"]
+            if not isinstance(admin, str) or not re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", admin):
+                raise RuntimeError("unsupported PostgreSQL bootstrap role name")
+            lines = globals_path.read_bytes().splitlines(keepends=True)
+            declarations = [
+                line for line in lines
+                if line.rstrip(b"\r\n") in (f"CREATE ROLE {admin};".encode(), f'CREATE ROLE "{admin}";'.encode())
+            ]
+            if len(declarations) != 1:
+                raise RuntimeError("expected exactly one bootstrap role declaration")
+            # initdb already created this role. Preserve the original archive.
+            lines.remove(declarations[0])
+            globals_path = root / "restore-globals.sql"
+            globals_path.write_bytes(b"".join(lines))
+        run(postgres_os_command(["initdb", "-D", str(data_dir), f"--username={admin}",
              "--auth-local=trust", "--auth-host=reject", "--no-instructions"]), env=restore_env)
         run(postgres_os_command(["pg_ctl", "-D", str(data_dir),
              "-l", str(root / "postgres.log"), "-o",
@@ -1977,18 +2012,18 @@ def restore_test(bundle_dir: Path, manifest: dict) -> dict:
             env=restore_env)
         run(["psql", "--no-psqlrc", "--set=ON_ERROR_STOP=1",
              "--host", str(socket_dir), "--port", str(port),
-             "--username", "paca_restore_admin", "--dbname", "postgres",
-             "--file", str(bundle_dir / "globals.sql")], env=restore_env)
+             "--username", admin, "--dbname", "postgres",
+             "--file", str(globals_path)], env=restore_env)
         restored = []
         for index, entry in enumerate(databases):
             target = f"paca_restore_{index:03d}"
             run(["createdb", "--host", str(socket_dir), "--port", str(port),
-                 "--username", "paca_restore_admin", target], env=restore_env)
+                 "--username", admin, target], env=restore_env)
             run(["pg_restore", "--exit-on-error",
                  "--host", str(socket_dir), "--port", str(port), "--username",
-                 "paca_restore_admin", "--dbname", target, str(bundle_dir / entry["archive"])], env=restore_env)
+                 admin, "--dbname", target, str(bundle_dir / entry["archive"])], env=restore_env)
             target_url = (
-                f"postgresql://paca_restore_admin@/{target}?host="
+                f"postgresql://{admin}@/{target}?host="
                 f"{quote(str(socket_dir), safe='')}&port={port}&sslmode=disable"
             )
             restored_count = object_count(target_url, env=restore_env)
@@ -2042,29 +2077,20 @@ def main() -> None:
         preupgrade_audit_only, database_audit_only, backup_identity_audit_only
     )) > 1:
         raise RuntimeError("select only one read-only database audit mode")
+    if preupgrade_audit_only == "true" or database_audit_only == "true":
+        raise RuntimeError(
+            "administrator database audits must run outside the backup runner"
+        )
+    if os.environ.get("DATABASE_URL"):
+        raise RuntimeError("administrator DATABASE_URL is forbidden in backup runner")
     if backup_identity_audit_only == "true":
+        audit_url = required("PACA_BACKUP_DATABASE_URL")
+        validate_backup_database_identity(audit_url)
         identity_audit = audit_backup_identity_read_only(
-            required("PACA_BACKUP_DATABASE_URL"),
+            audit_url,
             required("DB_CA_PEM"),
         )
         print(json.dumps(identity_audit, separators=(",", ":"), sort_keys=True), flush=True)
-        return
-    if preupgrade_audit_only == "true":
-        inventory = audit_pre_upgrade_privileges_read_only(
-            required("DATABASE_URL"),
-            required("DB_CA_PEM"),
-        )
-        print(json.dumps(inventory, separators=(",", ":"), sort_keys=True), flush=True)
-        return
-    if database_audit_only == "true":
-        database_audit = audit_database_read_only(
-            required("DATABASE_URL"),
-            required("DB_CA_PEM"),
-            required("PACA_TENANT_CONTEXT_HMAC_KEY"),
-            required("PACA_TENANT_CONTEXT_KEY_ID"),
-            required("PACA_RUNTIME_DATABASE_URL"),
-        )
-        print(json.dumps(database_audit, separators=(",", ":"), sort_keys=True), flush=True)
         return
 
     # The encryption key is deliberately stored as a Railway service secret,
@@ -2082,13 +2108,24 @@ def main() -> None:
         raise RuntimeError("PACA_BACKUP_ESCROW_ONLY must be true or false")
 
     namespace = backup_namespace()
-    bucket, endpoint = required("S3_BUCKET"), required("S3_ENDPOINT")
-    access_key, secret_key = required("AWS_ACCESS_KEY_ID"), required("AWS_SECRET_ACCESS_KEY")
-    s3 = create_s3_client(bucket, endpoint, access_key, secret_key)
     audit_only = os.environ.get("PACA_BACKUP_AUDIT_ONLY", "").strip().lower()
     if audit_only not in {"", "true", "false"}:
         raise RuntimeError("PACA_BACKUP_AUDIT_ONLY must be true or false")
     reconcile_orphan_key = os.environ.get("PACA_BACKUP_RECONCILE_ORPHAN_KEY", "").strip()
+    database_url: str | None = None
+    if audit_only != "true" and not reconcile_orphan_key:
+        database_url = required("PACA_BACKUP_DATABASE_URL")
+        validate_backup_database_identity(database_url)
+        # Verify current grants on every scheduled run, before object storage.
+        identity = audit_backup_identity_read_only(database_url, required("DB_CA_PEM"))
+        inventory = identity["tested_databases"]
+        if not isinstance(inventory, list) or not inventory:
+            raise RuntimeError("empty backup identity inventory")
+        audited = {item["database"] for item in inventory}
+
+    bucket, endpoint = required("S3_BUCKET"), required("S3_ENDPOINT")
+    access_key, secret_key = required("AWS_ACCESS_KEY_ID"), required("AWS_SECRET_ACCESS_KEY")
+    s3 = create_s3_client(bucket, endpoint, access_key, secret_key)
     if reconcile_orphan_key:
         if audit_only == "true":
             raise RuntimeError("orphan_reconciliation_conflicts_with_audit_only")
@@ -2102,7 +2139,8 @@ def main() -> None:
         raise RuntimeError("PACA_BACKUP_AUDIT_ONLY must be true or false")
 
     ca_pem = required("DB_CA_PEM")
-    database_url = required("DATABASE_URL")
+    if database_url is None:
+        raise RuntimeError("backup_database_url_not_initialized")
 
     for binary in ("pg_dump", "pg_dumpall", "psql", "pg_restore", "initdb", "pg_ctl", "createdb"):
         require_binary(binary)
@@ -2110,13 +2148,13 @@ def main() -> None:
     timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     object_key, evidence_key = backup_object_keys(timestamp, namespace)
     work = Path(tempfile.mkdtemp(prefix="paca-encrypted-backup-"))
-    ca_path = write_ca_certificate(ca_pem, work / "railway-postgres-ca.pem")
-    database_url = secure_database_uri(database_url, str(ca_path))
     backup_put_returned_success = False
     evidence_put_returned_success = False
     # The S3 client was created above so audit and backup modes share the
     # exact same endpoint, credentials and addressing configuration.
     try:
+        ca_path = write_ca_certificate(ca_pem, work / "railway-postgres-ca.pem")
+        database_url = secure_database_uri(database_url, str(ca_path))
         listed = run([
             "psql", "--no-psqlrc", "--tuples-only", "--no-align",
             "--set=ON_ERROR_STOP=1", "--dbname", database_url, "-c",
@@ -2126,6 +2164,8 @@ def main() -> None:
         if not names:
             raise RuntimeError("no connectable PostgreSQL databases found")
 
+        if set(names) != audited or len(names) != len(audited):
+            raise RuntimeError("database inventory changed after backup identity audit")
         databases = []
         for index, name in enumerate(names):
             archive = f"database-{index:03d}.dump"
@@ -2170,6 +2210,7 @@ def main() -> None:
             "format": "paca-postgresql-prototype-backup-v2",
             "created_at": datetime.now(UTC).isoformat(),
             "server_version": scalar(database_url, "SHOW server_version"),
+            "bootstrap_role": scalar(database_url, "SELECT rolname FROM pg_roles WHERE oid = 10"),
             "databases": databases,
             "globals_file": "globals.sql",
         }
@@ -2280,5 +2321,19 @@ def main() -> None:
         shutil.rmtree(work, ignore_errors=True)
 
 
+def run_cli() -> int:
+    # Configuration and storage initialization can fail before an object key
+    # exists. Emit one terminal signal for all unsuccessful runner modes.
+    try:
+        main()
+    except (Exception, KeyboardInterrupt) as exc:
+        print(json.dumps({
+            "event": "PACA_BACKUP_RUNNER_FAILED",
+            "error_type": type(exc).__name__,
+        }, separators=(",", ":")), flush=True)
+        raise SystemExit(1) from exc
+    return 0
+
+
 if __name__ == "__main__":
-    main()
+    raise SystemExit(run_cli())

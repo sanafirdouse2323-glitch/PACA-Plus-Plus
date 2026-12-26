@@ -14,7 +14,54 @@ It distinguishes observed state, proposed GitHub configuration and external
 operator prerequisites. It does not authorize or perform changes in Railway,
 the identity provider, PostgreSQL, object storage or production secrets.
 
-## 1. Immutable scope and current observed state
+## Current verified snapshot — 24 December 2026
+
+This section supersedes the dated 13 December observations later in this
+document. It is a read-only snapshot, not authorization to change production.
+
+- GitHub main: `b6c2e52c6a4d2921135882814e359f2b92276ee9`.
+- API, OPA, migration runner and backup runner all deploy that exact SHA;
+  their latest deployments succeeded.
+- API runs `uvicorn paca_service.bootstrap:app` from
+  `production_service` and uses the configured synthetic enforcement
+  pre-deploy checks.
+- OPA uses `production_service/opa/Dockerfile.railway-authenticated`;
+  source includes HTTPS/TLS, OPA token authentication and basic
+  authorization. Runtime acceptance tests against the actual Production
+  identity provider remain outstanding.
+- Migration runner invokes
+  `/opt/paca-venv/bin/python -I -B /app/railway_prototype_migrate.py --runtime-audit`.
+  Its variable-name inventory contains no `AWS_*`, `S3_*` or
+  `PACA_BACKUP_*` names. Migration apply is not running.
+- Backup runner uses
+  `/opt/paca-venv/bin/python /app/railway_prototype_backup.py` on
+  `30 20 * * *`. The current normal backup code uses `DATABASE_URL`,
+  not the dedicated backup identity DSN. Draft PR #259 proposes a
+  fail-closed dedicated-principal requirement; it is not merged or deployed.
+- The staged Railway patch
+  `85e2bcf4-0cc8-49bb-9884-6ef807849aa3` has four
+  `source.checkSuites: false → true` changes and remains unaccepted.
+- The S3 backup bucket lists 45 encrypted archive objects and 44 paired
+  encrypted evidence sidecars. The latest 23 December 20:33 UTC archive has
+  a sidecar; the deployed source uploads it only after archive
+  download/decryption, isolated restore and v2 logical-data fingerprint
+  checks, then verifies the sidecar authentication round-trip. This is
+  strong code-path-correlated latest restore evidence, but the encrypted
+  sidecar payload was not decrypted in this audit.
+- The 8 December archive
+  `paca-prototype/postgres-20261208T064518Z.pacaenc` is the only archive
+  without a sidecar and remains unresolved. The reconciliation path is
+  non-destructive and was not run. PostgreSQL has one manual 18 December
+  volume backup, no native schedule, and PITR disabled.
+- Railway native monitors: zero. Project webhooks: zero.
+- Main's active ruleset requires 12 status checks but zero approving
+  reviews. Independent security review is not enforced.
+- No connected Auth0 Production management source is available.
+
+No service, database, secret, backup, plan, staged change or deployment was
+modified by this observation.
+
+## 1. Historical observed state — 13 December 2026 (superseded)
 
 The target is the backend project `paca-plus-plus-prototype`, not the separate
 `PACA-Plus-Plus-Demo` project. The source repository is

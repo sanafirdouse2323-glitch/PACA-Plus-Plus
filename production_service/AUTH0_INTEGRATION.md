@@ -186,3 +186,13 @@ For an isolated Development environment:
 6. Validate the OPA certificate chain and hostname from the API service before sending authorization traffic.
 
 Do not copy tokens, client secrets, private keys or full production environment values into logs, GitHub or chat. The development tenant's successful test does not authorize the Production Railway patch, database migration or production cutover.
+
+## Dashboard-only MFA candidate
+
+This Post Login Action requests an additional factor for the governance dashboard. It does not establish MFA for other clients or prove a privileged API caller completed MFA. Keep machine grants on Credentials Exchange.
+
+1. Use an isolated tenant with a test dashboard, enrolled authenticator and verified recovery access. Check the public application ID against the dashboard deployment. Set PACA_DASHBOARD_CLIENT_ID to that public ID. Never use a client secret.
+2. Run `node --test production_service/auth0/*.test.js`. Render the standalone code with `node production_service/auth0/render-dashboard-mfa.js`. Inspect the exact client binding. Do not deploy the placeholder template.
+3. In the isolated Post Login flow, preserve the existing claims Action and add the rendered Action last. Confirm no other Action overrides the challenge. The any provider uses the configured factors. Start with an authenticator app. Verify subscription availability.
+4. Exercise fresh login, cancellation, failed challenge, recovery, renewed sessions, correct tenant roles and unrelated client sign-in. Confirm both machine flows remain operational. Record only sanitized outcomes. Do not switch live traffic until those checks pass and a reviewer confirms the binding.
+5. If enrollment or recovery fails, keep privileged access restricted, restore the previous flow version, and repeat isolated validation. Render again whenever the client ID changes.

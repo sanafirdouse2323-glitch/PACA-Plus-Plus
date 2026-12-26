@@ -93,14 +93,14 @@ The committed test realm is **for automated local/CI testing only**. It uses HTT
 
 ## Stale execution recovery (administrator-only)
 
-The API deliberately does not run global stale-execution recovery with its restricted runtime credential. This avoids giving a stolen `paca_runtime` credential a cross-tenant state-transition capability. If an operator needs to classify executions left in `executing` after a crash, first investigate downstream effects and choose a threshold longer than the maximum legitimate execution duration, with an appropriate reconciliation margin. Then run the database function using an administrator-owned connection:
+The API deliberately does not run global stale-execution recovery with its restricted runtime credential. This avoids giving a stolen `paca_runtime` credential a cross-tenant state-transition capability. If an operator needs to classify executions left in `executing` after a crash, first investigate downstream effects and choose a threshold longer than the maximum legitimate execution duration, with an appropriate reconciliation margin. The recovery trigger permits this cross-tenant transition only when the database session is authenticated as the actual owner of the `authz_permits` and `authz_executions` tables (the trusted migration owner). An administrative role that is not that table owner will fail closed; do not broaden the bypass to arbitrary administrators. Then run the database function using that owner connection:
 
 ```sh
 psql "$PACA_ADMIN_DATABASE_URL" -v ON_ERROR_STOP=1 \
   -c "SELECT public.paca_mark_stale_executions_unknown(120);"
 ```
 
-Replace `120` with the reviewed threshold in seconds. The function marks every qualifying stale execution and its permit as `unknown`; it does not retry the external effect. The function is intentionally executable only by its database owner/administrator, not by `paca_runtime`. Treat this as a privileged operational action and retain the resulting audit events.
+Replace `120` with the reviewed threshold in seconds. The function marks every qualifying stale execution and its permit as `unknown`; it does not retry the external effect. The function is intentionally executable only by its database owner, not by `paca_runtime`. Treat this as a privileged operational action and retain the resulting audit events. An `unknown` status is not proof that the external effect did not happen; reconcile with the downstream system before any new operation.
 
 ## HMAC key rotation
 

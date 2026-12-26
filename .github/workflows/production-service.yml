@@ -53,8 +53,16 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: ci/uv.lock
-      - name: Test Auth0 machine identity claim boundary
-        run: node --test production_service/auth0/credentials-exchange.test.js
+      - name: Index prototype control sources and test references
+        run: python scripts/prototype_evidence.py > "$RUNNER_TEMP/paca-evidence.json"
+      - name: Retain source evidence separately from measured benchmark results
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: paca-prototype-evidence
+          path: ${{ runner.temp }}/paca-evidence.json
+          if-no-files-found: error
+      - name: Test Auth0 workload claims and dashboard MFA scope
+        run: node --test production_service/auth0/*.test.js
       - name: Validate versioned OWASP AISVS and ASVS crosswalk
         run: |
           python scripts/check_owasp_review.py
@@ -97,7 +105,7 @@ jobs:
           '
       - name: Recover a fingerprinted snapshot inside the isolated backup image
         run: |
-          docker run --rm -i --network none --entrypoint /opt/paca-venv/bin/python paca-backup-runner:ci - <<'PY'
+          docker run --rm -i --network none -v "$PWD/production_service/ops/create_backup_role.sql:/tmp/create_backup_role.sql:ro" --entrypoint /opt/paca-venv/bin/python paca-backup-runner:ci - <<'PY'
           import os, pwd, shutil, tempfile, time
           from pathlib import Path
           import railway_prototype_backup as b
@@ -118,19 +126,44 @@ jobs:
               try:
                   b.run(["psql", "-X", "-v", "ON_ERROR_STOP=1", "-d", url, "-c",
                          "CREATE TABLE marker(id integer); INSERT INTO marker VALUES(1)"], env=env)
-                  b.run(["pg_dump", "-Fc", "-f", str(root / "source.dump"), url], env=env)
+                  # Use the disposable Unix socket only. Exercise real role grants,
+                  # RLS, runner SQL, dump and restore without any cloud credentials.
+                  from unittest.mock import patch
+                  def admin(sql):
+                      b.run(["psql", "-X", "-v", "ON_ERROR_STOP=1", "-d", url, "-c", sql], env=env)
+                  admin(Path("/tmp/create_backup_role.sql").read_text())
+                  admin("ALTER TABLE marker ENABLE ROW LEVEL SECURITY")
+                  reader = url.replace("fixture@", "paca_backup@")
+                  with patch.object(b, "secure_database_uri", side_effect=lambda uri, ca: uri):
+                      pem = "-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----"
+                      report = b.audit_backup_identity_read_only(reader, pem)
+                      assert [d["database"] for d in report["tested_databases"]] == ["postgres"]
+                      admin("GRANT INSERT ON marker TO paca_backup")
+                      try:
+                          b.audit_backup_identity_read_only(reader, pem)
+                      except RuntimeError as error:
+                          assert "read/write privileges" in str(error)
+                      else:
+                          raise AssertionError("backup audit accepted a persistent write grant")
+                      admin("REVOKE INSERT ON marker FROM paca_backup")
+                      b.audit_backup_identity_read_only(reader, pem)
+                  print("Backup role accepted, write grant rejected, read-only profile restored")
+                  b.run(["pg_dump", "-Fc", "-f", str(root / "source.dump"), reader], env=env)
                   b.run(["pg_dumpall", "--globals-only", "--no-role-passwords",
-                         "-d", url, "-f", str(root / "globals.sql")], env=env)
+                         "-d", reader, "-f", str(root / "globals.sql")], env=env)
                   item = dict(name="postgres", archive="source.dump",
-                              user_object_count=b.object_count(url, env=env),
-                              data_fingerprint=b.fingerprint_database_url(url))
+                              user_object_count=b.object_count(reader, env=env),
+                              data_fingerprint=b.fingerprint_database_url(reader))
                   b.run(["psql", "-X", "-d", url, "-c", "INSERT INTO marker VALUES(2)"], env=env)
                   assert b.fingerprint_database_url(url)["row_count"] == 2
               finally:
                   server("pg_ctl", "-D", data, "-m", "fast", "-w", "stop")
+              original = (root / "globals.sql").read_bytes()
+              assert b"GRANTED BY" in original
               started = time.monotonic()
               result = b.restore_test(root, {"format":"paca-postgresql-prototype-backup-v2",
-                                             "databases":[item]})["restored_databases"][0]
+                                             "bootstrap_role":"fixture", "databases":[item]})["restored_databases"][0]
+              assert (root / "globals.sql").read_bytes() == original
               assert result["data_integrity_verified"] and result["row_count"] == 1
               print("Isolated logical restore seconds", round(time.monotonic() - started, 3))
           PY

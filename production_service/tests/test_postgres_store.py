@@ -255,7 +255,9 @@ class TestPostgresStoreIntegration:
             ("ai_applications", "ai_applications_no_direct_update"),
             ("ai_applications", "ai_applications_pending_registration_only"),
             ("authz_executions", "authz_executions_workload_binding_immutable"),
+            ("authz_executions", "authz_executions_state_guard"),
             ("authz_permits", "authz_permits_workload_binding_immutable"),
+            ("authz_permits", "authz_permits_state_guard"),
         }
         with self.store.pool.connection() as conn:
             policies = conn.execute(
@@ -379,7 +381,12 @@ class TestPostgresStoreIntegration:
         # execution row; this must fail even though B is the active RLS context.
         with self.store.pool.connection() as conn, conn.transaction():
             self.store._set_tenant_context(conn, other_tenant, other_principal)
-            with pytest.raises(psycopg.errors.ForeignKeyViolation), conn.transaction():
+            # The new execution-state trigger rejects the unmatched
+            # tenant/principal/permit tuple before the foreign-key layer.
+            with pytest.raises(
+                psycopg.errors.CheckViolation,
+                match="execution claim requires a matching issued permit",
+            ), conn.transaction():
                 conn.execute(
                         """
                         INSERT INTO authz_executions
@@ -435,21 +442,278 @@ class TestPostgresStoreIntegration:
         assert replay.disposition == "replayed_success"
         assert replay.execution_id == execution_id
         assert replay.result == {"ok": True}
+        completed_permit = self.store.get_permit(
+            self.permit.permit_id, self.tenant_id, self.principal_id
+        )
+        assert completed_permit is not None
+        assert completed_permit.status == "succeeded"
+
+    def test_runtime_cannot_directly_mutate_permit_or_execution_state(self):
+        claim = self.claim("direct-update-guard-" + uuid4().hex)
+        assert claim.disposition == "claimed"
+
+        with pytest.raises(InsufficientPrivilege), self.store.pool.connection() as conn:
+            conn.execute(
+                """
+                UPDATE authz_executions
+                SET status = 'succeeded', result_json = '{"forged": true}'::jsonb
+                WHERE execution_id = %s
+                """,
+                (claim.execution_id,),
+            )
+
+        with pytest.raises(InsufficientPrivilege), self.store.pool.connection() as conn:
+            conn.execute(
+                "UPDATE authz_permits SET status = 'revoked' WHERE permit_id = %s",
+                (self.permit.permit_id,),
+            )
+
+        # The supported finalisation entry point performs both state changes
+        # atomically, and the permit must agree with the terminal execution.
+        self.store.finish_execution(
+            execution_id=claim.execution_id, tenant_id=self.tenant_id,
+            principal_id=self.principal_id, outcome="succeeded",
+            result={"ok": True}, error_code=None, request_id="test-request",
+        )
+        completed = self.store.get_execution_status(
+            claim.execution_id, self.tenant_id, self.principal_id
+        )
+        permit = self.store.get_permit(self.permit.permit_id, self.tenant_id, self.principal_id)
+        assert completed is not None and completed["status"] == "succeeded"
+        assert permit is not None and permit.status == "succeeded"
+
+    def test_signed_permit_lock_serializes_competing_claim_or_revocation(self):
+        with self.store.pool.connection() as locker, locker.transaction():
+            self.store._set_tenant_context(locker, self.tenant_id, self.principal_id)
+            locked = locker.execute(
+                """
+                SELECT permit_id
+                FROM public.paca_lock_authz_permit_for_execution(%s, %s, %s)
+                """,
+                (self.permit.permit_id, self.tenant_id, self.principal_id),
+            ).fetchone()
+            assert locked is not None
+            assert str(locked["permit_id"]) == self.permit.permit_id
+
+            with self.store.pool.connection() as contender, contender.transaction():
+                self.store._set_tenant_context(contender, self.tenant_id, self.principal_id)
+                contender.execute("SET LOCAL lock_timeout = '100ms'")
+                with pytest.raises(psycopg.errors.LockNotAvailable):
+                    contender.execute(
+                        """
+                        SELECT permit_id
+                        FROM public.paca_lock_authz_permit_for_execution(%s, %s, %s)
+                        """,
+                        (self.permit.permit_id, self.tenant_id, self.principal_id),
+                    )
+
+        still_issued = self.store.get_permit(
+            self.permit.permit_id, self.tenant_id, self.principal_id
+        )
+        assert still_issued is not None and still_issued.status == "issued"
+
+    def test_execution_insert_must_match_signed_principal_and_issued_permit(self):
+        other_principal = "other-principal-" + uuid4().hex
+        other_context = {
+            **self.context,
+            "principal": {**self.context["principal"], "id": other_principal},
+        }
+        other_context_digest = canonical_digest(other_context)
+        other_permit = self.store.issue_permit(
+            tenant_id=self.tenant_id,
+            principal_id=other_principal,
+            action="file.read",
+            resource_id=self.resource_id,
+            arguments_digest=self.arguments_digest,
+            context_digest=other_context_digest,
+            policy_revision="test-revision",
+            decision_id="other-principal-decision",
+            ttl_seconds=60,
+            request_id="other-principal-permit",
+        )
+
+        # The FK is valid for this other-principal permit. The database trigger
+        # must still reject using it from a transaction signed for this principal.
+        with (
+            pytest.raises(InsufficientPrivilege),
+            self.store.pool.connection() as conn,
+            conn.transaction(),
+        ):
+            self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
+            conn.execute(
+                """
+                INSERT INTO authz_executions
+                    (execution_id, permit_id, tenant_id, principal_id,
+                     idempotency_key, request_digest, status)
+                VALUES (%s, %s, %s, %s, %s, %s, 'executing')
+                """,
+                (
+                    uuid4(), other_permit.permit_id, self.tenant_id,
+                    other_principal, "wrong-principal-" + uuid4().hex,
+                    "d" * 64,
+                ),
+            )
+
+        # A revoked permit cannot be paired with a newly inserted execution
+        # even when tenant and principal context are otherwise correct.
+        self.store.revoke_permit(
+            self.permit.permit_id, self.tenant_id, self.principal_id,
+            "test_permit_revoked_before_execution", "test-request",
+        )
+        with (
+            pytest.raises(psycopg.errors.CheckViolation),
+            self.store.pool.connection() as conn,
+            conn.transaction(),
+        ):
+            self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
+            conn.execute(
+                """
+                INSERT INTO authz_executions
+                    (execution_id, permit_id, tenant_id, principal_id,
+                     idempotency_key, request_digest, status)
+                VALUES (%s, %s, %s, %s, %s, %s, 'executing')
+                """,
+                (
+                    uuid4(), self.permit.permit_id, self.tenant_id,
+                    self.principal_id, "revoked-permit-" + uuid4().hex,
+                    "e" * 64,
+                ),
+            )
+
+        stored = self.store.get_permit(
+            self.permit.permit_id, self.tenant_id, self.principal_id
+        )
+        assert stored is not None and stored.status == "revoked"
+
+    def test_database_finalisation_rejects_inconsistent_terminal_payload(self):
+        claim = self.claim("invalid-final-payload-" + uuid4().hex)
+        assert claim.disposition == "claimed"
+
+        with pytest.raises(psycopg.errors.InvalidParameterValue), self.store.pool.connection() as conn:
+            self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
+            conn.execute(
+                """
+                SELECT public.paca_finish_authz_execution(
+                    %s, %s, %s, 'succeeded', NULL, NULL, %s
+                )
+                """,
+                (claim.execution_id, self.tenant_id, self.principal_id, "test-request"),
+            )
+
+        still_executing = self.store.get_execution_status(
+            claim.execution_id, self.tenant_id, self.principal_id
+        )
+        assert still_executing is not None
+        assert still_executing["status"] == "executing"
+
+        self.store.finish_execution(
+            execution_id=claim.execution_id, tenant_id=self.tenant_id,
+            principal_id=self.principal_id, outcome="unknown",
+            result=None, error_code="test_uncertain_outcome", request_id="test-request",
+        )
+        terminal = self.store.get_execution_status(
+            claim.execution_id, self.tenant_id, self.principal_id
+        )
+        permit = self.store.get_permit(self.permit.permit_id, self.tenant_id, self.principal_id)
+        assert terminal is not None and terminal["status"] == "unknown"
+        assert permit is not None and permit.status == "unknown"
+
+    def test_execution_finalisation_rolls_back_when_audit_insert_fails(self):
+        claim = self.claim("audit-failure-atomicity-" + uuid4().hex)
+        assert claim.disposition == "claimed"
+
+        suffix = uuid4().hex
+        function_name = "paca_test_reject_execution_audit_" + suffix
+        trigger_name = "paca_test_reject_execution_audit_" + suffix
+        function_identifier = psycopg.sql.Identifier(function_name)
+        trigger_identifier = psycopg.sql.Identifier(trigger_name)
+
+        with psycopg.connect(ADMIN_DATABASE_URL) as admin:
+            admin.execute(
+                psycopg.sql.SQL(
+                    """
+                    CREATE FUNCTION public.{}()
+                    RETURNS trigger
+                    LANGUAGE plpgsql
+                    AS $test_audit_failure$
+                    BEGIN
+                        IF NEW.event_type = 'execution_succeeded' THEN
+                            RAISE EXCEPTION 'test_audit_sink_unavailable';
+                        END IF;
+                        RETURN NEW;
+                    END;
+                    $test_audit_failure$
+                    """
+                ).format(function_identifier)
+            )
+            admin.execute(
+                psycopg.sql.SQL(
+                    """
+                    CREATE TRIGGER {}
+                    BEFORE INSERT ON public.audit_events
+                    FOR EACH ROW EXECUTE FUNCTION public.{}()
+                    """
+                ).format(trigger_identifier, function_identifier)
+            )
+
+        try:
+            with pytest.raises(psycopg.Error, match="test_audit_sink_unavailable"):
+                self.store.finish_execution(
+                    execution_id=claim.execution_id, tenant_id=self.tenant_id,
+                    principal_id=self.principal_id, outcome="succeeded",
+                    result={"effect": "completed"}, error_code=None,
+                    request_id="test-audit-failure",
+                )
+        finally:
+            with psycopg.connect(ADMIN_DATABASE_URL) as admin:
+                admin.execute(
+                    psycopg.sql.SQL("DROP TRIGGER IF EXISTS {} ON public.audit_events")
+                    .format(trigger_identifier)
+                )
+                admin.execute(
+                    psycopg.sql.SQL("DROP FUNCTION IF EXISTS public.{}()")
+                    .format(function_identifier)
+                )
+
+        execution = self.store.get_execution_status(
+            claim.execution_id, self.tenant_id, self.principal_id
+        )
+        permit = self.store.get_permit(
+            self.permit.permit_id, self.tenant_id, self.principal_id
+        )
+        assert execution is not None and execution["status"] == "executing"
+        assert permit is not None and permit.status == "executing"
+
+        # Restore a terminal, conservative state after proving rollback.
+        self.store.finish_execution(
+            execution_id=claim.execution_id, tenant_id=self.tenant_id,
+            principal_id=self.principal_id, outcome="unknown",
+            result=None, error_code="audit_finalisation_failed",
+            request_id="test-audit-failure-recovery",
+        )
 
     def test_stale_execution_is_classified_unknown_not_automatically_retried(self):
         claim = self.claim("stale-key")
         assert claim.disposition == "claimed"
-        with self.store.pool.connection() as conn, conn.transaction():
-            self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
-            conn.execute(
+        # Global recovery is an explicit table-owner operation, never a
+        # call made with the application's restricted runtime connection or
+        # an unrelated administrator login. The same owner login performs the
+        # test-fixture age change and the recovery transaction.
+        with psycopg.connect(ADMIN_DATABASE_URL) as admin:
+            owner_session = admin.execute(
+                """
+                SELECT current_user = pg_get_userbyid(relation.relowner)
+                FROM pg_class AS relation
+                WHERE relation.oid = 'public.authz_permits'::regclass
+                """
+            ).fetchone()[0]
+            assert owner_session is True
+            admin.execute(
                 """UPDATE authz_executions
                    SET started_at = now() - interval '10 minutes'
                    WHERE execution_id = %s AND tenant_id = %s AND principal_id = %s""",
                 (claim.execution_id, self.tenant_id, self.principal_id),
             )
-        # Global recovery is an explicit administrator operation, never a
-        # call made with the application's restricted runtime connection.
-        with psycopg.connect(ADMIN_DATABASE_URL) as admin:
             changed = admin.execute(
                 "SELECT public.paca_mark_stale_executions_unknown(%s)",
                 (120,),
@@ -499,6 +763,10 @@ class TestPostgresStoreIntegration:
                     has_table_privilege(current_user, 'protected_resources', 'DELETE') AS can_delete_resources,
                     has_table_privilege(current_user, 'authz_permits', 'DELETE') AS can_delete_permits,
                     has_table_privilege(current_user, 'authz_executions', 'DELETE') AS can_delete_executions,
+                    has_table_privilege(current_user, 'authz_permits', 'UPDATE') AS can_update_permits,
+                    has_table_privilege(current_user, 'authz_executions', 'UPDATE') AS can_update_executions,
+                    has_any_column_privilege(current_user, 'authz_permits', 'UPDATE') AS can_update_permit_columns,
+                    has_any_column_privilege(current_user, 'authz_executions', 'UPDATE') AS can_update_execution_columns,
                     has_table_privilege(current_user, 'audit_events', 'UPDATE') AS can_update_audit,
                     has_table_privilege(current_user, 'audit_events', 'DELETE') AS can_delete_audit,
                     has_function_privilege(
@@ -512,6 +780,10 @@ class TestPostgresStoreIntegration:
         assert grants["can_delete_resources"] is False
         assert grants["can_delete_permits"] is False
         assert grants["can_delete_executions"] is False
+        assert grants["can_update_permits"] is False
+        assert grants["can_update_executions"] is False
+        assert grants["can_update_permit_columns"] is False
+        assert grants["can_update_execution_columns"] is False
         assert grants["can_update_audit"] is False
         assert grants["can_delete_audit"] is False
         assert grants["can_call_audit_trigger_function"] is False
@@ -557,6 +829,9 @@ class TestPostgresStoreIntegration:
                     'paca_lock_resource_for_execution',
                     'paca_lock_ai_application_for_execution',
                     'paca_mark_stale_executions_unknown',
+                    'paca_transition_authz_permit',
+                    'paca_finish_authz_execution',
+                    'paca_lock_authz_permit_for_execution',
                     'paca_context_is_valid',
                     'paca_current_tenant_id',
                     'paca_set_tenant_context',
@@ -570,6 +845,9 @@ class TestPostgresStoreIntegration:
             "paca_lock_resource_for_execution",
             "paca_lock_ai_application_for_execution",
             "paca_mark_stale_executions_unknown",
+            "paca_transition_authz_permit",
+            "paca_finish_authz_execution",
+            "paca_lock_authz_permit_for_execution",
             "paca_context_is_valid",
             "paca_current_tenant_id",
             "paca_set_tenant_context",
@@ -3938,7 +4216,10 @@ class TestPostgresStoreIntegration:
         application = self._create_approved_incident_workload()
         app_id = application["application_id"]
         workload_context = dict(self.context)
-        workload_context["workload"] = {"application_id": str(app_id)}
+        workload_context["workload"] = {
+            "application_id": str(app_id),
+            "subject": application["workload_subject"],
+        }
         workload_context_digest = canonical_digest(workload_context)
         permit = self.store.issue_permit(
             tenant_id=self.tenant_id,
@@ -4044,7 +4325,10 @@ class TestPostgresStoreIntegration:
         application = self._create_approved_incident_workload()
         app_id = application["application_id"]
         workload_context = dict(self.context)
-        workload_context["workload"] = {"application_id": str(app_id)}
+        workload_context["workload"] = {
+            "application_id": str(app_id),
+            "subject": application["workload_subject"],
+        }
         workload_context_digest = canonical_digest(workload_context)
         permit = self.store.issue_permit(
             tenant_id=self.tenant_id,

@@ -1244,7 +1244,26 @@ SELECT
  AND (SELECT has_function_privilege('paca_runtime',
       'public.paca_store_ai_risk_mitigation_evidence_blob(text,text,text,uuid,uuid,uuid,text,text,integer,text,bytea,bytea)','EXECUTE')
       AND NOT has_function_privilege('paca_runtime',
-      'public.paca_reject_ai_risk_mitigation_evidence_blob_mutation()','EXECUTE'));
+      'public.paca_reject_ai_risk_mitigation_evidence_blob_mutation()','EXECUTE'))
+ AND (SELECT NOT has_table_privilege('paca_runtime','public.authz_permits','UPDATE')
+      AND NOT has_table_privilege('paca_runtime','public.authz_executions','UPDATE')
+      AND NOT has_any_column_privilege('paca_runtime','public.authz_permits','UPDATE')
+      AND NOT has_any_column_privilege('paca_runtime','public.authz_executions','UPDATE')
+      AND has_function_privilege('paca_runtime',
+          'public.paca_transition_authz_permit(uuid,text,text,text)','EXECUTE')
+      AND has_function_privilege('paca_runtime',
+          'public.paca_finish_authz_execution(uuid,text,text,text,jsonb,text,text)','EXECUTE')
+      AND has_function_privilege('paca_runtime',
+          'public.paca_lock_authz_permit_for_execution(uuid,text,text)','EXECUTE')
+      AND NOT has_function_privilege('paca_runtime',
+          'public.paca_guard_authz_permit_state()','EXECUTE')
+      AND NOT has_function_privilege('paca_runtime',
+          'public.paca_guard_authz_execution_state()','EXECUTE'))
+ AND (SELECT count(*)=2
+      FROM pg_trigger
+      WHERE NOT tgisinternal
+        AND ((tgrelid='public.authz_permits'::regclass AND tgname='authz_permits_state_guard')
+          OR (tgrelid='public.authz_executions'::regclass AND tgname='authz_executions_state_guard')));
 SQL
 
 # The renamed legacy sequence must remain usable and continue from its preserved

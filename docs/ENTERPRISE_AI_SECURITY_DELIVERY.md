@@ -58,7 +58,50 @@ The prototype is intended to demonstrate enterprise AI inventory, governance, id
 
 Agent-specific controls can integrate with this system where useful. They are one connector among enterprise AI applications, not the product's central identity.
 
-## Stage status at the last independently checked snapshot
+## Current release-assurance snapshot — 24 December 2026
+
+This snapshot supersedes the dated 13 December stage status below. The
+current repository and production observations are recorded in issue
+[#250](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/issues/250)
+and the current Railway runbook.
+
+- Main and all four production service deployment SHAs match at
+  `b6c2e52c6a4d2921135882814e359f2b92276ee9`.
+- Main's five workflow groups and 12 required contexts pass. The strict
+  seven-image vulnerability/SBOM gate passes on current main.
+- The tenant-context post-deployment log window is clean, but is not a
+  long-duration reliability certification.
+- OPA authenticated TLS/token source configuration is present; live
+  Production token acceptance and Auth0 Production settings are not verified.
+- Migration runner is in direct guarded runtime-audit mode and has no
+  backup-storage variable-name prefixes. Dedicated migration principal
+  evidence remains incomplete.
+- Backup runner still uses the generic `DATABASE_URL` in normal backup
+  mode. Dedicated `paca_backup` principal evidence is absent; draft PR
+  [#259](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/pull/259)
+  proposes a fail-closed source correction but requires DBA and authorized
+  Railway configuration prerequisites before merge/deployment.
+- The S3 backup bucket lists 45 encrypted archives and 44 encrypted
+  evidence sidecars. The latest 23 December 20:33 UTC archive has a paired
+  sidecar. The deployed code writes that sidecar only after isolated restore
+  and snapshot-consistent logical-data fingerprint verification; the
+  encrypted sidecar payload was not decrypted during this audit. One
+  8 December archive remains without a sidecar and requires non-destructive
+  reconciliation. PostgreSQL PITR and native scheduled volume backups are
+  disabled/absent.
+- Railway native monitors and project webhooks are absent. Alert delivery
+  is not verified.
+- Main ruleset requires 12 status checks but zero approving reviews.
+  Independent security approval is not enforced.
+- No independent external host-bypass assessment has been commissioned or
+  completed. CI and local container demonstrations are not substitutes.
+
+The product remains an engineering prototype. Do not claim production
+acceptance, standards certification, universal host mediation, complete
+prompt-injection prevention or comparative superiority from the current
+evidence.
+
+## Historical stage status — 13 December 2026 (superseded)
 
 The supplied six-stage description is a target specification, not current state. On the checked 13 December 2026 snapshot, PR #171 had 17 successful checks and remained draft with no submitted reviews. Railway still had a 16-change staged patch. The API was in maintenance mode. The deployed OPA used an older unauthenticated HTTP configuration. The migration runner had completed a read-only preflight. An encrypted application-level backup restored successfully, but the captured databases contained zero and one rows respectively. The live routine and legacy-consumer reviews, production identity and OPA configuration, dedicated backup service, hosted business end-to-end verification and matched release remained incomplete.
 
