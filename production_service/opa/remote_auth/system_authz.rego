@@ -3,7 +3,7 @@ package system.authz
 import rego.v1
 
 # OPA's administrative API authorization hook. Default-deny every API request.
-# input.identity is populated by OPA's --authentication=token handler.
+# input.identity is populated by OPA's selected authentication handler.
 default allow := false
 
 verified_claims := claims if {
@@ -62,6 +62,7 @@ audience_matches(claims) if {
 }
 
 allow if {
+    object.get(data.paca_opa_auth, "mode", "token") == "token"
     input.method == "POST"
     input.path == ["v1", "data", "paca", "authz", "decision"]
     claims := verified_claims
@@ -70,4 +71,13 @@ allow if {
     claims.sub == sprintf("%s@clients", [data.paca_opa_auth.client_id])
     is_string(claims.scope)
     data.paca_opa_auth.required_scope in split(claims.scope, " ")
+}
+
+# Certificate identities are supplied by the TLS handshake, never request JSON.
+# The client CA must be dedicated to this gateway/environment.
+allow if {
+    data.paca_opa_auth.mode == "mtls"
+    input.identity == "CN=paca-api"
+    input.method == "POST"
+    input.path == ["v1", "data", "paca", "authz", "decision"]
 }

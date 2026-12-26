@@ -56,6 +56,8 @@ opa = OPAClient(
     bearer_token=settings.opa_bearer_token,
     token_provider=opa_token_provider,
     tls_ca_pem=settings.opa_tls_ca_pem,
+    tls_client_cert_pem_b64=settings.opa_tls_client_cert_pem_b64,
+    tls_client_key_pem_b64=settings.opa_tls_client_key_pem_b64,
 )
 authenticator = JWTAuthenticator(
     settings.jwt_issuer,
