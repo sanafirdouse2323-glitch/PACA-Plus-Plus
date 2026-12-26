@@ -19,7 +19,7 @@ The incident review identifies two gaps a tool-call gate alone does not cover: r
 - Denies HTTP(S) links unless their host is explicitly allowlisted.
 - Denies common credential patterns and configured sensitive values.
 - Checks output type, Unicode validity and size.
-- Enforces retrieval provenance and document/character budgets.
+- Enforces retrieval provenance, candidate count/raw-character budgets and separate model-context document/character budgets.
 
 ## Limits that must remain explicit
 
@@ -54,6 +54,17 @@ Reissue documents at trusted ingestion before switching a pipeline. Scoped
 and unscoped formats reject one another. Never retry with an unscoped verifier.
 Keep keys separate across trust domains. A holder of a signing key can issue
 documents for any scope using that key.
+
+The direct gate and guarded runtime share a candidate admission limit (200
+candidate documents and 1,000,000 cumulative Python string characters by
+default, including rejected candidates). Trusted hosts can set lower or
+higher limits explicitly; these are separate from the included-document
+and model-context budgets. Exceeding a candidate limit rejects the entire
+retrieval with a fixed reason and no partial result or model call. The
+runtime enforces the same limit while collecting a provider iterator, before
+hashing document contents. This cannot bound work already performed by a
+provider before it returns/yields; upstream pagination, deadlines, byte
+limits and network isolation remain necessary.
 
 This filters candidates before model context construction. The host still
 needs to authorize the requesting principal, constrain the upstream query,

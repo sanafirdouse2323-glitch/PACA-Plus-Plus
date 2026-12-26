@@ -237,6 +237,27 @@ class GuardedAgentRuntimeTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, "retrieval_candidate_budget_exceeded")
         self.assertEqual(called, [])
 
+    def test_raw_retrieval_character_budget_stops_provider_before_model(self):
+        called = []
+        consumed = []
+        document = self.authority.issue("private-candidate", "web", "123456")
+        def candidates(query):
+            for _ in range(4):
+                consumed.append(True)
+                yield document
+        runtime = self.runtime(
+            lambda context, tools: called.append(True) or ModelTurn(final_text="never"),
+            retrieve_candidates=candidates,
+            max_candidate_characters=10,
+        )
+        with self.assertRaises(AgentRuntimeError) as caught:
+            runtime.run("Hello.")
+        self.assertEqual(caught.exception.code, "retrieval_candidate_character_budget_exceeded")
+        self.assertEqual(len(consumed), 2)
+        self.assertEqual(called, [])
+        self.assertEqual(self.effects, [])
+        self.assertNotIn("private-candidate", str(caught.exception))
+
     def test_invalid_model_tool_arguments_are_rejected_before_effect(self):
         runtime = self.runtime(lambda context, tools: ModelTurn(
             tool_call=ModelToolCall("search", ["not", "an", "object"])
