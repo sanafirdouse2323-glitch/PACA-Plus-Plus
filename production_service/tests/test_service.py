@@ -3999,6 +3999,82 @@ def test_policy_activated_during_adapter_call_controls_output_release():
     assert "latest-output@example.test" not in repr(output_events)
 
 
+def test_replayed_effect_is_rechecked_against_current_output_policy():
+    class ReplayPolicyStore(FakeStore):
+        def __init__(self, revised_action: str) -> None:
+            super().__init__()
+            self.revised_action = revised_action
+            self.replay_claimed = False
+
+        def claim_execution(self, **kwargs: Any) -> ClaimResult:
+            claim = super().claim_execution(**kwargs)
+            if claim.disposition == "replayed_success":
+                self.replay_claimed = True
+            return claim
+
+        def fetch_active_ai_application_policy(
+            self, tenant_id: str, principal_id: str, application_id: str
+        ) -> dict[str, Any] | None:
+            policy = super().fetch_active_ai_application_policy(
+                tenant_id, principal_id, application_id
+            )
+            if not self.replay_claimed or policy is None:
+                return policy
+            if self.revised_action == "unavailable":
+                return None
+            definition = enterprise_policy_definition(output_email=self.revised_action)
+            return {
+                **policy,
+                "version_number": 2,
+                "definition": definition,
+                "definition_digest": policy_definition_digest(definition),
+            }
+
+    class EmailAdapter(RecordingAdapter):
+        def execute(self, request: Any) -> dict[str, Any]:
+            self.requests.append(request)
+            return {"content": "Contact replay@example.test"}
+
+    for revised_action, expected_status in (("block", 403), ("redact", 200), ("unavailable", 503)):
+        adapter = EmailAdapter()
+        store = ReplayPolicyStore(revised_action)
+        app, store, _, _ = make_client(
+            store=store, adapter=adapter,
+            enforce_ai_application_registry=True,
+            enforce_enterprise_policy=True,
+        )
+        with TestClient(app) as client:
+            application = register_test_application(client)
+            approved = review_test_application(
+                client, application["application_id"], "approved", "signed-by-security"
+            )
+            assert approved.status_code == 200
+            activate_test_policy(
+                client, application["application_id"],
+                enterprise_policy_definition(output_email="allow"),
+            )
+            permit = authorize(client)
+            first = execute(client, permit["permit_id"], idempotency_key="replay-output-policy")
+            assert first.status_code == 200
+            assert "replay@example.test" in first.text
+            replay = execute(client, permit["permit_id"], idempotency_key="replay-output-policy")
+        assert store.replay_claimed
+        assert replay.status_code == expected_status, (revised_action, replay.text)
+        assert "replay@example.test" not in replay.text
+        assert len(adapter.requests) == 1
+        if revised_action == "redact":
+            assert replay.json()["idempotent_replay"] is True
+        if revised_action != "unavailable":
+            output_events = [
+                event for event in store.audit_events
+                if event["event_type"] == "data_protection_evaluated"
+                and event["details"]["channel"] == "output"
+            ]
+            assert output_events[-1]["details"]["version_number"] == 2
+            assert output_events[-1]["details"]["outcome"] == revised_action
+            assert "replay@example.test" not in repr(output_events)
+
+
 class BlockedOutputAdapter(RecordingAdapter):
     def execute(self, request: Any) -> dict[str, Any]:
         self.requests.append(request)

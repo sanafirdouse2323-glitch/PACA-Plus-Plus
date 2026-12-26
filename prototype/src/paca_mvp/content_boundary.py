@@ -69,6 +69,7 @@ class ProvenanceAuthority:
             if not isinstance(trust, str) or trust not in TRUST_LEVELS:
                 raise ContentBoundaryError("configured source trust level is invalid")
             configured[source] = trust
+        self._prefix = b""  # Preserve the original unscoped document format.
         self._key = bytes(key)
         self._source_trust_levels = configured
 
@@ -94,9 +95,8 @@ class ProvenanceAuthority:
         except UnicodeEncodeError as exc:
             raise ContentBoundaryError("document contains invalid Unicode") from exc
 
-    @staticmethod
-    def _payload(document_id: str, source: str, trust: str, content_sha256: str) -> bytes:
-        return json.dumps(
+    def _payload(self, document_id: str, source: str, trust: str, content_sha256: str) -> bytes:
+        return self._prefix + json.dumps(
             [document_id, source, trust, content_sha256],
             ensure_ascii=False, separators=(",", ":"),
         ).encode("utf-8")
@@ -138,6 +138,33 @@ class ProvenanceAuthority:
         except (ContentBoundaryError, TypeError, ValueError, UnicodeEncodeError):
             return False
 
+
+class ScopedProvenanceAuthority(ProvenanceAuthority):
+    """Bind documents to one host-selected tenant and application.
+
+    Both identifiers come from trusted configuration or an authorized host
+    context. Never select a verifier from candidate metadata or model input.
+    """
+
+    def __init__(
+        self,
+        key: bytes,
+        source_trust_levels: Mapping[str, str],
+        *,
+        tenant_id: str,
+        application_id: str,
+    ):
+        super().__init__(key, source_trust_levels)
+        for value in (tenant_id, application_id):
+            if type(value) is not str or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}", value):
+                raise ContentBoundaryError("invalid retrieval scope identifier")
+        # A versioned prefix separates scoped documents from legacy JSON arrays.
+        # Encode the pair structurally so different boundaries cannot alias.
+        self._prefix = b"PACA-retrieval-v1\x00" + json.dumps(
+            [tenant_id, application_id], separators=(",", ":")
+        ).encode("ascii") + b"\x00"
+
+
 @dataclass(frozen=True)
 class RetrievalResult:
     included: tuple[ProvenancedDocument, ...]
@@ -172,7 +199,9 @@ def filter_retrieval(
         if not isinstance(doc, ProvenancedDocument):
             raise ContentBoundaryError("retrieval input must contain ProvenancedDocument values")
         if not authority.verify(doc):
-            excluded.append((getattr(doc, "document_id", "<invalid>"), "invalid_provenance_signature"))
+            # A rejected candidate may belong to another tenant. Even its
+            # identifier is unverified and must stay out of the runtime result.
+            excluded.append(("<invalid>", "invalid_provenance_signature"))
             continue
         if doc.trust not in allowed_trust_levels:
             excluded.append((doc.document_id, "trust_level_not_allowed"))

@@ -450,3 +450,19 @@ test_denies_delegated_actor_claims_even_with_valid_signature if {
             with io.jwt.verify_rs256 as mock_verify
     }
 }
+
+test_mtls_allows_only_exact_gateway_identity_on_decision_post if {
+    authz.allow with input as {"identity": "CN=paca-api", "method": "POST", "path": ["v1", "data", "paca", "authz", "decision"]} with data.paca_opa_auth as {"mode": "mtls"}
+}
+
+test_mtls_rejects_wrong_identity_and_path if {
+    every request in [
+        {"identity": "CN=other-service", "method": "POST", "path": ["v1", "data", "paca", "authz", "decision"]},
+        {"identity": "CN=paca-api", "method": "GET", "path": ["v1", "data", "paca", "authz", "decision"]},
+        {"identity": "CN=paca-api", "method": "POST", "path": ["v1", "query"]},
+        {"identity": "valid-token", "method": "POST", "path": ["v1", "data", "paca", "authz", "decision"]},
+        {"method": "POST", "path": ["v1", "data", "paca", "authz", "decision"]},
+    ] {
+        not authz.allow with input as request with data.paca_opa_auth as {"mode": "mtls"}
+    }
+}

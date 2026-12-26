@@ -36,8 +36,11 @@ _DETECTOR_CLASSIFICATION = {
 }
 _ACTION_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.:-]{0,127}$")
 
+# Leave sentence-ending dots outside the redaction span, including an
+# NFKC-expanded ellipsis. Reject a prefix if the token continues after dots.
 _EMAIL = re.compile(
-    r"(?<![A-Z0-9._%+-])[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}(?![A-Z0-9._%+-])",
+    r"(?<![A-Z0-9._%+-])[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}"
+    r"(?!\.*[A-Z0-9_%+-])",
     re.IGNORECASE,
 )
 _PHONE = re.compile(r"(?<!\w)(?:\+?\d[\d\s().-]{7,}\d)(?!\w)")

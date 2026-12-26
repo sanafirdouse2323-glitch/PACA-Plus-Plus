@@ -34,16 +34,43 @@ The incident review identifies two gaps a tool-call gate alone does not cover: r
 - Planning/SMT verification remains a separate hypothesis. No solver or formal proof is implemented here.
 - The separate [inter-agent message boundary](INTER_AGENT_BOUNDARY.md) validates host-authenticated sender/recipient routes and keeps accepted messages explicitly untrusted. It does not authenticate the transport, grant capabilities, or semantically detect cross-agent prompt injection; those remain separate responsibilities/gaps.
 
+## Tenant and application isolation
+
+Use `ScopedProvenanceAuthority` for shared retrieval infrastructure. Trusted
+ingestion and the authorized host must agree on tenant and application IDs.
+Use case-sensitive ASCII letters, digits, dots, underscores and hyphens, with
+a letter or digit first and at most 96 characters. Derive the pair from trusted
+configuration or verified request context. Never let the query, model or a
+candidate document select the authority. Keep a separate pipeline per scope.
+
+The signed payload includes the scope. A document from another scope fails
+verification even when source names and document IDs coincide. All failed
+verification results use `<invalid>` in place of the unverified document ID.
+Accepted text remains untrusted model input. Existing source policy and
+retrieval budgets still apply.
+
+The original `ProvenanceAuthority` remains unscoped for existing integrations.
+Reissue documents at trusted ingestion before switching a pipeline. Scoped
+and unscoped formats reject one another. Never retry with an unscoped verifier.
+Keep keys separate across trust domains. A holder of a signing key can issue
+documents for any scope using that key.
+
+This filters candidates before model context construction. The host still
+needs to authorize the requesting principal, constrain the upstream query,
+partition caches and enforce document-level permissions and revocation.
+
 ## Minimal integration pattern
 
 ```python
-from paca_mvp.content_boundary import OutputBoundary, ProvenanceAuthority, filter_retrieval
+from paca_mvp.content_boundary import OutputBoundary, ScopedProvenanceAuthority, filter_retrieval
 
 # Illustrative only: load a unique random key (at least 32 bytes) from a secret manager.
 # Only trusted ingestion code should receive the authority that can issue provenance.
-authority = ProvenanceAuthority(
+authority = ScopedProvenanceAuthority(
     provenance_key_from_secret_manager,
     source_trust_levels={"internal-kb": "trusted", "web": "untrusted"},
+    tenant_id=authorized_tenant_id,
+    application_id=authorized_application_id,
 )
 document = authority.issue("doc-123", "internal-kb", "approved text")
 retrieval = filter_retrieval(candidate_documents, authority=authority)
