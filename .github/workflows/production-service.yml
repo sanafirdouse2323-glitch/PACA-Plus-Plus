@@ -158,9 +158,12 @@ jobs:
                   assert b.fingerprint_database_url(url)["row_count"] == 2
               finally:
                   server("pg_ctl", "-D", data, "-m", "fast", "-w", "stop")
+              original = (root / "globals.sql").read_bytes()
+              assert b"GRANTED BY" in original
               started = time.monotonic()
               result = b.restore_test(root, {"format":"paca-postgresql-prototype-backup-v2",
                                              "bootstrap_role":"fixture", "databases":[item]})["restored_databases"][0]
+              assert (root / "globals.sql").read_bytes() == original
               assert result["data_integrity_verified"] and result["row_count"] == 1
               print("Isolated logical restore seconds", round(time.monotonic() - started, 3))
           PY

@@ -37,6 +37,24 @@ class IdentityPreflightTests(unittest.TestCase):
         self.assertEqual(compare(self.settings, **self.args),
                          ["opa_audience", "opa_scope", "enterprise_policy"])
 
+    def test_explicit_mtls_mode_checks_internal_boundary_without_oauth(self):
+        self.settings.opa_oauth_audience = None
+        self.settings.opa_oauth_client_id = None
+        self.settings.opa_oauth_token_url = None
+        self.settings.opa_oauth_scope = None
+        self.settings.opa_tls_client_cert_pem_b64 = "synthetic-cert"
+        self.settings.opa_tls_client_key_pem_b64 = "synthetic-key"
+        self.args.update(opa_mode="mtls", opa_audience=None, client_id=None)
+        self.assertEqual(compare(self.settings, **self.args), [])
+        # No silent switch to mTLS: default OAuth still fails.
+        self.assertIn("opa_audience", compare(self.settings, **{**self.args, "opa_mode": "oauth"}))
+        self.settings.opa_tls_client_key_pem_b64 = None
+        self.settings.opa_bearer_token = "synthetic-bearer"
+        self.args["client_id"] = "unexpected"
+        self.assertEqual(compare(self.settings, **self.args), [
+            "opa_oauth_review_inputs_absent", "opa_oauth_and_bearer_disabled", "opa_client_identity"
+        ])
+
     def test_errors_do_not_print_settings(self):
         argv = ["check"]
         for key, value in self.args.items():

@@ -18,7 +18,7 @@ The client negotiates MCP 2025-11-25, 2025-06-18 or 2025-03-26. Only paca_read i
 
 ## Railway API and Auth0 preflight
 
-Inside the API image with its normal settings, compare against public values independently verified in the Auth0 dashboard. The client ID here belongs to the dedicated OPA client. Never provide its secret on the command line.
+Inside the API image with its normal settings, compare against public values independently verified in the Auth0 dashboard. In OAuth mode, the client ID here belongs to the dedicated OPA client. Never provide its secret on the command line.
 
 ```sh
 python -m paca_service.auth0_preflight \
@@ -26,6 +26,14 @@ python -m paca_service.auth0_preflight \
   --audience "$REVIEWED_GATEWAY_AUDIENCE" \
   --opa-audience "$REVIEWED_OPA_AUDIENCE" --client-id "$REVIEWED_OPA_CLIENT_ID"
 ```
+
+When the reviewed private API-to-OPA mTLS release is installed, explicitly select that transport. Do not pass OPA OAuth review inputs in mTLS mode:
+```sh
+python -m paca_service.auth0_preflight \
+  --issuer "$REVIEWED_ISSUER" --profile auth0 \
+  --audience "$REVIEWED_GATEWAY_AUDIENCE" --opa-mode mtls
+```
+This verifies the configured client certificate/key and CA presence, rejects retained OPA OAuth or bearer settings, and retains all inbound Auth0 and enforcement checks. It makes no handshake or token request. The prior OAuth invocation remains the default.
 
 Use rfc9068 only for a main API actually configured for that profile. This checks the prototype's single issuer, conventional Auth0 JWKS and token endpoints, private TLS, registry and policy settings offline. A zero exit does not validate tokens, grants, MFA, certificate rotation or tenant membership. Validate these in an isolated deployment using [the release checklist](../production_service/INTEGRATED_RELEASE_GATE.md) and the existing `python production_service/paca_deploy.py verify --enterprise` procedure with synthetic identities.
 
