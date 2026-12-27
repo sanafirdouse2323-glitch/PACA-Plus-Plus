@@ -3,7 +3,10 @@ from __future__ import annotations
 import unittest
 
 from paca_mvp.agent_boundary import AgentBoundaryError, AgentToolBoundary, AgentToolResult, ArgumentSpec, ToolSpec
-from paca_mvp.content_boundary import GuardedAgentPipeline, OutputBlocked, OutputBoundary, ProvenanceAuthority
+from paca_mvp.content_boundary import (
+    GuardedAgentPipeline, OutputBlocked, OutputBoundary, ProvenanceAuthority,
+    ScopedProvenanceAuthority,
+)
 from paca_mvp.agent_runtime import (
     AgentRuntimeError, AuthenticatedInterAgentEnvelope, GuardedAgentRuntime,
     ModelToolCall, ModelTurn,
@@ -155,6 +158,42 @@ class GuardedAgentRuntimeTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, "invalid_call_id")
         self.assertEqual(len(self.effects), 1)
 
+    def test_scoped_retrieval_keeps_foreign_text_and_ids_out_of_model_and_result(self):
+        def authority(tenant, application):
+            return ScopedProvenanceAuthority(
+                b"synthetic-runtime-fixture-key-only", {"kb": "trusted"},
+                tenant_id=tenant, application_id=application,
+            )
+
+        local = authority("tenant-a", "app-a")
+        pipeline = GuardedAgentPipeline(
+            provenance_authority=local, tool_boundary=self.boundary, output_boundary=OutputBoundary()
+        )
+        candidates = [
+            authority("tenant-b", "app-a").issue("foreign-id", "kb", "foreign record"),
+            authority("tenant-a", "app-b").issue("other-id", "kb", "other record"),
+            local.issue("local-id", "kb", "permitted record"),
+        ]
+        contexts = []
+
+        def generate(context, tools):
+            contexts.append(context)
+            return ModelTurn(final_text="Done.")
+
+        result = self.runtime(
+            generate, pipeline=pipeline, retrieve_candidates=lambda _: candidates,
+            max_retrieval_documents=1,
+        ).run("Summarize")
+        retrieved = [item for item in contexts[0] if item.kind == "retrieved_document"]
+        self.assertEqual(len(retrieved), 1)
+        self.assertEqual(retrieved[0].trust, "untrusted_retrieved_content")
+        self.assertIn("permitted record", retrieved[0].content)
+        self.assertEqual(result.retrieved_document_ids, ("local-id",))
+        self.assertEqual(result.excluded_documents, (("<invalid>", "invalid_provenance_signature"),) * 2)
+        for marker in ("foreign-id", "other-id", "foreign record", "other record"):
+            self.assertNotIn(marker, repr((contexts, result)))
+        self.assertEqual(self.effects, [])
+
     def test_retrieval_failure_prevents_model_call(self):
         called = []
         runtime = self.runtime(
@@ -197,6 +236,27 @@ class GuardedAgentRuntimeTests(unittest.TestCase):
             runtime.run("Hello.")
         self.assertEqual(caught.exception.code, "retrieval_candidate_budget_exceeded")
         self.assertEqual(called, [])
+
+    def test_raw_retrieval_character_budget_stops_provider_before_model(self):
+        called = []
+        consumed = []
+        document = self.authority.issue("private-candidate", "web", "123456")
+        def candidates(query):
+            for _ in range(4):
+                consumed.append(True)
+                yield document
+        runtime = self.runtime(
+            lambda context, tools: called.append(True) or ModelTurn(final_text="never"),
+            retrieve_candidates=candidates,
+            max_candidate_characters=10,
+        )
+        with self.assertRaises(AgentRuntimeError) as caught:
+            runtime.run("Hello.")
+        self.assertEqual(caught.exception.code, "retrieval_candidate_character_budget_exceeded")
+        self.assertEqual(len(consumed), 2)
+        self.assertEqual(called, [])
+        self.assertEqual(self.effects, [])
+        self.assertNotIn("private-candidate", str(caught.exception))
 
     def test_invalid_model_tool_arguments_are_rejected_before_effect(self):
         runtime = self.runtime(lambda context, tools: ModelTurn(

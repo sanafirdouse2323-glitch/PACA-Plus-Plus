@@ -9,12 +9,14 @@ from dataclasses import dataclass
 from hashlib import sha256
 import hmac
 import json
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Iterable, Iterator, Mapping, Sequence
 from urllib.parse import urlsplit
 import html
 import re
 
 TRUST_LEVELS = frozenset({"trusted", "internal", "untrusted", "unknown"})
+DEFAULT_MAX_CANDIDATE_DOCUMENTS = 200
+DEFAULT_MAX_CANDIDATE_CHARACTERS = 1_000_000
 _URL_RE = re.compile(r"https?://[^\s<>]+", re.IGNORECASE)
 _MD_IMAGE_RE = re.compile(r"!\s*\[[^\]]*\]\s*(?:\([^)]*\)|\[[^]]*\])?", re.IGNORECASE)
 _HTML_TAG_RE = re.compile(r"(?is)<\s*/?\s*[a-z][^>]*>")
@@ -31,6 +33,14 @@ _SECRET_PATTERNS = (
 
 class ContentBoundaryError(ValueError):
     """A content item or output failed a deterministic boundary check."""
+
+
+class RetrievalBudgetExceeded(ContentBoundaryError):
+    """Candidate admission exceeded a host-configured work limit."""
+
+    def __init__(self, code: str):
+        self.code = code
+        super().__init__(code)
 
 
 @dataclass(frozen=True)
@@ -69,6 +79,7 @@ class ProvenanceAuthority:
             if not isinstance(trust, str) or trust not in TRUST_LEVELS:
                 raise ContentBoundaryError("configured source trust level is invalid")
             configured[source] = trust
+        self._prefix = b""  # Preserve the original unscoped document format.
         self._key = bytes(key)
         self._source_trust_levels = configured
 
@@ -94,9 +105,8 @@ class ProvenanceAuthority:
         except UnicodeEncodeError as exc:
             raise ContentBoundaryError("document contains invalid Unicode") from exc
 
-    @staticmethod
-    def _payload(document_id: str, source: str, trust: str, content_sha256: str) -> bytes:
-        return json.dumps(
+    def _payload(self, document_id: str, source: str, trust: str, content_sha256: str) -> bytes:
+        return self._prefix + json.dumps(
             [document_id, source, trust, content_sha256],
             ensure_ascii=False, separators=(",", ":"),
         ).encode("utf-8")
@@ -138,11 +148,61 @@ class ProvenanceAuthority:
         except (ContentBoundaryError, TypeError, ValueError, UnicodeEncodeError):
             return False
 
+
+class ScopedProvenanceAuthority(ProvenanceAuthority):
+    """Bind documents to one host-selected tenant and application.
+
+    Both identifiers come from trusted configuration or an authorized host
+    context. Never select a verifier from candidate metadata or model input.
+    """
+
+    def __init__(
+        self,
+        key: bytes,
+        source_trust_levels: Mapping[str, str],
+        *,
+        tenant_id: str,
+        application_id: str,
+    ):
+        super().__init__(key, source_trust_levels)
+        for value in (tenant_id, application_id):
+            if type(value) is not str or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}", value):
+                raise ContentBoundaryError("invalid retrieval scope identifier")
+        # A versioned prefix separates scoped documents from legacy JSON arrays.
+        # Encode the pair structurally so different boundaries cannot alias.
+        self._prefix = b"PACA-retrieval-v1\x00" + json.dumps(
+            [tenant_id, application_id], separators=(",", ":")
+        ).encode("ascii") + b"\x00"
+
+
 @dataclass(frozen=True)
 class RetrievalResult:
     included: tuple[ProvenancedDocument, ...]
     excluded: tuple[tuple[str, str], ...]
     total_characters: int
+
+
+def _iter_bounded_retrieval_candidates(
+    documents: Iterable[ProvenancedDocument],
+    *,
+    max_candidate_documents: int,
+    max_candidate_characters: int,
+) -> Iterator[ProvenancedDocument]:
+    """Bound input before allocating a candidate list or verifying provenance."""
+    for value in (max_candidate_documents, max_candidate_characters):
+        if type(value) is not int or value < 1:
+            raise ContentBoundaryError("candidate budgets must be positive integers")
+    total = 0
+    for count, document in enumerate(documents, start=1):
+        if count > max_candidate_documents:
+            raise RetrievalBudgetExceeded("retrieval_candidate_budget_exceeded")
+        # Count all string content, including candidates whose signatures or
+        # trust levels will later fail. Never inspect/hash an over-budget item.
+        if isinstance(document, ProvenancedDocument) and isinstance(document.content, str):
+            total += len(document.content)
+            if total > max_candidate_characters:
+                raise RetrievalBudgetExceeded("retrieval_candidate_character_budget_exceeded")
+        yield document
 
 
 def filter_retrieval(
@@ -152,8 +212,10 @@ def filter_retrieval(
     allowed_trust_levels: frozenset[str] = frozenset({"trusted", "internal"}),
     max_documents: int = 20,
     max_total_characters: int = 40_000,
+    max_candidate_documents: int = DEFAULT_MAX_CANDIDATE_DOCUMENTS,
+    max_candidate_characters: int = DEFAULT_MAX_CANDIDATE_CHARACTERS,
 ) -> RetrievalResult:
-    """Apply retrieval-time provenance policy before content enters model context."""
+    """Apply provenance and input/output budgets before content enters model context."""
     if not isinstance(authority, ProvenanceAuthority):
         raise ContentBoundaryError("a trusted ProvenanceAuthority verifier is required")
     if (not isinstance(allowed_trust_levels, (set, frozenset))
@@ -168,11 +230,17 @@ def filter_retrieval(
     included: list[ProvenancedDocument] = []
     excluded: list[tuple[str, str]] = []
     total = 0
-    for doc in documents:
+    for doc in _iter_bounded_retrieval_candidates(
+        documents,
+        max_candidate_documents=max_candidate_documents,
+        max_candidate_characters=max_candidate_characters,
+    ):
         if not isinstance(doc, ProvenancedDocument):
             raise ContentBoundaryError("retrieval input must contain ProvenancedDocument values")
         if not authority.verify(doc):
-            excluded.append((getattr(doc, "document_id", "<invalid>"), "invalid_provenance_signature"))
+            # A rejected candidate may belong to another tenant. Even its
+            # identifier is unverified and must stay out of the runtime result.
+            excluded.append(("<invalid>", "invalid_provenance_signature"))
             continue
         if doc.trust not in allowed_trust_levels:
             excluded.append((doc.document_id, "trust_level_not_allowed"))
@@ -353,6 +421,8 @@ class GuardedAgentPipeline:
         *,
         max_documents: int = 20,
         max_total_characters: int = 40_000,
+        max_candidate_documents: int = DEFAULT_MAX_CANDIDATE_DOCUMENTS,
+        max_candidate_characters: int = DEFAULT_MAX_CANDIDATE_CHARACTERS,
     ) -> RetrievalResult:
         return filter_retrieval(
             documents,
@@ -360,6 +430,8 @@ class GuardedAgentPipeline:
             allowed_trust_levels=self._allowed_trust_levels,
             max_documents=max_documents,
             max_total_characters=max_total_characters,
+            max_candidate_documents=max_candidate_documents,
+            max_candidate_characters=max_candidate_characters,
         )
 
     def invoke_tool(

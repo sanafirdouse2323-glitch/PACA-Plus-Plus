@@ -1,0 +1,26 @@
+name: PACA++ internal mutual TLS checks
+
+on:
+  pull_request:
+    paths:
+      - 'production_service/opa/**'
+      - 'production_service/paca_service/**'
+      - 'production_service/scripts/test_mtls_opa_container.py'
+      - 'production_service/scripts/test_authenticated_opa_container.py'
+      - '.github/workflows/opa-mtls.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  opa-mtls:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+      - name: Build the pinned authenticated OPA image
+        run: docker build --file production_service/opa/Dockerfile.railway-authenticated --tag paca-opa-auth:ci .
+      - name: Verify the dedicated mutual TLS decision boundary
+        run: PYTHONPATH=.:production_service python production_service/scripts/test_mtls_opa_container.py

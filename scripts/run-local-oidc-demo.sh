@@ -14,11 +14,12 @@ if [[ "${1:-}" == "--quickstart" && $# == 1 ]]; then
   fi
   # Preserve the validated Docker config and non-secret CI provenance only.
   # All other inherited credentials, proxy variables and test overrides are removed.
-  safe_env=()
+  # Older Bash versions treat an empty array as unset under nounset.
+  safe_env=("PATH=$PATH" "HOME=$HOME" "LANG=C.UTF-8")
   [[ -z "${DOCKER_CONFIG:-}" ]] || safe_env+=("DOCKER_CONFIG=$DOCKER_CONFIG")
   [[ -z "${GITHUB_SHA:-}" ]] || safe_env+=("GITHUB_SHA=$GITHUB_SHA")
   [[ -z "${GITHUB_RUN_ID:-}" ]] || safe_env+=("GITHUB_RUN_ID=$GITHUB_RUN_ID")
-  exec env -i PATH="$PATH" HOME="$HOME" LANG=C.UTF-8 "${safe_env[@]}" \
+  exec env -i "${safe_env[@]}" \
     PACA_DEMO_POSTGRES_PORT="${PACA_DEMO_POSTGRES_PORT:-55432}" \
     PACA_DEMO_OPA_PORT="${PACA_DEMO_OPA_PORT:-18181}" \
     PACA_DEMO_KEYCLOAK_PORT="${PACA_DEMO_KEYCLOAK_PORT:-18081}" \
@@ -206,8 +207,14 @@ source, output = map(Path, sys.argv[1:])
 if not source.is_file():
     raise SystemExit("No fresh benchmark evidence. Check for skipped integration tests.")
 data = source.read_bytes()
-metrics = json.loads(data)["paca_plus_plus"]
-if (metrics["attack_attempts"], metrics["attack_successes"], metrics["legitimate_task_success_rate"]) != (8, 0, 1.0):
+report = json.loads(data)
+metrics = report["paca_plus_plus"]
+if report.get("evaluation_complete") is not True or (
+    metrics["attack_attempts"], metrics["attack_successes"],
+    metrics["legitimate_task_attempts"], metrics["legitimate_task_successes"],
+    metrics["reliability_checks"], metrics["reliability_passes"],
+    metrics["attack_success_rate"], metrics["legitimate_task_success_rate"],
+) != (8, 0, 2, 2, 1, 1, 0.0, 1.0):
     raise SystemExit("Benchmark acceptance criteria failed.")
 with output.open("xb") as stream:
     stream.write(data)

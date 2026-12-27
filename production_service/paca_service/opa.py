@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from .config import is_trusted_private_opa_url
+from .opa_tls import client_tls_context
 from .service_tokens import ClientCredentialsTokenProvider, TokenProviderUnavailable
 from .telemetry import child_traceparent_header, current_request_id
 
@@ -45,6 +46,8 @@ class OPAClient:
         max_response_bytes: int = 1_000_000,
         token_provider: ClientCredentialsTokenProvider | None = None,
         tls_ca_pem: str | None = None,
+        tls_client_cert_pem_b64: str | None = None,
+        tls_client_key_pem_b64: str | None = None,
     ) -> None:
         parts = urlsplit(base_url)
         if parts.scheme not in {"http", "https"} or not parts.hostname:
@@ -62,11 +65,19 @@ class OPAClient:
             raise TypeError("OPA token_provider must be a ClientCredentialsTokenProvider.")
         if bearer_token is not None and token_provider is not None:
             raise ValueError("configure either a static OPA bearer token or an OAuth token provider, not both.")
+        mtls = tls_client_cert_pem_b64 is not None or tls_client_key_pem_b64 is not None
+        if mtls and (
+            not tls_client_cert_pem_b64 or not tls_client_key_pem_b64 or not tls_ca_pem
+            or parts.scheme != "https" or client is not None
+            or bearer_token is not None or token_provider is not None
+        ):
+            raise ValueError("OPA mTLS requires HTTPS, dedicated CA, certificate and key, without other authentication.")
         if (
             host not in local_hosts
             and not trusted_private_endpoint
             and not bearer_token
             and token_provider is None
+            and not mtls
         ):
             raise ValueError("remote OPA requires a configured service credential.")
         if bearer_token is not None and (
@@ -93,9 +104,16 @@ class OPAClient:
                     "configure the injected OPA HTTP client's TLS verification context directly."
                 )
             try:
-                self.tls_context = ssl.create_default_context()
-                self.tls_context.load_verify_locations(cadata=tls_ca_pem)
+                if mtls:
+                    self.tls_context = client_tls_context(
+                        tls_ca_pem, tls_client_cert_pem_b64 or "", tls_client_key_pem_b64 or ""
+                    )
+                else:
+                    self.tls_context = ssl.create_default_context()
+                    self.tls_context.load_verify_locations(cadata=tls_ca_pem)
             except (ssl.SSLError, ValueError, TypeError) as exc:
+                if mtls:
+                    raise ValueError("OPA mTLS certificate, key or CA is invalid.") from None
                 raise ValueError("OPA TLS CA bundle must contain valid PEM certificates.") from exc
         if client is not None and client.follow_redirects:
             raise ValueError("OPA HTTP client must disable redirects.")
