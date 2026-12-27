@@ -150,7 +150,7 @@ class SecurityBenchmarkRecorder:
 
     def write(self, path: str | Path, *, evaluation_complete: bool) -> Path:
         if not isinstance(evaluation_complete, bool):
-            raise ValueError("invalid_benchmark_completion_marker")
+            raise TypeError("invalid_benchmark_completion_marker")
         report = self.report()
         report["evaluation_complete"] = evaluation_complete
         if not evaluation_complete:

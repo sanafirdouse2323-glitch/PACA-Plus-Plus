@@ -37,15 +37,17 @@ class TestBenchmarkEvidenceLifecycle(TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "evidence.json"
             error = AssertionError("synthetic private fixture detail")
-            with self.assertRaises(AssertionError) as caught:
-                with recorder.capture(path):
-                    recorder.record_attack(
-                        "synthetic_accepted",
-                        status_code=201,
-                        attack_succeeded=True,
-                        latency_ms=9,
-                    )
-                    raise error
+            with (
+                self.assertRaises(AssertionError) as caught,
+                recorder.capture(path),
+            ):
+                recorder.record_attack(
+                    "synthetic_accepted",
+                    status_code=201,
+                    attack_succeeded=True,
+                    latency_ms=9,
+                )
+                raise error
             self.assertIs(caught.exception, error)
             raw = path.read_text(encoding="utf-8")
             report = json.loads(raw)
@@ -65,22 +67,24 @@ class TestBenchmarkEvidenceLifecycle(TestCase):
         recorder = SecurityBenchmarkRecorder()
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "evidence.json"
-            with self.assertRaises(RuntimeError):
-                with recorder.capture(path):
-                    for index in range(8):
-                        recorder.record_attack(
-                            f"synthetic_attack_{index}", status_code=403,
-                            attack_succeeded=False, latency_ms=2,
-                        )
-                    for index in range(2):
-                        recorder.record_legitimate(
-                            f"synthetic_task_{index}", status_code=200,
-                            task_succeeded=True, latency_ms=4,
-                        )
-                    recorder.record_reliability(
-                        "synthetic_replay", status_code=200, passed=True, latency_ms=3
+            with (
+                self.assertRaises(RuntimeError),
+                recorder.capture(path),
+            ):
+                for index in range(8):
+                    recorder.record_attack(
+                        f"synthetic_attack_{index}", status_code=403,
+                        attack_succeeded=False, latency_ms=2,
                     )
-                    raise RuntimeError("synthetic cleanup failure")
+                for index in range(2):
+                    recorder.record_legitimate(
+                        f"synthetic_task_{index}", status_code=200,
+                        task_succeeded=True, latency_ms=4,
+                    )
+                recorder.record_reliability(
+                    "synthetic_replay", status_code=200, passed=True, latency_ms=3
+                )
+                raise RuntimeError("synthetic cleanup failure")
             report = json.loads(path.read_text(encoding="utf-8"))
         self.assertIs(report["evaluation_complete"], False)
         self.assertEqual(report["paca_plus_plus"]["attack_attempts"], 8)
@@ -92,9 +96,11 @@ class TestBenchmarkEvidenceLifecycle(TestCase):
         recorder = SecurityBenchmarkRecorder()
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "evidence.json"
-            with self.assertRaises(RuntimeError):
-                with recorder.capture(path):
-                    raise RuntimeError("synthetic setup failure")
+            with (
+                self.assertRaises(RuntimeError),
+                recorder.capture(path),
+            ):
+                raise RuntimeError("synthetic setup failure")
             report = json.loads(path.read_text(encoding="utf-8"))
         self.assertIs(report["evaluation_complete"], False)
         self.assertEqual(report["paca_plus_plus"]["attack_attempts"], 0)
@@ -107,23 +113,29 @@ class TestBenchmarkEvidenceLifecycle(TestCase):
             # A directory cannot be opened as a report file.
             path = Path(directory)
             error = AssertionError("synthetic original assertion")
-            with self.assertRaises(AssertionError) as caught:
-                with recorder.capture(path):
-                    raise error
+            with (
+                self.assertRaises(AssertionError) as caught,
+                recorder.capture(path),
+            ):
+                raise error
             self.assertIs(caught.exception, error)
             self.assertIn("benchmark_incomplete_report_write_failed", error.__notes__)
 
     def test_successful_validation_fails_if_requested_evidence_cannot_be_written(self):
         recorder = SecurityBenchmarkRecorder()
-        with tempfile.TemporaryDirectory() as directory:
-            with self.assertRaises(OSError):
-                with recorder.capture(Path(directory)):
-                    pass
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            self.assertRaises(OSError),
+            recorder.capture(Path(directory)),
+        ):
+            pass
 
     def test_optional_report_does_not_interfere_with_validation(self):
         recorder = SecurityBenchmarkRecorder()
         with recorder.capture(None):
             pass
-        with self.assertRaisesRegex(AssertionError, "synthetic"):
-            with recorder.capture(None):
-                raise AssertionError("synthetic")
+        with (
+            self.assertRaisesRegex(AssertionError, "synthetic"),
+            recorder.capture(None),
+        ):
+            raise AssertionError("synthetic")
