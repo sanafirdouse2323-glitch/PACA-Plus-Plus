@@ -2,12 +2,16 @@
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import sys
 from datetime import UTC, datetime
 from typing import Any, BinaryIO, TextIO
 
 MAX_LINE = 1_048_576
+# Match the maximum canonical exporter batch size; bound total parsing work.
+MAX_BATCH_RECORDS = 10_000
+MAX_BATCH_BYTES = 64 * 1024 * 1024
 KNOWN = frozenset({
     "ai_application_registered", "ai_application_status_changed",
     "authorization_denied", "workload_authorization_denied", "permit_issued",
@@ -58,16 +62,31 @@ def project(event: dict[str, Any], tenant: str) -> dict[str, Any]:
 
 
 def convert(source: BinaryIO, sink: TextIO, tenant: str) -> int:
+    """Validate a bounded batch before publishing any sanitized projection.
+
+    Malformed or mixed-tenant input cannot publish an otherwise valid prefix.
+    Sink I/O errors still require the caller to discard the destination batch.
+    """
     count = 0
-    while raw := source.readline(MAX_LINE + 1):
-        if len(raw) > MAX_LINE:
-            raise ValueError("oversized_record")
-        event = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique,
-                           parse_constant=_reject_constant)
-        print(json.dumps(project(event, tenant), separators=(",", ":")), file=sink)
-        count += 1
-    if not count:
-        raise ValueError("empty_feed")
+    total = 0
+    with io.StringIO() as staged:
+        while raw := source.readline(MAX_LINE + 1):
+            if len(raw) > MAX_LINE:
+                raise ValueError("oversized_record")
+            total += len(raw)
+            if count >= MAX_BATCH_RECORDS or total > MAX_BATCH_BYTES:
+                raise ValueError("oversized_batch")
+            event = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique,
+                               parse_constant=_reject_constant)
+            # Stage only the bounded, sanitized projection, never raw evidence.
+            print(json.dumps(project(event, tenant), separators=(",", ":")), file=staged)
+            count += 1
+        if not count:
+            raise ValueError("empty_feed")
+        payload = staged.getvalue()
+        if sink.write(payload) != len(payload):
+            raise OSError("incomplete_output")
+        sink.flush()
     return count
 
 

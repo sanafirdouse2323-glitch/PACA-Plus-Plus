@@ -207,8 +207,14 @@ source, output = map(Path, sys.argv[1:])
 if not source.is_file():
     raise SystemExit("No fresh benchmark evidence. Check for skipped integration tests.")
 data = source.read_bytes()
-metrics = json.loads(data)["paca_plus_plus"]
-if (metrics["attack_attempts"], metrics["attack_successes"], metrics["legitimate_task_success_rate"]) != (8, 0, 1.0):
+report = json.loads(data)
+metrics = report["paca_plus_plus"]
+if report.get("evaluation_complete") is not True or (
+    metrics["attack_attempts"], metrics["attack_successes"],
+    metrics["legitimate_task_attempts"], metrics["legitimate_task_successes"],
+    metrics["reliability_checks"], metrics["reliability_passes"],
+    metrics["attack_success_rate"], metrics["legitimate_task_success_rate"],
+) != (8, 0, 2, 2, 1, 1, 0.0, 1.0):
     raise SystemExit("Benchmark acceptance criteria failed.")
 with output.open("xb") as stream:
     stream.write(data)

@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import math
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -146,11 +148,49 @@ class SecurityBenchmarkRecorder:
             ),
         }
 
-    def write(self, path: str | Path) -> Path:
+    def write(self, path: str | Path, *, evaluation_complete: bool) -> Path:
+        if not isinstance(evaluation_complete, bool):
+            raise ValueError("invalid_benchmark_completion_marker")
+        report = self.report()
+        report["evaluation_complete"] = evaluation_complete
+        if not evaluation_complete:
+            # Partial observations are useful for diagnosis, but are not a
+            # completed security/utility measurement.
+            for metric in (
+                "attack_success_rate", "legitimate_task_success_rate",
+                "latency_ms_p50", "latency_ms_p95",
+            ):
+                report["paca_plus_plus"][metric] = None
+            report["interpretation_limit"] += (
+                " The integration did not complete successfully; counts and "
+                "observations are partial, and aggregate rates and latencies are suppressed."
+            )
         target = Path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(
-            json.dumps(self.report(), sort_keys=True, indent=2, allow_nan=False) + "\n",
+            json.dumps(report, sort_keys=True, indent=2, allow_nan=False) + "\n",
             encoding="utf-8",
         )
         return target
+
+    @contextmanager
+    def capture(self, path: str | Path | None) -> Iterator[None]:
+        """Publish diagnostic observations on failure without changing test outcomes.
+
+        Only the enclosing validation returning normally marks evidence complete.
+        Do not serialize exception messages, response bodies, or fixture contents.
+        """
+        try:
+            yield
+        except BaseException as error:
+            if path:
+                try:
+                    self.write(path, evaluation_complete=False)
+                except (OSError, ValueError, TypeError):
+                    # Preserve the original validation failure and attach only a
+                    # fixed diagnostic code if recording also fails.
+                    error.add_note("benchmark_incomplete_report_write_failed")
+            raise
+        else:
+            if path:
+                self.write(path, evaluation_complete=True)
