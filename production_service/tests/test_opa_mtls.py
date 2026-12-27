@@ -168,6 +168,7 @@ class OpaMutualTlsTests(unittest.TestCase):
 
         with HTTPServer(("127.0.0.1", 0), Handler) as server:
             tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            tls.minimum_version = ssl.TLSVersion.TLSv1_2
             tls.load_cert_chain(self.root / "server.crt", self.root / "server.key")
             tls.load_verify_locations(cafile=str(self.root / "client-ca.crt"))
             tls.verify_mode = ssl.CERT_REQUIRED
