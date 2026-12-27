@@ -152,9 +152,20 @@ def _decode_pem(name: str, value: str, expected_header: str) -> bytes:
 
 def prepare_runtime(env: dict[str, str], bundle_dir: pathlib.Path, runtime_dir: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path, pathlib.Path]:
     raw_config = env.get("PACA_OPA_AUTH_CONFIG_JSON", "")
-    if not raw_config:
-        raise StartupConfigurationError("PACA_OPA_AUTH_CONFIG_JSON_required")
-    auth_config = validate_auth_config(raw_config)
+    auth_mode = env.get("PACA_OPA_AUTH_MODE", "token")
+    client_ca_b64 = env.get("PACA_OPA_CLIENT_CA_PEM_B64", "")
+    if auth_mode == "token":
+        if client_ca_b64:
+            raise StartupConfigurationError("OPA_token_mode_rejects_client_CA")
+        if not raw_config:
+            raise StartupConfigurationError("PACA_OPA_AUTH_CONFIG_JSON_required")
+        auth_config = validate_auth_config(raw_config)
+    elif auth_mode == "mtls":
+        if raw_config or not client_ca_b64:
+            raise StartupConfigurationError("OPA_mtls_requires_client_CA_without_JWT_configuration")
+        auth_config = {"mode": "mtls"}
+    else:
+        raise StartupConfigurationError("OPA_auth_mode_invalid")
     cert_b64 = env.get("PACA_OPA_TLS_CERT_PEM_B64", "")
     key_b64 = env.get("PACA_OPA_TLS_KEY_PEM_B64", "")
     if not cert_b64 or not key_b64:
@@ -169,6 +180,20 @@ def prepare_runtime(env: dict[str, str], bundle_dir: pathlib.Path, runtime_dir: 
         raise StartupConfigurationError("PACA_OPA_TLS_KEY_PEM_B64_must_be_private_key")
     runtime_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(runtime_dir, 0o700)
+    if auth_mode == "mtls":
+        client_ca = _decode_pem(
+            "PACA_OPA_CLIENT_CA_PEM_B64", client_ca_b64, "-----BEGIN CERTIFICATE-----"
+        )
+        if b"PRIVATE KEY" in client_ca:
+            raise StartupConfigurationError("OPA_client_CA_must_be_certificate_only")
+        try:
+            tls_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            tls_context.load_verify_locations(cadata=client_ca.decode("ascii"))
+        except (UnicodeError, ValueError, ssl.SSLError):
+            raise StartupConfigurationError("OPA_client_CA_invalid") from None
+        client_ca_path = runtime_dir / "client-ca.crt"
+        client_ca_path.write_bytes(client_ca)
+        os.chmod(client_ca_path, 0o600)
     cert_path = runtime_dir / "server.crt"
     key_path = runtime_dir / "server.key"
     data_path = runtime_dir / "data.json"
@@ -206,6 +231,11 @@ def main() -> None:
     except StartupConfigurationError as exc:
         print(f"paca_opa_startup_rejected: {exc}", file=sys.stderr, flush=True)
         raise SystemExit(78) from exc
+    authentication = (
+        ["--authentication=tls", "--tls-ca-cert-file=/run/opa/client-ca.crt"]
+        if os.environ.get("PACA_OPA_AUTH_MODE") == "mtls"
+        else ["--authentication=token"]
+    )
     os.execv(
         "/usr/local/bin/opa",
         [
@@ -215,7 +245,7 @@ def main() -> None:
             "--addr=https://0.0.0.0:8080",
             f"--tls-cert-file={cert_path}",
             f"--tls-private-key-file={key_path}",
-            "--authentication=token",
+            *authentication,
             "--authorization=basic",
             "--log-format=json",
             "/bundle",

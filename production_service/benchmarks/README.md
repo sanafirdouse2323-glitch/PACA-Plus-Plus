@@ -28,7 +28,9 @@ These are analytical controls that illustrate the security/utility tradeoff. The
 
 ## Output
 
-When the OIDC integration test passes, the workflow uploads a JSON artifact named `paca-real-service-security-benchmark`. The artifact includes each scenario's status code and latency, the aggregate rates, the modeled baseline assumptions and a clear statement that the run is not an independent evaluation.
+The workflow uploads the JSON artifact `paca-real-service-security-benchmark` even when the integration evaluation fails after entering the test. A completed integration sets `evaluation_complete: true` only after validation and cleanup return normally. Failed evaluations set it to `false` and preserve recorded synthetic observations and counts while suppressing aggregate attack/utility rates and latency percentiles (JSON `null`). These incomplete reports are diagnostic only; they are not release evidence. The benchmark does not serialize the exception, response body or fixture contents. A skipped test or a failure before the test can enter may produce no report; the real-service upload fails on missing evidence.
+
+The local quickstart publishes an accepted benchmark only after the test passes, the completion marker is true and the expected 8 adversarial, 2 legitimate and 1 reliability outcomes are verified. Historical schema-1 artifacts predate the completion marker and should not be treated as fresh completed evidence.
 
 ## Limitations
 

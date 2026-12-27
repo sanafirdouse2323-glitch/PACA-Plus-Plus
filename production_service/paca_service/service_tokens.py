@@ -35,7 +35,8 @@ class ClientCredentialsTokenProvider:
     Uses client_secret_basic, disables redirects and environment proxy inheritance,
     bounds token-response size, and refreshes before expiry. If a refresh attempt
     fails while the cached token is still valid, the valid token may be used until
-    its expiry; after expiry, the provider fails closed.
+    its expiry; after expiry, the provider fails closed. Repeated endpoint failures
+    are subject to a bounded per-provider retry cooldown, including cold starts.
     """
 
     def __init__(
@@ -150,6 +151,7 @@ class ClientCredentialsTokenProvider:
         self._expires_at = 0.0
         self._refresh_at = 0.0
         self._retry_at = 0.0
+        self._consecutive_failures = 0
         self._owns_client = client is None
         self.client = client or httpx.Client(
             timeout=httpx.Timeout(float(timeout_seconds)),
@@ -233,25 +235,28 @@ class ClientCredentialsTokenProvider:
             now = self._clock()
             if self._access_token is not None and now < self._refresh_at:
                 return self._access_token
-            if (
-                self._access_token is not None
-                and now < self._retry_at
-                and now < self._expires_at
-            ):
-                return self._access_token
+            if now < self._retry_at:
+                if self._access_token is not None and now < self._expires_at:
+                    return self._access_token
+                raise TokenProviderUnavailable("oauth_token_retry_backoff")
 
             try:
                 token, lifetime = self._request_token()
             except TokenProviderUnavailable:
                 now = self._clock()
+                # Back off even with no usable cached token. Otherwise request
+                # volume becomes token-endpoint traffic during an identity outage.
+                # Cap both the exponent and delay; successful renewal resets it.
+                self._consecutive_failures = min(self._consecutive_failures + 1, 7)
+                delay = min(300.0, 5.0 * 2 ** (self._consecutive_failures - 1))
+                self._retry_at = now + delay
                 if self._access_token is not None and now < self._expires_at:
-                    # A failed proactive refresh must not discard a still-valid token.
-                    remaining = self._expires_at - now
-                    self._retry_at = now + min(5.0, max(0.1, remaining / 2))
                     return self._access_token
+                self._access_token = None
                 raise
 
             now = self._clock()
+            self._consecutive_failures = 0
             self._access_token = token
             self._expires_at = now + lifetime
             refresh_margin = min(self.refresh_skew_seconds, lifetime * 0.1)

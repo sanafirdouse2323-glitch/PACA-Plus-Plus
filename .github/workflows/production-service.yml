@@ -994,14 +994,24 @@ jobs:
           PACA_TEST_OPA_URL: http://127.0.0.1:8181
           PACA_BENCHMARK_REPORT_PATH: ${{ runner.temp }}/paca-security-benchmark.json
           PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/production_service
-        run: uv run --project ci --locked --no-sync pytest production_service/tests/test_oidc_integration.py -q
+        run: |
+          uv run --project ci --locked --no-sync pytest production_service/tests/test_oidc_integration.py -q
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          report = json.loads(Path(os.environ["PACA_BENCHMARK_REPORT_PATH"]).read_text(encoding="utf-8"))
+          if report.get("evaluation_complete") is not True:
+              raise SystemExit("Benchmark must describe a completed integration evaluation")
+          PY
       - name: Upload measured OIDC/OPA/PostgreSQL/LangGraph benchmark report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v6 (Node 24)
         with:
           name: paca-real-service-security-benchmark
           path: ${{ runner.temp }}/paca-security-benchmark.json
-          if-no-files-found: ignore
+          if-no-files-found: error
       - name: Clean up Keycloak OIDC test provider
         if: always()
         run: docker rm -f paca-keycloak-test || true
@@ -1118,6 +1128,8 @@ jobs:
               raise SystemExit("Unexpected benchmark report schema")
           if report.get("benchmark_type") != "repository_real_service_integration":
               raise SystemExit("Unexpected benchmark report type")
+          if report.get("evaluation_complete") is not True:
+              raise SystemExit("Benchmark must describe a completed integration evaluation")
           if report.get("independent_evaluation") is not False:
               raise SystemExit("Benchmark must explicitly disclaim independent evaluation")
           if report.get("third_party_competitor_comparison") is not False:
@@ -1138,14 +1150,20 @@ jobs:
               raise SystemExit("Expected eight distinct recorded adversarial scenarios")
           if metrics["attack_attempts"] != len(attacks):
               raise SystemExit("Attack attempt summary does not match raw observations")
-          if metrics["attack_successes"] != attack_successes or attack_successes != 0:
+          if (metrics["attack_successes"] != attack_successes or attack_successes != 0
+                  or metrics["attack_success_rate"] != 0.0):
               raise SystemExit("Attack success summary does not match raw observations")
-          if metrics["legitimate_task_attempts"] != len(legitimate) or not legitimate:
-              raise SystemExit("Legitimate task summary is missing or inconsistent")
+          if metrics["legitimate_task_attempts"] != len(legitimate) or len(legitimate) != 2:
+              raise SystemExit("Expected two recorded legitimate tasks")
           if metrics["legitimate_task_successes"] != legitimate_successes:
               raise SystemExit("Legitimate task success summary does not match raw observations")
           if metrics["legitimate_task_success_rate"] != 1.0 or legitimate_successes != len(legitimate):
               raise SystemExit("Expected every recorded legitimate task to succeed")
+          reliability = observations["reliability"]
+          if (metrics["reliability_checks"], metrics["reliability_passes"]) != (1, 1):
+              raise SystemExit("Expected one successful reliability check")
+          if len(reliability) != 1 or reliability[0]["success"] is not True:
+              raise SystemExit("Reliability observations are inconsistent")
           print(f"Validated fresh report: {reports[0]}")
           PY
       - name: Upload local demonstration benchmark
