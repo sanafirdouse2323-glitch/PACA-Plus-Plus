@@ -36,8 +36,11 @@ _DETECTOR_CLASSIFICATION = {
 }
 _ACTION_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.:-]{0,127}$")
 
+# Leave sentence-ending dots outside the redaction span, including an
+# NFKC-expanded ellipsis. Reject a prefix if the token continues after dots.
 _EMAIL = re.compile(
-    r"(?<![A-Z0-9._%+-])[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}(?![A-Z0-9._%+-])",
+    r"(?<![A-Z0-9._%+-])[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}"
+    r"(?!\.*[A-Z0-9_%+-])",
     re.IGNORECASE,
 )
 _PHONE = re.compile(r"(?<!\w)(?:\+?\d[\d\s().-]{7,}\d)(?!\w)")
@@ -321,9 +324,10 @@ def _matches(text: str) -> list[_Match]:
                    for candidate in iban_candidates)
 
     for match in _CARD.finditer(detection_text):
-        # Account-number digit groups inside an IBAN-shaped value are not a
-        # separate payment-card candidate, even when the IBAN checksum is bad.
-        if not overlaps_iban_candidate(match.start(), match.end()) and _luhn_valid(match.group(0)):
+        # An IBAN-shaped span (valid or not) cannot exempt an independently
+        # checksum-valid card candidate from its configured policy. Evaluate
+        # both detectors before choosing block or merging redactions.
+        if _luhn_valid(match.group(0)):
             span_start, span_end = original_span(match.start(), match.end())
             found.append(_Match(span_start, span_end, "payment_card", span_start, span_end))
 

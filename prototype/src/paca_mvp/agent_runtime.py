@@ -18,9 +18,13 @@ import json
 
 from .agent_boundary import AgentBoundaryError, AgentToolResult
 from .content_boundary import (
+    DEFAULT_MAX_CANDIDATE_CHARACTERS,
+    DEFAULT_MAX_CANDIDATE_DOCUMENTS,
     GuardedAgentPipeline,
     OutputBlocked,
     ProvenancedDocument,
+    RetrievalBudgetExceeded,
+    _iter_bounded_retrieval_candidates,
 )
 from .inter_agent_boundary import InterAgentBoundaryError, InterAgentMessageBoundary
 
@@ -212,7 +216,8 @@ class GuardedAgentRuntime:
         system_instruction: str,
         max_model_turns: int = 8,
         max_tool_calls: int = 4,
-        max_candidate_documents: int = 200,
+        max_candidate_documents: int = DEFAULT_MAX_CANDIDATE_DOCUMENTS,
+        max_candidate_characters: int = DEFAULT_MAX_CANDIDATE_CHARACTERS,
         max_retrieval_documents: int = 20,
         max_retrieval_characters: int = 40_000,
         max_tool_argument_bytes: int = _DEFAULT_TOOL_ARGUMENT_BYTES,
@@ -230,6 +235,7 @@ class GuardedAgentRuntime:
         positive_ints = {
             "max_model_turns": max_model_turns,
             "max_candidate_documents": max_candidate_documents,
+            "max_candidate_characters": max_candidate_characters,
             "max_tool_argument_bytes": max_tool_argument_bytes,
             "max_tool_result_bytes": max_tool_result_bytes,
             "max_user_input_characters": max_user_input_characters,
@@ -271,6 +277,7 @@ class GuardedAgentRuntime:
         self._max_model_turns = max_model_turns
         self._max_tool_calls = max_tool_calls
         self._max_candidate_documents = max_candidate_documents
+        self._max_candidate_characters = max_candidate_characters
         self._max_retrieval_documents = max_retrieval_documents
         self._max_retrieval_characters = max_retrieval_characters
         self._max_tool_argument_bytes = max_tool_argument_bytes
@@ -286,16 +293,18 @@ class GuardedAgentRuntime:
             if source is None or isinstance(source, (str, bytes, Mapping)):
                 raise AgentRuntimeError("retrieval provider must return a bounded iterable of documents",
                                         "invalid_retrieval_result")
-            iterator = iter(source)
-            candidates = list(islice(iterator, self._max_candidate_documents + 1))
+            return list(_iter_bounded_retrieval_candidates(
+                source,
+                max_candidate_documents=self._max_candidate_documents,
+                max_candidate_characters=self._max_candidate_characters,
+            ))
+        except RetrievalBudgetExceeded as exc:
+            raise AgentRuntimeError("retrieval candidate budget exceeded", exc.code) from exc
         except AgentRuntimeError:
             raise
         except Exception as exc:
             raise AgentRuntimeError("retrieval provider failed; no model call was made",
                                     "retrieval_provider_failed") from exc
-        if len(candidates) > self._max_candidate_documents:
-            raise AgentRuntimeError("retrieval candidate budget exceeded", "retrieval_candidate_budget_exceeded")
-        return candidates
 
     def _check_context(self, context: list[AgentContextItem]) -> None:
         if len(context) > self._max_context_items:
@@ -364,6 +373,8 @@ class GuardedAgentRuntime:
                 candidates,
                 max_documents=self._max_retrieval_documents,
                 max_total_characters=self._max_retrieval_characters,
+                max_candidate_documents=self._max_candidate_documents,
+                max_candidate_characters=self._max_candidate_characters,
             )
         except Exception as exc:
             raise AgentRuntimeError("retrieval candidates failed provenance/policy checks",
