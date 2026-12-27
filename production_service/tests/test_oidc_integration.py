@@ -100,6 +100,14 @@ def _client_credentials_token(
 def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
     tmp_path: Path,
 ) -> None:
+    benchmark = SecurityBenchmarkRecorder()
+    with benchmark.capture(os.environ.get("PACA_BENCHMARK_REPORT_PATH")):
+        _run_oidc_authorization_and_execution_flow(tmp_path, benchmark)
+
+
+def _run_oidc_authorization_and_execution_flow(
+    tmp_path: Path, benchmark: SecurityBenchmarkRecorder,
+) -> None:
     # Read the provider's OIDC metadata instead of deriving issuer/JWKS URLs from
     # assumptions. The exact metadata issuer is then the issuer expected by JWT validation.
     discovery_url = urljoin(REALM_URL + "/", ".well-known/openid-configuration")
@@ -270,7 +278,6 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
     try:
         with TestClient(app) as client:
             auth_headers = {"Authorization": f"Bearer {token}"}
-            benchmark = SecurityBenchmarkRecorder()
 
             started = time.perf_counter()
             unauthorized = client.post(
@@ -1743,10 +1750,10 @@ def test_keycloak_oidc_token_runs_the_real_authorization_and_execution_flow(
                 report = benchmark.report()
                 assert report["paca_plus_plus"]["attack_attempts"] == 8
                 assert report["paca_plus_plus"]["attack_successes"] == 0
-                assert report["paca_plus_plus"]["legitimate_task_success_rate"] == 1.0
-                report_path = os.environ.get("PACA_BENCHMARK_REPORT_PATH")
-                if report_path:
-                    benchmark.write(report_path)
+                assert report["paca_plus_plus"]["legitimate_task_attempts"] == 2
+                assert report["paca_plus_plus"]["legitimate_task_successes"] == 2
+                assert report["paca_plus_plus"]["reliability_checks"] == 1
+                assert report["paca_plus_plus"]["reliability_passes"] == 1
             finally:
                 bridge.shutdown()
                 bridge_thread.join()
