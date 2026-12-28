@@ -4086,6 +4086,33 @@ class TestPostgresStoreIntegration:
             ("tenant", "*"), ("environment", "production"), ("department", "engineering")
         }
 
+        snapshot = self.store.get_governance_snapshot(self.tenant_id, self.principal_id, limit=25)
+        assert len(snapshot["items"]["policies"]) == 4
+        assert len(snapshot["items"]["policy_assignments"]) == 3
+        assert all("definition" not in row for row in snapshot["items"]["policies"])
+        other_snapshot = self.store.get_governance_snapshot(
+            self.tenant_id + "-unrelated", self.principal_id, limit=25
+        )
+        assert other_snapshot["items"]["policies"] == []
+        assert other_snapshot["items"]["policy_assignments"] == []
+        limited = self.store.get_governance_snapshot(self.tenant_id, self.principal_id, limit=1)
+        assert len(limited["items"]["policies"]) == 1
+        assert len(limited["items"]["policy_assignments"]) == 1
+
+        # An inherited policy may remain active at its source, but a suspended
+        # target must not resolve it for protected output.
+        suspended = self.store.review_ai_application(
+            tenant_id=self.tenant_id, reviewer_subject="inherit-app-reviewer",
+            request_id="inherit-suspend-target-" + uuid4().hex,
+            application_id=str(department_target["application_id"]),
+            new_status="suspended", rationale="Suspend the inherited workload for this regression.",
+            conditions={},
+        )
+        assert suspended is not None and suspended["status"] == "suspended"
+        assert self.store.fetch_active_ai_application_policy(
+            self.tenant_id, self.principal_id, str(department_target["application_id"])
+        ) is None
+
         # Removing a specific assignment reveals the next broader scope.
         assert self.store.remove_ai_policy_scope_assignment(
             tenant_id=self.tenant_id, actor_subject=self.principal_id,

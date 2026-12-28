@@ -227,7 +227,9 @@ BEGIN
     FROM public.ai_applications
     WHERE tenant_id = p_tenant_id AND application_id = p_application_id
     FOR SHARE;
-    IF NOT FOUND THEN RETURN; END IF;
+    IF NOT FOUND OR target_application.status IS DISTINCT FROM 'approved' THEN
+        RETURN;
+    END IF;
 
     -- A direct binding is authoritative, including when it has no active version.
     SELECT policy_id INTO direct_policy_id

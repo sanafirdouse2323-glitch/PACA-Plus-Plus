@@ -379,7 +379,37 @@ def create_app(
         rid: str,
         value: Any,
     ) -> Any | None:
-        """Re-read the current policy before releasing any protected result."""
+        """Recheck workload eligibility and current policy before releasing a result."""
+        workload_context = context.get("workload")
+        if workload_context is not None:
+            workload_subject = principal.workload_id or principal.subject
+            try:
+                application = store.fetch_ai_application_for_workload(
+                    principal.tenant_id, principal.subject, workload_subject
+                )
+            except Exception as exc:
+                logger.error("current output workload eligibility unavailable")
+                raise HTTPException(
+                    status_code=503, detail={"code": "data_protection_unavailable"}
+                ) from exc
+            if (
+                application is None
+                or application.get("status") != "approved"
+                or str(application.get("application_id")) != str(workload_context.get("application_id"))
+                or workload_context.get("subject") != workload_subject
+            ):
+                record_audit_or_503(
+                    event_type="execution_output_withheld",
+                    tenant_id=principal.tenant_id,
+                    principal_id=principal.subject,
+                    request_id=rid,
+                    action=operation.action,
+                    resource_id=operation.resource_id,
+                    reason_code="workload_eligibility_changed",
+                )
+                raise HTTPException(
+                    status_code=403, detail={"code": "workload_output_withheld"}
+                )
         if context.get("enterprise_policy") is None:
             return None
         try:
@@ -2319,7 +2349,7 @@ def create_app(
                 },
             )
 
-        if context.get("enterprise_policy") is not None:
+        if context.get("enterprise_policy") is not None or context.get("workload") is not None:
             try:
                 # The adapter effect may outlive the local execution-claim
                 # transaction. Re-read the active policy before releasing
@@ -2328,14 +2358,19 @@ def create_app(
                 output_protection = inspect_current_output_policy(
                     context, operation, principal, rid, result
                 )
-            except HTTPException:
+            except HTTPException as exc:
                 # The effect has already been attempted. The raw result is never
                 # returned or persisted; require reconciliation before any retry.
+                release_error = (
+                    "workload_output_withheld"
+                    if exc.status_code == 403 and exc.detail == {"code": "workload_output_withheld"}
+                    else "data_protection_unavailable"
+                )
                 try:
                     store.finish_execution(
                         execution_id=claim.execution_id, tenant_id=principal.tenant_id,
                         principal_id=principal.subject, outcome="unknown", result=None,
-                        error_code="data_protection_unavailable", request_id=rid,
+                        error_code=release_error, request_id=rid,
                     )
                 except Exception:
                     logger.exception("failed to persist unknown data-protection outcome")
@@ -2344,7 +2379,7 @@ def create_app(
                     content={
                         "execution_id": claim.execution_id,
                         "status": "unknown",
-                        "code": "data_protection_unavailable",
+                        "code": release_error,
                         "retry_safe": False,
                     },
                 )

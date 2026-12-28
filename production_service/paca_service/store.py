@@ -1810,6 +1810,36 @@ class PostgresStore:
                 """,
                 (tenant_id, limit),
             ).fetchall()
+            # Bounded policy metadata, from the same tenant snapshot. Do not
+            # include definitions, test payloads, or review rationales.
+            policies = conn.execute(
+                """
+                SELECT p.policy_id, p.application_id, p.name, v.version_number,
+                       v.status, v.definition_digest, v.last_activated_at
+                FROM public.ai_application_policies p
+                JOIN LATERAL (
+                    SELECT version_number, status, definition_digest, last_activated_at
+                    FROM public.ai_application_policy_versions version
+                    WHERE version.tenant_id = p.tenant_id AND version.policy_id = p.policy_id
+                    ORDER BY (version.status = 'active') DESC, version.version_number DESC
+                    LIMIT 1
+                ) v ON TRUE
+                WHERE p.tenant_id = %s
+                ORDER BY p.updated_at DESC, p.policy_id
+                LIMIT %s
+                """,
+                (tenant_id, limit),
+            ).fetchall()
+            policy_assignments = conn.execute(
+                """
+                SELECT assignment_id, scope_type, scope_value, policy_id, updated_at
+                FROM public.ai_policy_scope_assignments
+                WHERE tenant_id = %s
+                ORDER BY updated_at DESC, assignment_id
+                LIMIT %s
+                """,
+                (tenant_id, limit),
+            ).fetchall()
             events = conn.execute(
                 """
                 SELECT event_id, occurred_at, principal_id, event_type,
@@ -1901,6 +1931,8 @@ class PostgresStore:
                 "alerts": [dict(row) for row in alerts],
                 "incidents": [dict(row) for row in incidents],
                 "events": [dict(row) for row in events],
+                "policies": [dict(row) for row in policies],
+                "policy_assignments": [dict(row) for row in policy_assignments],
             },
             "limit_per_category": limit,
         }
