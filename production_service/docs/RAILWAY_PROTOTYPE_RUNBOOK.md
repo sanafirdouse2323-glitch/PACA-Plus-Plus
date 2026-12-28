@@ -6,14 +6,12 @@ This runbook is for the Railway prototype project only. It does not turn the
 prototype into a production deployment and it never replaces separate
 database-administrator, identity-provider, or incident-response controls.
 
-> **Current-state pointer — 24 December 2026:** the read-only production
-> snapshot below supersedes the older dated operational snapshots in this
-> runbook. Historical verifier results remain historical; do not treat them as
+> **Configuration authority:** use the [canonical hosted prototype contract](RAILWAY_GITHUB_RECONCILIATION.md#canonical-hosted-prototype-contract) for private mTLS, identity, credential separation and release sequencing. The dated snapshots below are historical evidence, not current setup instructions. The 24 December snapshot supersedes older dated observations. Historical verifier results remain historical; do not treat them as
 > current production evidence. The current release-assurance blockers are
 > tracked in [issue #250](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/issues/250)
 > and the dedicated-backup-principal draft [PR #259](https://github.com/sanafirdouse2323-glitch/PACA-Plus-Plus/pull/259).
 
-## Current verified snapshot — 24 December 2026
+## Historical verified snapshot — 24 December 2026
 
 This snapshot was read from GitHub and the connected Railway production
 environment. It is an observation, not authorization to change production.

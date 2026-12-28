@@ -14,11 +14,53 @@ It distinguishes observed state, proposed GitHub configuration and external
 operator prerequisites. It does not authorize or perform changes in Railway,
 the identity provider, PostgreSQL, object storage or production secrets.
 
-## Current verified snapshot — 24 December 2026
+## Canonical hosted prototype contract
 
-This section supersedes the dated 13 December observations later in this
-document. It is a read-only snapshot, not authorization to change production.
+Use this section for the private-mTLS deployment profile. The dated inventories
+and OAuth examples below are historical or optional alternative configurations,
+not instructions to re-create obsolete resources. This is a target contract,
+not proof that live settings, permissions, or tests passed.
 
+- One GitHub repository and one reviewed source revision for API, private
+  OPA, migration runner and backup runner. PostgreSQL is separately managed.
+  Host the authenticated operator console at `/governance` on the API origin.
+  The optional `/demo` diagnostic route uses the same protected-action API;
+  the browser-only `demo_site/` remains a local, non-networked teaching fixture.
+  Do not provision a separate hosted demo service.
+- Auth0 is the inbound identity provider for the synthetic-data prototype;
+  validate the configured issuer, JWKS, audience, claim profile and exact
+  dashboard callback. Do not confuse the Railway environment label with
+  production certification.
+- API-to-OPA is private mutual TLS: the API requires `PACA_OPA_URL`,
+  `PACA_OPA_TLS_CA_PEM`, `PACA_OPA_TLS_CLIENT_CERT_PEM_B64`,
+  `PACA_OPA_TLS_CLIENT_KEY_PEM_B64` and the matching policy revision.
+  OPA requires `PACA_OPA_AUTH_MODE=mtls`, `PACA_OPA_CLIENT_CA_PEM_B64`,
+  `PACA_OPA_TLS_CERT_PEM_B64` and `PACA_OPA_TLS_KEY_PEM_B64`.
+  Omit `PACA_OPA_AUTH_CONFIG_JSON` from OPA and all `PACA_OPA_OAUTH_*`
+  and `PACA_OPA_BEARER_TOKEN` settings from the API in this profile.
+  Preserve the optional OAuth deployment contract for other providers;
+  do not mix the modes. Never remove active inbound Auth0 or adapter credentials.
+  Run offline preflight with `--opa-mode mtls` and the actual reviewed JWT
+  profile; see [quickstart](../../docs/PROTOTYPE_QUICKSTART.md).
+- Migration runner remains dedicated and fail-closed in runtime-audit mode
+  until a separate approved database migration. No backup storage secrets
+  belong there. Preserve all migration review and rollback guards.
+- Candidate backup runner uses only the restricted `PACA_BACKUP_DATABASE_URL`
+  and rejects a nonempty `DATABASE_URL`. Verify the restricted identity and
+  scheduled encrypted restore before removing legacy compatibility wiring;
+  do not remove a variable still required by a currently deployed revision.
+- Review configuration deletions by name, effective consumer and rollback
+  dependency. Combine the verified candidate and matching configuration in
+  one coordinated release, avoiding intermediate deployments. Do not use a
+  mixed API/OPA release. Keep the existing schedule and avoid creating new
+  cloud services merely for verification; run synthetic integration locally or
+  in CI, then perform consolidated live acceptance with approved test identities.
+  All blocking checks in [the integrated gate](../INTEGRATED_RELEASE_GATE.md)
+  still apply.
+
+## Historical verified snapshot — 24 December 2026
+
+This dated snapshot supersedes 13 December observations as historical evidence only, not the canonical contract above or authorization to change a live environment.
 - GitHub main: `b6c2e52c6a4d2921135882814e359f2b92276ee9`.
 - API, OPA, migration runner and backup runner all deploy that exact SHA;
   their latest deployments succeeded.

@@ -13,7 +13,7 @@ PACA++ is a security-engineering prototype for policy-aware authorization at the
 
 **Public interactive walkthrough:** the `demo_site/` page is a self-contained visitor demo with synthetic workload governance, policy lifecycle, action authorization, data-protection, incident and audit exercises. It does not connect to the PACA API, OPA, PostgreSQL, an identity provider or a model. The standalone demo is available in source for local evaluation; no separate live demo service is claimed. See [the public demo guide](docs/PUBLIC_DEMO.md). The authenticated FastAPI `/governance` console is a separate operator interface, not a public data dashboard.
 
-**Operator console.** Open `/governance` on the API origin. Use configured Auth0 sign-in or a short-lived PACA API access token. The API checks tenant and role for each request. `auditor`, `security` and `admin` can read reports. A read role alone grants no write access. See the [operator guide](production_service/README.md#governance-access-and-monitoring).
+**Canonical connected operator console.** Open `/governance` on the API origin. The optional `/demo` route exercises protected execution through the same gateway and links back to governance; neither requires a separate hosted service. Use configured Auth0 sign-in or a short-lived PACA API access token. The API checks tenant and role for each request. `auditor`, `security` and `admin` can read reports. A read role alone grants no write access. See the [operator guide](production_service/README.md#governance-access-and-monitoring).
 
 ## Product positioning: security for AI, with optional security intelligence
 

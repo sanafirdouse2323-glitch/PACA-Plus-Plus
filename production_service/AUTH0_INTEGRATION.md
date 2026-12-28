@@ -30,9 +30,15 @@ Copy `issuer` and `jwks_uri` verbatim from the returned document. The expected c
 https://paca-prototype-ai-enterprise.uk.auth0.com/.well-known/jwks.json
 ```
 
-The Development tenant must not be used as the identity authority for the Railway Production environment. Use it only with an isolated Development/test deployment and synthetic users/data. A production rollout requires a separately provisioned Production Auth0 tenant and its own issuer, API identifiers, M2M clients, credentials and JWKS.
+The Railway environment name `production` is a platform label, not a production certification. The Development tenant may serve the existing controlled-evaluation prototype only when explicitly limited to isolated synthetic users and data. Do not use it for customer production workloads. A real production rollout requires a separately provisioned Production Auth0 tenant with its own identity configuration and a separate release review.
 
-## Auth0 M2M identity for remote OPA
+## Hosted prototype: inbound Auth0 and private OPA mutual TLS
+
+For the Railway mTLS profile, Auth0 issues inbound PACA access tokens; it does not issue credentials for the private API-to-OPA hop. Use the [Railway transport and service contract](docs/RAILWAY_GITHUB_RECONCILIATION.md#canonical-hosted-prototype-contract). Do not provision an OPA Auth0 resource server or M2M client solely for this profile. Keep existing client grants until their consumers are inventoried; retire only verified unused grants/clients, with rollback reviewed. Inbound workload M2M, when approved, is a different flow and consumes the tenant's M2M allowance. Reuse appropriately scoped unexpired tokens where supported and avoid repeated live tests.
+
+## Optional alternative: Auth0 M2M identity for remote OPA
+
+Use this section only for a separately reviewed OAuth-based OPA deployment. Do not combine it with private mTLS; retain this standard alternative for portability.
 
 PACA's OPA authorization hook intentionally accepts a narrow RFC 9068-style access token. It verifies RS256, `typ=at+jwt` (or `application/at+jwt`), exact issuer and audience, `client_id`, the client-credentials subject, `jti`, `iat`, `exp`, and the `opa.decide` scope. Do not weaken this policy to make a non-conforming token pass.
 
@@ -72,8 +78,8 @@ These settings apply to **PACA++ Prototype API** only, with Identifier `https://
 |---|---|---|
 | Name | `PACA++ Prototype API` | Display name only. |
 | Identifier | `https://paca-plus-plus-prototype/api` | Exact inbound `aud`; set the same value in `PACA_JWT_AUDIENCE`. The API object ID is not the audience. |
-| Maximum access-token lifetime | `3600` seconds | One-hour Development access tokens instead of the current 24-hour default. |
-| Implicit / Hybrid lifetime | `3600` seconds | Do not use Implicit or Hybrid flows; prefer Authorization Code with PKCE. Keep this value no greater than the maximum lifetime. |
+| Maximum access-token lifetime | `1800` seconds (target) | Short-lived Development access tokens; verify the actual configured value before testing. |
+| Implicit / Hybrid lifetime | At most `1800` seconds | Do not use Implicit or Hybrid flows; prefer Authorization Code with PKCE. Keep this value no greater than the maximum lifetime. |
 | JWT profile | **RFC 9068** | Standard JWT access-token profile; the PACA verifier accepts signed RS256 JWT access tokens and checks issuer, audience, subject, expiry and issue time. |
 | JWT signing algorithm | **RS256** | The production verifier pins RS256 and obtains public keys through JWKS. |
 | JWE | **Disabled** | PACA verifies signed JWTs using JWKS and has no JWE decryption path. |
@@ -83,7 +89,7 @@ These settings apply to **PACA++ Prototype API** only, with Identifier `https://
 | Allow Offline Access | **Off** initially | Enable only after a refresh-token rotation, storage and revocation design is approved. |
 | Allow Skipping User Consent | **Off** by default | Do not suppress consent for third-party clients. Consider first-party skipping only for an explicitly owned and trusted client. |
 | User-delegated Access | **Per-app authorization** | Authorize only the intended interactive PACA client in Application Access. |
-| Client Access | **Per-app authorization** | Do not grant M2M clients to this PACA API by default. PACA-to-OPA uses a separate OPA resource server and M2M client. |
+| Client Access | **Per-app authorization** | Do not grant M2M clients to this PACA API by default. PACA-to-OPA uses private mTLS in the hosted profile, or a distinct resource server and client only in the optional OAuth profile. |
 | Third-party default permissions | **Empty** | No ambient default permissions for third-party applications. |
 
 Define only the permissions required by the current Rego policy for this PACA API:
@@ -96,15 +102,15 @@ Define only the permissions required by the current Rego policy for this PACA AP
 
 Assign them through Auth0 RBAC roles or explicit per-user grants. The separate `admin` role is a privileged PACA role, not an API permission. Do not give it to ordinary users.
 
-The current UI's `86400` seconds is 24 hours. For this Development API, reduce it to 3600 seconds before issuing test tokens. A shorter lifetime does not replace correct issuer, audience, tenant, role and permission validation.
+For this Development API, target 1800 seconds and verify the actual Auth0 setting before issuing test tokens. A shorter lifetime does not replace correct issuer, audience, tenant, role and permission validation.
 
-The separate OPA resource server must have a **different Identifier** from this PACA API. The OPA M2M token is issued for that OPA Identifier, not `https://paca-plus-plus-prototype/api`. Configure its dedicated M2M application for only `opa.decide`, use RFC 9068 and RS256, and set its token lifetime to at most 600 seconds to satisfy the OPA policy. The OPA API identifier should be a stable HTTPS URI chosen and created in Auth0; do not reuse the PACA API Identifier or the Railway OPA hostname.
+If the optional OAuth OPA profile is used, its separate resource server must have a **different Identifier** from this PACA API. The OPA M2M token is issued for that OPA Identifier, not `https://paca-plus-plus-prototype/api`. Configure its dedicated M2M application for only `opa.decide`, use RFC 9068 and RS256, and set its token lifetime to at most 600 seconds to satisfy the OPA policy. The OPA API identifier should be a stable HTTPS URI chosen and created in Auth0; do not reuse the PACA API Identifier or the Railway OPA hostname.
 
 ## Auth0 tokens presented to the PACA API
 
 The API's inbound `JWTAuthenticator` has a separate claim contract from the OPA M2M client. In `rfc9068` mode it verifies RS256 and the exact configured issuer/audience, requires JOSE `typ=at+jwt` (or `application/at+jwt`), and requires non-empty `sub`, `client_id`, `jti`, `exp`, and `iat`. PACA additionally requires a trusted `tenant_id` and its configured access-purpose marker (`token_use=access` by default); these are application-specific claims, not RFC 9068 claims. The profile is fixed at startup and there is no fallback from strict validation to compatibility validation. Auth0's default token profile uses `typ=JWT` and `azp`, not the RFC 9068 `typ`/`client_id` contract, so it will correctly fail strict mode.
 
-Set the inbound API audience to a **different Auth0 API Identifier** from the OPA audience. Configure:
+Set the inbound API audience to the PACA API Identifier. If using the optional OAuth OPA profile, its audience must be different. Configure:
 
 - `PACA_JWT_ISSUER`: exact `issuer` from this tenant's discovery document.
 - `PACA_JWT_JWKS_URL`: exact `jwks_uri` from that document.
@@ -166,10 +172,10 @@ Use the version-controlled [Credentials Exchange Action](auth0/credentials-excha
 
 Before deploying the Action in an isolated development tenant:
 
-1. Record the current active Action version and existing grants. Configure the non-secret Action configuration value `PACA_API_AUDIENCE` to the exact PACA API Identifier. Configure `PACA_CLAIM_NAMESPACE` as an Action secret, using the exact HTTPS claim namespace without a trailing slash. The Action first scopes itself to `event.resource_server.identifier`; a missing or invalid audience configuration emits no PACA identity claims rather than denying another M2M audience. The PACA gateway requires the tenant and token-purpose claims and rejects such an identity-less PACA token. Validate both the PACA denial path and unaffected OPA/unrelated M2M flows before activation.
+1. Record the current active Action version and existing grants. Configure the non-secret Action configuration value `PACA_API_AUDIENCE` to the exact PACA API Identifier. Configure `PACA_CLAIM_NAMESPACE` as an Action secret, using the exact HTTPS claim namespace without a trailing slash. The Action first scopes itself to `event.resource_server.identifier`; a missing or invalid audience configuration emits no PACA identity claims rather than denying another M2M audience. The PACA gateway requires the tenant and token-purpose claims and rejects such an identity-less PACA token. Validate both the PACA denial path and unaffected unrelated M2M flows before activation (including OPA only when the OAuth OPA profile is in use).
 2. On each explicitly approved first-party M2M application, configure administrator-managed client metadata string values: `paca_enabled=true`, `paca_tenant_id`, `paca_workload_id`, and `paca_department_id`. Use the exact existing, verified workload registry identifiers; do not invent a tenant or department or reuse a demo identity across customers. Keep the Auth0 client grant restricted to the actual operation scopes; never grant the OPA client access to this resource server.
-3. Run `node --test production_service/auth0/credentials-exchange.test.js` locally and in CI. On Auth0, test an approved client, a missing/disabled metadata case, and an OPA token exchange before activating a new version.
-4. Verify with real tokens (without recording tokens or secrets): approved client receives its own identity, a second synthetic tenant receives a different identity, unknown/revoked clients cannot obtain PACA tokens, and OPA still receives the correct short-lived RFC 9068 token. Check gateway registry matching and cross-tenant denial. If any check fails, restore the prior Action version and keep production rollout blocked.
+3. Run `node --test production_service/auth0/credentials-exchange.test.js` locally and in CI. On Auth0, test an approved client, a missing/disabled metadata case, and any other affected M2M audience before activating a new version. Do not request an OPA token in the mTLS profile.
+4. Verify with real tokens (without recording tokens or secrets): approved client receives its own identity, a second synthetic tenant receives a different identity, unknown/revoked clients cannot obtain PACA tokens, and, only in the OAuth OPA profile, OPA still receives the correct short-lived RFC 9068 token. Check gateway registry matching and cross-tenant denial. If any check fails, restore the prior Action version and keep production rollout blocked.
 5. Reconcile API grants with the exact Rego scopes. Add `file:read` and grant it only where approved; remove the legacy `read` only after validating dependent clients. Preserve the governance console's `openid profile` scope boundary.
 
 The Action is a candidate implementation until deployed and verified. It is not evidence that the live Auth0 configuration or workload registry has changed. For production, use a separate tenant with verified configuration, privileged MFA, and a tested token lifetime (target 15–30 minutes for the inbound API; keep the OPA token at most 600 seconds).
@@ -179,9 +185,9 @@ The Action is a candidate implementation until deployed and verified. It is not 
 For an isolated Development environment:
 
 1. Retrieve the discovery document and confirm its issuer and JWKS URI.
-2. Request a real M2M token using the dedicated client, `opa.decide`, and the exact OPA API Identifier as `audience`.
-3. Inspect the token header and claims locally without publishing the token. Confirm RS256, RFC 9068 `typ`, exact `iss`, expected `aud`, `client_id`, `sub=<client-id>@clients`, `jti`, short `iat`/`exp`, and `scope` containing `opa.decide`.
-4. Confirm OPA rejects a missing token, expired token, wrong issuer/audience/client/scope, invalid signature, wrong token type and disallowed API path.
+2. Select the reviewed OPA transport. In mTLS mode, verify the certificate trust pair and private network; do not request an OPA OAuth token. In optional OAuth mode only, request one dedicated `opa.decide` token using the OPA audience.
+3. In OAuth mode, inspect RS256, RFC 9068 `typ`, exact `iss`, expected `aud`, `client_id`, `sub=<client-id>@clients`, `jti`, short `iat`/`exp` and `opa.decide` scope without storing or publishing tokens. In mTLS mode, verify missing and untrusted client certificates fail.
+4. Confirm the selected OPA authentication profile rejects unauthorized callers and disallowed API paths. Run the remaining negative identity cases in an isolated synthetic fixture, and reserve live tokens for consolidated actual-provider acceptance.
 5. Confirm the API validates a real user access token and rejects a wrong audience, missing/incorrect tenant claim, missing token-purpose marker and cross-tenant access. Confirm the token's `permissions` array is mapped to the PACA principal's effective scopes.
 6. Validate the OPA certificate chain and hostname from the API service before sending authorization traffic.
 
@@ -194,5 +200,5 @@ This Post Login Action requests an additional factor for the governance dashboar
 1. Use an isolated tenant with a test dashboard, enrolled authenticator and verified recovery access. Check the public application ID against the dashboard deployment. Set PACA_DASHBOARD_CLIENT_ID to that public ID. Never use a client secret.
 2. Run `node --test production_service/auth0/*.test.js`. Render the standalone code with `node production_service/auth0/render-dashboard-mfa.js`. Inspect the exact client binding. Do not deploy the placeholder template.
 3. In the isolated Post Login flow, preserve the existing claims Action and add the rendered Action last. Confirm no other Action overrides the challenge. The any provider uses the configured factors. Start with an authenticator app. Verify subscription availability.
-4. Exercise fresh login, cancellation, failed challenge, recovery, renewed sessions, correct tenant roles and unrelated client sign-in. Confirm both machine flows remain operational. Record only sanitized outcomes. Do not switch live traffic until those checks pass and a reviewer confirms the binding.
+4. Exercise fresh login, cancellation, failed challenge, recovery, renewed sessions, correct tenant roles and unrelated client sign-in. Confirm the applicable approved machine flows remain operational; no OPA OAuth flow is required in the mTLS profile. Record only sanitized outcomes. Do not switch live traffic until those checks pass and a reviewer confirms the binding.
 5. If enrollment or recovery fails, keep privileged access restricted, restore the previous flow version, and repeat isolated validation. Render again whenever the client ID changes.

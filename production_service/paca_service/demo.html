@@ -25,6 +25,7 @@
     .card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:19px;box-shadow:0 4px 18px rgba(26,45,78,.045)}
     .card h2{font-size:17px;margin:0 0 5px}
     .sub{font-size:13px;color:var(--muted);margin:0 0 16px}
+    .sub a{color:inherit;text-decoration:underline}
     label{display:block;font-weight:650;font-size:13px;margin:13px 0 6px}
     input,select,textarea{width:100%;border:1px solid #cbd5e1;border-radius:9px;background:#fff;color:var(--ink);font:inherit;padding:10px 11px;outline:none}
     input:focus,select:focus,textarea:focus{border-color:#4777c2;box-shadow:0 0 0 3px #e7efff}
@@ -136,7 +137,7 @@
       </div>
       <div class="step">
         <h2>Evidence boundary</h2>
-        <p class="sub">This console exercises the gateway authorization and protected-execution API only. It is not the PACA++ enterprise governance dashboard and does not display application inventory, risk registers, alerts, incidents or policy administration. It also does not prove that all tools in an arbitrary host application pass through PACA++. Actual OIDC, PostgreSQL, OPA and adapter behaviour depends on the connected deployment and its configuration.</p>
+        <p class="sub">This console exercises the gateway authorization and protected-execution API only. Open the <a href="/governance">enterprise governance dashboard</a> for governance; this diagnostic does not display application inventory, risk registers, alerts, incidents or policy administration. It also does not prove that all tools in an arbitrary host application pass through PACA++. Actual OIDC, PostgreSQL, OPA and adapter behaviour depends on the connected deployment and its configuration.</p>
       </div>
     </aside>
   </div>
