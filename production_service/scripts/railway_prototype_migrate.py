@@ -1948,7 +1948,78 @@ COMMIT;
         print("PACA_ONLINE_ROLE_CHECK True MIGRATION_DISABLED")
 
 
+MIGRATOR_PREFLIGHT_SQL = """
+BEGIN READ ONLY;
+SET LOCAL statement_timeout = '10s';
+SET LOCAL search_path = pg_catalog;
+WITH candidate AS (SELECT oid AS who, rolcanlogin, rolconnlimit, rolsuper, rolcreatedb,
+    rolcreaterole, rolinherit, rolbypassrls, rolreplication FROM pg_roles WHERE rolname = 'paca_migrator')
+SELECT json_build_object('restricted',
+    current_user = 'paca_migrator' AND session_user = current_user
+    AND current_database() = 'railway' AND NOT pg_is_in_recovery()
+    AND current_setting('default_transaction_read_only') = 'on'
+    AND EXISTS (SELECT FROM pg_stat_ssl WHERE pid = pg_backend_pid() AND ssl)
+    AND rolcanlogin AND rolconnlimit = 1 AND NOT (rolsuper OR rolcreatedb OR rolcreaterole
+        OR rolinherit OR rolbypassrls OR rolreplication)
+    AND NOT EXISTS (SELECT FROM pg_shdepend WHERE refclassid = 'pg_authid'::regclass
+                    AND refobjid = who AND deptype = 'o')
+    AND NOT (EXISTS (SELECT FROM pg_auth_members WHERE member = who OR roleid = who)
+       OR EXISTS (SELECT FROM pg_database WHERE has_database_privilege(who,oid,'CREATE'))
+       OR EXISTS (SELECT FROM pg_namespace WHERE nspname !~ '^pg_'
+                  AND has_schema_privilege(who,oid,'CREATE'))
+       OR EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+                  WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
+                  AND c.relkind IN ('r','p','v','m','f')
+                  AND (has_table_privilege(who,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
+                       OR has_any_column_privilege(who,c.oid,'SELECT,INSERT,UPDATE,REFERENCES')))
+       OR EXISTS (SELECT FROM pg_class WHERE relkind='S'
+                  AND has_sequence_privilege(who,oid,'USAGE,SELECT,UPDATE'))
+       OR EXISTS (SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+                  WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
+                  AND p.prosecdef AND has_function_privilege(who,p.oid,'EXECUTE')))
+) FROM candidate;
+COMMIT;
+"""
+
+
+def _migrator_environment(env: dict[str, str]) -> dict[str, str]:
+    _reject_backup_environment(env)
+    if env.get("PACA_MIGRATION_MODE", "preflight") != "preflight":
+        raise MigrationError("audit_requires_preflight")
+    return {
+        "PATH": "/usr/local/bin:/usr/bin:/bin",
+        "HOME": "/nonexistent",
+        "PACA_MIGRATOR_DATABASE_URL": _required(env, "PACA_MIGRATOR_DATABASE_URL"),
+        "DB_CA_PEM": _required(env, "DB_CA_PEM"),
+    }
+
+
+def _audit_migrator(env: dict[str, str]) -> None:
+    clean = _migrator_environment(env)
+    db = _parse_database_url(clean["PACA_MIGRATOR_DATABASE_URL"], "paca_migrator")
+    if db["database"] != EXPECTED_DATABASE:
+        raise MigrationError("migrator_database_target_mismatch")
+    with tempfile.NamedTemporaryFile() as ca:
+        ca.write(clean["DB_CA_PEM"].strip().encode() + b"\n")
+        ca.flush()
+        output = _run(
+            _psql_args(db, sql=MIGRATOR_PREFLIGHT_SQL, tuples_only=True),
+            _child_environment(db, ca.name), label="migrator_audit", timeout=30,
+        )
+        if _json_report(output, "migrator_audit").get("restricted") is not True:
+            raise MigrationError("migrator_identity_audit_failed")
+    print("PACA_MIGRATOR_PREFLIGHT True MIGRATION_DISABLED")
+
+
 def main() -> None:
+    if sys.argv[1:] == ["--migrator-preflight"]:
+        os.execve(sys.executable, [
+            sys.executable, "-I", "-B", str(pathlib.Path(__file__).resolve()), "--migrator-child"
+        ], _migrator_environment(dict(os.environ)))
+        return
+    if sys.argv[1:] == ["--migrator-child"] and sys.flags.isolated:
+        _audit_migrator(dict(os.environ))
+        return
     if sys.argv[1:] == ["--runtime-audit"]:
         os.execve(sys.executable, [
             sys.executable, "-I", "-B", str(pathlib.Path(__file__).resolve()), "--audit-child"
