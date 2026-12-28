@@ -2081,8 +2081,15 @@ def main() -> None:
         raise RuntimeError(
             "administrator database audits must run outside the backup runner"
         )
-    if os.environ.get("DATABASE_URL"):
+    if "DATABASE_URL" in os.environ:
         raise RuntimeError("administrator DATABASE_URL is forbidden in backup runner")
+    # Backup reads every tenant; do not combine this identity with gateway,
+    # migration or signing credentials, even when a variable is empty.
+    if any(name in os.environ for name in (
+        "PACA_DATABASE_URL", "PACA_RUNTIME_DATABASE_URL",
+        "PACA_MIGRATOR_DATABASE_URL", "PACA_TENANT_CONTEXT_HMAC_KEY",
+    )):
+        raise RuntimeError("non_backup_credentials_not_allowed_in_backup_runner")
     if backup_identity_audit_only == "true":
         audit_url = required("PACA_BACKUP_DATABASE_URL")
         validate_backup_database_identity(audit_url)
@@ -2256,6 +2263,13 @@ def main() -> None:
             safe_extract_archive(bundle, restore_dir)
         verified_manifest = json.loads((restore_dir / "manifest.json").read_text(encoding="utf-8"))
         restore_result = restore_test(restore_dir, verified_manifest)
+        restored_databases = restore_result.get("restored_databases", [])
+        if (
+            len(restored_databases) != len(databases)
+            or {entry.get("database") for entry in restored_databases} != set(names)
+            or any(entry.get("data_integrity_verified") is not True for entry in restored_databases)
+        ):
+            raise RuntimeError("scheduled backup lacks full restored data integrity evidence")
         evidence = {
             "event": "PACA_PROTOTYPE_BACKUP_RESTORE_PASS",
             "object_key": object_key,
@@ -2269,6 +2283,10 @@ def main() -> None:
             "server_version": manifest["server_version"],
             "downloaded_and_decrypted": True,
             "restore_test": restore_result,
+            # Conservative lower bound: taken before any source snapshot.
+            "backup_started_at": datetime.strptime(timestamp, "%Y%m%dT%H%M%SZ").replace(
+                tzinfo=UTC
+            ).isoformat(),
             "verified_at": datetime.now(UTC).isoformat(),
         }
         evidence_plain = json.dumps(

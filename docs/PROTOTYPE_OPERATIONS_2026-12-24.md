@@ -16,3 +16,110 @@ Monitor the terminal PACA_BACKUP_RUNNER_FAILED event, including failures before 
 Alert at 80 percent volume or connection use. Check HTTP 5xx responses, internal monitor errors and sustained OPA transport failures alongside readiness. PostgreSQL checkpoint messages and Uvicorn shutdown messages can be categorized as stderr errors by Railway. Inspect event semantics before escalation. Dashboard counts alone do not deliver alerts. Test the notification path separately.
 
 Proposed prototype daily recovery point target is 24 hours. Record elapsed time from declaring an isolated recovery exercise through restored application readiness before setting a recovery time commitment.
+
+## Consolidated prototype operating contract (28 December 2026)
+
+This section is a forward-looking candidate procedure, not a new live evidence
+record. Complete implementation in priority order; execute the consolidated
+validation only after the candidate is ready. Do not create a new Railway
+service, request an Auth0 token, or upgrade a plan merely to evaluate these
+controls.
+
+1. **Credential isolation.** Keep the existing working scheduled backup until
+   the replacement is ready. Migration runner must not receive storage or
+   backup settings; the candidate backup runner rejects administrator,
+   runtime and migration database URLs and tenant-context signing material
+   even when empty. Use existing DBA provisioning procedures; never create a
+   second backup role if one already exists. The dedicated backup login can
+   read all tenants (BYPASSRLS), so restrict its URI and object-store/key access
+   to the backup runner. Keep the existing migration runtime-audit-only mode.
+   Compare effective live and staged inventories (names only); the scheduled
+   runner's legacy administrator DATABASE_URL is removed only as part of a
+   coordinated replacement with a verified dedicated PACA_BACKUP_DATABASE_URL.
+   Do not cut off the last recovery path to achieve configuration cleanliness.
+
+2. **Review governance.** Keep the active Main release protection rule and all
+   twelve GitHub Actions checks, strict up-to-date enforcement, force-push
+   protection and deletion protection. Require one approving review by an
+   eligible independent human, dismiss stale approvals, require approval of
+   the most recent reviewable push by someone else, require all conversations
+   resolved, and leave the bypass list empty. No self-approval or fabricated
+   review. Setting these requirements does not consume an Auth0 token or run
+   a Railway deployment. If no second reviewer is available, continue
+   implementation on the draft branch but do not merge. The current candidate
+   has not been independently approved.
+
+3. **Recovery assurance.** Proposed prototype RPO: 24 hours, measured from the
+   beginning of the last fully verified scheduled backup, not the time an old
+   archive was audited. Proposed recovery-time objective: four hours to
+   isolated application enforcement readiness; no RTO claim until timed
+   rehearsal, including restoring credentials from separately controlled
+   escrow, verification and app readiness. Each database is independently
+   snapshot-consistent; this is not a globally synchronized cross-database
+   snapshot or PITR. Maintain the daily logical backup and retain historical
+   archives until reconciliation; do not enable paid PITR or alter retention
+   on the existing limited plan. Record this residual recovery risk and
+   reconsider PITR before production or any tighter recovery commitment.
+   An archive-only or orphan-only restore cannot reset scheduled freshness.
+   Keep the original backup and evidence sidecar independently authenticated;
+   verify every required database and record the actual observed RPO/RTO.
+
+4. **Operational detection.** Reuse existing Railway logs, readiness and
+   metrics and the existing internal monitor. Report a failed or unknown latest
+   scheduled backup, stale recovery point, failed/unknown API enforcement or
+   OPA readiness, 80% database volume or connection use, at least three HTTP
+   5xx or OPA transport failures in a five-minute window, or any internal
+   monitor failure in that window. Absence of observations is not zero.
+   Deduplicate terminal backup failures by deployment/execution; use
+   authenticated service logs, not arbitrary client-supplied JSON.
+   These thresholds are initial prototype choices, not universal SLOs.
+   Deliver actionable redacted alerts through an existing approved notification
+   channel, if available; delivery and acknowledgement remain a separate
+   validation gate. Do not add a monitoring container merely for this purpose.
+
+### Single offline evidence evaluation
+
+`scripts/prototype_operations.py` evaluates a **local, manually collected,
+redacted** JSON snapshot with no API calls, credentials or dependencies.
+It is not a monitoring daemon, data collector, cryptographic verifier,
+or release authorization. A zero exit code means only that the supplied
+observations met its checks. Keep snapshots out of Git and shared logs.
+
+Supply the following fields; omit unknown evidence rather than inventing it:
+
+- `observed_at`: UTC ISO-8601 collection timestamp, no older than 24 hours.
+- `variable_names`: a mapping from paca-api, paca-opa,
+  paca-migration-runner and paca-backup-runner to arrays of variable names
+  (never values). Inspect staged changes separately. Storage credentials
+  outside the backup runner are flagged for human separation review; distinct
+  approved audit-export storage must not be removed blindly.
+- `backup_identity_audit`: structured restricted-role audit event with both
+  postgres and railway databases and the reported privilege conclusions.
+- `runtime_audit_migration_disabled`: true only when the exact current
+  runtime-role audit has reported MIGRATION_DISABLED.
+- `main_ruleset`: current complete redacted GitHub ruleset details including
+  bypass actors, targeting, rule types, and parameters; do not substitute a
+  ruleset list summary. Reviewer eligibility and approval of the exact head
+  must be reviewed independently.
+- `last_scheduled_restore`: the latest successful scheduled backup terminal
+  JSON record, including authenticated sidecar hash, distinct verified
+  databases and object key, not an audit-only/reconciled-orphan event.
+- `archive_reconciliation_complete`: true only after all historical objects
+  are accounted for and full-data evidence is independently checked.
+- `operations`: observed_at (UTC ISO-8601, no older than 15 minutes),
+  latest_scheduled_backup_outcome (succeeded/failed/unknown),
+  api_enforcement_ready, opa_ready (booleans), database_volume_percent,
+  database_connection_percent (0–100), api_5xx_count,
+  opa_transport_failure_count, internal_monitor_failure_count (nonnegative
+  integer counts for the same completed five-minute window). Use platform
+  health evidence; a generic liveness response does not establish enforcement.
+
+After implementation is complete, run once against the collected snapshot:
+`python scripts/prototype_operations.py /path/to/redacted-snapshot.json`.
+The script reports only issue codes and exit status (0: no detected issue,
+1: attention required, 2: invalid input). For release, independently bind
+each observation to the actual project, environment and deployment revision;
+do not treat the operator's JSON assertions as authenticated evidence.
+Preserve the last known working deployment until consolidated validation
+and actual independent review pass. No paid alerts or live test is implied
+by adding this local evaluator.
