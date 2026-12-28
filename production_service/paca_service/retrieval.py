@@ -1,0 +1,68 @@
+"""Release signed, bounded documents to an in-process retrieval adapter."""
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Callable
+from datetime import UTC, datetime
+from uuid import UUID
+
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+
+from .data_protection import EnterprisePolicyDefinition, inspect_and_transform
+from .inventory import Handle, Label, _unique_fields, configured_inventory
+
+
+class Document(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    tenant: Handle
+    application_id: UUID
+    ref: Handle
+    classification: Label
+    expires: AwareDatetime
+    text: str = Field(min_length=1, max_length=16384)
+
+
+def release_document(
+    raw: bytes, *, tenant: str, application_id: UUID, subject: str, ref: str,
+    provider: str, model: str, environment: str, policy: EnterprisePolicyDefinition,
+    authorize: Callable[[str, UUID, str, str, Label, str], bool],
+) -> dict[str, str]:
+    """Use server-resolved identity, deployment target, policy and a fresh ACL lookup."""
+    denied = "retrieval_denied"
+    if not subject.strip() or not isinstance(raw, bytes) or not 0 < len(raw) <= 65536:
+        raise PermissionError(denied)
+    inventory = configured_inventory()
+    if inventory is None or not inventory._signed or inventory.tenant != tenant:
+        raise PermissionError(denied)
+    entry = next((e for e in inventory.entries if e.application_id == application_id), None)
+    if entry is None or (entry.provider, entry.model, entry.environment) != (
+        provider, model, environment
+    ):
+        raise PermissionError(denied)
+    item = next((c for c in entry.components if c.kind == "dataset" and c.ref == ref), None)
+    if item is None or hashlib.sha256(raw).hexdigest() != item.sha256:
+        raise PermissionError(denied)
+    try:
+        json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_fields)
+        doc = Document.model_validate_json(raw)
+    except (ValueError, RecursionError):
+        raise PermissionError(denied) from None
+    if (
+        (doc.tenant, doc.application_id, doc.ref) != (tenant, application_id, ref)
+        or doc.classification not in entry.classes
+        or min(entry.expires, doc.expires) <= datetime.now(UTC)
+    ):
+        raise PermissionError(denied)
+    result = inspect_and_transform(policy, doc.text, channel="input", action="document.read")
+    if result.blocked or not isinstance(result.value, str):
+        raise PermissionError(denied)
+    if authorize(tenant, application_id, subject, ref, doc.classification, item.sha256) is not True:
+        raise PermissionError(denied)
+    if min(entry.expires, doc.expires) <= datetime.now(UTC):
+        raise PermissionError(denied)
+    return {
+        "kind": "untrusted_document", "ref": ref, "source": item.source,
+        "version": item.version, "sha256": item.sha256,
+        "classification": doc.classification, "text": result.value,
+    }
