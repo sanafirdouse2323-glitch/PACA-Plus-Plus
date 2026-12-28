@@ -3,13 +3,18 @@ import hashlib
 import json
 import os
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 from uuid import UUID
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from paca_service.data_protection import EnterprisePolicyDefinition
+from paca_service.adapter_base import EffectRejected, EffectRequest
+from paca_service.auth import Principal
+from paca_service.data_protection import EnterprisePolicyDefinition, policy_definition_digest
 from paca_service.inventory import configured_inventory
+from paca_service.registry_retrieval import RegistryRetrievalAdapter
 from paca_service.retrieval import release_document
 
 
@@ -99,3 +104,40 @@ class RetrievalTests(unittest.TestCase):
         self.assertEqual(result["kind"], "untrusted_document")
         self.assertNotIn("action", result)
         self.assertNotIn("arguments", result)
+
+    def test_registry_and_policy_refresh(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        (root / self.digest).write_bytes(self.raw)
+        store, opa = Mock(), Mock()
+        principal = Principal("alice", "a", (), ("document:read",), (), workload_id="hr")
+        app = {"application_id": str(self.app), "status": "approved", "provider": "local",
+               "model": "m", "environment": "demo", "data_scopes": ["hr"],
+               "name": "hr", "owner_subject": "manager", "purpose": "benefits"}
+        store.fetch_ai_application_for_workload.return_value = app
+        definition = self.args["policy"].model_dump()
+        policy = {"definition": definition, "definition_digest": policy_definition_digest(definition)}
+        store.fetch_active_ai_application_policy.return_value = policy
+        resource = {"resource_id": "d", "tenant_id": "a", "kind": "document",
+                    "owner_id": "alice", "status": "active",
+                    "attributes": {"classification": "internal", "document_sha256": self.digest}}
+        store.fetch_resource.return_value = resource
+        adapter = RegistryRetrievalAdapter(root, store, opa)
+        context = adapter.context.build(principal, "document.read", "d", {})
+        request = EffectRequest("test", principal, "document.read", "d", {}, context)
+        opa.evaluate.return_value.allowed = True
+        self.assertNotIn("alice@example.org", adapter.execute(request)["text"])
+        store.fetch_ai_application_for_workload.assert_called_with("a", "alice", "hr")
+        opa.evaluate.return_value.allowed = False
+        with self.assertRaises(EffectRejected):
+            adapter.execute(request)
+        opa.evaluate.return_value.allowed = True
+        for method, original, change in (
+            (store.fetch_ai_application_for_workload, app, {"status": "suspended"}),
+            (store.fetch_resource, resource, {"owner_id": "bob"}),
+            (store.fetch_active_ai_application_policy, policy, {"version_number": 3}),
+        ):
+            method.return_value = original | change
+            with self.assertRaises(EffectRejected):
+                adapter.execute(request)
+            method.return_value = original
+        self.assertEqual(opa.evaluate.call_count, 2)

@@ -16,6 +16,7 @@ from .auth import JWTAuthenticator
 from .config import Settings
 from .database_tls import database_url_with_sslrootcert
 from .opa import OPAClient
+from .registry_retrieval import RegistryRetrievalAdapter
 from .service_tokens import ClientCredentialsTokenProvider
 from .store import PostgresStore
 from .telemetry import JsonLogFormatter, suppress_sensitive_access_logs
@@ -128,6 +129,15 @@ if settings.file_root and set(settings.api_routes).intersection({"file.read", "f
     raise RuntimeError("ambiguous_adapter_configuration_for_file_actions")
 if "tool.invoke" in settings.api_routes:
     raise RuntimeError("tool_invoke_cannot_be_configured_as_an_http_route")
+
+document_root = os.getenv("PACA_SIGNED_DOCUMENT_ROOT")
+if document_root is not None:
+    if (
+        not document_root or not settings.enforce_ai_application_registry
+        or not settings.enforce_enterprise_policy or "document.read" in settings.api_routes
+    ):
+        raise RuntimeError("invalid_signed_document_configuration")
+    adapters.append(RegistryRetrievalAdapter(Path(document_root), store, opa))
 
 app = create_app(
     settings=settings,
