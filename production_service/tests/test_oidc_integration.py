@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import csv
 import hashlib
 import io
@@ -24,6 +25,7 @@ from agent.langgraph_adapter import (
 from agent.mcp_stdio import Session as MCPSession
 from agent.operation_ledger import PostgresOperationLedger
 from agent.paca_client import PACAClient
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.store.postgres import PostgresStore as LangGraphPostgresStore
@@ -31,12 +33,16 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from pydantic import Field
 
+from paca_service.adapter_base import EffectRejected, EffectRequest
 from paca_service.adapters import AdapterRouter, SandboxedFileAdapter
 from paca_service.app import create_app
-from paca_service.auth import AuthenticationError, JWTAuthenticator
+from paca_service.auth import AuthenticationError, JWTAuthenticator, Principal
 from paca_service.benchmarks.security_benchmark import SecurityBenchmarkRecorder
 from paca_service.config import Settings
+from paca_service.inventory import configured_inventory
 from paca_service.opa import OPAClient
+from paca_service.registry_retrieval import RegistryRetrievalAdapter
+from paca_service.security import canonical_digest
 from paca_service.store import PostgresStore
 
 REALM_URL = os.getenv("PACA_TEST_OIDC_REALM_URL", "").rstrip("/")
@@ -1818,3 +1824,179 @@ def _run_oidc_authorization_and_execution_flow(
                 "DELETE FROM protected_resources WHERE tenant_id = %s AND resource_id = %s",
                 (other_principal.tenant_id, other_id),
             )
+
+
+@pytest.mark.skipif(
+    not (DATABASE_URL and ADMIN_DATABASE_URL and os.getenv("PACA_TEST_OPA_URL")),
+    reason="requires the isolated PostgreSQL and OPA integration services",
+)
+def test_signed_retrieval_postgres_opa(tmp_path, monkeypatch):
+    tenant = "docs-" + uuid.uuid4().hex
+    owner = "doc-owner"
+    store = PostgresStore(
+        DATABASE_URL, bytes.fromhex(os.environ["PACA_TENANT_CONTEXT_HMAC_KEY"]),
+        os.getenv("PACA_TENANT_CONTEXT_KEY_ID", "v1"),
+    )
+    opa = OPAClient(OPA_URL, "/v1/data/paca/authz/decision", POLICY_REVISION, timeout_seconds=2.0)
+    store.open()
+    try:
+        definition = {
+            "schema_version": 1,
+            "allowed_actions": ["document.read"],
+            "data_protection": [
+                {"detector": "email", "input_action": "redact", "output_action": "redact"},
+                {"detector": "phone", "input_action": "redact", "output_action": "redact"},
+                {"detector": "payment_card", "input_action": "block", "output_action": "block"},
+                {"detector": "credential", "input_action": "block", "output_action": "block"},
+                {"detector": "pan", "input_action": "block", "output_action": "block"},
+            ],
+        }
+        test_summary = {
+            "case_count": 3,
+            "outcomes": {"allow": 1, "redact": 1, "block": 1},
+            "detector_counts": {"email": 1, "payment_card": 1},
+            "failed_cases": 0,
+        }
+
+        def create_application(name: str, department: str, environment: str) -> dict:
+            app = store.create_ai_application(
+                tenant_id=tenant,
+                actor_subject=owner,
+                request_id="inherit-app-create-" + uuid.uuid4().hex,
+                workload_subject="inherit-workload-" + uuid.uuid4().hex,
+                name=name,
+                owner_subject="inherit-owner",
+                department_id=department,
+                provider="synthetic",
+                model="synthetic-v1",
+                purpose="Policy inheritance integration fixture.",
+                environment=environment,
+                data_scopes=["test-scope"],
+            )
+            reviewed = store.review_ai_application(
+                tenant_id=tenant,
+                reviewer_subject="inherit-app-reviewer",
+                request_id="inherit-app-review-" + uuid.uuid4().hex,
+                application_id=str(app["application_id"]),
+                new_status="approved",
+                rationale="Approve the synthetic workload used by inheritance tests.",
+                conditions={},
+            )
+            assert reviewed is not None and reviewed["status"] == "approved"
+            return app
+
+        def activate_policy(application_id: str) -> str:
+            version = store.create_ai_application_policy(
+                tenant_id=tenant,
+                actor_subject=owner,
+                request_id="inherit-policy-create-" + uuid.uuid4().hex,
+                application_id=application_id,
+                name="Inherited test policy",
+                definition=definition,
+            )
+            policy_id = str(version["policy_id"])
+            store.mark_ai_application_policy_tested(
+                tenant_id=tenant,
+                actor_subject=owner,
+                request_id="inherit-policy-test-" + uuid.uuid4().hex,
+                policy_id=policy_id,
+                version_number=1,
+                test_digest=canonical_digest({"inheritance": policy_id}),
+                test_summary=test_summary,
+            )
+            approved = store.review_ai_application_policy_version(
+                tenant_id=tenant,
+                reviewer_subject="inherit-policy-reviewer",
+                request_id="inherit-policy-review-" + uuid.uuid4().hex,
+                policy_id=policy_id,
+                version_number=1,
+                decision="approved",
+                rationale="Independently approve the tested inherited policy.",
+            )
+            assert approved is not None and approved["status"] == "approved"
+            active = store.activate_ai_application_policy_version(
+                tenant_id=tenant,
+                actor_subject="inherit-policy-operator",
+                request_id="inherit-policy-activate-" + uuid.uuid4().hex,
+                policy_id=policy_id,
+                version_number=1,
+                rationale="Activate the independently approved inherited policy.",
+            )
+            assert active is not None and active["status"] == "active"
+            return policy_id
+
+
+        app = create_application("Signed retrieval", "engineering", "dev")
+        app_id = str(app["application_id"])
+        activate_policy(app_id)
+        expiry = "2099-01-01T00:00:00Z"
+        ref = "guide"
+        raw = json.dumps({
+            "tenant": tenant, "application_id": app_id, "ref": ref,
+            "classification": "internal", "expires": expiry,
+            "text": "Benefits guide. Contact benefits@example.org",
+        }).encode()
+        digest = hashlib.sha256(raw).hexdigest()
+        document = tmp_path / digest
+        document.write_bytes(raw)
+        document.chmod(0o444)
+        components = [
+            {"ref": name, "kind": kind, "source": "fixture", "version": "1", "sha256": sha}
+            for name, kind, sha in (
+                ("synthetic-v1", "model", hashlib.sha256(b"synthetic-v1").hexdigest()),
+                (ref, "dataset", digest),
+            )
+        ]
+        inventory = json.dumps({"tenant": tenant, "entries": [{
+            "application_id": app_id, "provider": "synthetic", "model": "synthetic-v1",
+            "environment": "dev", "classes": ["internal"], "expires": expiry,
+            "components": components,
+        }]})
+        key = Ed25519PrivateKey.generate()
+        signature = key.sign(b"PACA++/inventory/v1\0" + inventory.encode())
+        monkeypatch.setenv("PACA_COMPONENT_INVENTORY", inventory)
+        monkeypatch.setenv("PACA_INVENTORY_PUBLIC_KEY_B64",
+                           base64.b64encode(key.public_key().public_bytes_raw()).decode())
+        monkeypatch.setenv("PACA_INVENTORY_SIGNATURE_B64", base64.b64encode(signature).decode())
+        monkeypatch.setenv("PACA_SIGNED_DOCUMENT_ROOT", str(tmp_path))
+        configured_inventory.cache_clear()
+        attributes = {"classification": "internal", "document_sha256": digest,
+                      "department_id": "engineering", "data_scopes": ["test-scope"]}
+        with psycopg.connect(ADMIN_DATABASE_URL) as admin:
+            admin.execute(
+                """INSERT INTO protected_resources
+                (tenant_id, resource_id, owner_id, kind, status, attributes)
+                VALUES (%s, %s, %s, 'document', 'active', %s)""",
+                (tenant, ref, owner, Jsonb(attributes)),
+            )
+        adapter = RegistryRetrievalAdapter(tmp_path, store, opa)
+        principal = Principal(owner, tenant, (), ("document:read",), (),
+                              workload_id=app["workload_subject"])
+
+        def request_for(actor):
+            context = adapter.context.build(actor, "document.read", ref, {})
+            return EffectRequest(str(uuid.uuid4()), actor, "document.read", ref, {}, context)
+
+        request = request_for(principal)
+        result = adapter.execute(request)
+        assert result["sha256"] == digest
+        assert "Benefits guide" in result["text"]
+        assert "benefits@example.org" not in result["text"]
+        for actor in (replace(principal, scopes=()), replace(principal, subject="other")):
+            denied = request_for(actor)
+            assert opa.evaluate(denied.context).allowed is False
+            with pytest.raises(EffectRejected):
+                adapter.execute(denied)
+        suspended = store.review_ai_application(
+            tenant_id=tenant, reviewer_subject="inherit-app-reviewer",
+            request_id="suspend-" + uuid.uuid4().hex, application_id=app_id,
+            new_status="suspended", rationale="Suspend synthetic retrieval workload.",
+            conditions={},
+        )
+        assert suspended["status"] == "suspended"
+        with pytest.raises(EffectRejected):
+            adapter.execute(request)
+    finally:
+        configured_inventory.cache_clear()
+        opa.close()
+        store.close()
