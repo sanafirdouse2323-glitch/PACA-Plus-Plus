@@ -37,3 +37,18 @@ PACA_COMPONENT_INVENTORY and PACA_INVENTORY_SIGNATURE_B64 with the exact
 publisher output. Never deploy the private signing key or CI fixture keys.
 Coordinate signing-key and document rotations as one release. Preserve the
 prior signed set for rollback. Do not fall back to unsigned inventory on error.
+
+## Optional execution budgets
+
+Set daily_execution_limit on a signed application entry to an integer from 1
+through 1000000. Omitting it leaves that application uncapped. All gateway
+actions for that application share one UTC-day allowance across users and
+workers. Each new execution claim counts, including failures and uncertain
+outcomes. Replaying an existing claim consumes no additional slot. Keep the
+current day's execution records for the entire window. Use the same signed
+inventory revision on every replica. The counter uses database transaction
+start time and requires READ COMMITTED. Concurrent admission contention
+returns HTTP 429 execution_budget_busy. Retry with bounded backoff and the
+same idempotency key. A full allowance returns 429 daily_execution_limit.
+This bounds operation count only. Provider token usage and spend require
+separate metering. Monitor count-query latency before scaling.

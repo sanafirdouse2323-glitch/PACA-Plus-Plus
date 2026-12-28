@@ -2265,6 +2265,8 @@ def create_app(
             )
         if claim.disposition == "conflict":
             raise HTTPException(status_code=409, detail={"code": claim.reason or "idempotency_conflict"})
+        if claim.reason in {"daily_execution_limit", "execution_budget_busy"}:
+            raise HTTPException(status_code=429, detail={"code": claim.reason})
         if claim.reason in {
             "workload_unregistered",
             "workload_pending",

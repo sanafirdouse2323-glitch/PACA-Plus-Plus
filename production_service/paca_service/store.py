@@ -12,6 +12,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
+from .inventory import configured_inventory
 from .security import canonical_digest
 from .tenant_context import TenantContextError, sign_tenant_context
 
@@ -2256,6 +2257,36 @@ class PostgresStore:
                         arguments_digest=arguments_digest, context_digest=context_digest,
                     )
                     return ClaimResult("rejected", reason=mismatch)
+
+                inventory = configured_inventory()
+                if inventory is not None and inventory.tenant == tenant_id:
+                    limit = next((
+                        e.daily_execution_limit for e in inventory.entries
+                        if e.application_id == workload_application_id
+                    ), None)
+                    if limit is not None:
+                        # Lock and count in separate statements for a fresh READ COMMITTED snapshot.
+                        lock = conn.execute(
+                            """SELECT pg_try_advisory_xact_lock(hashtextextended(%s, 0)) AS acquired,
+                                      current_setting('transaction_isolation') AS isolation""",
+                            (f"paca:budget:{tenant_id}:{workload_application_id}",),
+                        ).fetchone()
+                        if lock["isolation"] != "read committed" or not lock["acquired"]:
+                            return ClaimResult("rejected", reason="execution_budget_busy")
+                        usage = conn.execute(
+                            """SELECT count(*) AS used FROM public.authz_executions
+                               WHERE tenant_id = %s AND workload_application_id = %s
+                                 AND started_at >= date_trunc('day', now(), 'UTC')""",
+                            (tenant_id, workload_application_id),
+                        ).fetchone()
+                        if usage["used"] >= limit:
+                            self._audit(
+                                conn, request_id=request_id, tenant_id=tenant_id,
+                                principal_id=principal_id, event_type="execution_rejected",
+                                reason_code="daily_execution_limit", action=action,
+                                resource_id=resource_id, permit_id=permit_uuid,
+                            )
+                            return ClaimResult("rejected", reason="daily_execution_limit")
 
                 execution_id = uuid4()
                 inserted = conn.execute(

@@ -1951,7 +1951,7 @@ def test_signed_retrieval_postgres_opa(tmp_path, monkeypatch):
         inventory = json.dumps({"tenant": tenant, "entries": [{
             "application_id": app_id, "provider": "synthetic", "model": "synthetic-v1",
             "environment": "dev", "classes": ["internal"], "expires": expiry,
-            "components": components,
+            "components": components, "daily_execution_limit": 1,
         }]})
         key = Ed25519PrivateKey.generate()
         signature = key.sign(b"PACA++/inventory/v1\0" + inventory.encode())
@@ -1984,7 +1984,45 @@ def test_signed_retrieval_postgres_opa(tmp_path, monkeypatch):
             return EffectRequest(str(uuid.uuid4()), actor, "document.read", ref, {}, context)
 
         request = request_for(principal)
+        decision = opa.evaluate(request.context)
+        assert decision.allowed
+        common = {
+            "tenant_id": tenant, "principal_id": owner, "action": "document.read",
+            "resource_id": ref, "arguments_digest": canonical_digest({}),
+            "context_digest": canonical_digest(request.context),
+            "policy_revision": decision.policy_revision,
+        }
+
+        def issue():
+            return store.issue_permit(
+                **common, decision_id=decision.decision_id, ttl_seconds=60,
+                workload_application_id=app_id, request_id=uuid.uuid4().hex,
+            ).permit_id
+
+        def claim(permit):
+            return store.claim_execution(
+                **common, permit_id=permit, context=request.context,
+                idempotency_key=permit, request_id=uuid.uuid4().hex,
+            )
+
+        first = issue()
+        with psycopg.connect(ADMIN_DATABASE_URL) as admin:
+            admin.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                (f"paca:budget:{tenant}:{app_id}",),
+            )
+            assert claim(first).reason == "execution_budget_busy"
+        admitted = claim(first)
+        assert admitted.disposition == "claimed"
+        assert claim(first).disposition == "in_progress"
+        assert claim(issue()).reason == "daily_execution_limit"
         result = adapter.execute(request)
+        store.finish_execution(
+            execution_id=admitted.execution_id, tenant_id=tenant, principal_id=owner,
+            outcome="succeeded", result={"status": "document_delivered"},
+            error_code=None, request_id=uuid.uuid4().hex,
+        )
+        assert claim(first).disposition == "replayed_success"
         assert result["sha256"] == digest
         assert "Benefits guide" in result["text"]
         assert "benefits@example.org" not in result["text"]
