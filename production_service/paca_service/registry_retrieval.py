@@ -32,7 +32,7 @@ class RegistryRetrievalAdapter(ExecutionAdapter):
     def execute(self, request: EffectRequest) -> dict[str, Any]:
         try:
             return self._read(request)
-        except Exception:
+        except (OSError, LookupError, ValueError, TypeError):
             # No external effect and no raw document or validation errors in logs.
             raise EffectRejected("retrieval_denied", 403) from None
 
