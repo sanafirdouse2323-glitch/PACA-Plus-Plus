@@ -135,3 +135,63 @@ def test_operator_and_standalone_runner_credential_contracts_align():
     ]
     assert len(definitions) == 1 and isinstance(definitions[0], ast.Call)
     assert ops.BACKUP_FORBIDDEN == ast.literal_eval(definitions[0].args[0]) | {"DATABASE_URL"}
+
+
+def migration_identity_snapshot():
+    revised = "a" * 40
+    return {
+        "variable_names": {
+            "paca-api": [],
+            "paca-opa": [],
+            "paca-migration-runner": ["PACA_MIGRATOR_DATABASE_URL"],
+            "paca-backup-runner": sorted(ops.BACKUP_REQUIRED),
+        },
+        "staged_change_count": 0,
+        "live_main_revision": revised,
+        "deployed_revisions": {service: revised for service in ops.SERVICE_NAMES},
+        "backup_identity_audit": {
+            "event": "PACA_PROTOTYPE_BACKUP_IDENTITY_AUDIT_PASS",
+            "backup_role": "paca_backup",
+            "effective_memberships": ["pg_read_all_data"],
+            "bypass_rls_enabled": True,
+            "all_tenant_data_readable": True,
+            "temporary_database_privilege_is_session_scoped": True,
+            "changes_applied": False,
+            "credentials_returned": False,
+            "tested_databases": [{"database": name} for name in sorted(ops.DATABASES)],
+            "persistent_database_write_privileges_detected": False,
+            "security_definer_functions_executable": False,
+        },
+        "backup_identity_observed_at": NOW.isoformat(),
+        "runtime_audit_migration_disabled": True,
+        "runtime_audit_observed_at": NOW.isoformat(),
+    }
+
+
+def test_credential_gate_requires_distinct_migrator_preflight():
+    snapshot = migration_identity_snapshot()
+    assert ops.credential_status(snapshot, NOW) == ["migrator_identity_evidence_missing"]
+    snapshot.update({
+        "migrator_preflight_migration_disabled": True,
+        "migrator_preflight_observed_at": NOW.isoformat(),
+        "migrator_preflight_revision": snapshot["live_main_revision"],
+    })
+    assert ops.credential_status(snapshot, NOW) == []
+    snapshot["migrator_preflight_revision"] = "b" * 40
+    assert "migrator_identity_evidence_missing" in ops.credential_status(snapshot, NOW)
+    snapshot["migrator_preflight_revision"] = snapshot["live_main_revision"]
+    snapshot["migrator_preflight_observed_at"] = (NOW - timedelta(hours=25)).isoformat()
+    assert "migrator_identity_evidence_missing" in ops.credential_status(snapshot, NOW)
+
+
+def test_credential_gate_requires_dedicated_migrator_url_without_ci_admin_setting():
+    snapshot = migration_identity_snapshot()
+    snapshot.update({
+        "migrator_preflight_migration_disabled": True,
+        "migrator_preflight_observed_at": NOW.isoformat(),
+        "migrator_preflight_revision": snapshot["live_main_revision"],
+    })
+    snapshot["variable_names"]["paca-migration-runner"] = ["PACA_TEST_ADMIN_DATABASE_URL"]
+    issues = ops.credential_status(snapshot, NOW)
+    assert "migrator_dedicated_configuration_missing" in issues
+    assert "migration_ci_admin_configuration_requires_review" in issues

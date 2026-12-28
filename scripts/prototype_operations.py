@@ -100,6 +100,11 @@ def credential_status(snapshot, now):
             # API audit-export storage may intentionally be independently
             # credentialed. Flag it for separation review, never delete it.
             issues.append("storage_or_backup_configuration_requires_review:" + service)
+        if service == "paca-migration-runner":
+            if "PACA_MIGRATOR_DATABASE_URL" not in inventory:
+                issues.append("migrator_dedicated_configuration_missing")
+            if "PACA_TEST_ADMIN_DATABASE_URL" in inventory:
+                issues.append("migration_ci_admin_configuration_requires_review")
     staged_count = snapshot.get("staged_change_count")
     if type(staged_count) is not int or staged_count < 0:
         issues.append("staged_configuration_inventory_missing")
@@ -133,6 +138,16 @@ def credential_status(snapshot, now):
     if (snapshot.get("runtime_audit_migration_disabled") is not True
             or not fresh(snapshot.get("runtime_audit_observed_at"), now, timedelta(hours=24))):
         issues.append("runtime_identity_evidence_missing")
+    # The runtime-role check proves nothing about the dedicated migration login.
+    # Require separately observed, revision-bound restricted-login preflight evidence.
+    migrator_revision = revisions.get("paca-migration-runner")
+    if not (
+        snapshot.get("migrator_preflight_migration_disabled") is True
+        and fresh(snapshot.get("migrator_preflight_observed_at"), now, timedelta(hours=24))
+        and matches(REVISION, migrator_revision)
+        and snapshot.get("migrator_preflight_revision") == migrator_revision
+    ):
+        issues.append("migrator_identity_evidence_missing")
     return issues
 
 

@@ -132,6 +132,16 @@ Supply the following fields; omit unknown evidence rather than inventing it:
 - `runtime_audit_migration_disabled`: true only when the exact current
   runtime-role audit has reported MIGRATION_DISABLED;
   `runtime_audit_observed_at`: its actual observation time.
+- `migrator_preflight_migration_disabled`: true only when the separate
+  restricted-login preflight has reported `PACA_MIGRATOR_PREFLIGHT True
+  MIGRATION_DISABLED`; `migrator_preflight_observed_at`: the actual observation
+  time; `migrator_preflight_revision`: the full independently correlated
+  deployed migration-runner source revision. A runtime-role audit, environment
+  variable name or historical role inventory does not prove the restricted
+  migration login. Keep migration apply disabled; this gate applies to
+  preflight evidence only and does not replace review of other databases or
+  effective permissions. A CI-only administrator variable still present on
+  the hosted migration runner requires review, not automatic deletion.
 - `main_ruleset`: current complete redacted GitHub ruleset details including
   bypass actors, targeting, rule types, and parameters; do not substitute a
   ruleset list summary. `github_actions_integration_id`: positive numeric
