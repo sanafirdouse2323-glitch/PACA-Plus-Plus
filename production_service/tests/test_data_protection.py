@@ -495,3 +495,34 @@ def test_quoted_noncredential_metadata_is_unchanged():
     result = inspect_and_transform(policy(), text, channel="output", action="file.read")
     assert result.outcome == "allow"
     assert result.value == text
+
+
+@pytest.mark.parametrize("channel", ["input", "output"])
+@pytest.mark.parametrize("field", [
+    "DB_PASSWORD", "OPENAI_API_KEY", "GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY",
+    "clientSecret", "refresh_token", "password",
+])
+def test_unquoted_text_credential_aliases_use_common_classifier(channel, field):
+    secret = "synthetic-opaque-value"
+    text = f"{field}={secret}; token_count=estimated"
+    blocked = inspect_and_transform(
+        policy(), {"body": text}, channel=channel, action="file.read",
+    )
+    assert blocked.outcome == "block"
+    assert blocked.value is None
+    redacted = inspect_and_transform(
+        policy(credential="redact"), {"body": text}, channel=channel, action="file.read",
+    )
+    assert redacted.outcome == "redact"
+    assert redacted.value == {"body": f"{field}=[REDACTED:CREDENTIAL]; token_count=estimated"}
+    assert secret not in repr(redacted.audit_summary(channel=channel))
+
+
+@pytest.mark.parametrize("channel", ["input", "output"])
+def test_unquoted_credential_metadata_and_short_tokens_preserve_existing_bounds(channel):
+    text = "token_count=estimated; token_type=metadata; password=x"
+    result = inspect_and_transform(
+        policy(), {"body": text}, channel=channel, action="file.read",
+    )
+    assert result.outcome == "allow"
+    assert result.value == {"body": text}

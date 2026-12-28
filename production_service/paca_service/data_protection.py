@@ -45,17 +45,12 @@ _EMAIL = re.compile(
 )
 _PHONE = re.compile(r"(?<!\w)(?:\+?\d[\d\s().-]{7,}\d)(?!\w)")
 _CARD = re.compile(r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)")
-_CREDENTIAL = re.compile(
-    r"(?i)\b(?:password|passwd|secret(?:[_-]?(?:access[_-]?key|key))?|"
-    r"(?:aws[_-]?)?secret[_-]?access[_-]?key|api[_-]?key|access[_-]?token|"
-    r"refresh[_-]?token|client[_-]?secret|private[_-]?key|account[_-]?key|"
-    r"shared[_-]?access[_-]?signature|authorization)\b\s*[:=]\s*([^\s,;]{8,})"
-)
-# Serialized JSON and shell/config-style quoted assignments need a full
-# value span, not the first whitespace-delimited token.
-_QUOTED_CREDENTIAL_ASSIGNMENT = re.compile(
+# Use the same field-name taxonomy for structured and textual assignments.
+# Quoted values may contain spaces and escaped delimiters; unquoted values
+# retain the historical minimum length to avoid broadening short-token matches.
+_CREDENTIAL_ASSIGNMENT = re.compile(
     r"""(?<![\w-])(?P<key_quote>["']?)(?P<key>[A-Za-z][A-Za-z0-9_-]{0,127})"""
-    r"""(?P=key_quote)\s*[:=]\s*(?P<value_quote>["'])"""
+    r"""(?P=key_quote)\s*[:=]\s*(?P<value_quote>["']?)"""
 )
 _PAN = re.compile(r"(?<![A-Z0-9])[A-Z]{5}[0-9]{4}[A-Z](?![A-Z0-9])", re.IGNORECASE)
 _IBAN = re.compile(r"(?<![A-Z0-9])[A-Z]{2}[0-9]{2}(?:[ ]?[A-Z0-9]){11,30}(?![A-Z0-9])", re.IGNORECASE)
@@ -312,39 +307,38 @@ def _matches(text: str) -> list[_Match]:
 
     found: list[_Match] = []
 
-    # Consume quoted assignments once, honoring escaped quotes. An unterminated
-    # value is sensitive through the end of the string, rather than being
-    # partially redacted. Keep outer quote characters when present.
-    quoted_until = 0
-    for match in _QUOTED_CREDENTIAL_ASSIGNMENT.finditer(detection_text):
-        if match.start() < quoted_until or not _is_credential_field(match.group("key")):
+    # Parse assignments once using the common credential-field classifier.
+    # Keep delimiters, close escaped quoted values correctly, and fail
+    # conservatively on an unterminated quoted value.
+    consumed_until = 0
+    for match in _CREDENTIAL_ASSIGNMENT.finditer(detection_text):
+        if match.start() < consumed_until or not _is_credential_field(match.group("key")):
             continue
         quote = match.group("value_quote")
         start = match.end()
         end = start
-        while end < len(detection_text):
-            if detection_text[end] == "\\":
-                end = min(end + 2, len(detection_text))
+        if quote:
+            while end < len(detection_text):
+                if detection_text[end] == "\\":
+                    end = min(end + 2, len(detection_text))
+                    continue
+                if detection_text[end] == quote:
+                    break
+                end += 1
+            consumed_until = min(end + 1, len(detection_text))
+        else:
+            while end < len(detection_text) and not (
+                detection_text[end].isspace() or detection_text[end] in ",;"
+            ):
+                end += 1
+            consumed_until = end
+            if end - start < 8:
                 continue
-            if detection_text[end] == quote:
-                break
-            end += 1
-        quoted_until = min(end + 1, len(detection_text))
         if end > start:
             span_start, span_end = original_span(match.start(), end)
             value_start, value_end = original_span(start, end)
             found.append(_Match(span_start, span_end, "credential", value_start, value_end))
 
-    for match in _CREDENTIAL.finditer(detection_text):
-        if match.group(1).startswith(('"', "'")):
-            # Quoted assignments are handled above; do not redact only a prefix
-            # or swallow an opening delimiter.
-            continue
-        # Keep the credential name visible for operator context, but never expose
-        # the matched value in audit data or an enforcement response.
-        span_start, span_end = original_span(match.start(), match.end())
-        value_start, value_end = original_span(match.start(1), match.end(1))
-        found.append(_Match(span_start, span_end, "credential", value_start, value_end))
     for pattern in _CREDENTIAL_FORMATS:
         for match in pattern.finditer(detection_text):
             span_start, span_end = original_span(match.start(), match.end())
