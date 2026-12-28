@@ -494,7 +494,7 @@ SELECT jsonb_build_object(
         WHERE seq.relkind = 'S'
           AND ns.nspname NOT IN ('pg_catalog', 'information_schema')
           AND ns.nspname NOT LIKE 'pg_%'
-          AND CASE WHEN to_regrole('paca_backup') IS NOT NULL
+          AND CASE WHEN seq.relkind = 'S' AND to_regrole('paca_backup') IS NOT NULL
               THEN NOT has_sequence_privilege('paca_backup', seq.oid, 'SELECT')
               ELSE TRUE END
     ),
@@ -505,7 +505,7 @@ SELECT jsonb_build_object(
         WHERE seq.relkind = 'S'
           AND ns.nspname NOT IN ('pg_catalog', 'information_schema')
           AND ns.nspname NOT LIKE 'pg_%'
-          AND CASE WHEN to_regrole('paca_backup') IS NOT NULL
+          AND CASE WHEN seq.relkind = 'S' AND to_regrole('paca_backup') IS NOT NULL
               THEN (
                   has_sequence_privilege('paca_backup', seq.oid, 'USAGE')
                   OR has_sequence_privilege('paca_backup', seq.oid, 'UPDATE')

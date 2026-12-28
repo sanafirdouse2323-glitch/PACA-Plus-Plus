@@ -46,8 +46,8 @@ BEGIN
                   AND c.relkind IN ('r','p','v','m','f')
                   AND (has_table_privilege(who,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
                        OR has_any_column_privilege(who,c.oid,'SELECT,INSERT,UPDATE,REFERENCES')))
-       OR EXISTS (SELECT FROM pg_class WHERE relkind='S'
-                  AND has_sequence_privilege(who,oid,'USAGE,SELECT,UPDATE'))
+       OR EXISTS (SELECT FROM pg_class WHERE CASE WHEN relkind='S'
+                  THEN has_sequence_privilege(who,oid,'USAGE,SELECT,UPDATE') ELSE false END)
        OR EXISTS (SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
                   WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
                   AND p.prosecdef AND has_function_privilege(who,p.oid,'EXECUTE')) THEN
