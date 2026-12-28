@@ -54,6 +54,13 @@ def test_governance_console_is_same_origin_no_store_and_nonce_protected():
     assert '"/v1/governance/report?format="' in html
     assert 'id="triageAlertSelect"' in html
     assert 'id="triageButton"' in html
+    assert 'id="policiesBody"' in html
+    assert 'id="policyAssignmentsBody"' in html
+    assert 'renderTable("policiesBody", items.policies' in html
+    assert 'renderTable("policyAssignmentsBody", items.policy_assignments' in html
+    assert 'Policy metadata is unavailable in this snapshot.' in html
+    assert 'if (response.status === 401) invalidateSession()' in html
+    assert 'if (state.busy || !state.snapshot || !state.token || !alertId) return;' in html
     assert 'id="mitigationsBody"' in html
     assert 'id="mitigationEvidenceBody"' in html
     assert '<th>Task ID</th>' in html

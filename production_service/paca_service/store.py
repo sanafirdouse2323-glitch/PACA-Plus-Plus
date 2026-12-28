@@ -1810,6 +1810,36 @@ class PostgresStore:
                 """,
                 (tenant_id, limit),
             ).fetchall()
+            # Bounded policy metadata, from the same tenant snapshot. Do not
+            # include definitions, test payloads, or review rationales.
+            policies = conn.execute(
+                """
+                SELECT p.policy_id, p.application_id, p.name, v.version_number,
+                       v.status, v.definition_digest, v.last_activated_at
+                FROM public.ai_application_policies p
+                JOIN LATERAL (
+                    SELECT version_number, status, definition_digest, last_activated_at
+                    FROM public.ai_application_policy_versions version
+                    WHERE version.tenant_id = p.tenant_id AND version.policy_id = p.policy_id
+                    ORDER BY (version.status = 'active') DESC, version.version_number DESC
+                    LIMIT 1
+                ) v ON TRUE
+                WHERE p.tenant_id = %s
+                ORDER BY p.updated_at DESC, p.policy_id
+                LIMIT %s
+                """,
+                (tenant_id, limit),
+            ).fetchall()
+            policy_assignments = conn.execute(
+                """
+                SELECT assignment_id, scope_type, scope_value, policy_id, updated_at
+                FROM public.ai_policy_scope_assignments
+                WHERE tenant_id = %s
+                ORDER BY updated_at DESC, assignment_id
+                LIMIT %s
+                """,
+                (tenant_id, limit),
+            ).fetchall()
             events = conn.execute(
                 """
                 SELECT event_id, occurred_at, principal_id, event_type,
@@ -1901,6 +1931,8 @@ class PostgresStore:
                 "alerts": [dict(row) for row in alerts],
                 "incidents": [dict(row) for row in incidents],
                 "events": [dict(row) for row in events],
+                "policies": [dict(row) for row in policies],
+                "policy_assignments": [dict(row) for row in policy_assignments],
             },
             "limit_per_category": limit,
         }
@@ -1991,9 +2023,9 @@ class PostgresStore:
                 self._set_tenant_context(conn, tenant_id, principal_id)
                 row = conn.execute(
                     """
-                    UPDATE authz_permits SET status = 'revoked', updated_at = now()
-                    WHERE permit_id = %s AND tenant_id = %s AND principal_id = %s AND status = 'issued'
-                    RETURNING action, resource_id, policy_revision, arguments_digest, context_digest
+                    SELECT * FROM public.paca_transition_authz_permit(
+                        %s, %s, %s, 'revoked'
+                    )
                     """,
                     (UUID(str(permit_id)), tenant_id, principal_id),
                 ).fetchone()
@@ -2101,7 +2133,6 @@ class PostgresStore:
                     SELECT execution_id, request_digest, status, result_json, error_code
                     FROM authz_executions
                     WHERE tenant_id = %s AND principal_id = %s AND idempotency_key = %s
-                    FOR UPDATE
                     """,
                     (tenant_id, principal_id, idempotency_key),
                 ).fetchone()
@@ -2110,9 +2141,9 @@ class PostgresStore:
 
                 permit = conn.execute(
                     """
-                    SELECT * FROM authz_permits
-                    WHERE permit_id = %s AND tenant_id = %s AND principal_id = %s
-                    FOR UPDATE
+                    SELECT * FROM public.paca_lock_authz_permit_for_execution(
+                        %s, %s, %s
+                    )
                     """,
                     (permit_uuid, tenant_id, principal_id),
                 ).fetchone()
@@ -2132,7 +2163,7 @@ class PostgresStore:
                     prior_by_permit = conn.execute(
                         """
                         SELECT execution_id, idempotency_key, request_digest, status, result_json, error_code
-                        FROM authz_executions WHERE permit_id = %s FOR UPDATE
+                        FROM authz_executions WHERE permit_id = %s
                         """,
                         (permit_uuid,),
                     ).fetchone()
@@ -2141,8 +2172,12 @@ class PostgresStore:
                     mismatch = "permit_not_issued"
                 elif not mismatch and permit["expires_at"] <= datetime.now(UTC):
                     conn.execute(
-                        "UPDATE authz_permits SET status = 'expired', updated_at = now() WHERE permit_id = %s",
-                        (permit_uuid,),
+                        """
+                        SELECT * FROM public.paca_transition_authz_permit(
+                            %s, %s, %s, 'expired'
+                        )
+                        """,
+                        (permit_uuid, tenant_id, principal_id),
                     )
                     mismatch = "permit_expired"
                 elif not mismatch and (
@@ -2207,10 +2242,11 @@ class PostgresStore:
                     }:
                         conn.execute(
                             """
-                            UPDATE authz_permits SET status = 'revoked', updated_at = now()
-                            WHERE permit_id = %s AND status = 'issued'
+                            SELECT * FROM public.paca_transition_authz_permit(
+                                %s, %s, %s, 'revoked'
+                            )
                             """,
-                            (permit_uuid,),
+                            (permit_uuid, tenant_id, principal_id),
                         )
                     self._audit(
                         conn, request_id=request_id, tenant_id=tenant_id, principal_id=principal_id,
@@ -2244,7 +2280,7 @@ class PostgresStore:
                         FROM authz_executions
                         WHERE permit_id = %s OR
                               (tenant_id = %s AND principal_id = %s AND idempotency_key = %s)
-                        ORDER BY created_at DESC LIMIT 1 FOR UPDATE
+                        ORDER BY created_at DESC LIMIT 1
                         """,
                         (permit_uuid, tenant_id, principal_id, idempotency_key),
                     ).fetchone()
@@ -2252,10 +2288,16 @@ class PostgresStore:
                         return self._existing_claim(conflict, request_digest)
                     return ClaimResult("conflict", reason="idempotency_conflict")
 
-                conn.execute(
-                    "UPDATE authz_permits SET status = 'executing', updated_at = now() WHERE permit_id = %s",
-                    (permit_uuid,),
-                )
+                transitioned = conn.execute(
+                    """
+                    SELECT * FROM public.paca_transition_authz_permit(
+                        %s, %s, %s, 'executing'
+                    )
+                    """,
+                    (permit_uuid, tenant_id, principal_id),
+                ).fetchone()
+                if transitioned is None:
+                    raise StoreError("permit_state_changed_before_execution_claim")
                 self._audit(
                     conn, request_id=request_id, tenant_id=tenant_id, principal_id=principal_id,
                     event_type="execution_started", action=action, resource_id=resource_id,
@@ -2277,31 +2319,17 @@ class PostgresStore:
         execution_uuid = UUID(str(execution_id))
         with self.pool.connection() as conn, conn.transaction():
                 self._set_tenant_context(conn, tenant_id, principal_id)
-                row = conn.execute(
+                conn.execute(
                     """
-                    UPDATE authz_executions
-                    SET status = %s, result_json = %s, error_code = %s, finished_at = now()
-                    WHERE execution_id = %s
-                      AND tenant_id = %s AND principal_id = %s AND status = 'executing'
-                    RETURNING permit_id, tenant_id, principal_id
+                    SELECT public.paca_finish_authz_execution(
+                        %s, %s, %s, %s, %s, %s, %s
+                    )
                     """,
                     (
-                        outcome, Jsonb(result) if result is not None else None,
-                        error_code, execution_uuid, tenant_id, principal_id,
+                        execution_uuid, tenant_id, principal_id, outcome,
+                        Jsonb(result) if result is not None else None,
+                        error_code, request_id,
                     ),
-                ).fetchone()
-                if not row:
-                    raise StoreError("execution_state_changed_before_completion")
-                conn.execute(
-                    """UPDATE authz_permits SET status = %s, updated_at = now()
-                       WHERE permit_id = %s AND tenant_id = %s AND principal_id = %s""",
-                    (outcome, row["permit_id"], row["tenant_id"], row["principal_id"]),
-                )
-                self._audit(
-                    conn, request_id=request_id, tenant_id=row["tenant_id"],
-                    principal_id=row["principal_id"], event_type=f"execution_{outcome}",
-                    permit_id=row["permit_id"], execution_id=execution_uuid,
-                    reason_code=error_code,
                 )
 
 

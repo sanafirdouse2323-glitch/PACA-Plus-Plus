@@ -264,6 +264,18 @@ def _governance_csv(snapshot: dict[str, Any]) -> str:
                 node["kind"], generated_at, len(node["depends_on"]),
                 node["source"] + " | " + node["sha256"] + " | " + " ".join(node["depends_on"]),
             )
+    for row in items.get("policies", []):
+        write_row(
+            "policy", row["policy_id"], row["status"], "", row["name"],
+            "", row["application_id"], "recorded_policy_version",
+            row["last_activated_at"], row["version_number"], row["definition_digest"],
+        )
+    for row in items.get("policy_assignments", []):
+        write_row(
+            "policy_assignment", row["assignment_id"], "", "", "", "", "",
+            row["scope_type"], row["updated_at"], "",
+            f"{row['scope_value']} | policy={row['policy_id']}",
+        )
     for row in items["risks"]:
         write_row(
             "risk", row["risk_id"], row["status"], row["severity"], row["title"],

@@ -14,7 +14,98 @@ It distinguishes observed state, proposed GitHub configuration and external
 operator prerequisites. It does not authorize or perform changes in Railway,
 the identity provider, PostgreSQL, object storage or production secrets.
 
-## 1. Immutable scope and current observed state
+## Canonical hosted prototype contract
+
+Use this section for the private-mTLS deployment profile. The dated inventories
+and OAuth examples below are historical or optional alternative configurations,
+not instructions to re-create obsolete resources. This is a target contract,
+not proof that live settings, permissions, or tests passed.
+
+- One GitHub repository and one reviewed source revision for API, private
+  OPA, migration runner and backup runner. PostgreSQL is separately managed.
+  Host the authenticated operator console at `/governance` on the API origin.
+  The optional `/demo` diagnostic route uses the same protected-action API;
+  the browser-only `demo_site/` remains a local, non-networked teaching fixture.
+  Do not provision a separate hosted demo service.
+- Auth0 is the inbound identity provider for the synthetic-data prototype;
+  validate the configured issuer, JWKS, audience, claim profile and exact
+  dashboard callback. Do not confuse the Railway environment label with
+  production certification.
+- API-to-OPA is private mutual TLS: the API requires `PACA_OPA_URL`,
+  `PACA_OPA_TLS_CA_PEM`, `PACA_OPA_TLS_CLIENT_CERT_PEM_B64`,
+  `PACA_OPA_TLS_CLIENT_KEY_PEM_B64` and the matching policy revision.
+  OPA requires `PACA_OPA_AUTH_MODE=mtls`, `PACA_OPA_CLIENT_CA_PEM_B64`,
+  `PACA_OPA_TLS_CERT_PEM_B64` and `PACA_OPA_TLS_KEY_PEM_B64`.
+  Omit `PACA_OPA_AUTH_CONFIG_JSON` from OPA and all `PACA_OPA_OAUTH_*`
+  and `PACA_OPA_BEARER_TOKEN` settings from the API in this profile.
+  Preserve the optional OAuth deployment contract for other providers;
+  do not mix the modes. Never remove active inbound Auth0 or adapter credentials.
+  Run offline preflight with `--opa-mode mtls` and the actual reviewed JWT
+  profile; see [quickstart](../../docs/PROTOTYPE_QUICKSTART.md).
+- Migration runner remains dedicated and fail-closed in runtime-audit mode
+  until a separate approved database migration. No backup storage secrets
+  belong there. Preserve all migration review and rollback guards.
+- Candidate backup runner uses only the restricted `PACA_BACKUP_DATABASE_URL`
+  and rejects the presence of `DATABASE_URL` (even if empty), other service
+  database credentials, runtime signing material and unrelated gateway/OPA
+  secrets. Verify the restricted identity and
+  scheduled encrypted restore before removing legacy compatibility wiring;
+  do not remove a variable still required by a currently deployed revision.
+- Review configuration deletions by name, effective consumer and rollback
+  dependency. Combine the verified candidate and matching configuration in
+  one coordinated release, avoiding intermediate deployments. Do not use a
+  mixed API/OPA release. Keep the existing schedule and avoid creating new
+  cloud services merely for verification; run synthetic integration locally or
+  in CI, then perform consolidated live acceptance with approved test identities.
+  All blocking checks in [the integrated gate](../INTEGRATED_RELEASE_GATE.md)
+  still apply.
+
+## Historical verified snapshot — 24 December 2026
+
+This dated snapshot supersedes 13 December observations as historical evidence only, not the canonical contract above or authorization to change a live environment.
+- GitHub main: `b6c2e52c6a4d2921135882814e359f2b92276ee9`.
+- API, OPA, migration runner and backup runner all deploy that exact SHA;
+  their latest deployments succeeded.
+- API runs `uvicorn paca_service.bootstrap:app` from
+  `production_service` and uses the configured synthetic enforcement
+  pre-deploy checks.
+- OPA uses `production_service/opa/Dockerfile.railway-authenticated`;
+  source includes HTTPS/TLS, OPA token authentication and basic
+  authorization. Runtime acceptance tests against the actual Production
+  identity provider remain outstanding.
+- Migration runner invokes
+  `/opt/paca-venv/bin/python -I -B /app/railway_prototype_migrate.py --runtime-audit`.
+  Its variable-name inventory contains no `AWS_*`, `S3_*` or
+  `PACA_BACKUP_*` names. Migration apply is not running.
+- Backup runner uses
+  `/opt/paca-venv/bin/python /app/railway_prototype_backup.py` on
+  `30 20 * * *`. The current normal backup code uses `DATABASE_URL`,
+  not the dedicated backup identity DSN. Draft PR #259 proposes a
+  fail-closed dedicated-principal requirement; it is not merged or deployed.
+- The staged Railway patch
+  `85e2bcf4-0cc8-49bb-9884-6ef807849aa3` has four
+  `source.checkSuites: false → true` changes and remains unaccepted.
+- The S3 backup bucket lists 45 encrypted archive objects and 44 paired
+  encrypted evidence sidecars. The latest 23 December 20:33 UTC archive has
+  a sidecar; the deployed source uploads it only after archive
+  download/decryption, isolated restore and v2 logical-data fingerprint
+  checks, then verifies the sidecar authentication round-trip. This is
+  strong code-path-correlated latest restore evidence, but the encrypted
+  sidecar payload was not decrypted in this audit.
+- The 8 December archive
+  `paca-prototype/postgres-20261208T064518Z.pacaenc` is the only archive
+  without a sidecar and remains unresolved. The reconciliation path is
+  non-destructive and was not run. PostgreSQL has one manual 18 December
+  volume backup, no native schedule, and PITR disabled.
+- Railway native monitors: zero. Project webhooks: zero.
+- Main's active ruleset requires 12 status checks but zero approving
+  reviews. Independent security review is not enforced.
+- No connected Auth0 Production management source is available.
+
+No service, database, secret, backup, plan, staged change or deployment was
+modified by this observation.
+
+## 1. Historical observed state — 13 December 2026 (superseded)
 
 The target is the backend project `paca-plus-plus-prototype`, not the separate
 `PACA-Plus-Plus-Demo` project. The source repository is

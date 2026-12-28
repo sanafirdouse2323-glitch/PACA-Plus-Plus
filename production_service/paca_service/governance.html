@@ -121,6 +121,7 @@
   <nav class="nav" aria-label="Governance sections">
     <button type="button" data-view="overview" aria-current="page">Overview</button>
     <button type="button" data-view="applications">AI inventory</button>
+    <button type="button" data-view="policies">Policies</button>
     <button type="button" data-view="risks">Risk register</button>
     <button type="button" data-view="alerts">Security alerts</button>
     <button type="button" data-view="incidents">Incidents</button>
@@ -205,6 +206,20 @@
       <h3>Registry review</h3>
       <p class="description">Visible links only. A registry digest identifies metadata changes. It cannot establish model integrity or grant approval.</p>
       <div class="tablewrap"><table><thead><tr><th>Application ID</th><th>Risks / tasks / evidence</th><th>Declared dependencies</th><th>Review flags</th><th>Registry SHA-256</th><th>Declaration SHA-256 (operator supplied data)</th></tr></thead><tbody id="reviewBody"></tbody></table></div>
+    </section>
+  </section>
+
+  <section id="view-policies" class="view" hidden>
+    <section class="panel">
+      <h2>Enterprise policy lifecycle</h2>
+      <p class="description">Shows the active version, or the latest recorded version if none is active. Definitions and test payloads are excluded. An active record is not proof that a workload is approved or that an operation was allowed.</p>
+      <p id="policySnapshotStatus" role="status">Connect to load policy records.</p>
+      <div class="tablewrap"><table><thead><tr><th>Policy</th><th>Policy ID</th><th>Source application</th><th>Version</th><th>Status</th><th>Definition SHA-256</th><th>Last activation</th></tr></thead><tbody id="policiesBody"></tbody></table></div>
+    </section>
+    <section class="panel">
+      <h2>Recorded scope assignments</h2>
+      <p class="description">Direct application policies take precedence over department, environment and tenant assignments. A configured assignment is not a resolved runtime decision. Rows respect the snapshot limit.</p>
+      <div class="tablewrap"><table><thead><tr><th>Scope</th><th>Value</th><th>Policy ID</th><th>Updated</th></tr></thead><tbody id="policyAssignmentsBody"></tbody></table></div>
     </section>
   </section>
 
@@ -305,7 +320,8 @@
     $("refreshButton").disabled = value || !hasSnapshot;
     $("jsonButton").disabled = value || !hasSnapshot;
     $("csvButton").disabled = value || !hasSnapshot;
-    $("triageButton").disabled = value || !state.token || !$("triageAlertSelect").value;
+    $("triageAlertSelect").disabled = value || !hasSnapshot || $("triageAlertSelect").options.length <= 1;
+    $("triageButton").disabled = value || !hasSnapshot || !state.token || !$("triageAlertSelect").value;
   }
   function clearSnapshotView() {
     setText("reviewSummary", "");
@@ -327,7 +343,8 @@
     }
     const tables = [
       ["reviewBody", 6], ["applicationsBody", 8], ["risksBody", 7], ["mitigationsBody", 7],
-      ["mitigationEvidenceBody", 10], ["alertsBody", 6], ["incidentsBody", 6], ["eventsBody", 8]
+      ["mitigationEvidenceBody", 10], ["alertsBody", 6], ["incidentsBody", 6], ["eventsBody", 8],
+      ["policiesBody", 7], ["policyAssignmentsBody", 4]
     ];
     for (const [id, span] of tables) {
       const row = document.createElement("tr");
@@ -340,6 +357,7 @@
     }
     $("snapshotMeta").textContent =
       "Connect with an authorised governance account to load persisted data.";
+    setText("policySnapshotStatus", "Connect to load policy records.");
     $("refreshButton").disabled = true;
     $("jsonButton").disabled = true;
     $("csvButton").disabled = true;
@@ -456,6 +474,17 @@
     renderCounts("evidenceCounts", mitigationEvidence.by_verification_status);
 
     const items = snapshot.items || {};
+    const policyMetadataAvailable = Array.isArray(items.policies) && Array.isArray(items.policy_assignments);
+    setText("policySnapshotStatus", policyMetadataAvailable
+      ? items.policies.length + " policy records and " + items.policy_assignments.length + " assignments shown."
+      : "Policy metadata is unavailable in this snapshot.");
+    renderTable("policiesBody", items.policies, [
+      {key:"name"}, {key:"policy_id"}, {key:"application_id"}, {key:"version_number"},
+      {key:"status",pill:true}, {key:"definition_digest"}, {value:r => formatDate(r.last_activated_at)}
+    ]);
+    renderTable("policyAssignmentsBody", items.policy_assignments, [
+      {key:"scope_type"}, {key:"scope_value"}, {key:"policy_id"}, {value:r => formatDate(r.updated_at)}
+    ]);
     resetExercise();
     for (const row of (items.applications || []).filter(demoRecord)) {
       if (row.status !== "revoked") $("exerciseSelect").add(new Option(row.status + " · " + row.application_id, row.application_id));
@@ -476,8 +505,8 @@
     } else if (triageSelect.options.length > 1) {
       triageSelect.selectedIndex = 1;
     }
-    triageSelect.disabled = (items.alerts || []).length === 0;
-    $("triageButton").disabled = !state.token || !triageSelect.value;
+    triageSelect.disabled = state.busy || (items.alerts || []).length === 0;
+    $("triageButton").disabled = state.busy || !state.token || !triageSelect.value;
     renderTable("applicationsBody", items.applications, [
       {key:"name"}, {value:r => String(r.provider || "—") + " / " + String(r.model || "—")},
       {value:r => String(r.scope_count ?? "—") + " / " + (r.scope_class || "unknown")},
@@ -640,6 +669,13 @@
   $("planExercise").addEventListener("click", () => exercise("plan"));
   $("riskExercise").addEventListener("click", () => exercise("risk"));
   $("reviewExercise").addEventListener("click", () => exercise("review"));
+  function invalidateSession() {
+    clearTimeout(state.expiry);
+    state.token = "";
+    $("token").value = "";
+    $("connectionStatus").textContent = "Not connected";
+    clearSnapshotView();
+  }
   async function requestJson(path, options) {
     const headers = new Headers((options && options.headers) || {});
     headers.set("Accept", "application/json");
@@ -651,9 +687,11 @@
       body: options && options.body,
       credentials: "same-origin",
       cache: "no-store",
-      redirect: "error"
+      redirect: "error",
+      signal: AbortSignal.timeout(20000)
     });
     if (!response.ok) {
+      if (response.status === 401) invalidateSession();
       let code = "request_failed";
       try {
         const payload = await response.json();
@@ -767,7 +805,7 @@
   });
   async function analyzeSelectedAlert() {
     const alertId = $("triageAlertSelect").value;
-    if (!state.token || !alertId) return;
+    if (state.busy || !state.snapshot || !state.token || !alertId) return;
     setBusy(true);
     clearMessage();
     $("triageResult").textContent = "Analyzing retrieved security evidence…";
@@ -791,7 +829,7 @@
     }
   }
   async function downloadReport(format) {
-    if (!state.token) return;
+    if (state.busy || !state.snapshot || !state.token) return;
     setBusy(true);
     clearMessage();
     try {
@@ -800,9 +838,11 @@
         headers: { "Authorization": "Bearer " + state.token, "Accept": format === "csv" ? "text/csv" : "application/json" },
         credentials: "same-origin",
         cache: "no-store",
-        redirect: "error"
+        redirect: "error",
+        signal: AbortSignal.timeout(20000)
       });
       if (!response.ok) {
+        if (response.status === 401) invalidateSession();
         let code = "report_export_failed";
         try {
           const payload = await response.json();
@@ -929,17 +969,13 @@
   });
   $("refreshButton").addEventListener("click", loadSnapshot);
   $("triageAlertSelect").addEventListener("change", () => {
-    $("triageButton").disabled = !state.token || !$("triageAlertSelect").value;
+    $("triageButton").disabled = state.busy || !state.snapshot || !state.token || !$("triageAlertSelect").value;
   });
   $("triageButton").addEventListener("click", analyzeSelectedAlert);
   $("jsonButton").addEventListener("click", () => downloadReport("json"));
   $("csvButton").addEventListener("click", () => downloadReport("csv"));
   $("disconnectButton").addEventListener("click", () => {
-    clearTimeout(state.expiry);
-    state.token = "";
-    $("token").value = "";
-    $("connectionStatus").textContent = "Not connected";
-    clearSnapshotView();
+    invalidateSession();
     clearMessage();
   });
   for (const button of document.querySelectorAll("[data-view]")) {

@@ -436,6 +436,19 @@ class FakeStore:
                     }
                     for row in incidents[:limit]
                 ],
+                "policies": [
+                    {key: row.get(key) for key in (
+                        "policy_id", "application_id", "name", "version_number",
+                        "status", "definition_digest", "last_activated_at",
+                    )}
+                    for row in self.list_ai_application_policies(tenant_id, principal_id, limit=limit)
+                ],
+                "policy_assignments": [
+                    {key: row[key] for key in (
+                        "assignment_id", "scope_type", "scope_value", "policy_id", "updated_at",
+                    )}
+                    for row in self.list_ai_policy_scope_assignments(tenant_id, principal_id)[:limit]
+                ],
                 "events": [
                     {
                         key: row.get(key) for key in (
@@ -2445,6 +2458,72 @@ def test_suspension_after_authorization_revokes_permit_before_any_effect():
     )
 
 
+def test_workload_suspension_during_effect_withholds_result_and_disallows_retry():
+    class SuspendingAdapter(RecordingAdapter):
+        def execute(self, request: Any) -> dict[str, Any]:
+            self.requests.append(request)
+            application = next(iter(store.ai_applications.values()))
+            application["status"] = "suspended"
+            return {"content": "synthetic withheld result"}
+
+    for enforce_policy in (False, True):
+        store = FakeStore()
+        adapter = SuspendingAdapter()
+        app, store, _, _ = make_client(
+            store=store, adapter=adapter, enforce_ai_application_registry=True,
+            enforce_enterprise_policy=enforce_policy,
+        )
+        with TestClient(app) as client:
+            application = register_test_application(client)
+            approved = review_test_application(
+                client, application["application_id"], "approved", "signed-by-security"
+            )
+            assert approved.status_code == 200
+            if enforce_policy:
+                activate_test_policy(
+                    client, application["application_id"], enterprise_policy_definition()
+                )
+            permit = authorize(client)
+            response = execute(client, permit["permit_id"])
+            assert response.status_code == 202, response.text
+            body = response.json()
+            assert body["code"] == "workload_output_withheld"
+            assert body["retry_safe"] is False
+            assert "synthetic withheld result" not in response.text
+            assert store.executions[body["execution_id"]]["result"] is None
+            retry = execute(client, permit["permit_id"])
+            assert retry.status_code == 403
+            assert len(adapter.requests) == 1
+            assert any(
+                event["event_type"] == "execution_output_withheld"
+                for event in store.audit_events
+            )
+
+
+def test_replay_withholds_cached_result_if_workload_is_suspended_after_claim():
+    class SuspendedReplayStore(FakeStore):
+        def claim_execution(self, **kwargs: Any) -> ClaimResult:
+            claim = super().claim_execution(**kwargs)
+            if claim.disposition == "replayed_success":
+                next(iter(self.ai_applications.values()))["status"] = "suspended"
+            return claim
+
+    store = SuspendedReplayStore()
+    app, _, _, adapter = make_client(store=store, enforce_ai_application_registry=True)
+    with TestClient(app) as client:
+        application = register_test_application(client)
+        assert review_test_application(
+            client, application["application_id"], "approved", "signed-by-security"
+        ).status_code == 200
+        permit = authorize(client)
+        assert execute(client, permit["permit_id"]).status_code == 200
+        replay = execute(client, permit["permit_id"])
+        assert replay.status_code == 403
+        assert replay.json()["detail"]["code"] == "workload_output_withheld"
+        assert "result" not in replay.json()
+        assert len(adapter.requests) == 1
+
+
 def test_verified_subject_is_the_workload_identity_when_workload_claim_is_absent():
     app, _store, opa, _ = make_client(enforce_ai_application_registry=True)
     with TestClient(app) as client:
@@ -4279,6 +4358,21 @@ def test_policy_scope_assignment_routes_require_governance_roles_and_are_tenant_
         assert listed.status_code == 200
         assert len(listed.json()["items"]) == 1
         assert listed.json()["items"][0]["policy_id"] == policy_id
+
+        dashboard = client.get("/v1/governance/dashboard", headers=auth_headers("signed-by-auditor"))
+        assert dashboard.status_code == 200
+        items = dashboard.json()["items"]
+        assert items["policies"][0]["policy_id"] == policy_id
+        assert items["policies"][0]["status"] == "active"
+        assert "definition" not in items["policies"][0]
+        assert items["policy_assignments"][0]["scope_type"] == "department"
+        report = client.get(
+            "/v1/governance/report?format=csv", headers=auth_headers("signed-by-auditor")
+        )
+        assert report.status_code == 200, report.text
+        records = list(csv.DictReader(io.StringIO(report.text)))
+        assert any(row["record_type"] == "policy" and row["record_id"] == policy_id for row in records)
+        assert any(row["record_type"] == "policy_assignment" for row in records)
 
         invalid_tenant_scope = client.post(
             f"/v1/policies/{policy_id}/assignments",

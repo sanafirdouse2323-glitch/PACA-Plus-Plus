@@ -14,4 +14,34 @@ This is a release checklist, not an attestation that live runtime controls passe
 
 ## Sequence
 
-Candidate CI -> isolated Railway deploy with synthetic fixtures -> Auth0 compatibility tests -> adversarial and recovery checks -> independent approval -> controlled rollout -> health, revision and rollback verification. If any gate fails, retain the prior release and investigate; no weakening of auth, scanner, or migration guard to make a check green.
+Candidate CI (including isolated local Compose with synthetic fixtures, vulnerability gate and adversarial tests) -> review the matched configuration and existing scheduled recovery evidence -> verified identity compatibility in the intended environment -> independent approval -> coordinated rollout -> one consolidated live health, authenticated acceptance, revision and rollback verification. Use the [canonical hosted prototype contract](docs/RAILWAY_GITHUB_RECONCILIATION.md#canonical-hosted-prototype-contract); do not provision a separate cloud service solely for a repeat of local tests. If actual provider or runtime verification cannot be performed within the existing prototype's cost ceiling, leave the relevant gate open. If any gate fails, retain the prior release and investigate; no weakening of auth, scanner, or migration guard to make a check green.
+
+## Optional signed inventory for a single-tenant prototype
+
+Pin PACA_INVENTORY_PUBLIC_KEY_B64 (standard base64 of the 32 raw Ed25519 public key bytes)
+through independently controlled deployment configuration. Keep the private key outside the
+service. The publisher signs the ASCII bytes PACA++/inventory/v1 followed by one zero byte
+and the exact UTF-8 bytes of PACA_COMPONENT_INVENTORY, including any trailing newline.
+Set PACA_INVENTORY_SIGNATURE_B64 to standard base64 of the detached signature. Supplying
+either signature setting requires all three. Removing both returns to unsigned mode, so
+protect the configuration and check it for drift. Signed mode denies unmatched tenants
+at the inventory restriction check. Do not enable this mode for a shared tenant deployment.
+
+From production_service in the service Python environment, run
+`python -m paca_service.verify_inventory DIRECTORY TENANT` before promotion. Use a trusted
+read-only directory with one regular file per component named by its lowercase SHA-256.
+This streams local bytes without loading models or contacting providers. Record the result
+and inventory digest with the release. Runtime checks the signature at startup and evaluates
+declarations at authorization time. Neither check establishes which bytes a remote provider
+actually serves, the quality of training data, independent approval or protection from replay
+of an older unexpired declaration.
+
+## Restricted PostgreSQL 18 login
+
+Only a DBA on the confirmed primary may run ops/create_migrator_role.sql via interactive
+psql -X -f with verify-full and a pinned CA. Never place DBA credentials on the runner.
+After provisioning, run the migration script once with --migrator-preflight in preflight
+mode with PACA_MIGRATOR_DATABASE_URL and DB_CA_PEM. The check uses only the restricted
+login. Review PUBLIC privileges and other databases separately. This role cannot apply
+schema changes. Keep the runtime audit and migration disablement in place. The backup
+credential cutover and an isolated restore are separate gates.

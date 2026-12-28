@@ -4,7 +4,68 @@
 
 **Scope:** this document covers this repository only: the FastAPI production-service gateway, PostgreSQL tenant-isolation implementation, Python reference prototype and its guarded agent runtime, the limited top-level compiler experiment, the separately packaged experimental legacy policy engine, and the host-side client in `agent/`. It does not describe or import the separate `PACA-Plus-Plus-New` implementation.
 
-## Implementation and deployment snapshot — 11 December 2026
+## Current verified release-assurance snapshot — 24 December 2026
+
+The following is a read-only current snapshot for the connected
+`PACA-Plus-Plus` production environment. It supersedes the older dated
+deployment summaries below; those summaries remain historical evidence only.
+
+- GitHub `main`: `b6c2e52c6a4d2921135882814e359f2b92276ee9`.
+- Railway API, OPA, migration runner and backup runner all report the exact
+  same deployed commit SHA. All four latest deployments succeeded.
+- Current main push workflows: five workflow groups and 17 job runs
+  completed successfully. The 12 required main ruleset contexts passed,
+  including the seven-image build/scan/SBOM job and its fail-closed
+  critical/fixable-HIGH vulnerability enforcement.
+- API runs the FastAPI production service from `production_service`; its
+  pre-deploy checks include synthetic OPA allow/deny, component restrictions
+  and two-way PostgreSQL tenant-isolation checks. These are deployment
+  readiness tests, not independent authorization certification.
+- OPA selects the authenticated Railway Dockerfile and source entrypoint
+  configuring HTTPS/TLS, token authentication and basic authorization.
+  Live Production token acceptance, key rotation and Auth0 tenant settings
+  remain unverified.
+- Migration runner uses the direct isolated `--runtime-audit` entrypoint.
+  Its live variable-name inventory contains no `AWS_*`, `S3_*` or
+  `PACA_BACKUP_*` names. It is not running migration apply.
+- Backup runner is scheduled at `30 20 * * *`. The current normal backup
+  path still uses `DATABASE_URL`; a dedicated `PACA_BACKUP_DATABASE_URL`
+  is not configured. Draft PR #259 proposes fail-closed use of the
+  `paca_backup` login, but must not be merged or deployed until the role
+  and authorized service configuration are provisioned and verified.
+- Railway patch `85e2bcf4-0cc8-49bb-9884-6ef807849aa3` remains staged with
+  four non-destructive `source.checkSuites: false → true` changes. It has
+  not been accepted or deployed.
+- The S3 backup bucket currently lists 45 encrypted archive objects and
+  44 encrypted evidence sidecars. The latest archive (23 December 20:33:53
+  UTC, 43,959 bytes) has a paired encrypted sidecar (20:33:56 UTC, 1,147
+  bytes). The deployed source uploads the sidecar only after archive
+  download/decryption, isolated PostgreSQL restore, v2 logical-data
+  fingerprint verification, and a sidecar authentication round-trip. This
+  is strong code-path-correlated evidence of the latest backup/restore
+  completing; the encrypted sidecar payload was not decrypted in this audit.
+- The 8 December archive
+  `paca-prototype/postgres-20261208T064518Z.pacaenc` (14,093 bytes) is the
+  only one of 45 archives without a paired evidence sidecar. It remains an
+  unresolved orphan; the checked-in reconciliation path is non-destructive
+  and was not invoked. No object was deleted or overwritten.
+- PostgreSQL has one manual Railway volume backup dated 18 December, no
+  native backup schedule and PITR disabled. This is separate from the
+  application-managed encrypted S3 backup chain.
+- Railway native monitors and project webhooks: zero. Dashboard query panels
+  are not alert delivery.
+- The active main ruleset requires all 12 CI contexts but currently requires
+  zero approving reviews and no CODEOWNER review. Independent approval is
+  therefore not enforced.
+- No connected Auth0 Production management source or independent external
+  assessor report is available. Neither is claimed as verified/completed.
+
+Do not interpret a successful deployment, a passing CI workflow, or a
+historical verifier result as production acceptance or independent
+assessment. No production configuration, secrets, database, backup,
+deployment, plan or identity-provider settings were changed by this snapshot.
+
+## Historical implementation and deployment snapshot — 11 December 2026 (superseded)
 
 The PR #134 merge commit is `d480b138b0f16192858ced4027453ba359130413`, produced after exact-head validation. Post-merge push workflows for compiler regressions, interactive demo, production service, prototype/hardening and LangGraph adapter passed (runs 48735974601, 48735974514, 48735974576, 48735974526 and 48735974550). The security/supply-chain workflow (run 48735974519) also completed successfully, including lock generation, CodeQL, all five Python dependency-audit jobs, container vulnerability inventory and SBOM generation. Its Trivy scans remain report-only (`exit-code: 0`) and ignore unfixed findings; this is not a blocking severity gate or proof that every image finding has been independently dispositioned.
 

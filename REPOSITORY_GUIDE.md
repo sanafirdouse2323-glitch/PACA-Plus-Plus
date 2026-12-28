@@ -8,7 +8,9 @@ This repository has one supported authorization enforcement implementation. Do n
 |---|---|---|
 | `production_service/` | **Supported prototype gateway** | The only authoritative PACA++ authorization and protected-effect enforcement service. It validates OIDC access tokens, obtains trusted context, asks OPA/Rego, issues and checks permits, claims execution state, dispatches configured adapters and writes audit events. |
 | `agent/` | **Supported integration components (bounded)** | Python HTTP client, LangGraph adapter, PostgreSQL operation ledger and host-isolation demonstrations. A host must implement authenticated identity/conversation ownership and remove all alternate protected-effect paths. |
-| `demo_site/` | **Synthetic visitor demonstration** | Browser-local simulation only. It does not connect to the production gateway, OPA, PostgreSQL, an identity provider or an LLM. |
+| `production_service/paca_service/governance.html` | **Canonical connected operator console** | Same-origin `/governance` on the supported gateway; role-gated API reads and approved governance actions. No alternate authorization engine. |
+| `production_service/paca_service/demo.html` | Optional execution diagnostic | Feature-flagged `/demo` on the same gateway, using its actual protected-operation APIs. It is not a second enterprise dashboard. |
+| `demo_site/` | Local teaching fixture | Browser-local simulation only; no network or hosted service is required. Retain its isolation tests; do not use it as live evidence. |
 
 ## Experimental and historical components
 
@@ -45,6 +47,6 @@ OPA is the policy decision point. The FastAPI service is the policy enforcement 
 
 ## Change-control rule
 
-A change to authorization, trusted context, permit binding, execution state, database grants/RLS, adapter dispatch, or audit integrity must include focused regression tests and an updated threat-model/operations note where the trust boundary changes. Run all relevant GitHub Actions workflows on the exact commit. The current `main` branch-protection state is unverified: the connected integration could not read the classic branch-protection endpoint. Repository owners must inspect GitHub Rulesets and Branches settings directly and confirm required status checks before treating CI as an enforced merge gate.
+A change to authorization, trusted context, permit binding, execution state, database grants/RLS, adapter dispatch, or audit integrity must include focused regression tests and an updated threat-model/operations note where the trust boundary changes. Run all relevant GitHub Actions workflows on the exact commit. Read the active GitHub ruleset and exact required status checks before a merge. A successful CI run is not independent approval; retain the independent review and live release gates in [the integrated release checklist](production_service/INTEGRATED_RELEASE_GATE.md).
 
 Do not move or delete experimental components as a cosmetic cleanup. Archive/removal requires a separately reviewed import/dependency check, migration note and compatibility decision.

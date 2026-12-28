@@ -320,7 +320,9 @@ The inspected `PostgresStore` class has 71 methods including initialization, lif
 The checked-in `runtime_grants.sql` explicitly revokes broad access from `PUBLIC` and `paca_runtime`, then grants the runtime role selected capabilities. Examples include:
 
 - Direct `SELECT` on `protected_resources`.
-- `SELECT/INSERT/UPDATE` on `authz_permits` and `authz_executions`.
+- `SELECT` on `authz_permits` and `authz_executions`; column-scoped `INSERT` grants allow the initial permit and execution claim fields only.
+- No direct runtime `UPDATE` privilege on either authorization table. A signed-context `SECURITY DEFINER` function provides the narrow permit row lock required for claim serialization; permit transitions go through a separate signed-context function, and execution finalisation goes through an atomic `SECURITY DEFINER` function.
+- Database triggers reject invalid permit/execution state transitions, changes to immutable request/identity bindings, inconsistent permit/execution terminal states, and malformed terminal results.
 - `SELECT/INSERT` on `audit_events`.
 - Selected `SELECT` rights on registry, risk, policy, alert, incident, directory and evidence tables.
 - Explicit `EXECUTE` grants for the intended `paca_*` functions that mediate domain state transitions and lock protected records.

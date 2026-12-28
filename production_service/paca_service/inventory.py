@@ -1,6 +1,7 @@
 """Deployment-owned, tenant-bound component declarations. Never accept these from a request."""
 from __future__ import annotations
 
+import base64
 import json
 import os
 from datetime import UTC, datetime
@@ -8,7 +9,9 @@ from functools import lru_cache
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 Handle = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")]
 Label = Literal["public", "internal", "confidential", "restricted", "regulated"]
@@ -54,6 +57,7 @@ class Declaration(BaseModel):
 
 class Inventory(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
+    _signed: bool = PrivateAttr(default=False)
     tenant: Handle
     entries: tuple[Declaration, ...] = Field(min_length=1, max_length=100)
 
@@ -76,13 +80,27 @@ def _unique_fields(pairs):
 @lru_cache(maxsize=1)
 def configured_inventory() -> Inventory | None:
     raw = os.getenv("PACA_COMPONENT_INVENTORY")
-    if raw is None:
+    key = os.getenv("PACA_INVENTORY_PUBLIC_KEY_B64")
+    signature = os.getenv("PACA_INVENTORY_SIGNATURE_B64")
+    if raw is None and key is None and signature is None:
         return None
     try:
+        if raw is None:
+            raise ValueError("missing inventory")
+        if key is not None or signature is not None:
+            if not key or not signature:
+                raise ValueError("incomplete signature configuration")
+            verifier = Ed25519PublicKey.from_public_bytes(base64.b64decode(key, validate=True))
+            verifier.verify(
+                base64.b64decode(signature, validate=True),
+                b"PACA++/inventory/v1\0" + raw.encode("utf-8"),
+            )
         # Reject ambiguous JSON before validation, including in nested components.
         json.loads(raw, object_pairs_hook=_unique_fields)
-        return Inventory.model_validate_json(raw)
-    except (ValueError, RecursionError):
+        inventory = Inventory.model_validate_json(raw)
+        inventory._signed = key is not None
+        return inventory
+    except (InvalidSignature, ValueError, RecursionError):
         raise RuntimeError("invalid component inventory") from None
 
 
@@ -96,8 +114,10 @@ def declaration(tenant, application):
 
 def restriction(tenant, application, attributes):
     inventory = configured_inventory()
-    if inventory is None or inventory.tenant != tenant:
+    if inventory is None:
         return None
+    if inventory.tenant != tenant:
+        return "inventory_missing" if inventory._signed else None
     entry = declaration(tenant, application)
     if entry is None:
         return "inventory_missing"

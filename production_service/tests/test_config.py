@@ -873,3 +873,20 @@ def test_auth0_downstream_api_oauth_configuration_uses_audience_indicator():
     )
     assert settings.api_oauth_resource is None
     assert settings.api_oauth_audience == "https://paca-api.example.test/"
+
+
+@pytest.mark.parametrize("target", ["PACA_OPA_OAUTH_AUDIENCE", "PACA_OPA_OAUTH_RESOURCE"])
+def test_gateway_and_opa_have_distinct_recipients(target):
+    env = base_env(
+        PACA_JWT_AUDIENCE="https://gateway.example.org/",
+        PACA_OPA_URL="https://opa.example.org/",
+        PACA_OPA_OAUTH_TOKEN_URL="https://identity.example.org/oauth/token",
+        PACA_OPA_OAUTH_CLIENT_ID="decision-client",
+        PACA_OPA_OAUTH_CLIENT_SECRET="test-only",
+        PACA_OPA_OAUTH_SCOPE="opa.decide",
+    )
+    env[target] = env["PACA_JWT_AUDIENCE"]
+    with pytest.raises(ConfigurationError, match="Gateway and OPA"):
+        Settings.from_env(env)
+    env[target] = "https://decision.example.org/"
+    assert Settings.from_env(env).jwt_audience == env["PACA_JWT_AUDIENCE"]

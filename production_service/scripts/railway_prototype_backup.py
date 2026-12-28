@@ -48,6 +48,21 @@ def _subprocess_environment(source: dict[str, str]) -> dict[str, str]:
 
 
 
+# The standalone backup image deliberately cannot import the operator evaluator.
+# Keep the two credential-name contracts aligned through an offline regression case.
+_NON_BACKUP_CREDENTIAL_NAMES = frozenset({
+    "PACA_DATABASE_URL", "PACA_RUNTIME_DATABASE_URL",
+    "PACA_MIGRATOR_DATABASE_URL", "PACA_TENANT_CONTEXT_HMAC_KEY",
+    "PACA_RUNTIME_PASSWORD", "PACA_EVIDENCE_ENCRYPTION_KEY_HEX",
+    "PACA_METRICS_BEARER_TOKEN", "PACA_OPA_BEARER_TOKEN",
+    "PACA_OPA_OAUTH_CLIENT_SECRET", "PACA_API_BEARER_TOKEN",
+    "PACA_API_OAUTH_CLIENT_SECRET", "PACA_OPA_TLS_CLIENT_KEY_PEM_B64",
+    "PACA_OPA_TLS_KEY_PEM_B64", "PACA_SECURITY_ANALYST_API_KEY",
+    "PACA_BACKUP_PROVISION_URL", "PACA_MIGRATOR_ONETIME_VERIFIER",
+    "PACA_TEST_ADMIN_DATABASE_URL",
+})
+
+
 BACKUP_PREFIX_ENV = "PACA_BACKUP_PREFIX"
 BACKUP_NAMESPACE_SWITCH_APPROVED_ENV = "PACA_BACKUP_NAMESPACE_SWITCH_APPROVED"
 LEGACY_BACKUP_PREFIX = "paca-prototype"
@@ -494,7 +509,7 @@ SELECT jsonb_build_object(
         WHERE seq.relkind = 'S'
           AND ns.nspname NOT IN ('pg_catalog', 'information_schema')
           AND ns.nspname NOT LIKE 'pg_%'
-          AND CASE WHEN to_regrole('paca_backup') IS NOT NULL
+          AND CASE WHEN seq.relkind = 'S' AND to_regrole('paca_backup') IS NOT NULL
               THEN NOT has_sequence_privilege('paca_backup', seq.oid, 'SELECT')
               ELSE TRUE END
     ),
@@ -505,7 +520,7 @@ SELECT jsonb_build_object(
         WHERE seq.relkind = 'S'
           AND ns.nspname NOT IN ('pg_catalog', 'information_schema')
           AND ns.nspname NOT LIKE 'pg_%'
-          AND CASE WHEN to_regrole('paca_backup') IS NOT NULL
+          AND CASE WHEN seq.relkind = 'S' AND to_regrole('paca_backup') IS NOT NULL
               THEN (
                   has_sequence_privilege('paca_backup', seq.oid, 'USAGE')
                   OR has_sequence_privilege('paca_backup', seq.oid, 'UPDATE')
@@ -668,6 +683,22 @@ def required(name: str) -> str:
     if not value:
         raise RuntimeError(f"required configuration missing: {name}")
     return value
+
+
+def validate_backup_database_identity(database_url: str) -> None:
+    """Require the dedicated, non-application backup login; never fall back to admin DSNs."""
+    parts = urlsplit(database_url)
+    if (
+        parts.scheme not in {"postgres", "postgresql"}
+        or not parts.hostname
+        or not parts.username
+        or not parts.password
+        or not parts.path
+        or parts.path == "/"
+    ):
+        raise RuntimeError("backup_database_url_invalid")
+    if unquote(parts.username) != "paca_backup":
+        raise RuntimeError("backup_database_role_mismatch")
 
 
 def run(args: list[str], *, stdout=None, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
@@ -2061,35 +2092,45 @@ def main() -> None:
         preupgrade_audit_only, database_audit_only, backup_identity_audit_only
     )) > 1:
         raise RuntimeError("select only one read-only database audit mode")
+    if preupgrade_audit_only == "true" or database_audit_only == "true":
+        raise RuntimeError(
+            "administrator database audits must run outside the backup runner"
+        )
+    # Resolve every maintenance selector before reading any credentials or
+    # choosing a path. An ambient setting must never silently win precedence.
+    escrow_only = os.environ.get("PACA_BACKUP_ESCROW_ONLY", "").strip().lower()
+    audit_only = os.environ.get("PACA_BACKUP_AUDIT_ONLY", "").strip().lower()
+    reconcile_orphan_key = os.environ.get("PACA_BACKUP_RECONCILE_ORPHAN_KEY", "").strip()
+    if escrow_only not in {"", "true", "false"}:
+        raise RuntimeError("PACA_BACKUP_ESCROW_ONLY must be true or false")
+    if audit_only not in {"", "true", "false"}:
+        raise RuntimeError("PACA_BACKUP_AUDIT_ONLY must be true or false")
+    if sum((
+        backup_identity_audit_only == "true",
+        escrow_only == "true",
+        audit_only == "true",
+        bool(reconcile_orphan_key),
+    )) > 1:
+        raise RuntimeError("select only one backup maintenance mode")
+    if "DATABASE_URL" in os.environ:
+        raise RuntimeError("administrator DATABASE_URL is forbidden in backup runner")
+    # Backup reads every tenant; do not combine this identity with gateway,
+    # migration or signing credentials, even when a variable is empty.
+    if any(name in os.environ for name in _NON_BACKUP_CREDENTIAL_NAMES):
+        raise RuntimeError("non_backup_credentials_not_allowed_in_backup_runner")
     if backup_identity_audit_only == "true":
+        audit_url = required("PACA_BACKUP_DATABASE_URL")
+        validate_backup_database_identity(audit_url)
         identity_audit = audit_backup_identity_read_only(
-            required("PACA_BACKUP_DATABASE_URL"),
+            audit_url,
             required("DB_CA_PEM"),
         )
         print(json.dumps(identity_audit, separators=(",", ":"), sort_keys=True), flush=True)
-        return
-    if preupgrade_audit_only == "true":
-        inventory = audit_pre_upgrade_privileges_read_only(
-            required("DATABASE_URL"),
-            required("DB_CA_PEM"),
-        )
-        print(json.dumps(inventory, separators=(",", ":"), sort_keys=True), flush=True)
-        return
-    if database_audit_only == "true":
-        database_audit = audit_database_read_only(
-            required("DATABASE_URL"),
-            required("DB_CA_PEM"),
-            required("PACA_TENANT_CONTEXT_HMAC_KEY"),
-            required("PACA_TENANT_CONTEXT_KEY_ID"),
-            required("PACA_RUNTIME_DATABASE_URL"),
-        )
-        print(json.dumps(database_audit, separators=(",", ":"), sort_keys=True), flush=True)
         return
 
     # The encryption key is deliberately stored as a Railway service secret,
     # separately from the S3 backup object. Never print or archive the key.
     key = load_encryption_key(required("PACA_BACKUP_ENCRYPTION_KEY_HEX"))
-    escrow_only = os.environ.get("PACA_BACKUP_ESCROW_ONLY", "").strip().lower()
     if escrow_only == "true":
         escrow = wrap_backup_encryption_key(key, required("PACA_BACKUP_ESCROW_PUBLIC_KEY_PEM"))
         escrow["key_check_challenge_hmac_sha256"] = backup_key_challenge_proof(
@@ -2097,31 +2138,33 @@ def main() -> None:
         )
         print(json.dumps(escrow, separators=(",", ":"), sort_keys=True), flush=True)
         return
-    if escrow_only not in {"", "false"}:
-        raise RuntimeError("PACA_BACKUP_ESCROW_ONLY must be true or false")
 
     namespace = backup_namespace()
+    database_url: str | None = None
+    if audit_only != "true" and not reconcile_orphan_key:
+        database_url = required("PACA_BACKUP_DATABASE_URL")
+        validate_backup_database_identity(database_url)
+        # Verify current grants on every scheduled run, before object storage.
+        identity = audit_backup_identity_read_only(database_url, required("DB_CA_PEM"))
+        inventory = identity["tested_databases"]
+        if not isinstance(inventory, list) or not inventory:
+            raise RuntimeError("empty backup identity inventory")
+        audited = {item["database"] for item in inventory}
+
     bucket, endpoint = required("S3_BUCKET"), required("S3_ENDPOINT")
     access_key, secret_key = required("AWS_ACCESS_KEY_ID"), required("AWS_SECRET_ACCESS_KEY")
     s3 = create_s3_client(bucket, endpoint, access_key, secret_key)
-    audit_only = os.environ.get("PACA_BACKUP_AUDIT_ONLY", "").strip().lower()
-    if audit_only not in {"", "true", "false"}:
-        raise RuntimeError("PACA_BACKUP_AUDIT_ONLY must be true or false")
-    reconcile_orphan_key = os.environ.get("PACA_BACKUP_RECONCILE_ORPHAN_KEY", "").strip()
     if reconcile_orphan_key:
-        if audit_only == "true":
-            raise RuntimeError("orphan_reconciliation_conflicts_with_audit_only")
         report = reconcile_orphan_backup(s3, bucket, key, reconcile_orphan_key, namespace)
         print(json.dumps(report, separators=(",", ":"), sort_keys=True), flush=True)
         return
     if audit_only == "true":
         audit_stored_backups(s3, bucket, key, namespace)
         return
-    if audit_only not in {"", "false"}:
-        raise RuntimeError("PACA_BACKUP_AUDIT_ONLY must be true or false")
 
     ca_pem = required("DB_CA_PEM")
-    database_url = required("DATABASE_URL")
+    if database_url is None:
+        raise RuntimeError("backup_database_url_not_initialized")
 
     for binary in ("pg_dump", "pg_dumpall", "psql", "pg_restore", "initdb", "pg_ctl", "createdb"):
         require_binary(binary)
@@ -2129,13 +2172,13 @@ def main() -> None:
     timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     object_key, evidence_key = backup_object_keys(timestamp, namespace)
     work = Path(tempfile.mkdtemp(prefix="paca-encrypted-backup-"))
-    ca_path = write_ca_certificate(ca_pem, work / "railway-postgres-ca.pem")
-    database_url = secure_database_uri(database_url, str(ca_path))
     backup_put_returned_success = False
     evidence_put_returned_success = False
     # The S3 client was created above so audit and backup modes share the
     # exact same endpoint, credentials and addressing configuration.
     try:
+        ca_path = write_ca_certificate(ca_pem, work / "railway-postgres-ca.pem")
+        database_url = secure_database_uri(database_url, str(ca_path))
         listed = run([
             "psql", "--no-psqlrc", "--tuples-only", "--no-align",
             "--set=ON_ERROR_STOP=1", "--dbname", database_url, "-c",
@@ -2145,6 +2188,8 @@ def main() -> None:
         if not names:
             raise RuntimeError("no connectable PostgreSQL databases found")
 
+        if set(names) != audited or len(names) != len(audited):
+            raise RuntimeError("database inventory changed after backup identity audit")
         databases = []
         for index, name in enumerate(names):
             archive = f"database-{index:03d}.dump"
@@ -2235,6 +2280,18 @@ def main() -> None:
             safe_extract_archive(bundle, restore_dir)
         verified_manifest = json.loads((restore_dir / "manifest.json").read_text(encoding="utf-8"))
         restore_result = restore_test(restore_dir, verified_manifest)
+        restored_databases = restore_result.get("restored_databases", [])
+        if (
+            restore_result.get("globals_export_present") is not True
+            or len(restored_databases) != len(databases)
+            or {entry.get("database") for entry in restored_databases} != set(names)
+            or any(
+                entry.get("data_integrity_verified") is not True
+                or entry.get("verification_level") != "snapshot_consistent_logical_data"
+                for entry in restored_databases
+            )
+        ):
+            raise RuntimeError("scheduled backup lacks full restored data integrity evidence")
         evidence = {
             "event": "PACA_PROTOTYPE_BACKUP_RESTORE_PASS",
             "object_key": object_key,
@@ -2248,6 +2305,10 @@ def main() -> None:
             "server_version": manifest["server_version"],
             "downloaded_and_decrypted": True,
             "restore_test": restore_result,
+            # Conservative lower bound: taken before any source snapshot.
+            "backup_started_at": datetime.strptime(timestamp, "%Y%m%dT%H%M%SZ").replace(
+                tzinfo=UTC
+            ).isoformat(),
             "verified_at": datetime.now(UTC).isoformat(),
         }
         evidence_plain = json.dumps(
@@ -2300,5 +2361,19 @@ def main() -> None:
         shutil.rmtree(work, ignore_errors=True)
 
 
+def run_cli() -> int:
+    # Configuration and storage initialization can fail before an object key
+    # exists. Emit one terminal signal for all unsuccessful runner modes.
+    try:
+        main()
+    except (Exception, KeyboardInterrupt) as exc:
+        print(json.dumps({
+            "event": "PACA_BACKUP_RUNNER_FAILED",
+            "error_type": type(exc).__name__,
+        }, separators=(",", ":")), flush=True)
+        raise SystemExit(1) from exc
+    return 0
+
+
 if __name__ == "__main__":
-    main()
+    raise SystemExit(run_cli())
