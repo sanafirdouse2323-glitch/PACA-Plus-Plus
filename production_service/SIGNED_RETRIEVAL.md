@@ -22,3 +22,18 @@ output policy still applies. Execution history stores a receipt only. Replays
 receive HTTP 409 and need a new authorized read. Revocation during the interval
 after the last check cannot recall data already released. Keep this disabled
 until a reviewed mount and real identity acceptance are available.
+
+## Hosted startup preflight
+
+Use a separate, publisher-controlled read-only mount with no writable parent
+accessible to the service. Keep it outside PACA_FILE_ROOT. The gateway checks
+all dataset entries before serving requests. Each must identify a complete
+document, match its declared hash and scope, and be unexpired. Symlink roots,
+symlink documents, writable files and writable roots are rejected. The process
+must run unprivileged. Startup cannot establish that a publisher is trustworthy.
+
+Pin PACA_INVENTORY_PUBLIC_KEY_B64 independently of the bundle. Configure
+PACA_COMPONENT_INVENTORY and PACA_INVENTORY_SIGNATURE_B64 with the exact
+publisher output. Never deploy the private signing key or CI fixture keys.
+Coordinate signing-key and document rotations as one release. Preserve the
+prior signed set for rollback. Do not fall back to unsigned inventory on error.

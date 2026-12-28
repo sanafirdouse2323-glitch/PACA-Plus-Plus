@@ -17,6 +17,7 @@ from .config import Settings
 from .database_tls import database_url_with_sslrootcert
 from .opa import OPAClient
 from .registry_retrieval import RegistryRetrievalAdapter
+from .retrieval import validate_document_root
 from .service_tokens import ClientCredentialsTokenProvider
 from .store import PostgresStore
 from .telemetry import JsonLogFormatter, suppress_sensitive_access_logs
@@ -137,6 +138,7 @@ if document_root is not None:
         or not settings.enforce_enterprise_policy or "document.read" in settings.api_routes
     ):
         raise RuntimeError("invalid_signed_document_configuration")
+    validate_document_root(Path(document_root), settings.file_root)
     adapters.append(RegistryRetrievalAdapter(Path(document_root), store, opa))
 
 app = create_app(

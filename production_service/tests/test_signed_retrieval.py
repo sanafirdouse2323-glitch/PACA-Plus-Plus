@@ -15,7 +15,7 @@ from paca_service.auth import Principal
 from paca_service.data_protection import EnterprisePolicyDefinition, policy_definition_digest
 from paca_service.inventory import configured_inventory
 from paca_service.registry_retrieval import RegistryRetrievalAdapter
-from paca_service.retrieval import release_document
+from paca_service.retrieval import release_document, validate_document_root
 
 
 class RetrievalTests(unittest.TestCase):
@@ -141,3 +141,25 @@ class RetrievalTests(unittest.TestCase):
                 adapter.execute(request)
             method.return_value = original
         self.assertEqual(opa.evaluate.call_count, 2)
+
+    def test_document_storage_preflight(self):
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        doc = root / self.digest
+        doc.write_bytes(self.raw)
+        with self.assertRaises(ValueError):
+            validate_document_root(root)
+        with patch("paca_service.retrieval.os.access", return_value=False):
+            self.assertEqual(validate_document_root(root), 1)
+            with self.assertRaises(ValueError):
+                validate_document_root(root, str(root.parent))
+            doc.write_bytes(b"changed")
+            with self.assertRaises(PermissionError):
+                validate_document_root(root)
+            doc.unlink()
+            with self.assertRaises(ValueError):
+                validate_document_root(root)
+            target = root / "other"
+            target.write_bytes(self.raw)
+            doc.symlink_to(target)
+            with self.assertRaises(ValueError):
+                validate_document_root(root)

@@ -42,6 +42,7 @@ from paca_service.config import Settings
 from paca_service.inventory import configured_inventory
 from paca_service.opa import OPAClient
 from paca_service.registry_retrieval import RegistryRetrievalAdapter
+from paca_service.retrieval import validate_document_root
 from paca_service.security import canonical_digest
 from paca_service.store import PostgresStore
 
@@ -1969,6 +1970,11 @@ def test_signed_retrieval_postgres_opa(tmp_path, monkeypatch):
                 VALUES (%s, %s, %s, 'document', 'active', %s)""",
                 (tenant, ref, owner, Jsonb(attributes)),
             )
+        tmp_path.chmod(0o555)
+        try:
+            assert validate_document_root(tmp_path.resolve()) == 1
+        finally:
+            tmp_path.chmod(0o700)
         adapter = RegistryRetrievalAdapter(tmp_path, store, opa)
         principal = Principal(owner, tenant, (), ("document:read",), (),
                               workload_id=app["workload_subject"])

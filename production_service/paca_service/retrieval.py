@@ -3,14 +3,16 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from collections.abc import Callable
 from datetime import UTC, datetime
+from pathlib import Path
 from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from .data_protection import EnterprisePolicyDefinition, inspect_and_transform
-from .inventory import Handle, Label, _unique_fields, configured_inventory
+from .inventory import Component, Declaration, Handle, Label, _unique_fields, configured_inventory
 
 
 class Document(BaseModel):
@@ -21,6 +23,56 @@ class Document(BaseModel):
     classification: Label
     expires: AwareDatetime
     text: str = Field(min_length=1, max_length=16384)
+
+
+def _verified_document(raw: bytes, tenant: str, entry: Declaration, item: Component) -> Document:
+    denied = "retrieval_denied"
+    if not 0 < len(raw) <= 65536:
+        raise PermissionError(denied)
+    if hashlib.sha256(raw).hexdigest() != item.sha256:
+        raise PermissionError(denied)
+    try:
+        json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_fields)
+        doc = Document.model_validate_json(raw)
+    except (ValueError, RecursionError):
+        raise PermissionError(denied) from None
+    if (
+        (doc.tenant, doc.application_id, doc.ref) != (tenant, entry.application_id, item.ref)
+        or doc.classification not in entry.classes
+        or min(entry.expires, doc.expires) <= datetime.now(UTC)
+    ):
+        raise PermissionError(denied)
+    return doc
+
+
+def validate_document_root(root: Path, file_root: str | None = None) -> int:
+    """Check every declared dataset before the gateway starts serving requests."""
+    inventory = configured_inventory()
+    if inventory is None or not inventory._signed:
+        raise ValueError("signed_inventory_required")
+    if (
+        not root.is_absolute() or root.resolve(strict=True) != root
+        or not root.is_dir() or os.access(root, os.W_OK)
+    ):
+        raise ValueError("immutable_document_root_required")
+    if file_root:
+        writable = Path(file_root).resolve()
+        if root.is_relative_to(writable) or writable.is_relative_to(root):
+            raise ValueError("overlapping_document_root")
+    count = 0
+    for entry in inventory.entries:
+        for item in entry.components:
+            if item.kind != "dataset":
+                continue
+            path = root / item.sha256
+            if path.is_symlink() or not path.is_file() or os.access(path, os.W_OK):
+                raise ValueError("immutable_document_required")
+            with path.open("rb") as stream:
+                _verified_document(stream.read(65537), inventory.tenant, entry, item)
+            count += 1
+    if not count:
+        raise ValueError("empty_document_inventory")
+    return count
 
 
 def release_document(
@@ -41,19 +93,9 @@ def release_document(
     ):
         raise PermissionError(denied)
     item = next((c for c in entry.components if c.kind == "dataset" and c.ref == ref), None)
-    if item is None or hashlib.sha256(raw).hexdigest() != item.sha256:
+    if item is None:
         raise PermissionError(denied)
-    try:
-        json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_fields)
-        doc = Document.model_validate_json(raw)
-    except (ValueError, RecursionError):
-        raise PermissionError(denied) from None
-    if (
-        (doc.tenant, doc.application_id, doc.ref) != (tenant, application_id, ref)
-        or doc.classification not in entry.classes
-        or min(entry.expires, doc.expires) <= datetime.now(UTC)
-    ):
-        raise PermissionError(denied)
+    doc = _verified_document(raw, tenant, entry, item)
     result = inspect_and_transform(policy, doc.text, channel="input", action="document.read")
     if result.blocked or not isinstance(result.value, str):
         raise PermissionError(denied)
