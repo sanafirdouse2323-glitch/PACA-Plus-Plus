@@ -31,11 +31,24 @@ SPEC.loader.exec_module(backup)
 @pytest.fixture(autouse=True)
 def isolated_backup_runner_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     """The combined CI job has gateway credentials; the standalone runner does not."""
-    for name in backup._NON_BACKUP_CREDENTIAL_NAMES | {"DATABASE_URL"}:
+    for name in (backup._NON_BACKUP_CREDENTIAL_NAMES - {"PACA_TEST_ADMIN_DATABASE_URL"}) | {"DATABASE_URL"}:
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture
+def isolated_main_admin_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Preserve the administrator fixture for genuine PostgreSQL integration
+    # cases, but never expose it to the standalone runner entry point.
+    monkeypatch.delenv("PACA_TEST_ADMIN_DATABASE_URL", raising=False)
+    for name in (
+        "PACA_BACKUP_IDENTITY_AUDIT_ONLY", "PACA_BACKUP_ESCROW_ONLY",
+        "PACA_BACKUP_AUDIT_ONLY", "PACA_BACKUP_RECONCILE_ORPHAN_KEY",
+    ):
         monkeypatch.delenv(name, raising=False)
 
 
 @pytest.mark.parametrize("name", sorted(backup._NON_BACKUP_CREDENTIAL_NAMES))
+@pytest.mark.usefixtures("isolated_main_admin_environment")
 def test_backup_rejects_unrelated_service_credentials_even_empty(monkeypatch, name):
     for mode in (
         "PACA_PREUPGRADE_PRIVILEGE_AUDIT_ONLY",
@@ -49,6 +62,7 @@ def test_backup_rejects_unrelated_service_credentials_even_empty(monkeypatch, na
         backup.main()
 
 
+@pytest.mark.usefixtures("isolated_main_admin_environment")
 def test_backup_rejects_empty_legacy_database_url(monkeypatch):
     for mode in (
         "PACA_PREUPGRADE_PRIVILEGE_AUDIT_ONLY",
@@ -1368,6 +1382,7 @@ def test_backup_identity_audit_fails_closed_on_privilege_drift(
         )
 
 
+@pytest.mark.usefixtures("isolated_main_admin_environment")
 def test_main_backup_identity_audit_is_isolated_from_backup_and_admin_modes(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -1407,6 +1422,7 @@ def test_main_backup_identity_audit_is_isolated_from_backup_and_admin_modes(
     assert json.loads(capsys.readouterr().out) == expected
 
 
+@pytest.mark.usefixtures("isolated_main_admin_environment")
 def test_backup_runner_rejects_administrator_audit_mode(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1422,6 +1438,7 @@ def test_backup_runner_rejects_administrator_audit_mode(
         backup.main()
 
 
+@pytest.mark.usefixtures("isolated_main_admin_environment")
 def test_backup_runner_rejects_administrator_database_url_even_with_backup_identity(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1451,6 +1468,7 @@ def test_backup_runner_rejects_administrator_database_url_even_with_backup_ident
         backup.main()
 
 
+@pytest.mark.usefixtures("isolated_main_admin_environment")
 def test_main_rejects_conflicting_read_only_database_audit_modes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2028,6 +2046,7 @@ def test_backup_database_identity_rejects_malformed_urls() -> None:
             backup.validate_backup_database_identity(value)
 
 
+@pytest.mark.usefixtures("isolated_main_admin_environment")
 def test_normal_backup_requires_dedicated_database_url_and_never_falls_back_to_database_url(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2206,3 +2225,24 @@ def test_dedicated_backup_login_can_export_all_databases_and_rls_protected_rows(
                     )
                 admin.execute("REVOKE pg_read_all_data FROM paca_backup")
                 admin.execute("DROP ROLE paca_backup")
+
+
+@pytest.mark.usefixtures("isolated_main_admin_environment")
+@pytest.mark.parametrize("first,second", [
+    ("PACA_BACKUP_IDENTITY_AUDIT_ONLY", "PACA_BACKUP_ESCROW_ONLY"),
+    ("PACA_BACKUP_IDENTITY_AUDIT_ONLY", "PACA_BACKUP_AUDIT_ONLY"),
+    ("PACA_BACKUP_IDENTITY_AUDIT_ONLY", "PACA_BACKUP_RECONCILE_ORPHAN_KEY"),
+    ("PACA_BACKUP_ESCROW_ONLY", "PACA_BACKUP_AUDIT_ONLY"),
+    ("PACA_BACKUP_ESCROW_ONLY", "PACA_BACKUP_RECONCILE_ORPHAN_KEY"),
+    ("PACA_BACKUP_AUDIT_ONLY", "PACA_BACKUP_RECONCILE_ORPHAN_KEY"),
+])
+def test_conflicting_backup_maintenance_modes_fail_before_credentials(monkeypatch, first, second):
+    for name in ("PACA_PREUPGRADE_PRIVILEGE_AUDIT_ONLY", "PACA_DATABASE_AUDIT_ONLY"):
+        monkeypatch.delenv(name, raising=False)
+    for name in (first, second):
+        monkeypatch.setenv(name, "paca-prototype/postgres-20261208T064518Z.pacaenc"
+                           if name.endswith("ORPHAN_KEY") else "true")
+    monkeypatch.setattr(backup.signal, "signal", lambda *_args: None)
+    monkeypatch.setattr(backup, "required", lambda *_args: pytest.fail("read credentials"))
+    with pytest.raises(RuntimeError, match="select only one backup maintenance mode"):
+        backup.main()

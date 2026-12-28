@@ -37,6 +37,16 @@ controls.
    runner's legacy administrator DATABASE_URL is removed only as part of a
    coordinated replacement with a verified dedicated PACA_BACKUP_DATABASE_URL.
    Do not cut off the last recovery path to achieve configuration cleanliness.
+   Before promoting the candidate, remove the obsolete provisioning credentials
+   `PACA_BACKUP_PROVISION_URL` and `PACA_MIGRATOR_ONETIME_VERIFIER` from
+   the scheduled backup service, together with legacy `DATABASE_URL` only
+   after the restricted backup identity has passed its verification. The
+   candidate rejects these names, including empty assignments.
+   `PACA_TEST_ADMIN_DATABASE_URL` is CI/local-test configuration, not a
+   hosted backup credential; remove from the migration runtime-audit service
+   only after confirming the exact startup command and retaining a separate
+   controlled DBA path. Never paste values into PRs or operational snapshots.
+   No provider-variable deletion is implied by this source change.
 
 2. **Review governance.** Keep the active Main release protection rule and all
    twelve GitHub Actions checks, strict up-to-date enforcement, force-push
@@ -61,6 +71,17 @@ controls.
    on the existing limited plan. Record this residual recovery risk and
    reconsider PITR before production or any tighter recovery commitment.
    An archive-only or orphan-only restore cannot reset scheduled freshness.
+   The currently identified orphan is
+   `paca-prototype/postgres-20261208T064518Z.pacaenc`. After release
+   validation, use only this exact key in a controlled one-shot invocation of
+   the existing backup runner, not a full re-restore of all retained archives.
+   Set `PACA_BACKUP_RECONCILE_ORPHAN_KEY` only for that invocation, never as
+   a persistent scheduled-runner override. Confirm the key and absent sidecar
+   first; preserve inventory-only evidence as such. No deletion or fabricated
+   full-data PASS is permitted. The candidate rejects conflicting identity,
+   escrow, full archive audit and orphan maintenance selectors before reading
+   credentials. Confirm the normal scheduler has no true maintenance flags
+   or nonempty orphan key after the one-shot job.
    Keep the original backup and evidence sidecar independently authenticated;
    verify every required database and record the actual observed RPO/RTO.
 
@@ -74,8 +95,14 @@ controls.
    authenticated service logs, not arbitrary client-supplied JSON.
    These thresholds are initial prototype choices, not universal SLOs.
    Deliver actionable redacted alerts through an existing approved notification
-   channel, if available; delivery and acknowledgement remain a separate
-   validation gate. Do not add a monitoring container merely for this purpose.
+   channel; the existing PACA++ Recovery Watch was updated on 28 December
+   2026 to collect bounded, read-only operational observations every six
+   hours and notify only on new/worsening actionable findings. It does not
+   issue tokens or probes, mutate Railway, or duplicate the Release Watch.
+   The six-hour cadence is a plan-conscious polling compromise, not
+   real-time alerting or a guaranteed detection time. Delivery and
+   acknowledgement remain a separate validation gate. Do not add a
+   monitoring container merely for this purpose.
 
 ### Single offline evidence evaluation
 

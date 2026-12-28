@@ -58,6 +58,8 @@ _NON_BACKUP_CREDENTIAL_NAMES = frozenset({
     "PACA_OPA_OAUTH_CLIENT_SECRET", "PACA_API_BEARER_TOKEN",
     "PACA_API_OAUTH_CLIENT_SECRET", "PACA_OPA_TLS_CLIENT_KEY_PEM_B64",
     "PACA_OPA_TLS_KEY_PEM_B64", "PACA_SECURITY_ANALYST_API_KEY",
+    "PACA_BACKUP_PROVISION_URL", "PACA_MIGRATOR_ONETIME_VERIFIER",
+    "PACA_TEST_ADMIN_DATABASE_URL",
 })
 
 
@@ -2094,6 +2096,22 @@ def main() -> None:
         raise RuntimeError(
             "administrator database audits must run outside the backup runner"
         )
+    # Resolve every maintenance selector before reading any credentials or
+    # choosing a path. An ambient setting must never silently win precedence.
+    escrow_only = os.environ.get("PACA_BACKUP_ESCROW_ONLY", "").strip().lower()
+    audit_only = os.environ.get("PACA_BACKUP_AUDIT_ONLY", "").strip().lower()
+    reconcile_orphan_key = os.environ.get("PACA_BACKUP_RECONCILE_ORPHAN_KEY", "").strip()
+    if escrow_only not in {"", "true", "false"}:
+        raise RuntimeError("PACA_BACKUP_ESCROW_ONLY must be true or false")
+    if audit_only not in {"", "true", "false"}:
+        raise RuntimeError("PACA_BACKUP_AUDIT_ONLY must be true or false")
+    if sum((
+        backup_identity_audit_only == "true",
+        escrow_only == "true",
+        audit_only == "true",
+        bool(reconcile_orphan_key),
+    )) > 1:
+        raise RuntimeError("select only one backup maintenance mode")
     if "DATABASE_URL" in os.environ:
         raise RuntimeError("administrator DATABASE_URL is forbidden in backup runner")
     # Backup reads every tenant; do not combine this identity with gateway,
@@ -2113,7 +2131,6 @@ def main() -> None:
     # The encryption key is deliberately stored as a Railway service secret,
     # separately from the S3 backup object. Never print or archive the key.
     key = load_encryption_key(required("PACA_BACKUP_ENCRYPTION_KEY_HEX"))
-    escrow_only = os.environ.get("PACA_BACKUP_ESCROW_ONLY", "").strip().lower()
     if escrow_only == "true":
         escrow = wrap_backup_encryption_key(key, required("PACA_BACKUP_ESCROW_PUBLIC_KEY_PEM"))
         escrow["key_check_challenge_hmac_sha256"] = backup_key_challenge_proof(
@@ -2121,14 +2138,8 @@ def main() -> None:
         )
         print(json.dumps(escrow, separators=(",", ":"), sort_keys=True), flush=True)
         return
-    if escrow_only not in {"", "false"}:
-        raise RuntimeError("PACA_BACKUP_ESCROW_ONLY must be true or false")
 
     namespace = backup_namespace()
-    audit_only = os.environ.get("PACA_BACKUP_AUDIT_ONLY", "").strip().lower()
-    if audit_only not in {"", "true", "false"}:
-        raise RuntimeError("PACA_BACKUP_AUDIT_ONLY must be true or false")
-    reconcile_orphan_key = os.environ.get("PACA_BACKUP_RECONCILE_ORPHAN_KEY", "").strip()
     database_url: str | None = None
     if audit_only != "true" and not reconcile_orphan_key:
         database_url = required("PACA_BACKUP_DATABASE_URL")
@@ -2144,16 +2155,12 @@ def main() -> None:
     access_key, secret_key = required("AWS_ACCESS_KEY_ID"), required("AWS_SECRET_ACCESS_KEY")
     s3 = create_s3_client(bucket, endpoint, access_key, secret_key)
     if reconcile_orphan_key:
-        if audit_only == "true":
-            raise RuntimeError("orphan_reconciliation_conflicts_with_audit_only")
         report = reconcile_orphan_backup(s3, bucket, key, reconcile_orphan_key, namespace)
         print(json.dumps(report, separators=(",", ":"), sort_keys=True), flush=True)
         return
     if audit_only == "true":
         audit_stored_backups(s3, bucket, key, namespace)
         return
-    if audit_only not in {"", "false"}:
-        raise RuntimeError("PACA_BACKUP_AUDIT_ONLY must be true or false")
 
     ca_pem = required("DB_CA_PEM")
     if database_url is None:
