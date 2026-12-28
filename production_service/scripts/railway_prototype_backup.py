@@ -14,6 +14,7 @@ import socket
 import subprocess
 import tarfile
 import tempfile
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit, urlunsplit
@@ -1379,6 +1380,30 @@ def safe_extract_archive(bundle: tarfile.TarFile, destination: Path) -> None:
 def reconcile_orphan_backup(
     s3, bucket: str, key: bytes, object_key: str, namespace: str | None = None
 ) -> dict:
+    """Reconcile one retained backup, with bounded, non-sensitive failure diagnostics."""
+    stage = "namespace_validation"
+
+    def advance(next_stage: str) -> None:
+        nonlocal stage
+        stage = next_stage
+
+    try:
+        return _reconcile_orphan_backup(s3, bucket, key, object_key, namespace, advance)
+    except (Exception, KeyboardInterrupt) as exc:
+        # Do not emit exception messages, archive contents, object keys, database
+        # identifiers, or subprocess stderr. Keep the original failure semantics.
+        print(json.dumps({
+            "event": "PACA_BACKUP_RECONCILIATION_FAILED",
+            "stage": stage,
+            "error_type": type(exc).__name__,
+        }, separators=(",", ":"), sort_keys=True), flush=True)
+        raise
+
+
+def _reconcile_orphan_backup(
+    s3, bucket: str, key: bytes, object_key: str, namespace: str | None,
+    advance: Callable[[str], None],
+) -> dict:
     """Create an authenticated sidecar for one retained backup that lacks evidence.
 
     Legacy v1 archives can only be verified at object-inventory level because
@@ -1392,6 +1417,7 @@ def reconcile_orphan_backup(
         object_key,
     ):
         raise RuntimeError("orphan backup object key is outside the approved PACA backup namespace")
+    advance("object_inventory")
     evidence_key = object_key + ".evidence.pacaenc"
     listed_keys: set[str] = set()
     continuation_token = None
@@ -1414,15 +1440,18 @@ def reconcile_orphan_backup(
     if evidence_key in listed_keys:
         raise RuntimeError("recovery evidence already exists; refusing to overwrite it")
 
+    advance("download_and_checksum")
     backup_response = s3.get_object(Bucket=bucket, Key=object_key)
     backup_ciphertext = backup_response["Body"].read()
     encrypted_sha = hashlib.sha256(backup_ciphertext).hexdigest()
     metadata_sha = backup_response.get("Metadata", {}).get("sha256")
     if metadata_sha and metadata_sha != encrypted_sha:
         raise RuntimeError("orphan backup object metadata checksum mismatch")
+    advance("archive_authentication")
     plaintext = decrypt_encrypted_object(backup_ciphertext, key, object_key)
     plaintext_sha = hashlib.sha256(plaintext).hexdigest()
 
+    advance("archive_extraction")
     with tempfile.TemporaryDirectory(prefix="paca-orphan-reconcile-") as temporary:
         root = Path(temporary)
         archive_path = root / "downloaded-backup.tar.gz"
@@ -1431,13 +1460,16 @@ def reconcile_orphan_backup(
         restore_dir.mkdir(mode=0o700)
         with tarfile.open(archive_path, "r:gz") as archive:
             safe_extract_archive(archive, restore_dir)
+        advance("manifest_validation")
         manifest_path = restore_dir / "manifest.json"
         if not manifest_path.is_file():
             raise RuntimeError("orphan backup archive is missing its manifest")
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         databases = validate_restore_manifest(restore_dir, manifest)
+        advance("isolated_restore")
         restore_result = restore_test(restore_dir, manifest)
 
+    advance("restore_result_validation")
     restored_databases = restore_result.get("restored_databases", [])
     full_integrity = bool(restored_databases) and all(
         database.get("data_integrity_verified") is True
@@ -1470,6 +1502,7 @@ def reconcile_orphan_backup(
         ),
         "verified_at": datetime.now(UTC).isoformat(),
     }
+    advance("evidence_encryption")
     evidence_plain = json.dumps(
         evidence, separators=(",", ":"), sort_keys=True,
     ).encode("utf-8")
@@ -1478,6 +1511,7 @@ def reconcile_orphan_backup(
         nonce, evidence_plain, AAD_PREFIX + evidence_key.encode("utf-8"),
     )
     evidence_sha = hashlib.sha256(encrypted_evidence).hexdigest()
+    advance("evidence_conditional_write")
     s3.put_object(
         Bucket=bucket,
         Key=evidence_key,
@@ -1490,6 +1524,7 @@ def reconcile_orphan_backup(
             "verification-level": evidence["verification_level"],
         },
     )
+    advance("evidence_readback")
     downloaded_evidence = s3.get_object(Bucket=bucket, Key=evidence_key)["Body"].read()
     if hashlib.sha256(downloaded_evidence).hexdigest() != evidence_sha:
         raise RuntimeError("reconciled recovery evidence checksum mismatch")
