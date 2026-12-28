@@ -48,6 +48,19 @@ def _subprocess_environment(source: dict[str, str]) -> dict[str, str]:
 
 
 
+# The standalone backup image deliberately cannot import the operator evaluator.
+# Keep the two credential-name contracts aligned through an offline regression case.
+_NON_BACKUP_CREDENTIAL_NAMES = frozenset({
+    "PACA_DATABASE_URL", "PACA_RUNTIME_DATABASE_URL",
+    "PACA_MIGRATOR_DATABASE_URL", "PACA_TENANT_CONTEXT_HMAC_KEY",
+    "PACA_RUNTIME_PASSWORD", "PACA_EVIDENCE_ENCRYPTION_KEY_HEX",
+    "PACA_METRICS_BEARER_TOKEN", "PACA_OPA_BEARER_TOKEN",
+    "PACA_OPA_OAUTH_CLIENT_SECRET", "PACA_API_BEARER_TOKEN",
+    "PACA_API_OAUTH_CLIENT_SECRET", "PACA_OPA_TLS_CLIENT_KEY_PEM_B64",
+    "PACA_OPA_TLS_KEY_PEM_B64", "PACA_SECURITY_ANALYST_API_KEY",
+})
+
+
 BACKUP_PREFIX_ENV = "PACA_BACKUP_PREFIX"
 BACKUP_NAMESPACE_SWITCH_APPROVED_ENV = "PACA_BACKUP_NAMESPACE_SWITCH_APPROVED"
 LEGACY_BACKUP_PREFIX = "paca-prototype"
@@ -2085,10 +2098,7 @@ def main() -> None:
         raise RuntimeError("administrator DATABASE_URL is forbidden in backup runner")
     # Backup reads every tenant; do not combine this identity with gateway,
     # migration or signing credentials, even when a variable is empty.
-    if any(name in os.environ for name in (
-        "PACA_DATABASE_URL", "PACA_RUNTIME_DATABASE_URL",
-        "PACA_MIGRATOR_DATABASE_URL", "PACA_TENANT_CONTEXT_HMAC_KEY",
-    )):
+    if any(name in os.environ for name in _NON_BACKUP_CREDENTIAL_NAMES):
         raise RuntimeError("non_backup_credentials_not_allowed_in_backup_runner")
     if backup_identity_audit_only == "true":
         audit_url = required("PACA_BACKUP_DATABASE_URL")
@@ -2265,9 +2275,14 @@ def main() -> None:
         restore_result = restore_test(restore_dir, verified_manifest)
         restored_databases = restore_result.get("restored_databases", [])
         if (
-            len(restored_databases) != len(databases)
+            restore_result.get("globals_export_present") is not True
+            or len(restored_databases) != len(databases)
             or {entry.get("database") for entry in restored_databases} != set(names)
-            or any(entry.get("data_integrity_verified") is not True for entry in restored_databases)
+            or any(
+                entry.get("data_integrity_verified") is not True
+                or entry.get("verification_level") != "snapshot_consistent_logical_data"
+                for entry in restored_databases
+            )
         ):
             raise RuntimeError("scheduled backup lacks full restored data integrity evidence")
         evidence = {

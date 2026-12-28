@@ -88,26 +88,51 @@ observations met its checks. Keep snapshots out of Git and shared logs.
 Supply the following fields; omit unknown evidence rather than inventing it:
 
 - `observed_at`: UTC ISO-8601 collection timestamp, no older than 24 hours.
+- `project_id`, `environment_id`: the existing prototype's IDs from the
+  [canonical hosted contract](../production_service/docs/RAILWAY_GITHUB_RECONCILIATION.md).
+  `live_main_revision`: current GitHub main SHA; `deployed_revisions`: mapping
+  of the four application service names to their effective live full SHAs.
+  `staged_change_count`: observed integer count of pending Railway changes;
+  a nonzero count requires separate review.
 - `variable_names`: a mapping from paca-api, paca-opa,
   paca-migration-runner and paca-backup-runner to arrays of variable names
   (never values). Inspect staged changes separately. Storage credentials
   outside the backup runner are flagged for human separation review; distinct
   approved audit-export storage must not be removed blindly.
-- `backup_identity_audit`: structured restricted-role audit event with both
-  postgres and railway databases and the reported privilege conclusions.
+- `backup_identity_audit`: complete structured restricted-role audit event
+  with both postgres and railway databases and the reported privilege
+  conclusions; `backup_identity_observed_at`: its actual observation time.
 - `runtime_audit_migration_disabled`: true only when the exact current
-  runtime-role audit has reported MIGRATION_DISABLED.
+  runtime-role audit has reported MIGRATION_DISABLED;
+  `runtime_audit_observed_at`: its actual observation time.
 - `main_ruleset`: current complete redacted GitHub ruleset details including
   bypass actors, targeting, rule types, and parameters; do not substitute a
-  ruleset list summary. Reviewer eligibility and approval of the exact head
-  must be reviewed independently.
+  ruleset list summary. `github_actions_integration_id`: positive numeric
+  integration ID independently confirmed to represent GitHub Actions; each
+  required check must be bound to it. Reviewer eligibility, approval and
+  successful checks of the exact head must still be reviewed independently.
 - `last_scheduled_restore`: the latest successful scheduled backup terminal
   JSON record, including authenticated sidecar hash, distinct verified
   databases and object key, not an audit-only/reconciled-orphan event.
+  Include each database's actual verification level, data fingerprint hash,
+  row count and matching source/restored object count, and globals export
+  result. `last_scheduled_restore_execution`: platform-correlated
+  execution_id, trigger ("scheduled"), object_key, completed_at. The runner
+  event alone cannot prove scheduled rather than manual invocation.
 - `archive_reconciliation_complete`: true only after all historical objects
   are accounted for and full-data evidence is independently checked.
+- `recovery_rehearsal`: declared_at, enforcement_ready_at, source_revision
+  (full SHA matching the live source under assessment), isolated_restore_verified
+  and credential_recovery_verified (booleans). `pitr_enabled` (boolean),
+  `pitr_decision` ("deferred_prototype" or "enabled_verified").
+- `notification_delivery`: delivered and acknowledged (booleans),
+  observed_at (actual evidence timestamp, no older than 30 days). This
+  is a tentative prototype freshness threshold, not a mandated standard.
 - `operations`: observed_at (UTC ISO-8601, no older than 15 minutes),
   latest_scheduled_backup_outcome (succeeded/failed/unknown),
+  latest_scheduled_backup_execution_id (must match the verified restore
+  when succeeded), window_start and window_end (UTC ISO-8601, a completed
+  exactly five-minute interval ending within five minutes of observed_at),
   api_enforcement_ready, opa_ready (booleans), database_volume_percent,
   database_connection_percent (0–100), api_5xx_count,
   opa_transport_failure_count, internal_monitor_failure_count (nonnegative

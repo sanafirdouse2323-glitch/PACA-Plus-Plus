@@ -46,7 +46,9 @@ not proof that live settings, permissions, or tests passed.
   until a separate approved database migration. No backup storage secrets
   belong there. Preserve all migration review and rollback guards.
 - Candidate backup runner uses only the restricted `PACA_BACKUP_DATABASE_URL`
-  and rejects a nonempty `DATABASE_URL`. Verify the restricted identity and
+  and rejects the presence of `DATABASE_URL` (even if empty), other service
+  database credentials, runtime signing material and unrelated gateway/OPA
+  secrets. Verify the restricted identity and
   scheduled encrypted restore before removing legacy compatibility wiring;
   do not remove a variable still required by a currently deployed revision.
 - Review configuration deletions by name, effective consumer and rollback

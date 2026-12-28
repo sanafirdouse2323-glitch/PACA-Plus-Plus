@@ -28,6 +28,40 @@ backup = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(backup)
 
 
+@pytest.fixture(autouse=True)
+def isolated_backup_runner_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The combined CI job has gateway credentials; the standalone runner does not."""
+    for name in backup._NON_BACKUP_CREDENTIAL_NAMES | {"DATABASE_URL"}:
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.mark.parametrize("name", sorted(backup._NON_BACKUP_CREDENTIAL_NAMES))
+def test_backup_rejects_unrelated_service_credentials_even_empty(monkeypatch, name):
+    for mode in (
+        "PACA_PREUPGRADE_PRIVILEGE_AUDIT_ONLY",
+        "PACA_DATABASE_AUDIT_ONLY",
+        "PACA_BACKUP_IDENTITY_AUDIT_ONLY",
+    ):
+        monkeypatch.delenv(mode, raising=False)
+    monkeypatch.setenv(name, "")
+    monkeypatch.setattr(backup.signal, "signal", lambda *_args: None)
+    with pytest.raises(RuntimeError, match="non_backup_credentials_not_allowed_in_backup_runner"):
+        backup.main()
+
+
+def test_backup_rejects_empty_legacy_database_url(monkeypatch):
+    for mode in (
+        "PACA_PREUPGRADE_PRIVILEGE_AUDIT_ONLY",
+        "PACA_DATABASE_AUDIT_ONLY",
+        "PACA_BACKUP_IDENTITY_AUDIT_ONLY",
+    ):
+        monkeypatch.delenv(mode, raising=False)
+    monkeypatch.setenv("DATABASE_URL", "")
+    monkeypatch.setattr(backup.signal, "signal", lambda *_args: None)
+    with pytest.raises(RuntimeError, match="administrator DATABASE_URL is forbidden"):
+        backup.main()
+
+
 def test_backup_object_keys_are_unique_and_keep_evidence_sidecar_paired() -> None:
     timestamp = "20261208T123456Z"
     backup_key, evidence_key = backup.backup_object_keys(timestamp, "paca-test")
