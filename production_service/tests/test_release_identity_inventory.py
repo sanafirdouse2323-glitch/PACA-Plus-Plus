@@ -21,10 +21,11 @@ spec.loader.exec_module(runner)
 
 
 class MigratorTests(unittest.TestCase):
-    env = {
-        "PACA_MIGRATOR_DATABASE_URL": "postgresql://paca_migrator:fixture@db/railway",
-        "DB_CA_PEM": "fixture",
-    }
+    def setUp(self):
+        self.env = {
+            "PACA_MIGRATOR_DATABASE_URL": "postgresql://paca_migrator:fixture@db/railway",
+            "DB_CA_PEM": "fixture",
+        }
 
     def test_refuse_mixed_roles_and_apply(self):
         for updates in (
@@ -58,16 +59,20 @@ class InventoryTests(unittest.TestCase):
         configured_inventory.cache_clear()
         self.addCleanup(configured_inventory.cache_clear)
         self.root = Path(self.enterContext(TemporaryDirectory()))
-        self.app = dict(application_id="10000000-0000-4000-8000-000000000001",
-                        provider="p", model="m", environment="demo")
+        self.app = {
+            "application_id": "10000000-0000-4000-8000-000000000001",
+            "provider": "p", "model": "m", "environment": "demo",
+        }
         components = []
         for ref, kind in (("d", "dataset"), ("m", "model")):
             digest = hashlib.sha256(ref.encode()).hexdigest()
             (self.root / digest).write_bytes(ref.encode())
-            components.append(dict(ref=ref, kind=kind, sha256=digest, source="p", version="1"))
+            components.append({
+                "ref": ref, "kind": kind, "sha256": digest, "source": "p", "version": "1",
+            })
         entry = dict(self.app, classes=["internal"], expires="2099-01-01T00:00:00Z",
                      components=components)
-        raw = json.dumps(dict(tenant="tenant-a", entries=[entry]))
+        raw = json.dumps({"tenant": "tenant-a", "entries": [entry]})
         key = Ed25519PrivateKey.generate()
         signature = key.sign(b"PACA++/inventory/v1\0" + raw.encode())
         os.environ.update(
