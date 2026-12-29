@@ -106,3 +106,19 @@ until approval and retain only sanitized verification evidence.
 These references inform the design. The fixed admission limit is a local
 engineering choice. No comparative performance or certification follows
 from this review.
+
+### Evidence retention
+
+The production service job retains paca-invoice-evidence-<attempt> for seven
+days on successful validation. Use the tested workflow SHA (the merge ref
+for a PR) and corresponding checkout. From its repository root run
+
+```sh
+python production_service/scripts/invoice_review.py evidence REPORT.json --commit "$(git rev-parse HEAD)"
+```
+
+The validator checks the exact report shape, SHA, policy revision, sample
+count, decision checks and latency ordering. Require a successful workflow
+from the trusted repository separately. A matching JSON file by itself does
+not authenticate its publisher. Follow AUTH0_INTEGRATION.md for the distinct
+hosted permission review before requesting a machine token.
