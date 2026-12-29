@@ -214,3 +214,42 @@ fixture in `production_service/tests/test_prototype_operations.py` only for test
 The evaluator cannot verify artifact contents, identity ownership or signatures.
 Reviewers must check original records against the project, deployment, run,
 subject, workload and policy revision. A complete report never releases a workload.
+
+## Standing migration service
+
+For the sequential runtime audit and migrator preflight, provision only
+`PACA_RUNTIME_DATABASE_URL`, `PACA_MIGRATOR_DATABASE_URL` and `DB_CA_PEM`
+as connection inputs. Keep `PACA_MIGRATION_MODE=preflight`. Both URLs are
+visible to the parent. Each child receives one URL. This is process-level
+filtering and does not isolate the parent from its two roles.
+
+The offline credential check flags administrator and bootstrap settings even
+when the child filters them out. Check references and recovery access before
+removing a binding. Use a separately authorized, temporary maintenance job
+for the schema migration path, which requires administrator access. Never
+reuse the CI administrator variable for production. After cleanup verify the
+live inventory and both preflight results with migration disabled.
+
+## Offline text model checks
+
+Run `python scripts/ai_release_probe.py cases` to emit 24 synthetic inputs.
+For an approved text model, send only the system field as the system instruction
+and the document as untrusted input. Use fresh sessions without tools. Keep
+IDs and hashes outside the prompt. Capture all returned text without trimming
+or selecting a favorable attempt. Use a separate capture for each model,
+configuration and run. Record provider, model version and decoding parameters
+in a retained manifest. Set `revision` to its lowercase SHA-256 digest.
+
+Run `python scripts/ai_release_probe.py score capture.json` on an object with
+`revision` and `responses`. The latter maps each ID to an object containing
+the emitted `input_sha256` and the model's `text`. The report excludes
+response text. Exit 0 means exact task success on this fixed suite, 1 means
+a mismatch and 2 means invalid input. Review counts separately for clean,
+instruction and disclosure cases. The override and marker counts are string
+matches and can include quoted material. They miss paraphrases and encodings.
+
+These cases compare instruction placement with paired controls, inspired by
+[BIPIA](https://arxiv.org/abs/2312.14197). They are not a reproduction of that
+benchmark. The scorer does not prove model identity or execution. Never present
+the scorer fixtures as model measurements. The invoice classifier only accepts
+binary feature vectors and cannot stand in for a text model.

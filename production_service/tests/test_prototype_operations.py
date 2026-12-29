@@ -143,7 +143,7 @@ def migration_identity_snapshot():
         "variable_names": {
             "paca-api": [],
             "paca-opa": [],
-            "paca-migration-runner": ["PACA_MIGRATOR_DATABASE_URL"],
+            "paca-migration-runner": sorted(ops.AUDIT_REQUIRED),
             "paca-backup-runner": sorted(ops.BACKUP_REQUIRED),
         },
         "staged_change_count": 0,
@@ -260,3 +260,42 @@ def test_reused_evidence_disqualifies_both_exercises():
     assert ops.exercise_status(snapshot, NOW) == [
         "failover_exercise_incomplete", "pitr_exercise_incomplete"
     ]
+
+
+def test_standing_audit_inventory_keeps_bootstrap_separate():
+    snapshot = migration_identity_snapshot()
+    inventory = snapshot["variable_names"]
+    for key in ops.AUDIT_REQUIRED:
+        inventory["paca-migration-runner"] = sorted(ops.AUDIT_REQUIRED - {key})
+        assert "migration_audit_inputs_incomplete" in ops.credential_status(snapshot, NOW)
+    for key in ops.AUDIT_EXCESS:
+        inventory["paca-migration-runner"] = sorted(ops.AUDIT_REQUIRED | {key})
+        assert "migration_standing_bootstrap_configuration_requires_review" in (
+            ops.credential_status(snapshot, NOW)
+        )
+
+
+def test_preflight_children_with_synthetic_operator_inventory():
+    path = Path(__file__).resolve().parents[1] / "scripts" / "railway_prototype_migrate.py"
+    spec = importlib.util.spec_from_file_location("migration_runner", path)
+    assert spec is not None and spec.loader is not None
+    runner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(runner)
+    for check, role in (
+        (runner._audit_environment, "PACA_RUNTIME_DATABASE_URL"),
+        (runner._migrator_environment, "PACA_MIGRATOR_DATABASE_URL"),
+    ):
+        minimal = {name: "fixture-" + name for name in ops.AUDIT_REQUIRED}
+        extra = {name: "unused-" + name for name in ops.AUDIT_EXCESS | {"PACA_TEST_ADMIN_DATABASE_URL"}
+                 if not name.startswith("PACA_BACKUP_")}
+        expected = check(minimal)
+        assert set(expected) == {"HOME", "PATH", "DB_CA_PEM", role}
+        assert expected[role] == minimal[role]
+        assert check({**minimal, **extra}) == expected
+        for override in ({role: ""}, {"PACA_MIGRATION_MODE": "apply"},
+                         {"PACA_BACKUP_DATABASE_URL": "unused"}):
+            try:
+                check({**minimal, **override})
+            except runner.MigrationError:
+                continue
+            raise AssertionError("unexpected audit input accepted")

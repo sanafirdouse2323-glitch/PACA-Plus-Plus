@@ -41,6 +41,12 @@ BACKUP_FORBIDDEN = {
     "PACA_BACKUP_PROVISION_URL", "PACA_MIGRATOR_ONETIME_VERIFIER",
     "PACA_TEST_ADMIN_DATABASE_URL",
 }
+AUDIT_REQUIRED = {"PACA_MIGRATOR_DATABASE_URL", "PACA_RUNTIME_DATABASE_URL", "DB_CA_PEM"}
+AUDIT_EXCESS = {
+    "DATABASE_URL", "PACA_DATABASE_URL", "PACA_RUNTIME_PASSWORD",
+    "PACA_TENANT_CONTEXT_HMAC_KEY", "PACA_MIGRATOR_ONETIME_VERIFIER",
+    "PACA_BACKUP_PROVISION_URL", "PACA_MIGRATION_APPLY_CONFIRMATION",
+}
 SERVICE_NAMES = {"paca-api", "paca-opa", "paca-migration-runner", "paca-backup-runner"}
 HEX = re.compile(r"[0-9a-f]{64}")
 REVISION = re.compile(r"[0-9a-f]{40}")
@@ -104,6 +110,10 @@ def credential_status(snapshot, now):
         if service == "paca-migration-runner":
             if "PACA_MIGRATOR_DATABASE_URL" not in inventory:
                 issues.append("migrator_dedicated_configuration_missing")
+            if not AUDIT_REQUIRED <= inventory:
+                issues.append("migration_audit_inputs_incomplete")
+            if AUDIT_EXCESS & inventory:
+                issues.append("migration_standing_bootstrap_configuration_requires_review")
             if "PACA_TEST_ADMIN_DATABASE_URL" in inventory:
                 issues.append("migration_ci_admin_configuration_requires_review")
     staged_count = snapshot.get("staged_change_count")
