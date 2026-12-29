@@ -86,6 +86,15 @@ def test_governance_console_is_same_origin_no_store_and_nonce_protected():
     assert "if (nextToken !== state.token) clearSnapshotView()" in html
     assert "Not available in this console:" in html
     assert 'id="planExercise"' in html
+    assert 'id="draftInvoice"' in html
+    draft = html.split('if (action === "draft") {', 1)[1].split('} else if (action === "plan")', 1)[0]
+    assert 'app.status !== "pending"' in draft
+    assert 'app.department_id !== "synthetic"' in draft
+    assert 'post("/v1/policies",' in draft
+    assert 'allowed_actions:["document.read"]' in draft
+    assert 'input_action:"block",output_action:"block"' in draft
+    assert draft.count("await post(") == 1
+    assert "/activate" not in draft and "/review" not in draft
     assert 'requestJson("/v1/alerts/evaluate"' in html
     assert 'crypto.subtle.digest("SHA-256"' in html
     assert "This console cannot verify evidence or retrieve source artefacts" in html
