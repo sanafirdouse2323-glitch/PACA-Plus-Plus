@@ -399,3 +399,83 @@ def test_invalid_oauth_audience_is_rejected(audience):
             "test-secret",
             audience=audience,
         )
+
+
+@pytest.mark.parametrize("status", [429, 503])
+def test_retry_after_survives_cache_expiry_and_concurrent_load(status):
+    now = [0.0]
+    calls = []
+
+    def handler(request):
+        calls.append(now[0])
+        if len(calls) == 1:
+            return token_response("first", 100)
+        if len(calls) == 2:
+            return httpx.Response(status, headers={"Retry-After": "120"})
+        return token_response("second")
+
+    provider = make_provider(handler, clock=lambda: now[0])
+    try:
+        assert provider.get_token() == "first"
+        now[0] = 91.0
+        assert provider.get_token() == "first"
+        now[0] = 101.0
+
+        def blocked(_):
+            with pytest.raises(TokenProviderUnavailable, match="oauth_token_retry_backoff"):
+                provider.get_token()
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(blocked, range(64)))
+        assert calls == [0.0, 91.0]
+        now[0] = 211.0
+        assert provider.get_token() == "second"
+        assert calls == [0.0, 91.0, 211.0]
+    finally:
+        provider.close()
+
+
+@pytest.mark.parametrize(("header", "delay"), [
+    ("Thu, 01 Jan 1970 00:02:00 GMT", 120),
+    ("invalid", 5), ("-10", 5), ("0", 5), ("999999", 3600),
+])
+def test_provider_delay_uses_bounded_monotonic_deadline(monkeypatch, header, delay):
+    monkeypatch.setattr("paca_service.service_tokens.time.time", lambda: 0.0)
+    now = [10.0]
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        if len(calls) == 1:
+            return httpx.Response(429, headers={"Retry-After": header})
+        return token_response("recovered")
+
+    provider = make_provider(handler, clock=lambda: now[0])
+    try:
+        with pytest.raises(TokenProviderUnavailable, match="endpoint_rejected"):
+            provider.get_token()
+        now[0] += delay - 0.1
+        with pytest.raises(TokenProviderUnavailable, match="retry_backoff"):
+            provider.get_token()
+        now[0] += 0.2
+        assert provider.get_token() == "recovered"
+        assert len(calls) == 2
+    finally:
+        provider.close()
+
+
+def test_response_latency_cannot_extend_access_token_lifetime():
+    now = [10.0]
+
+    def handler(request):
+        now[0] += 15.0
+        return token_response("too-late", 10)
+
+    provider = make_provider(handler, clock=lambda: now[0])
+    try:
+        with pytest.raises(TokenProviderUnavailable, match="expired_in_transit"):
+            provider.get_token()
+        with pytest.raises(TokenProviderUnavailable, match="retry_backoff"):
+            provider.get_token()
+    finally:
+        provider.close()

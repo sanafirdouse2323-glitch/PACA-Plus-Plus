@@ -63,3 +63,46 @@ baseline on identical hardware and workloads before reporting improvement.
 Record the assessor, date, conflicts, signed findings and retest disposition.
 Keep application approval and external assurance separate. Neither is issued
 by this benchmark.
+
+## Operating under load
+
+The standard gateway admits at most 16 concurrent policy evaluations per OPA
+client, including health probes. Each worker normally has one client. Two such
+workers can therefore make up to 32 simultaneous decisions per replica.
+This is a conservative starting limit for the prototype. It does not cap
+incoming traffic, database sessions, identity lookups or total model cost.
+At capacity a new evaluation fails closed immediately, without sending a
+request to OPA. The authorization route responds with 503. Do not retry
+non-idempotent requests without checking the execution status. Track
+policy_decision_overloaded separately from a policy denial and correlate it
+with request latency, API 503s, readiness and memory. Test representative
+traffic in isolation before raising limits. A single pressure test cannot
+establish an availability target.
+
+The optional OAuth service client counts token lifetime from the beginning
+of acquisition, shares one refresh within each provider instance and uses
+bounded exponential backoff. A valid Retry-After on 429 or 503 can extend
+that wait up to one hour. During the wait the client may use only an
+unexpired token. Caches are local to each worker. They do not reset a
+provider's quota or control external callers. For monthly exhaustion pause
+the affected workflow until entitlement recovers. The Railway prototype
+uses mTLS for OPA and does not require an Auth0 exchange on that hop.
+
+For an Auth0 deployment, run the offline auth0_preflight comparison first
+with the independently reviewed issuer, API identifier, token profile and
+OPA mode, under the same environment filtering as the gateway. Then run
+the release gate. Neither the settings comparison nor a Keycloak benchmark
+attests to an Auth0 tenant's current grants. Keep the real client disabled
+until approval and retain only sanitized verification evidence.
+
+### References and scope
+
+- [HTTP retry semantics](https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.3)
+- [Auth0 service-token reuse](https://support.auth0.com/center/s/article/reduce-m2m-token-usage-in-auth0-by-reusing-access-tokens)
+- [Railway deployment checks](https://docs.railway.com/deployments/healthchecks)
+- [Overload control research, OSDI 2020](https://www.usenix.org/conference/osdi20/presentation/cho)
+- [NIST AI RMF](https://www.nist.gov/itl/ai-risk-management-framework)
+
+These references inform the design. The fixed admission limit is a local
+engineering choice. No comparative performance or certification follows
+from this review.

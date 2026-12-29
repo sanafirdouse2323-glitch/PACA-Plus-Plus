@@ -5,6 +5,7 @@ import logging
 import ssl
 import time
 from dataclasses import dataclass
+from threading import BoundedSemaphore
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -48,7 +49,11 @@ class OPAClient:
         tls_ca_pem: str | None = None,
         tls_client_cert_pem_b64: str | None = None,
         tls_client_key_pem_b64: str | None = None,
+        max_in_flight: int = 16,
     ) -> None:
+        if type(max_in_flight) is not int or not 1 <= max_in_flight <= 256:
+            raise ValueError("invalid_opa_concurrency_limit")
+        self._slots = BoundedSemaphore(max_in_flight)
         parts = urlsplit(base_url)
         if parts.scheme not in {"http", "https"} or not parts.hostname:
             raise ValueError("OPA base URL must be absolute HTTP(S).")
@@ -134,11 +139,17 @@ class OPAClient:
     def evaluate(self, input_document: dict[str, Any]) -> PolicyDecision:
         started = time.perf_counter()
         outcome = "unavailable"
+        acquired = self._slots.acquire(blocking=False)
         try:
+            if not acquired:
+                outcome = "overloaded"
+                raise PolicyEngineUnavailable("opa_capacity_exhausted")
             result = self._request_decision(input_document)
             outcome = "allowed" if result.allowed else "denied"
             return result
         finally:
+            if acquired:
+                self._slots.release()
             logging.getLogger("paca_service").info(
                 "policy_decision_%s", outcome,
                 extra={"duration_ms": round((time.perf_counter() - started) * 1000, 3)},

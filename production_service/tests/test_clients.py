@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 import ssl
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from threading import Event
 from types import SimpleNamespace
 
 import httpx
@@ -653,3 +655,43 @@ def test_suspended_acting_identity_cannot_use_direct_subject_permissions(rsa_key
     with pytest.raises(AuthenticationError, match="delegated_access_token_unsupported"):
         auth.authenticate(signed_token(private, roles=["admin"], act={"sub": "suspended-actor"}))
     assert auth.authenticate(signed_token(private)).subject == "alice"
+
+
+@pytest.mark.parametrize("limit", [0, -1, True, 257, 1.5])
+def test_opa_rejects_invalid_capacity(limit):
+    with pytest.raises(ValueError, match="invalid_opa_concurrency_limit"):
+        OPAClient("http://opa:8181", "/v1/data/paca/authz/decision",
+                  POLICY_REVISION, max_in_flight=limit)
+
+
+def test_opa_overload_is_bounded_and_recovers_after_failure():
+    entered, release = Event(), Event()
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        if len(calls) == 1:
+            entered.set()
+            assert release.wait(timeout=10)
+            return httpx.Response(503)
+        return httpx.Response(200, json={"result": {
+            "allow": False, "reason": "denied", "policy_revision": POLICY_REVISION,
+        }})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        opa = OPAClient("http://opa:8181", "/v1/data/paca/authz/decision",
+                        POLICY_REVISION, client=http, max_in_flight=1)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(opa.evaluate, {})
+            try:
+                assert entered.wait(timeout=5)
+                for _ in range(64):
+                    with pytest.raises(PolicyEngineUnavailable, match="opa_capacity_exhausted"):
+                        opa.evaluate({})
+                assert len(calls) == 1
+            finally:
+                release.set()
+            with pytest.raises(PolicyEngineUnavailable, match="opa_http_503"):
+                first.result(timeout=5)
+        assert opa.evaluate({}).allowed is False
+        assert len(calls) == 2
