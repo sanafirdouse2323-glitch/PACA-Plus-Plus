@@ -93,6 +93,33 @@ def test_sandboxed_file_adapter_rejects_traversal_and_symlinks():
                 adapter.execute(request("file.read", "symlink", {}, file_context("link.txt")))
         finally:
             outside.unlink(missing_ok=True)
+def test_sandboxed_file_adapter_rejects_hardlinked_inode(tmp_path):
+    root = tmp_path / "sandbox"
+    root.mkdir()
+    outside = tmp_path / "other-tenant.txt"
+    outside.write_text("synthetic other tenant", encoding="utf-8")
+    os.link(outside, root / "alias.txt")
+    adapter = SandboxedFileAdapter(str(root))
+    with pytest.raises(EffectRejected, match="resource_hardlink_forbidden"):
+        adapter.execute(request("file.read", "alias", {}, file_context("alias.txt")))
+
+
+def test_file_create_does_not_unlink_a_preexisting_temp_name(tmp_path, monkeypatch):
+    from paca_service import sandboxed_file_adapter
+
+    name = "a" * 24
+    existing = tmp_path / (".paca-tmp-" + name)
+    existing.write_text("existing content", encoding="utf-8")
+    monkeypatch.setattr(sandboxed_file_adapter.secrets, "token_hex", lambda _: name)
+    adapter = SandboxedFileAdapter(str(tmp_path))
+    with pytest.raises(EffectRejected, match="file_already_exists"):
+        adapter.execute(request(
+            "file.create", "new", {"content": "new content"}, file_context("new.txt")
+        ))
+    assert existing.read_text(encoding="utf-8") == "existing content"
+    assert not (tmp_path / "new.txt").exists()
+
+
 def test_sandboxed_file_adapter_rejects_fifo_without_blocking():
     if not hasattr(os, "mkfifo"):
         pytest.skip("named pipes require POSIX")

@@ -468,6 +468,73 @@ def test_opa_response_size_limit_fails_closed():
     opa.close()
 
 
+@pytest.mark.parametrize("body", [
+    '{"result":{"allow":false,"allow":true,"policy_revision":"' + POLICY_REVISION + '"}}',
+    '{"result":{},"result":{"allow":true,"policy_revision":"' + POLICY_REVISION + '"}}',
+    '{"result":{"allow":true,"policy_revision":"' + POLICY_REVISION + '","extra":NaN}}',
+])
+def test_opa_ambiguous_or_nonstandard_json_fails_closed(body):
+    client = opa_client(lambda req: httpx.Response(200, content=body.encode("utf-8")))
+    try:
+        with pytest.raises(PolicyEngineUnavailable, match="opa_invalid_json"):
+            client.evaluate({})
+    finally:
+        client.close()
+
+
+def test_opa_encoded_response_is_rejected_without_consuming_stream():
+    class UnreadableStream(httpx.SyncByteStream):
+        def __iter__(self):
+            raise AssertionError("unexpected encoding must not be decoded")
+
+    def responder(req):
+        assert req.headers["Accept-Encoding"] == "identity"
+        return httpx.Response(
+            200, headers={"content-encoding": "gzip"}, stream=UnreadableStream()
+        )
+
+    client = opa_client(responder)
+    try:
+        with pytest.raises(PolicyEngineUnavailable, match="opa_unsupported_content_encoding"):
+            client.evaluate({})
+    finally:
+        client.close()
+
+
+def test_opa_client_does_not_inherit_session_headers_or_query_parameters():
+    observed = []
+
+    def responder(req):
+        observed.append(req)
+        return httpx.Response(
+            200,
+            json={"result": {"allow": False, "policy_revision": POLICY_REVISION}},
+            headers={"Set-Cookie": "session=synthetic; Path=/; Secure"},
+        )
+
+    transport = httpx.Client(
+        transport=httpx.MockTransport(responder),
+        cookies={"session": "ambient"},
+        headers={"Cookie": "ambient=1"},
+        params={"explain": "full"},
+        auth=("ambient-user", "ambient-password"),
+    )
+    client = OPAClient(
+        "https://opa.example.org", "/v1/data/paca/authz/decision",
+        POLICY_REVISION, client=transport, bearer_token="opa-service-token",
+    )
+    try:
+        assert client.evaluate({"principal": {"tenant_id": "tenant-a"}}).allowed is False
+        assert client.evaluate({"principal": {"tenant_id": "tenant-b"}}).allowed is False
+        assert not transport.cookies
+        assert len(observed) == 2
+        assert all("cookie" not in req.headers for req in observed)
+        assert all(not req.url.query for req in observed)
+        assert all(req.headers["Authorization"] == "Bearer opa-service-token" for req in observed)
+    finally:
+        client.close()
+
+
 def test_opa_response_size_limit_must_be_positive():
     with pytest.raises(ValueError, match="max_response_bytes"):
         OPAClient(

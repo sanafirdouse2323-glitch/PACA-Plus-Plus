@@ -89,6 +89,9 @@ class SandboxedFileAdapter(ExecutionAdapter):
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode):
                 raise EffectRejected("resource_not_regular_file")
+            # O_NOFOLLOW protects symlinks, not aliases to an inode elsewhere.
+            if info.st_nlink != 1:
+                raise EffectRejected("resource_hardlink_forbidden")
             if info.st_size > self.max_file_bytes:
                 raise EffectRejected("file_size_limit_exceeded")
             chunks: list[bytes] = []
@@ -125,8 +128,10 @@ class SandboxedFileAdapter(ExecutionAdapter):
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
         fd = -1
         published = False
+        owns_temp = False
         try:
             fd = os.open(temp_name, flags, 0o600, dir_fd=parent_fd)
+            owns_temp = True
             view = memoryview(content)
             while view:
                 written = os.write(fd, view)
@@ -143,6 +148,7 @@ class SandboxedFileAdapter(ExecutionAdapter):
             )
             published = True
             os.unlink(temp_name, dir_fd=parent_fd)
+            owns_temp = False
             os.fsync(parent_fd)
             return {
                 "resource_id": request.resource_id,
@@ -159,11 +165,12 @@ class SandboxedFileAdapter(ExecutionAdapter):
         finally:
             if fd >= 0:
                 os.close(fd)
-            try:
-                os.unlink(temp_name, dir_fd=parent_fd)
-            except FileNotFoundError:
-                pass
-            except OSError:
-                # The target may already have been linked successfully. Do not hide
-                # the principal operation's outcome here.
-                pass
+            if owns_temp:
+                try:
+                    os.unlink(temp_name, dir_fd=parent_fd)
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    # The target may already have been linked successfully. Do not hide
+                    # the principal operation's outcome here.
+                    pass
