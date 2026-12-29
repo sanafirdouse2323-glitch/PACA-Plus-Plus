@@ -202,3 +202,27 @@ This Post Login Action requests an additional factor for the governance dashboar
 3. In the isolated Post Login flow, preserve the existing claims Action and add the rendered Action last. Confirm no other Action overrides the challenge. The any provider uses the configured factors. Start with an authenticator app. Verify subscription availability.
 4. Exercise fresh login, cancellation, failed challenge, recovery, renewed sessions, correct tenant roles and unrelated client sign-in. Confirm the applicable approved machine flows remain operational; no OPA OAuth flow is required in the mTLS profile. Record only sanitized outcomes. Do not switch live traffic until those checks pass and a reviewer confirms the binding.
 5. If enrollment or recovery fails, keep privileged access restricted, restore the previous flow version, and repeat isolated validation. Render again whenever the client ID changes.
+
+### Invoice classification scope review
+
+Before spending a machine token, inspect the **PACA API** Permissions and
+Application Access → Client Access tabs. Use only permission names. Do not
+supply an access token, metadata, a client secret or tenant identifiers.
+Record the actual registered names and the selected client's actual granted
+names. Keep automatic grants for future permissions off. Check all clients
+before registering a new scope since wildcard grants can expand access.
+
+From the repository root, a synthetic example with no classification grant is
+
+```sh
+python production_service/scripts/invoice_review.py scopes --stage pending \
+  --registered document:read invoice:classify --granted document:read
+```
+
+Pending requires the API definitions and rejects an early classification
+grant. It tolerates unrelated registered permissions of a shared workload.
+After independent review, use --stage dedicated for a separately approved
+invoice client. It requires exactly document:read and invoice:classify.
+Do not extend a broad demo grant or grant these scopes to the dashboard.
+This offline comparison does not contact Auth0, verify effective claims,
+establish action bindings, approve a policy or activate a document.
