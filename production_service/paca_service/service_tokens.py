@@ -7,6 +7,7 @@ import re
 import threading
 import time
 from collections.abc import Callable
+from email.utils import parsedate_to_datetime
 from urllib.parse import quote_plus, urlsplit
 
 import httpx
@@ -27,6 +28,30 @@ def _reject_json_constant(_value: str) -> None:
 
 class TokenProviderUnavailable(RuntimeError):
     """A service access token could not be obtained or safely reused."""
+
+
+class _EndpointRejected(TokenProviderUnavailable):
+    def __init__(self, retry_after: float) -> None:
+        super().__init__("oauth_token_endpoint_rejected_request")
+        self.retry_after = retry_after
+
+
+def _retry_after(response: httpx.Response) -> float:
+    """Bound server-directed backoff. Keep token validity on the monotonic clock."""
+    if response.status_code not in {429, 503}:
+        return 0.0
+    raw = response.headers.get("retry-after", "").strip()
+    if not raw or len(raw) > 128:
+        return 0.0
+    if raw.isascii() and raw.isdecimal():
+        return min(3600.0, float(raw))
+    try:
+        until = parsedate_to_datetime(raw)
+        if until.tzinfo is None:
+            return 0.0
+        return min(3600.0, max(0.0, until.timestamp() - time.time()))
+    except (ValueError, OverflowError, TypeError, OSError):
+        return 0.0
 
 
 class ClientCredentialsTokenProvider:
@@ -185,7 +210,7 @@ class ClientCredentialsTokenProvider:
                 },
             ) as response:
                 if response.status_code != 200:
-                    raise TokenProviderUnavailable("oauth_token_endpoint_rejected_request")
+                    raise _EndpointRejected(_retry_after(response))
                 body = bytearray()
                 for chunk in response.iter_bytes():
                     if len(body) + len(chunk) > self.max_response_bytes:
@@ -240,25 +265,31 @@ class ClientCredentialsTokenProvider:
                     return self._access_token
                 raise TokenProviderUnavailable("oauth_token_retry_backoff")
 
+            started = now
             try:
                 token, lifetime = self._request_token()
-            except TokenProviderUnavailable:
+                # The provider can issue the token before the response arrives.
+                expires_at = started + lifetime
+                if self._clock() >= expires_at:
+                    raise TokenProviderUnavailable("oauth_token_expired_in_transit")
+            except TokenProviderUnavailable as exc:
                 now = self._clock()
                 # Back off even with no usable cached token. Otherwise request
                 # volume becomes token-endpoint traffic during an identity outage.
                 # Cap both the exponent and delay; successful renewal resets it.
                 self._consecutive_failures = min(self._consecutive_failures + 1, 7)
                 delay = min(300.0, 5.0 * 2 ** (self._consecutive_failures - 1))
+                if isinstance(exc, _EndpointRejected):
+                    delay = max(delay, exc.retry_after)
                 self._retry_at = now + delay
                 if self._access_token is not None and now < self._expires_at:
                     return self._access_token
                 self._access_token = None
                 raise
 
-            now = self._clock()
             self._consecutive_failures = 0
             self._access_token = token
-            self._expires_at = now + lifetime
+            self._expires_at = expires_at
             refresh_margin = min(self.refresh_skew_seconds, lifetime * 0.1)
             self._refresh_at = self._expires_at - refresh_margin
             self._retry_at = self._refresh_at

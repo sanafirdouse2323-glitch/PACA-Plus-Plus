@@ -69,12 +69,21 @@ class RegistryRetrievalAdapter(ExecutionAdapter):
                 return False
             return self.opa.evaluate(current).allowed is True
 
-        document = release_document(
-            raw, action=request.action, tenant=principal.tenant_id, application_id=UUID(str(workload["application_id"])),
-            subject=principal.subject, ref=request.resource_id, provider=workload["provider"],
-            model=workload["model"], environment=workload["environment"],
-            policy=validate_policy_definition(policy["definition"]), authorize=authorize,
-        )
+        def verified_read():
+            return release_document(
+                raw, action=request.action, tenant=principal.tenant_id,
+                application_id=UUID(str(workload["application_id"])),
+                subject=principal.subject, ref=request.resource_id, provider=workload["provider"],
+                model=workload["model"], environment=workload["environment"],
+                policy=validate_policy_definition(policy["definition"]), authorize=authorize,
+            )
+
+        document = verified_read()
         if request.action == "invoice.classify":
-            return classify_invoice(principal.tenant_id, workload["application_id"], policy, document)
+            result = classify_invoice(principal.tenant_id, workload["application_id"], policy, document)
+            # Re-evaluate expiry, the signed bytes, current resource ACL, workload
+            # and OPA before releasing even a label. Never score a second time.
+            if verified_read() != document:
+                raise PermissionError
+            return result
         return document
