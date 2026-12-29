@@ -23,7 +23,8 @@ def test_signed_model_and_policy_pins(monkeypatch):
         "schema_version": 1, "allowed_actions": ["document.read"],
         "data_protection": [
             {"detector": d, "input_action": "block", "output_action": "block"}
-            for d in "email phone payment_card credential pan iban ssn cloud_key private_key".split()
+            for d in ["email", "phone", "payment_card", "credential", "pan",
+                      "iban", "ssn", "cloud_key", "private_key"]
         ],
     }
     policy = {"definition": definition, "definition_digest": binding.POLICY}
