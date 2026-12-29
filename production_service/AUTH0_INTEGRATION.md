@@ -174,9 +174,24 @@ Before deploying the Action in an isolated development tenant:
 
 1. Record the current active Action version and existing grants. Configure the non-secret Action configuration value `PACA_API_AUDIENCE` to the exact PACA API Identifier. Configure `PACA_CLAIM_NAMESPACE` as an Action secret, using the exact HTTPS claim namespace without a trailing slash. The Action first scopes itself to `event.resource_server.identifier`; a missing or invalid audience configuration emits no PACA identity claims rather than denying another M2M audience. The PACA gateway requires the tenant and token-purpose claims and rejects such an identity-less PACA token. Validate both the PACA denial path and unaffected unrelated M2M flows before activation (including OPA only when the OAuth OPA profile is in use).
 2. On each explicitly approved first-party M2M application, configure administrator-managed client metadata string values: `paca_enabled=true`, `paca_tenant_id`, `paca_workload_id`, and `paca_department_id`. Use the exact existing, verified workload registry identifiers; do not invent a tenant or department or reuse a demo identity across customers. Keep the Auth0 client grant restricted to the actual operation scopes; never grant the OPA client access to this resource server.
-3. Run `node --test production_service/auth0/credentials-exchange.test.js` locally and in CI. On Auth0, test an approved client, a missing/disabled metadata case, and any other affected M2M audience before activating a new version. Do not request an OPA token in the mTLS profile.
+3. For a tenant without the Action Configuration UI, use the **reviewed rendered variant** below instead of manually editing the Action. Run `node --test production_service/auth0/*.test.js` in the consolidated CI validation. On Auth0, test an approved client, a missing/disabled metadata case, and any other affected M2M audience before activating a new version. Do not request an OPA token in the mTLS profile.
 4. Verify with real tokens (without recording tokens or secrets): approved client receives its own identity, a second synthetic tenant receives a different identity, unknown/revoked clients cannot obtain PACA tokens, and, only in the OAuth OPA profile, OPA still receives the correct short-lived RFC 9068 token. Check gateway registry matching and cross-tenant denial. If any check fails, restore the prior Action version and keep production rollout blocked.
 5. Reconcile API grants with the exact Rego scopes. Add `file:read` and grant it only where approved; remove the legacy `read` only after validating dependent clients. Preserve the governance console's `openid profile` scope boundary.
+
+### Hosted tenant without Action Configuration UI
+
+Render the same version-controlled Action with a reviewed, explicit client-to-registry binding. The audience and claim namespace are public identifiers, not credentials. This variant requires both matching administrator-managed client metadata and the exact reviewed client, tenant, workload and department tuple. Duplicate client IDs or duplicate tenant/workload pairs are rejected. Never commit live deployment mappings or any credentials; do not copy token or secret values into these inputs.
+
+Example with synthetic identifiers only:
+
+```sh
+PACA_API_AUDIENCE=https://paca.test/api \
+PACA_CLAIM_NAMESPACE=https://paca.test/claims \
+PACA_REVIEWED_CLIENT_BINDINGS='[{"client_id":"client-a","tenant_id":"tenant-a","workload_id":"workload-a","department_id":"department-a"}]' \
+node production_service/auth0/render-credentials-exchange.js > /tmp/paca-credentials-exchange.js
+```
+
+Use the actual reviewed Auth0 grant and active PostgreSQL registry to establish each tuple before rendering. Do not infer registration from existing token claims or demonstration examples. Save the generated standalone Action as a draft, preserve the deployed version, confirm metadata and exact source, and activate only through the consolidated acceptance gate above. The rendered profile ignores conflicting runtime Action configuration and does not need Action secrets. If Auth0 M2M quota is exhausted, defer real-token acceptance and activation; do not issue extra tokens or upgrade solely to run this check. Re-render and re-review when client bindings change. The configurable variant remains available for other deployments.
 
 The Action is a candidate implementation until deployed and verified. It is not evidence that the live Auth0 configuration or workload registry has changed. For production, use a separate tenant with verified configuration, privileged MFA, and a tested token lifetime (target 15–30 minutes for the inbound API; keep the OPA token at most 600 seconds).
 
