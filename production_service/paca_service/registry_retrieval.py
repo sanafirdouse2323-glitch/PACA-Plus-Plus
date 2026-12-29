@@ -70,8 +70,7 @@ class RegistryRetrievalAdapter(ExecutionAdapter):
             return self.opa.evaluate(current).allowed is True
 
         document = release_document(
-            action=request.action,
-            raw, tenant=principal.tenant_id, application_id=UUID(str(workload["application_id"])),
+            raw, action=request.action, tenant=principal.tenant_id, application_id=UUID(str(workload["application_id"])),
             subject=principal.subject, ref=request.resource_id, provider=workload["provider"],
             model=workload["model"], environment=workload["environment"],
             policy=validate_policy_definition(policy["definition"]), authorize=authorize,
