@@ -153,6 +153,7 @@ class AuthorizationContextProvider:
                 "scopes": list(principal.scopes),
                 "tools": list(principal.tools),
                 **({"client_id": principal.client_id} if principal.client_id is not None else {}),
+                **({"confirmation_jkt": principal.confirmation_jkt} if principal.confirmation_jkt is not None else {}),
                 **({"workload_id": principal.workload_id} if principal.workload_id is not None else {}),
                 **({"department_id": principal.department_id} if principal.department_id is not None else {}),
             },

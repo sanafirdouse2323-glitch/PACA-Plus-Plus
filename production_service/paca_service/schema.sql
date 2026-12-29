@@ -132,6 +132,58 @@ $paca_context$;
 
 REVOKE ALL ON FUNCTION public.paca_context_is_valid() FROM PUBLIC, paca_runtime;
 
+-- Short-lived global replay ledger. Only a signed-context admission function
+-- can mutate it; no raw token, proof, key thumbprint or jti is persisted.
+CREATE TABLE IF NOT EXISTS paca_private.dpop_replay (
+    proof_hash BYTEA PRIMARY KEY CHECK (octet_length(proof_hash) = 32),
+    expires_at BIGINT NOT NULL
+);
+ALTER TABLE paca_private.dpop_replay OWNER TO CURRENT_USER;
+REVOKE ALL ON TABLE paca_private.dpop_replay FROM PUBLIC, paca_runtime;
+CREATE INDEX IF NOT EXISTS dpop_replay_expiry_idx
+    ON paca_private.dpop_replay (expires_at);
+
+CREATE OR REPLACE FUNCTION public.paca_consume_dpop_replay(
+    p_proof_hash BYTEA, p_expires_at BIGINT
+)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $paca_dpop$
+DECLARE
+    v_now BIGINT := floor(extract(epoch FROM clock_timestamp()))::BIGINT;
+BEGIN
+    IF NOT public.paca_context_is_valid() THEN
+        RAISE EXCEPTION 'invalid signed tenant context' USING ERRCODE = '42501';
+    END IF;
+    IF p_proof_hash IS NULL AND p_expires_at IS NULL THEN
+        -- Read-only readiness probe: require the actual relation to exist.
+        PERFORM 1 FROM paca_private.dpop_replay LIMIT 1;
+        RETURN FALSE;
+    END IF;
+    IF p_proof_hash IS NULL OR octet_length(p_proof_hash) <> 32
+       OR p_expires_at IS NULL OR p_expires_at <= v_now
+       OR p_expires_at > v_now + 150 THEN
+        RETURN FALSE;
+    END IF;
+    -- Keep an extra minute of clock-skew margin after proof expiry.
+    -- Work per request is bounded and competing workers skip locked rows.
+    DELETE FROM paca_private.dpop_replay
+    WHERE proof_hash IN (
+        SELECT proof_hash FROM paca_private.dpop_replay
+        WHERE expires_at <= v_now - 60
+        ORDER BY expires_at LIMIT 256 FOR UPDATE SKIP LOCKED
+    );
+    INSERT INTO paca_private.dpop_replay (proof_hash, expires_at)
+    VALUES (p_proof_hash, p_expires_at)
+    ON CONFLICT (proof_hash) DO NOTHING;
+    RETURN FOUND;
+END
+$paca_dpop$;
+ALTER FUNCTION public.paca_consume_dpop_replay(bytea, bigint) OWNER TO CURRENT_USER;
+REVOKE ALL ON FUNCTION public.paca_consume_dpop_replay(bytea, bigint) FROM PUBLIC, paca_runtime;
+
 CREATE OR REPLACE FUNCTION public.paca_current_tenant_id()
 RETURNS TEXT
 LANGUAGE sql

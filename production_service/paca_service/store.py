@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from dataclasses import dataclass
@@ -144,6 +145,28 @@ class PostgresStore:
             ).fetchone()
             if not row or row["tenant_id"] != "__paca_readiness__":
                 raise StoreError("signed tenant-context verification is unavailable")
+
+    def check_dpop_replay(self) -> None:
+        """Readiness guard for the optional protected-resource DPoP profile."""
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, "__paca_readiness__", "__paca_readiness__")
+            row = conn.execute(
+                "SELECT public.paca_consume_dpop_replay(NULL::bytea, NULL::bigint) AS admitted"
+            ).fetchone()
+            if not row or row["admitted"] is not False:
+                raise StoreError("DPoP replay admission unavailable")
+
+    def consume_dpop_replay(
+        self, tenant_id: str, principal_id: str, jkt: str, jti: str, expires_at: int
+    ) -> bool:
+        """Atomically admit a verified proof across workers, requests and restarts."""
+        digest = hashlib.sha256((jkt + "\0" + jti).encode("ascii")).digest()
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            row = conn.execute(
+                "SELECT public.paca_consume_dpop_replay(%s, %s) AS admitted", (digest, expires_at)
+            ).fetchone()
+            return bool(row and row["admitted"] is True)
 
     def _set_tenant_context(self, conn: Any, tenant_id: str, principal_id: str) -> None:
         """Install a short-lived context signed for this PostgreSQL transaction."""

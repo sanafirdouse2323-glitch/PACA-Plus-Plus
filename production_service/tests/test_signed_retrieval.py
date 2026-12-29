@@ -15,7 +15,7 @@ from paca_service.auth import Principal
 from paca_service.data_protection import EnterprisePolicyDefinition, policy_definition_digest
 from paca_service.inventory import configured_inventory
 from paca_service.registry_retrieval import RegistryRetrievalAdapter
-from paca_service.retrieval import release_document, validate_document_root
+from paca_service.retrieval import read_signed_document, release_document, validate_document_root
 
 
 class RetrievalTests(unittest.TestCase):
@@ -123,7 +123,8 @@ class RetrievalTests(unittest.TestCase):
         (root / self.digest).write_bytes(self.raw)
         store, opa = Mock(), Mock()
         principal = Principal("alice", "a", (), ("document:read",), (), workload_id="hr")
-        app = {"application_id": str(self.app), "status": "approved", "provider": "local",
+        app = {"application_id": str(self.app), "tenant_id": "a", "workload_subject": "hr",
+               "status": "approved", "provider": "local",
                "model": "m", "environment": "demo", "data_scopes": ["hr"],
                "name": "hr", "owner_subject": "manager", "purpose": "benefits"}
         store.fetch_ai_application_for_workload.return_value = app
@@ -176,3 +177,26 @@ class RetrievalTests(unittest.TestCase):
             doc.symlink_to(target)
             with self.assertRaises(ValueError):
                 validate_document_root(root)
+
+
+    @unittest.skipUnless(hasattr(os, "mkfifo") and hasattr(os, "O_NOFOLLOW"), "POSIX secure open")
+    def test_signed_document_reader_rejects_aliases_and_special_files(self):
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        path = root / self.digest
+        path.write_bytes(self.raw)
+        self.assertEqual(read_signed_document(root, self.digest), self.raw)
+        alias = root / "alias"
+        os.link(path, alias)
+        with self.assertRaises(PermissionError):
+            read_signed_document(root, self.digest)
+        alias.unlink()
+        path.unlink()
+        target = root / "target"
+        target.write_bytes(self.raw)
+        path.symlink_to(target)
+        with self.assertRaises(OSError):
+            read_signed_document(root, self.digest)
+        path.unlink()
+        os.mkfifo(path)
+        with self.assertRaises(PermissionError):
+            read_signed_document(root, self.digest)

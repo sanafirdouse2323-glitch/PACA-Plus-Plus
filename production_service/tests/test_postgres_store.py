@@ -4679,3 +4679,31 @@ class TestPostgresStoreIntegration:
 
         with pytest.raises(ValueError, match="governance snapshot limit"):
             self.store.get_governance_snapshot(self.tenant_id, self.principal_id, limit=0)
+
+
+def test_dpop_replay_admission_is_durable_and_atomic_across_connections():
+    key = uuid4().hex
+    proof = uuid4().hex
+    expires = int(datetime.now(UTC).timestamp()) + 60
+    store = PostgresStore(DATABASE_URL, bytes.fromhex(os.environ["PACA_TENANT_CONTEXT_HMAC_KEY"]),
+                          os.getenv("PACA_TENANT_CONTEXT_KEY_ID", "v1"))
+    store.open()
+    try:
+        store.check_dpop_replay()
+        with ThreadPoolExecutor(max_workers=8) as workers:
+            results = list(workers.map(lambda _: store.consume_dpop_replay(
+                "test-dpop", "subject", key, proof, expires), range(8)))
+        assert results.count(True) == 1
+        assert results.count(False) == 7
+        with store.pool.connection() as conn, conn.transaction():
+            with pytest.raises(InsufficientPrivilege):
+                conn.execute("DELETE FROM paca_private.dpop_replay")
+    finally:
+        store.close()
+    restarted = PostgresStore(DATABASE_URL, bytes.fromhex(os.environ["PACA_TENANT_CONTEXT_HMAC_KEY"]),
+                              os.getenv("PACA_TENANT_CONTEXT_KEY_ID", "v1"))
+    restarted.open()
+    try:
+        assert restarted.consume_dpop_replay("test-dpop-other", "subject", key, proof, expires) is False
+    finally:
+        restarted.close()

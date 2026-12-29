@@ -5187,3 +5187,77 @@ def test_context_rejects_misrouted_resource_even_if_policy_allows(field, value):
     assert store.permits == {}
     assert opa.inputs == []
     assert adapter.requests == []
+
+
+def test_dpop_protected_effect_requires_bound_proof_and_durable_admission():
+    import json
+    import time
+
+    import jwt
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    from paca_service.dpop import DPoPValidator
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    jwk = json.loads(jwt.algorithms.ECAlgorithm.to_jwk(key.public_key()))
+    _, _, jkt = DPoPValidator._public_key({"alg": "ES256", "jwk": jwk})
+    origin = "https://gateway.example.test"
+    token = "signed-by-test-idp"
+
+    class BoundAuth(FakeAuthenticator):
+        def authenticate(self, token, *, allow_dpop=False):
+            principal = super().authenticate(token)
+            return replace(principal, confirmation_jkt=jkt if allow_dpop else None)
+
+    class ReplayStore(FakeStore):
+        def __init__(self):
+            super().__init__()
+            self.seen = set()
+            self.fail_replay = False
+
+        def consume_dpop_replay(self, tenant, subject, key, proof, expiry):
+            if self.fail_replay:
+                raise RuntimeError("storage unavailable")
+            fingerprint = (key, proof)
+            if fingerprint in self.seen:
+                return False
+            self.seen.add(fingerprint)
+            return True
+
+    store, opa, adapter = ReplayStore(), FakeOPA(), RecordingAdapter()
+    settings = replace(make_settings(), dpop_public_origin=origin, dpop_required_for_effects=True)
+    app = create_app(settings, store, opa, BoundAuth(), AdapterRouter([adapter]))
+    operation = {"action": "file.read", "resource_id": "file-1", "arguments": {}}
+
+    def proof(path="/v1/authorizations", target=origin):
+        return jwt.encode({
+            "jti": uuid4().hex, "htm": "POST", "htu": target + path, "iat": int(time.time()),
+            "ath": DPoPValidator().compute_ath(token),
+        }, key, algorithm="ES256", headers={"typ": "dpop+jwt", "jwk": jwk})
+
+    def headers(value):
+        return {"Authorization": "DPoP " + token, "DPoP": value}
+
+    with TestClient(app) as client:
+        assert client.post("/v1/authorizations", headers=auth_headers(), json=operation).status_code == 401
+        forwarded = {**headers(proof(target="https://wrong.example.test")), "X-Forwarded-Host": "wrong.example.test"}
+        assert client.post("/v1/authorizations", headers=forwarded, json=operation).status_code == 401
+        assert store.permits == {}
+        valid = headers(proof())
+        issued = client.post("/v1/authorizations", headers=valid, json=operation)
+        assert issued.status_code == 201, issued.text
+        assert client.post("/v1/authorizations", headers=valid, json=operation).status_code == 401
+        assert opa.inputs[-1]["principal"]["confirmation_jkt"] == jkt
+        execution = {**operation, "permit_id": issued.json()["permit_id"]}
+        store.fail_replay = True
+        rejected = client.post("/v1/executions", headers={
+            **headers(proof("/v1/executions")), "Idempotency-Key": "dpop-effect",
+        }, json=execution)
+        assert rejected.status_code == 503
+        assert adapter.requests == []
+        store.fail_replay = False
+        result = client.post("/v1/executions", headers={
+            **headers(proof("/v1/executions")), "Idempotency-Key": "dpop-effect",
+        }, json=execution)
+        assert result.status_code == 200, result.text
+        assert len(adapter.requests) == 1

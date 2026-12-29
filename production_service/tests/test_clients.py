@@ -790,3 +790,19 @@ def test_signed_client_identity_survives_refresh_without_accepting_conflicts(rsa
     if profile == "oidc":
         principal = auth.authenticate(signed_token(private, omit_claim="client_id", azp="legacy-client"))
         assert principal.client_id == "legacy-client"
+
+
+def test_dpop_confirmation_is_available_only_to_explicit_proof_path(rsa_keys):
+    private, public = rsa_keys
+    auth = JWTAuthenticator(ISSUER, AUDIENCE, "https://identity.example.org/jwks",
+                            jwks_client=FakeJWKS(public))
+    jkt = "A" * 43
+    bound = signed_token(private, cnf={"jkt": jkt})
+    assert auth.authenticate(bound, allow_dpop=True).confirmation_jkt == jkt
+    with pytest.raises(AuthenticationError, match="sender_constrained_token_unsupported"):
+        auth.authenticate(bound)
+    with pytest.raises(AuthenticationError, match="dpop_token_binding_required"):
+        auth.authenticate(signed_token(private), allow_dpop=True)
+    for cnf in (None, {}, {"jkt": "short"}, {"jkt": jkt, "x5t#S256": jkt}):
+        with pytest.raises(AuthenticationError, match="invalid_dpop_token_binding"):
+            auth.authenticate(signed_token(private, cnf=cnf), allow_dpop=True)

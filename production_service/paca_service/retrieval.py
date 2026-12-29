@@ -4,6 +4,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
+import stat
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -46,6 +48,27 @@ def _verified_document(raw: bytes, tenant: str, entry: Declaration, item: Compon
     return doc
 
 
+def read_signed_document(root: Path, digest: str) -> bytes:
+    """Read only a regular, non-aliased file through a pinned directory fd."""
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise PermissionError("retrieval_denied")
+    if not all(hasattr(os, name) for name in ("O_NOFOLLOW", "O_DIRECTORY", "O_NONBLOCK")):
+        raise PermissionError("secure_document_open_unavailable")
+    root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fd = os.open(digest, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=root_fd)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not 0 < info.st_size <= 65536:
+                raise PermissionError("retrieval_denied")
+            with os.fdopen(fd, "rb", closefd=False) as stream:
+                return stream.read(65537)
+        finally:
+            os.close(fd)
+    finally:
+        os.close(root_fd)
+
+
 def validate_document_root(root: Path, file_root: str | None = None, *,
                            release_deadline: datetime | None = None) -> int:
     """Check every declared dataset before the gateway starts serving requests."""
@@ -74,8 +97,7 @@ def validate_document_root(root: Path, file_root: str | None = None, *,
             path = root / item.sha256
             if path.is_symlink() or not path.is_file() or os.access(path, os.W_OK):
                 raise ValueError("immutable_document_required")
-            with path.open("rb") as stream:
-                doc = _verified_document(stream.read(65537), inventory.tenant, entry, item)
+            doc = _verified_document(read_signed_document(root, item.sha256), inventory.tenant, entry, item)
             if inference:
                 validate_feature_text(doc.text)
             if release_deadline is not None and doc.expires <= release_deadline:

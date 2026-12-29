@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -32,6 +33,7 @@ class Principal:
     expires_at: int | None = None
     # Signed OAuth client identity; stable across refreshes, unlike jti.
     client_id: str | None = None
+    confirmation_jkt: str | None = None
 
 
 class JWTAuthenticator:
@@ -82,7 +84,7 @@ class JWTAuthenticator:
             cooldown_duration=30,
         )
 
-    def authenticate(self, token: str) -> Principal:
+    def authenticate(self, token: str, *, allow_dpop: bool = False) -> Principal:
         if not isinstance(token, str) or not token or len(token) > 16384:
             raise AuthenticationError("invalid_bearer_token")
         try:
@@ -116,11 +118,22 @@ class JWTAuthenticator:
             ):
                 raise AuthenticationError("invalid_access_token_type")
 
-        # This gateway accepts bearer tokens only. A confirmation claim (RFC 7800)
-        # requires proof of possession; never silently downgrade it to bearer.
-        # Reject even null/malformed claims until sender binding is supported.
+        # A signed confirmation claim is usable only on the explicit DPoP
+        # request path, which verifies the proof before admitting the principal.
+        confirmation_jkt = None
         if "cnf" in claims:
-            raise AuthenticationError("sender_constrained_token_unsupported")
+            if not allow_dpop:
+                raise AuthenticationError("sender_constrained_token_unsupported")
+            cnf = claims["cnf"]
+            if (
+                not isinstance(cnf, dict) or set(cnf) != {"jkt"}
+                or not isinstance(cnf["jkt"], str)
+                or not re.fullmatch(r"[A-Za-z0-9_-]{43}", cnf["jkt"])
+            ):
+                raise AuthenticationError("invalid_dpop_token_binding")
+            confirmation_jkt = cnf["jkt"]
+        elif allow_dpop:
+            raise AuthenticationError("dpop_token_binding_required")
 
         token_use = self._claim(claims, self.token_use_claim)
         if token_use != self.expected_token_use:
@@ -220,6 +233,7 @@ class JWTAuthenticator:
             workload_id=raw_workload_id,
             expires_at=int(claims["exp"]),
             client_id=client_id,
+            confirmation_jkt=confirmation_jkt,
         )
 
     @staticmethod

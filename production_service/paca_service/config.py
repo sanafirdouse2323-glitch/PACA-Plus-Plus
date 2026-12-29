@@ -15,6 +15,27 @@ from .opa_tls import client_tls_context
 class ConfigurationError(RuntimeError):
     """Raised when security-critical configuration is missing or invalid."""
 
+def validate_dpop_public_origin(value: str) -> str:
+    """Pin the externally visible origin; never trust forwarded host headers."""
+    try:
+        if not isinstance(value, str) or not value or any(
+            ord(ch) <= 32 or ord(ch) >= 127 for ch in value
+        ) or "\\" in value or "%" in value or "?" in value or "#" in value:
+            raise ValueError
+        parts = urlsplit(value)
+        host = parts.hostname
+        if (not host or parts.username is not None or parts.password is not None
+                or parts.path not in ("", "/") or host.endswith(".")
+                or (parts.scheme != "https" and not (
+                    parts.scheme == "http" and host in {"localhost", "127.0.0.1", "::1"}
+                ))):
+            raise ValueError
+        _ = parts.port
+        return parts.scheme + "://" + parts.netloc
+    except (TypeError, ValueError):
+        raise ConfigurationError("PACA_DPOP_PUBLIC_ORIGIN must be a trusted HTTPS origin (HTTP loopback only).") from None
+
+
 def parse_subject_cutoffs_json(subject_cutoffs_json: str) -> dict[tuple[str, str], int | None]:
     """Parse bounded operator-managed subject revocations without third-party imports."""
     cutoffs: dict[tuple[str, str], int | None] = {}
@@ -282,6 +303,8 @@ class Settings:
 
     enforce_ai_application_registry: bool = False
     enforce_enterprise_policy: bool = False
+    dpop_public_origin: str | None = None
+    dpop_required_for_effects: bool = False
     metrics_enabled: bool = False
     metrics_bearer_token: str | None = field(default=None, repr=False)
 
@@ -289,6 +312,12 @@ class Settings:
     def from_env(cls, environ: dict[str, str] | None = None) -> Settings:
         env = dict(os.environ if environ is None else environ)
         demo_console_enabled = _strict_bool(env, "PACA_DEMO_CONSOLE_ENABLED", False)
+        dpop_origin = env.get("PACA_DPOP_PUBLIC_ORIGIN") or None
+        if dpop_origin is not None:
+            dpop_origin = validate_dpop_public_origin(dpop_origin)
+        dpop_required = _strict_bool(env, "PACA_DPOP_REQUIRED_FOR_EFFECTS", False)
+        if dpop_required and dpop_origin is None:
+            raise ConfigurationError("Required DPoP needs PACA_DPOP_PUBLIC_ORIGIN.")
         metrics_enabled = _strict_bool(env, "PACA_METRICS_ENABLED", False)
         raw_metrics_token = env.get("PACA_METRICS_BEARER_TOKEN", "")
         metrics_token = raw_metrics_token or None
@@ -673,6 +702,8 @@ class Settings:
             evidence_encryption_key_id=evidence_key_id,
             enforce_ai_application_registry=enforce_ai_application_registry,
             enforce_enterprise_policy=enforce_enterprise_policy,
+            dpop_public_origin=dpop_origin,
+            dpop_required_for_effects=dpop_required,
             metrics_enabled=metrics_enabled,
             metrics_bearer_token=metrics_token,
         )

@@ -11,7 +11,7 @@ from .context import AuthorizationContextProvider, ResourceStore
 from .data_protection import policy_definition_digest, validate_policy_definition
 from .inventory import configured_inventory
 from .invoice_binding import classify_invoice
-from .retrieval import release_document
+from .retrieval import read_signed_document, release_document
 
 
 class RegistryRetrievalAdapter(ExecutionAdapter):
@@ -49,11 +49,7 @@ class RegistryRetrievalAdapter(ExecutionAdapter):
             raise PermissionError
         if policy_definition_digest(policy["definition"]) != policy["definition_digest"]:
             raise PermissionError
-        path = self.root / digest
-        if path.is_symlink() or not path.is_file():
-            raise PermissionError
-        with path.open("rb") as stream:
-            raw = stream.read(65537)
+        raw = read_signed_document(self.root, digest)
 
         def authorize(tenant, app_id, subject, ref, label, sha):
             current = self.context.build(principal, request.action, request.resource_id, {})

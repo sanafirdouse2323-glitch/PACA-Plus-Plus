@@ -22,7 +22,7 @@ from .adapters import (
     EffectRequest,
 )
 from .auth import AuthenticationError, IdentityProviderUnavailable, JWTAuthenticator, Principal
-from .config import Settings
+from .config import ConfigurationError, Settings, validate_dpop_public_origin
 from .context import (
     AuthorizationContextProvider,
     PolicyNotAssigned,
@@ -36,6 +36,7 @@ from .data_protection import (
     policy_definition_digest,
 )
 from .demo_console import create_demo_console_router
+from .dpop import DPoPValidator, DPoPVerificationError
 from .evidence_vault import (
     EvidenceVault,
     EvidenceVaultIntegrityError,
@@ -196,19 +197,61 @@ def create_app(
         create_governance_console_router(issuer=settings.jwt_issuer, audience=settings.jwt_audience)
     )
     bearer = HTTPBearer(auto_error=False)
+    dpop_origin = (validate_dpop_public_origin(settings.dpop_public_origin)
+                   if settings.dpop_public_origin is not None else None)
+    if settings.dpop_required_for_effects and dpop_origin is None:
+        raise ConfigurationError("Required DPoP needs PACA_DPOP_PUBLIC_ORIGIN.")
+    dpop_validator = DPoPValidator() if dpop_origin is not None else None
 
     app.add_middleware(RequestObservabilityMiddleware)
 
     def current_principal(
+        request: Request,
         credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
     ) -> Principal:
-        if credentials is None or credentials.scheme.lower() != "bearer":
-            raise HTTPException(
-                status_code=401,
-                detail={"code": "bearer_token_required"},
-                headers={"WWW-Authenticate": "Bearer"},
-            )
+        scheme, _, presented = request.headers.get("authorization", "").partition(" ")
+        proof = request.headers.get("dpop")
+        sender_constrained = scheme.lower() == "dpop"
+        route_path = getattr(request.scope.get("route"), "path", request.url.path)
+        effect_route = route_path == "/v1/authorizations" or (
+            route_path == "/v1/executions" or route_path.startswith("/v1/executions/")
+        )
+        challenge = "DPoP" if sender_constrained or (
+            settings.dpop_required_for_effects and effect_route
+        ) else "Bearer"
         try:
+            if sender_constrained:
+                if dpop_validator is None or dpop_origin is None or proof is None:
+                    raise AuthenticationError("dpop_proof_required_or_disabled")
+                principal = authenticator.authenticate(presented, allow_dpop=True)
+                require_current_token(principal)
+                # Use the pinned external origin and ASGI raw path. Forwarded
+                # host/scheme, query parameters and client-provided URLs are
+                # not authority for proof target reconstruction.
+                raw_path = request.scope.get("raw_path")
+                if not isinstance(raw_path, bytes) or not raw_path.startswith(b"/"):
+                    raise AuthenticationError("dpop_target_unavailable")
+                try:
+                    path = raw_path.decode("ascii")
+                except UnicodeDecodeError as exc:
+                    raise AuthenticationError("dpop_target_unavailable") from exc
+                if "?" in path or "#" in path:
+                    raise AuthenticationError("dpop_target_unavailable")
+                if principal.confirmation_jkt is None:
+                    raise AuthenticationError("dpop_token_binding_required")
+                dpop_validator.verify_bound_proof(
+                    proof, request.method, dpop_origin + path,
+                    access_token=presented, expected_jkt=principal.confirmation_jkt,
+                    consume_replay=lambda jkt, jti, expiry: store.consume_dpop_replay(
+                        principal.tenant_id, principal.subject, jkt, jti, expiry
+                    ),
+                )
+                require_current_token(principal)
+                return principal
+            if proof is not None or (settings.dpop_required_for_effects and effect_route):
+                raise AuthenticationError("dpop_authorization_required")
+            if credentials is None or credentials.scheme.lower() != "bearer":
+                raise AuthenticationError("bearer_token_required")
             principal = authenticator.authenticate(credentials.credentials)
             require_current_token(principal)
             return principal
@@ -216,7 +259,16 @@ def create_app(
             raise HTTPException(
                 status_code=401,
                 detail={"code": str(exc)},
-                headers={"WWW-Authenticate": "Bearer"},
+                headers={"WWW-Authenticate": challenge},
+            ) from exc
+        except DPoPVerificationError as exc:
+            if str(exc) == "dpop_replay_store_unavailable":
+                raise HTTPException(
+                    status_code=503, detail={"code": "dpop_replay_store_unavailable"},
+                ) from exc
+            raise HTTPException(
+                status_code=401, detail={"code": "invalid_dpop_proof"},
+                headers={"WWW-Authenticate": 'DPoP error="invalid_dpop_proof"'},
             ) from exc
         except IdentityProviderUnavailable as exc:
             raise HTTPException(status_code=503, detail={"code": str(exc)}) from exc
@@ -228,7 +280,7 @@ def create_app(
         if token_expired(principal):
             raise HTTPException(
                 status_code=401, detail={"code": "access_token_expired"},
-                headers={"WWW-Authenticate": "Bearer"},
+                headers={"WWW-Authenticate": "DPoP" if principal.confirmation_jkt else "Bearer"},
             )
 
     def request_id(request: Request) -> str:
@@ -488,6 +540,8 @@ def create_app(
     def readyz() -> dict[str, str]:
         try:
             store.ping()
+            if dpop_validator is not None:
+                store.check_dpop_replay()
             opa.health()
         except Exception as exc:
             logger.warning("readiness check failed")

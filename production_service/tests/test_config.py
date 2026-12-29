@@ -890,3 +890,16 @@ def test_gateway_and_opa_have_distinct_recipients(target):
         Settings.from_env(env)
     env[target] = "https://decision.example.org/"
     assert Settings.from_env(env).jwt_audience == env["PACA_JWT_AUDIENCE"]
+
+
+def test_dpop_configuration_is_opt_in_and_requires_a_trusted_origin():
+    assert Settings.from_env(base_env()).dpop_public_origin is None
+    with pytest.raises(ConfigurationError):
+        Settings.from_env(base_env(PACA_DPOP_REQUIRED_FOR_EFFECTS="true"))
+    for origin in ("https://host.test/a", "https://user@host.test", "http://host.test", "https://host.test?"):
+        with pytest.raises(ConfigurationError):
+            Settings.from_env(base_env(PACA_DPOP_PUBLIC_ORIGIN=origin))
+    settings = Settings.from_env(base_env(PACA_DPOP_PUBLIC_ORIGIN="https://gateway.example.test/",
+                                           PACA_DPOP_REQUIRED_FOR_EFFECTS="true"))
+    assert settings.dpop_public_origin == "https://gateway.example.test"
+    assert settings.dpop_required_for_effects is True

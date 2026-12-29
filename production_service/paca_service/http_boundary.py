@@ -16,6 +16,7 @@ _EVIDENCE_ARTIFACT_UPLOAD_PATH = re.compile(
 )
 _CRITICAL_HEADERS = frozenset({
     b"authorization",
+    b"dpop",
     b"idempotency-key",
     b"content-length",
     b"transfer-encoding",
