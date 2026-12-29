@@ -4,6 +4,7 @@ from typing import Any, Protocol
 
 from .auth import Principal
 from .inventory import restriction
+from .invoice_binding import matches_invoice_policy
 from .security import tool_resource_matches
 
 
@@ -103,6 +104,8 @@ class AuthorizationContextProvider:
                 )
             if self.enforce_enterprise_policy and enterprise_policy is None:
                 raise PolicyNotAssigned()
+            if not matches_invoice_policy(principal.tenant_id, application_id, enterprise_policy):
+                raise PolicyNotAssigned("invoice_policy_mismatch")
         # Do not disclose whether a protected resource exists to an unregistered
         # or non-approved workload. Establish workload eligibility first.
         row = self.store.fetch_resource(principal.tenant_id, principal.subject, resource_id)

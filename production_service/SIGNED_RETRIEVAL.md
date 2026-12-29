@@ -103,3 +103,17 @@ provided explicitly. It cannot extract features from text. Two held-out cases
 are regression checks only. The fixture has no measured real-world accuracy,
 no payment authority and no role in access decisions. It is outside the runtime
 image. A reproducible artifact does not attest which model a remote service runs.
+
+## Optional hosted invoice integrity check
+
+For a dedicated single-application prototype only, stage PACA_INVOICE_MODEL_B64
+(standard Base64 of the exact committed fixture including its final newline)
+and PACA_INVOICE_POLICY_SHA256 (the canonical digest of the dashboard draft
+definition) together with the signed inventory and separately verified key.
+The gateway checks both pins against the release, requires registry and policy
+enforcement and rejects mismatching active definitions before resource lookup.
+Restart workers on changes. This checks artifact integrity only. It does not
+run inference, create an active policy, approve the application or grant scopes.
+An inventory with empty classes must continue to deny document reads. Do not
+enable the document root with a model-only inventory. Roll back both invoice
+variables together with the prior inventory configuration and image.

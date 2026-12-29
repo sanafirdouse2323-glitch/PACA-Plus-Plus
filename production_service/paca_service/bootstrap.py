@@ -15,6 +15,7 @@ from .app import create_app
 from .auth import JWTAuthenticator
 from .config import Settings
 from .database_tls import database_url_with_sslrootcert
+from .invoice_binding import invoice_binding
 from .opa import OPAClient
 from .registry_retrieval import RegistryRetrievalAdapter
 from .retrieval import validate_document_root
@@ -32,6 +33,10 @@ _root_logger.setLevel(logging.INFO)
 suppress_sensitive_access_logs()
 
 settings = Settings.from_env()
+if invoice_binding() is not None and not (
+    settings.enforce_ai_application_registry and settings.enforce_enterprise_policy
+):
+    raise RuntimeError("invoice binding requires registry and enterprise policy enforcement")
 store = PostgresStore(
     database_url_with_sslrootcert(settings.database_url, settings.database_sslrootcert_pem),
     settings.tenant_context_hmac_key,
