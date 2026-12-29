@@ -5,6 +5,7 @@ import hmac
 import logging
 from contextlib import asynccontextmanager
 from datetime import datetime
+from time import time
 from typing import Any, Literal, NoReturn
 from uuid import UUID, uuid4
 
@@ -208,7 +209,9 @@ def create_app(
                 headers={"WWW-Authenticate": "Bearer"},
             )
         try:
-            return authenticator.authenticate(credentials.credentials)
+            principal = authenticator.authenticate(credentials.credentials)
+            require_current_token(principal)
+            return principal
         except AuthenticationError as exc:
             raise HTTPException(
                 status_code=401,
@@ -217,6 +220,16 @@ def create_app(
             ) from exc
         except IdentityProviderUnavailable as exc:
             raise HTTPException(status_code=503, detail={"code": str(exc)}) from exc
+
+    def token_expired(principal: Principal) -> bool:
+        return principal.expires_at is not None and time() >= principal.expires_at
+
+    def require_current_token(principal: Principal) -> None:
+        if token_expired(principal):
+            raise HTTPException(
+                status_code=401, detail={"code": "access_token_expired"},
+                headers={"WWW-Authenticate": "Bearer"},
+            )
 
     def request_id(request: Request) -> str:
         return request.state.request_id
@@ -398,6 +411,9 @@ def create_app(
             )
             raise HTTPException(status_code=403, detail={"code": "workload_output_withheld"})
 
+        if token_expired(principal):
+            withhold("output_access_token_expired")
+
         try:
             latest = context_provider.build(
                 principal, operation.action, operation.resource_id, operation.arguments
@@ -457,9 +473,12 @@ def create_app(
         # that actually governed disclosure, rather than the dispatch policy.
         if latest.get("enterprise_policy") is not None:
             context["enterprise_policy"] = latest["enterprise_policy"]
-        return inspect_policy_payload(
+        protected = inspect_policy_payload(
             latest, operation, principal, rid, channel="output", value=value
         )
+        if token_expired(principal):
+            withhold("output_access_token_expired")
+        return protected
 
     @app.get("/healthz")
     def healthz() -> dict[str, str]:
@@ -1977,6 +1996,7 @@ def create_app(
             )
             raise HTTPException(status_code=403, detail={"code": "authorization_denied"})
 
+        require_current_token(principal)
         try:
             permit = store.issue_permit(
                 tenant_id=principal.tenant_id,
@@ -2013,6 +2033,7 @@ def create_app(
         except Exception as exc:
             logger.exception("permit issuance transaction failed")
             raise HTTPException(status_code=503, detail={"code": "permit_store_unavailable"}) from exc
+        require_current_token(principal)
         return {
             "permit_id": permit.permit_id,
             "status": permit.status,
@@ -2233,6 +2254,7 @@ def create_app(
             logger.exception("ambiguous adapter configuration")
             raise HTTPException(status_code=503, detail={"code": "adapter_configuration_error"}) from exc
 
+        require_current_token(principal)
         try:
             claim = store.claim_execution(
                 permit_id=permit_id, tenant_id=principal.tenant_id, principal_id=principal.subject,
@@ -2328,6 +2350,10 @@ def create_app(
             context=effect_context,
         )
         try:
+            # A slow claim transaction must not dispatch a new effect under an
+            # access token that expired while the request was being evaluated.
+            if token_expired(principal):
+                raise EffectRejected("access_token_expired_before_dispatch")
             result = adapter.execute(effect_request)
         except EffectRejected as exc:
             try:
@@ -2347,6 +2373,8 @@ def create_app(
                         "retry_safe": False,
                     },
                 )
+            if exc.code == "access_token_expired_before_dispatch":
+                require_current_token(principal)
             raise HTTPException(
                 status_code=502,
                 detail={"code": "protected_operation_rejected", "execution_id": claim.execution_id},
@@ -2482,6 +2510,7 @@ def create_app(
                     "retry_safe": False,
                 },
             )
+        require_current_token(principal)
         return {
             "execution_id": claim.execution_id,
             "status": "succeeded",

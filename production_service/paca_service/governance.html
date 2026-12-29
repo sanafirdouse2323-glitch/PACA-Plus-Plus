@@ -297,7 +297,7 @@
 (() => {
   "use strict";
 
-  const state = { token: "", snapshot: null, busy: false };
+  const state = { token: "", snapshot: null, busy: false, deadline: 0, expiry: null };
   const $ = (id) => document.getElementById(id);
   const setText = (id, value) => { $(id).textContent = value === null || value === undefined || value === "" ? "—" : String(value); };
 
@@ -694,12 +694,50 @@
   $("reviewExercise").addEventListener("click", () => exercise("review"));
   function invalidateSession() {
     clearTimeout(state.expiry);
+    state.expiry = null;
+    state.deadline = 0;
     state.token = "";
     $("token").value = "";
     $("connectionStatus").textContent = "Not connected";
     clearSnapshotView();
   }
+  // Decode expiry only to shorten local display lifetime. The API alone
+  // authenticates the token and authorizes every operation.
+  function scheduleSessionExpiry(token, expiresIn = 3600) {
+    const now = Date.now();
+    let deadline;
+    try {
+      const parts = token.split(".");
+      if (parts.length !== 3) throw new Error();
+      const claims = JSON.parse(atob(parts[1].replaceAll("-", "+").replaceAll("_", "/")));
+      if (!Number.isFinite(claims.exp)) throw new Error();
+      deadline = Math.min(claims.exp * 1000, now + Math.min(expiresIn, 3600) * 1000);
+      if (!Number.isFinite(deadline) || deadline <= now) throw new Error();
+    } catch (_) {
+      invalidateSession();
+      throw new Error("Invalid or expired access token.");
+    }
+    clearTimeout(state.expiry);
+    state.token = token;
+    state.deadline = deadline;
+    state.expiry = setTimeout(() => {
+      invalidateSession();
+      message("Session expired. Connect again to view governance data.", "error");
+    }, Math.max(0, deadline - Date.now()));
+  }
+  function ensureSession(token) {
+    if (!token || token !== state.token) throw new Error("Session is no longer active.");
+    if (Date.now() >= state.deadline) {
+      invalidateSession();
+      throw new Error("Session expired. Connect again to view governance data.");
+    }
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (state.token && Date.now() >= state.deadline) invalidateSession();
+  });
   async function requestJson(path, options) {
+    const sessionToken = state.token;
+    ensureSession(sessionToken);
     const headers = new Headers((options && options.headers) || {});
     headers.set("Accept", "application/json");
     headers.set("Authorization", "Bearer " + state.token);
@@ -713,6 +751,7 @@
       redirect: "error",
       signal: AbortSignal.timeout(20000)
     });
+    ensureSession(sessionToken);
     if (!response.ok) {
       if (response.status === 401) invalidateSession();
       let code = "request_failed";
@@ -724,7 +763,9 @@
       error.status = response.status;
       throw error;
     }
-    return response.json();
+    const payload = await response.json();
+    ensureSession(sessionToken);
+    return payload;
   }
   async function loadSnapshot() {
     if (!state.token) {
@@ -856,6 +897,8 @@
     setBusy(true);
     clearMessage();
     try {
+      const sessionToken = state.token;
+      ensureSession(sessionToken);
       const response = await fetch("/v1/governance/report?format=" + encodeURIComponent(format) + "&limit=100", {
         method: "GET",
         headers: { "Authorization": "Bearer " + state.token, "Accept": format === "csv" ? "text/csv" : "application/json" },
@@ -864,6 +907,7 @@
         redirect: "error",
         signal: AbortSignal.timeout(20000)
       });
+      ensureSession(sessionToken);
       if (!response.ok) {
         if (response.status === 401) invalidateSession();
         let code = "report_export_failed";
@@ -874,6 +918,7 @@
         throw new Error("Report export returned HTTP " + response.status + " (" + code + ").");
       }
       const blob = await response.blob();
+      ensureSession(sessionToken);
       const objectUrl = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = objectUrl;
@@ -932,9 +977,7 @@
     const channel = new BroadcastChannel("paca-login-" + transaction);
     let timeout, checkClosed;
     setBusy(true);
-    clearSnapshotView();
-    state.token = "";
-    $("token").value = "";
+    invalidateSession();
     $("connectionStatus").textContent = "Waiting for sign-in";
     try {
       const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
@@ -964,15 +1007,10 @@
       const result = await response.json();
       if (result.token_type?.toLowerCase() !== "bearer" || typeof result.access_token !== "string" ||
           !result.access_token || !Number.isFinite(result.expires_in) || result.expires_in <= 0) throw new Error();
-      state.token = result.access_token;
-      clearTimeout(state.expiry);
-      state.expiry = setTimeout(() => {
-        location.replace(redirect);
-      }, Math.min(result.expires_in, 3600) * 1000);
+      scheduleSessionExpiry(result.access_token, result.expires_in);
       await loadSnapshot();
     } catch {
-      state.token = "";
-      $("connectionStatus").textContent = "Not connected";
+      invalidateSession();
       message("Sign-in could not finish. Check your access and try again.", "error");
     } finally {
       clearTimeout(timeout);
@@ -984,11 +1022,15 @@
   });
 
   $("connectButton").addEventListener("click", () => {
-    clearTimeout(state.expiry);
     const nextToken = $("token").value.trim();
     if (nextToken !== state.token) clearSnapshotView();
-    state.token = nextToken;
-    loadSnapshot();
+    try {
+      scheduleSessionExpiry(nextToken);
+      $("token").value = "";
+      loadSnapshot();
+    } catch (error) {
+      message(error.message, "error");
+    }
   });
   $("refreshButton").addEventListener("click", loadSnapshot);
   $("triageAlertSelect").addEventListener("change", () => {

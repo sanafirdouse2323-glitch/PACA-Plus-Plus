@@ -134,3 +134,18 @@ def test_governance_login_requests_identity_scopes_without_action_permissions():
         "tool:invoke",
     ):
         assert permission not in html
+
+
+def test_console_checks_session_expiry_before_and_after_protected_network_reads():
+    html = files("paca_service").joinpath("governance.html").read_text(encoding="utf-8")
+    assert "scheduleSessionExpiry(nextToken)" in html
+    assert "scheduleSessionExpiry(result.access_token, result.expires_in)" in html
+    assert "Date.now() >= state.deadline" in html
+    assert 'document.addEventListener("visibilitychange"' in html
+    for start, end in (("async function requestJson(", "async function loadSnapshot("),
+                       ("async function downloadReport(", 'const login = $("enterpriseLogin")')):
+        section = html.split(start, 1)[1].split(end, 1)[0]
+        assert section.count("ensureSession(sessionToken);") == 3
+        assert section.index("ensureSession(sessionToken);") < section.index("await fetch(")
+    assert 'const blob = await response.blob();\n      ensureSession(sessionToken);' in html
+    assert 'const payload = await response.json();\n    ensureSession(sessionToken);' in html

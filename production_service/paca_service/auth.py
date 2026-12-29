@@ -28,6 +28,8 @@ class Principal:
     department_id: str | None = None
     workload_id: str | None = None
     actor_subject: str | None = None
+    # Verified JWT expiry, not part of the stable permit identity digest.
+    expires_at: int | None = None
 
 
 class JWTAuthenticator:
@@ -99,8 +101,11 @@ class JWTAuthenticator:
             )
         except PyJWKClientConnectionError as exc:
             raise IdentityProviderUnavailable("jwks_unavailable") from exc
-        except (InvalidTokenError, PyJWKClientError, TypeError, ValueError) as exc:
+        except (InvalidTokenError, PyJWKClientError, TypeError, ValueError, OverflowError) as exc:
             raise AuthenticationError("invalid_bearer_token") from exc
+
+        if type(claims["exp"]) not in (int, float):
+            raise AuthenticationError("invalid_access_token_expiry")
 
         if self.token_profile == "rfc9068":
             token_type = header.get("typ")
@@ -200,6 +205,7 @@ class JWTAuthenticator:
             token_id=token_id,
             department_id=raw_department_id,
             workload_id=raw_workload_id,
+            expires_at=int(claims["exp"]),
         )
 
     @staticmethod

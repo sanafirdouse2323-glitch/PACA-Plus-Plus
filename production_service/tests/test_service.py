@@ -2083,6 +2083,64 @@ def test_output_release_rechecks_resource_and_opa_after_effect(change: str):
         assert len(adapter.requests) == 1
 
 
+@pytest.mark.parametrize("boundary", ["authorization", "claim", "output"])
+def test_verified_access_token_expiry_fences_protected_effect_and_disclosure(monkeypatch, boundary):
+    from paca_service import app as app_module
+
+    now = [100.0]
+    monkeypatch.setattr(app_module, "time", lambda: now[0])
+    real_authenticate = FakeAuthenticator.authenticate
+    monkeypatch.setattr(
+        FakeAuthenticator, "authenticate",
+        lambda self, token: replace(real_authenticate(self, token), expires_at=101),
+    )
+
+    class ExpiringOPA(FakeOPA):
+        def evaluate(self, context):
+            result = super().evaluate(context)
+            if boundary == "authorization":
+                now[0] = 101.0
+            return result
+
+    class ExpiringStore(FakeStore):
+        def claim_execution(self, **kwargs):
+            result = super().claim_execution(**kwargs)
+            if boundary == "claim":
+                now[0] = 101.0
+            return result
+
+    class ExpiringAdapter(RecordingAdapter):
+        def execute(self, request):
+            self.requests.append(request)
+            if boundary == "output":
+                now[0] = 101.0
+            return {"content": "protected-synthetic-output"}
+
+    store = ExpiringStore()
+    adapter = ExpiringAdapter()
+    app, _, _, _ = make_client(store=store, opa=ExpiringOPA(), adapter=adapter)
+    with TestClient(app) as client:
+        if boundary == "authorization":
+            response = client.post("/v1/authorizations", headers=auth_headers(), json={
+                "action": "file.read", "resource_id": "file-1", "arguments": {},
+            })
+            assert response.status_code == 401
+            assert store.permits == {}
+            assert adapter.requests == []
+            return
+        permit = authorize(client)
+        response = execute(client, permit["permit_id"])
+        assert "protected-synthetic-output" not in response.text
+        if boundary == "claim":
+            assert response.status_code == 401
+            assert adapter.requests == []
+        else:
+            assert response.status_code == 202
+            assert response.json()["retry_safe"] is False
+            assert len(adapter.requests) == 1
+            assert store.executions[response.json()["execution_id"]]["result"] is None
+
+
 def test_cached_result_cannot_escape_resource_change_after_replay_claim():
     class ChangedReplayStore(FakeStore):
         def claim_execution(self, **kwargs: Any) -> ClaimResult:

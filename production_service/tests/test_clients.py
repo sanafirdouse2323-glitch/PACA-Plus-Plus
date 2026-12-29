@@ -100,6 +100,16 @@ def test_authenticator_verifies_signature_issuer_audience_and_required_claims(rs
         auth.authenticate(signed_token(private, tenant_id=""))
 
 
+def test_authenticator_retains_verified_expiry_for_runtime_fencing(rsa_keys):
+    private, public = rsa_keys
+    authenticator = JWTAuthenticator(
+        ISSUER, AUDIENCE, "https://identity.example.org/jwks", jwks_client=FakeJWKS(public),
+    )
+    expiry = int((datetime.now(UTC) + timedelta(minutes=5)).timestamp())
+    principal = authenticator.authenticate(signed_token(private, exp=expiry))
+    assert principal.expires_at == expiry
+
+
 def test_authenticator_defaults_to_compatibility_oidc_profile(rsa_keys):
     private, public = rsa_keys
     auth = JWTAuthenticator(
