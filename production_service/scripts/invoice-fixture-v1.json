@@ -1,0 +1,1 @@
+{"algorithm":"nearest-centroid-v1","features":["duplicate_reference","total_mismatch","unknown_supplier"],"groups":{"review":{"count":4,"sums":[3,3,1]},"routine":{"count":2,"sums":[0,0,1]}},"name":"invoice-fixture-v1","tie":"review","training_sha256":"2665f84a77f5e07d7aa7748403fc9903a9d06f22bc6fd45bb485e25910796656"}

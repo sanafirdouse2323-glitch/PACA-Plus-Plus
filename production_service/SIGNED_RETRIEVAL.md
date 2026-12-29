@@ -88,3 +88,18 @@ for sensitive data.
 4. After approval promote the image and matching configuration together.
    Roll back the image and full prior configuration as a pair on failure.
    Never remove a signature while leaving its inventory active.
+
+## Synthetic invoice model
+
+Run `python scripts/invoice_fixture.py` from production_service in a clean
+scratch checkout. Compare the generated invoice-fixture-v1.json byte for byte
+with scripts/invoice-fixture-v1.json and compare its SHA-256 to the signed
+model component. The training digest covers the six rows serialized by encode.
+Review the generator commit independently before trusting a publisher pin.
+
+This offline nearest-centroid demonstration uses binary duplicate reference,
+total mismatch, and unknown supplier indicators in that order. They must be
+provided explicitly. It cannot extract features from text. Two held-out cases
+are regression checks only. The fixture has no measured real-world accuracy,
+no payment authority and no role in access decisions. It is outside the runtime
+image. A reproducible artifact does not attest which model a remote service runs.
