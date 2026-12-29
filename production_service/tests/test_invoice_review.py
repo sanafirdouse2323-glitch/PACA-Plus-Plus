@@ -43,5 +43,5 @@ class InvoiceReview(unittest.TestCase):
         import re
         policy = (ROOT / "opa/policies/authz.rego").read_text()
         body = policy.split("invoice_classification_allowed if {", 1)[1].split("\n}", 1)[0]
-        self.assertEqual(set(re.findall(r'^  "([^"]+)" in input\.principal\.scopes$', body, re.M)),
+        self.assertEqual(set(re.findall(r'^  "([^"]+)" in input\.principal\.scopes$', body, flags=re.MULTILINE)),
                          review["REQUIRED"])
