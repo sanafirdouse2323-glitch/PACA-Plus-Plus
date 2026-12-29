@@ -1,42 +1,70 @@
-# PACA++ — Enterprise AI Security
+# PACA++ — Enterprise AI Security and Governance
 
-[Prototype quickstart and operator checks](docs/PROTOTYPE_QUICKSTART.md)
+**Can this AI application use this resource for this action, right now?** PACA++ helps security and platform teams answer that question and enforce the answer before the action runs.
 
+PACA++ stands for **Policy-Aware Authorization and Controlled Action**. It is an open-architecture prototype for protecting enterprise AI applications. Its gateway checks the caller, tenant, resource and policy when issuing a short-lived permit. It checks again at execution, so a suspension can stop an action even after the application received permission.
 
-**Product vision:** an open-architecture enterprise AI security prototype for AI-system inventory, governance, policy control, data protection, access enforcement, risk management, monitoring and incident response.
+[Try the local demo](#running-the-local-end-to-end-demonstrations) · [Operator quickstart](docs/PROTOTYPE_QUICKSTART.md) · [Explore the architecture](docs/ARCHITECTURE_AND_SCOPE.md) · [Review the evidence](#current-implementation-status)
 
-**Existing enforcement foundation:** Policy-Aware Authorization and Controlled Action. The current repository contains a substantial authorization gateway and related reference components; selected governance capabilities are already implemented; additional enterprise coverage and assurance remain targets, not claims of completion.
+**Evaluation status** — Use synthetic data in a controlled environment. Independent security assessment, certification, production capacity and suitability for sensitive workloads remain unverified. The gateway can enforce only operations routed through it. Restrict direct access to protected data, models and downstream APIs.
 
-PACA++ is a security-engineering prototype for policy-aware authorization at the boundary where an application or AI agent attempts a protected action. The gateway binds authorization decisions to the authenticated principal, tenant, action, resource, arguments, trusted context and policy revision.
+## Where PACA++ can help
 
-**Status:** enterprise AI security prototype intended for technical demonstration, portfolio review and controlled evaluation. It is not independently security-assessed, formally verified, standards-certified or approved for sensitive production deployment. Passing CI demonstrates only the specific tests that ran on the exact commit.
+Start a pilot with one of three workflows.
 
-**Public interactive walkthrough:** the `demo_site/` page is a self-contained visitor demo with synthetic workload governance, policy lifecycle, action authorization, data-protection, incident and audit exercises. It does not connect to the PACA API, OPA, PostgreSQL, an identity provider or a model. The standalone demo is available in source for local evaluation; no separate live demo service is claimed. See [the public demo guide](docs/PUBLIC_DEMO.md). The authenticated FastAPI `/governance` console is a separate operator interface, not a public data dashboard.
+- **Internal AI assistants.** Check whether the caller and application may retrieve a document before its contents reach a model.
+- **Multi-tenant SaaS.** Keep each customer's documents, execution permits and receipts within that customer's tenant.
+- **Governance at runtime.** Make a change in application approval affect the next protected operation, then give reviewers an audit trail.
 
-**Canonical connected operator console.** Open `/governance` on the API origin. The optional `/demo` route exercises protected execution through the same gateway and links back to governance; neither requires a separate hosted service. Use configured Auth0 sign-in or a short-lived PACA API access token. The API checks tenant and role for each request. `auditor`, `security` and `admin` can read reports. A read role alone grants no write access. See the [operator guide](production_service/README.md#governance-access-and-monitoring).
+These examples describe potential deployments. Each requires trusted identity and ownership data, integration with the protected system and validation in the target environment.
 
-## Product positioning: security for AI, with optional security intelligence
-
-PACA++ is an **Open-Architecture Enterprise AI Security Platform (prototype)**. Its primary purpose is to secure AI systems and their operations inside enterprises. The terminology below is a practical distinction for this project, not a universal industry taxonomy: “AI Enterprise Security” on its own can be ambiguous.
-
-| Dimension | AI-powered enterprise cybersecurity (security using AI) | Enterprise AI security (security for AI) |
+| Sector | Example AI workflow | Decision to enforce |
 |---|---|---|
-| Objective | Use AI to defend conventional enterprise systems | Protect enterprise AI systems and their operations |
-| Role of AI | Detection, analysis or response technology | A workload, application or model being protected |
-| Typical threats | Phishing, malware, network intrusions and account compromise | Prompt injection, sensitive-data leakage, excessive agency, unsafe tools and cross-tenant access |
-| Typical operators | SOC analysts and infrastructure security teams | AI engineers, application security, identity, platform and governance teams |
-| Fit with PACA++ | Optional advisory intelligence; a general SOC platform would require substantial new scope | Primary purpose; builds on the existing enforcement gateway |
+| Banking | Branch assistant | May this employee retrieve this customer's record? |
+| Healthcare | Clinical document summary | Is this care team authorised to use this record for the requested purpose? |
+| Insurance | Claims processing | Is this model approved for this claim type? |
+| Manufacturing | Equipment diagnostics | May this plant's assistant retrieve another site's engineering documents? |
+| Government | Internal knowledge search | Is this document within the requesting department's remit? |
+| Legal | Contract review | Does the user belong to the team assigned to this matter? |
+| Education | Student support | May this adviser access the requested student's records? |
+| SaaS | Customer support copilot | Does the requested execution receipt belong to the caller's tenant? |
+| Enterprise IT | Shared AI platform | Is this application still approved to invoke this model? |
+| Finance | Invoice classification | Are the input, model and policy approved, and is execution within budget? |
 
-**Why this direction:** neither category is inherently better. Enterprise AI security makes the best use of PACA++'s existing policy engine, identity validation, tenant boundaries, permit-bound execution and governance. Extending the gateway into antivirus, endpoint detection, phishing or network intrusion detection would add complexity without strengthening its core guarantees.
+### Worked example — a suspended invoice application
 
-| Capability positioning | PACA++ fit |
+A finance application requests `invoice.classify` for `invoice-features-v1`. The gateway uses signed synthetic features instead of accepting feature values from the caller. The [OPA policy](production_service/opa/policies/authz.rego) requires both `document:read` and `invoice:classify`, plus matching tenant, workload and resource checks.
+
+| Scenario in the isolated integration test | Observed outcome |
 |---|---|
-| Enterprise AI security | Primary product category |
-| Enterprise AI runtime security | Core technical specialization |
-| AI governance, risk and incident management | Supporting security capabilities |
-| AI agent security | One integration use case; not the whole product |
-| AI agent lifecycle management | Outside the product's purpose |
-| AI-powered enterprise cybersecurity | Optional advisory capabilities, not a general-purpose cyber defense platform |
+| Approved owner submits the permitted operation | The fixture returns the label `review`. The receipt omits the label. |
+| Another tenant requests the owner's receipt or tries to use its permit | The gateway returns HTTP 404. |
+| The owner replays the completed request | The gateway returns HTTP 409 and requires a fresh read. |
+| The daily execution budget is exhausted | Execution returns HTTP 429. |
+| A reviewer suspends the application after permit issuance | Execution returns HTTP 403 with the code `workload_not_approved`. |
+
+The [integration test](production_service/tests/test_oidc_integration.py) uses Keycloak, PostgreSQL and OPA with two synthetic tenants. It measures enforcement on a fixed example. It establishes neither fraud detection accuracy nor live Auth0 access. Hosted activation requires separate approvals and [signed document configuration](production_service/SIGNED_RETRIEVAL.md). See the [invoice review guide](production_service/docs/INVOICE_RELEASE_REVIEW.md).
+
+## Choosing a demonstration
+
+**Public interactive walkthrough** — the `demo_site/` page is a self-contained visitor demo with synthetic workload governance, policy lifecycle, action authorization, data-protection, incident and audit exercises. It does not connect to the PACA API, OPA, PostgreSQL, an identity provider or a model. The standalone demo is available in source for local evaluation; no separate live demo service is claimed. See [the public demo guide](docs/PUBLIC_DEMO.md). The authenticated FastAPI `/governance` console is a separate operator interface, not a public data dashboard.
+
+**Connected operator console** — Open `/governance` on the API origin. The optional `/demo` route exercises protected execution through the same gateway and links back to governance; neither requires a separate hosted service. Use configured Auth0 sign-in or a short-lived PACA API access token. The API checks tenant and role for each request. `auditor`, `security` and `admin` can read reports. A read role alone grants no write access. See the [operator guide](production_service/README.md#governance-access-and-monitoring).
+
+## How PACA++ fits into an enterprise
+
+```mermaid
+flowchart TD
+    App[AI application] -->|Protected request| Gateway[FastAPI gateway]
+    IdP[OIDC identity provider] -->|Signing keys| Gateway
+    Gateway <-->|Tenant state, permits and audit| DB[(PostgreSQL)]
+    Gateway <-->|Policy input and decision| OPA[Open Policy Agent]
+    Gateway -->|Denied| Stop[Stop and record decision]
+    Gateway -->|Allowed after recheck| Adapter[Configured adapter]
+    Adapter --> Target[Document, model or business API]
+```
+
+The gateway enforces the decision. OPA evaluates policy. A model can advise an analyst, but its output cannot authorise an action. Agent integrations are optional. Teams can use the same control pattern for conventional AI applications without adopting an agent framework.
 
 ### Layered design and minimal architecture
 
@@ -49,10 +77,6 @@ PACA++ is an **Open-Architecture Enterprise AI Security Platform (prototype)**. 
 | Deployment and verification | Docker, Railway, GitHub Actions | Portable containers, managed prototype hosting and repeatable CI |
 | Optional integrations | LangGraph adapter, security analyst and future threat-screening connectors | Integrate AI workloads or advisory intelligence without giving a model authority to approve actions |
 
-Keep the enforcement decision independent of any model output. AI-assisted threat analysis, anomaly detection, incident triage and remediation recommendations may enhance the platform; only configured policies and trusted authorization state may permit protected effects. The existing advisory triage is bounded and cannot contain incidents autonomously. Additional intelligence providers are planned integrations, not claims of shipped functionality.
-
-The repository is not an agent lifecycle platform, model trainer, general SOC suite or a universal interception layer. Model-independent enforcement is effective only where all protected effects are mediated and alternative execution paths are constrained. Experimental and legacy packages are not extra production services.
-
 ### Integrated release contract
 
 GitHub is the source and test authority; Railway hosts the API, private authenticated OPA, PostgreSQL and separated migration/backup runners; Auth0 issues audience-scoped identity tokens. A release requires reconciliation of the exact source revision, policy revision, identity/token contract, runtime settings, security scans, tenant-boundary tests and recovery evidence. Do not promote merely because a service reports healthy. Require independent review and CI before release, isolate credentials and rehearse rollback. The [integrated release gate](production_service/INTEGRATED_RELEASE_GATE.md) and [repository governance](docs/REPOSITORY_GOVERNANCE.md) document the operating boundaries.
@@ -61,7 +85,18 @@ Use [OWASP AISVS](https://github.com/OWASP/AISVS/releases), [OWASP ASVS](https:/
 
 ## Enterprise AI Security prototype roadmap
 
-The target lifecycle is:
+The next priorities build on the existing [authorization flow](#core-authorization-flow).
+
+| Priority | What to demonstrate next |
+|---|---|
+| Continuous authorization and tenant isolation | Repeat the allow, denial, suspension and replay checks with separately authenticated hosted tenants. |
+| Secure retrieval and provenance | Verify document access before retrieval, signed model and dataset identity, and handling of sensitive inputs and outputs. |
+| Operational evidence and resilience | Correlate each decision with its audit record, test alert delivery and recovery, and measure tail latency and rejection rates under sustained load. |
+| Portability and cost control | Validate additional identity providers and model adapters, enforce usage budgets and make deployment repeatable across environments. |
+
+Potential integrations include Microsoft Entra ID, model APIs from OpenAI, Azure OpenAI, Anthropic and Google, self-hosted models and Kubernetes. Each needs its own compatibility and security tests. The [local quickstart](#running-the-local-end-to-end-demonstrations) runs an isolated demonstration. Bounded data checks cannot guarantee protection against every prompt injection or disclosure. High availability, automatic failover and one-command production deployment remain goals.
+
+### Target lifecycle
 
 **Discover AI systems → Register them → Assess risk → Approve them → Apply policies → Protect data → Enforce access → Monitor activity → Respond to incidents.**
 
@@ -73,7 +108,8 @@ The detailed [Enterprise Prototype Scope and Completion Roadmap](docs/ENTERPRISE
 
 PACA++ is a **partial, demonstrable software prototype**, not a complete enterprise security product.
 
-**Implemented and exercised:**
+**Implemented and exercised**
+
 - OIDC access-token validation, tenant-scoped PostgreSQL authorization state and OPA/Rego policy decisions.
 - AI application registration, independent approval, suspension and revocation.
 - Per-application versioned policies plus optional application/department/environment/tenant assignments with deterministic precedence; bounded input/output allow, redact and block checks.
