@@ -330,3 +330,45 @@ assert callable(paca_deploy.validate_configuration)
         text=True,
     )
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("flag", [
+    "PACA_ENFORCE_AI_APPLICATION_REGISTRY", "PACA_ENFORCE_ENTERPRISE_POLICY",
+])
+@pytest.mark.parametrize("value", [None, "false", ""])
+def test_bundled_up_rejects_missing_or_disabled_enforcement(monkeypatch, tmp_path, flag, value):
+    values = sample_environment(monkeypatch)
+    assert values[flag] == "true"
+    if value is None:
+        del values[flag]
+    else:
+        values[flag] = value
+    path = tmp_path / ".env"
+    path.touch(mode=0o600)
+    monkeypatch.setattr(paca_deploy, "ENV_FILE", path)
+    monkeypatch.setattr(paca_deploy, "read_env", lambda: values)
+    compose = Mock()
+    monkeypatch.setattr(paca_deploy, "compose", compose)
+    assert paca_deploy.main(["up"]) == 2
+    compose.assert_not_called()
+
+
+@pytest.mark.parametrize(("status", "payload", "expected"), [
+    (200, b'{"status":"ready"}', True),
+    (503, b'{"status":"ready"}', False),
+    (200, b'{"status":"not_ready"}', False),
+    (200, b'[]', False),
+    (200, b'not json', False),
+])
+def test_cli_requires_enforcement_readiness(monkeypatch, status, payload, expected):
+    response = MagicMock(status=status)
+    response.read.return_value = payload
+    opener = MagicMock()
+    opener.open.return_value.__enter__.return_value = response
+    build = Mock(return_value=opener)
+    monkeypatch.setattr(paca_deploy.urllib.request, "build_opener", build)
+    assert paca_deploy.check_ready() is expected
+    opener.open.assert_called_once_with("http://127.0.0.1:8000/readyz/enforcement", timeout=5)
+    proxy, redirect = build.call_args.args
+    assert proxy.proxies == {}
+    assert isinstance(redirect, paca_deploy.NoRedirect)
