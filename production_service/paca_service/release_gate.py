@@ -29,32 +29,33 @@ def wait_for_policy(opa, seconds=45):
 
 
 def check_decisions(opa):
-    principal = dict(id="synthetic-reader", tenant_id="paca-check-a", roles=[],
-                     scopes=["document:read"], tools=[])
-    tags = dict(department_id="finance", data_scopes=["internal"])
-    resource = dict(id="synthetic-document", kind="document", status="active",
-                    tenant_id="paca-check-a", owner_id=principal["id"], attributes=tags)
-    p = dict(principal=principal, resource=resource, workload=tags,
-             enterprise_policy={"definition": {"allowed_actions": ["document.read"]}},
-             action="document.read", arguments={})
-    definition = dict(
-        schema_version=1, allowed_actions=["invoice.classify"],
-        data_protection=[
-            dict(detector=n, input_action="block", output_action="block")
-            for n in "email phone payment_card credential pan iban ssn cloud_key private_key".split()
+    principal = {"id": "synthetic-reader", "tenant_id": "paca-check-a", "roles": [],
+                 "scopes": ["document:read"], "tools": []}
+    tags = {"department_id": "finance", "data_scopes": ["internal"]}
+    resource = {"id": "synthetic-document", "kind": "document", "status": "active",
+                "tenant_id": "paca-check-a", "owner_id": principal["id"], "attributes": tags}
+    p = {"principal": principal, "resource": resource, "workload": tags,
+         "enterprise_policy": {"definition": {"allowed_actions": ["document.read"]}},
+         "action": "document.read", "arguments": {}}
+    definition = {
+        "schema_version": 1, "allowed_actions": ["invoice.classify"],
+        "data_protection": [
+            {"detector": n, "input_action": "block", "output_action": "block"}
+            for n in ("email", "phone", "payment_card", "credential", "pan",
+                      "iban", "ssn", "cloud_key", "private_key")
         ],
-    )
+    }
     if canonical_digest(definition) != INFERENCE_POLICY:
         raise RuntimeError("invoice fixture drift")
     q = dict(p, action="invoice.classify", resource=dict(resource, id="invoice-features-v1"),
              principal=dict(principal, scopes=["document:read", "invoice:classify"]),
              workload=dict(tags, status="approved", provider="synthetic",
                            model="invoice-fixture-v1", environment="demo"),
-             enterprise_policy=dict(definition=definition, definition_digest=INFERENCE_POLICY))
-    g = dict(channel="governance", action="governance.report.export",
-             principal=dict(id="probe", tenant_id="paca-check-a", roles=["auditor"]),
-             resource=dict(kind="governance_report", tenant_id="paca-check-a", status="active"),
-             arguments=dict(format="csv", limit=10))
+             enterprise_policy={"definition": definition, "definition_digest": INFERENCE_POLICY})
+    g = {"channel": "governance", "action": "governance.report.export",
+         "principal": {"id": "probe", "tenant_id": "paca-check-a", "roles": ["auditor"]},
+         "resource": {"kind": "governance_report", "tenant_id": "paca-check-a", "status": "active"},
+         "arguments": {"format": "csv", "limit": 10}}
     groups = [
         ("PACA_SYNTHETIC_OPA", 1, [
             p, dict(p, resource=dict(resource, tenant_id="paca-check-b")),
@@ -70,10 +71,10 @@ def check_decisions(opa):
             dict(q, arguments={"features": [1, 1, 0]}), dict(q, action="document.read"),
         ]),
         ("PACA_EXPORT_POLICY", 2, [
-            g, dict(g, arguments=dict(format="json", limit=100)),
+            g, dict(g, arguments={"format": "json", "limit": 100}),
             dict(g, principal=dict(g["principal"], roles=[])),
             dict(g, resource=dict(g["resource"], tenant_id="paca-check-b")),
-            dict(g, channel="execution"), dict(g, arguments=dict(format="csv", limit=251)),
+            dict(g, channel="execution"), dict(g, arguments={"format": "csv", "limit": 251}),
         ]),
     ]
     for name, count, cases in groups:
