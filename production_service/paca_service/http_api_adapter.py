@@ -1,16 +1,16 @@
 from __future__ import annotations
 
 import ipaddress
-import json
 import re
-from contextlib import closing
-from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import Any, ClassVar
 from urllib.parse import quote, urlsplit
 
 import httpx
 
 from .adapter_base import EffectOutcomeUnknown, EffectRejected, EffectRequest, ExecutionAdapter
+from .http_transport import (
+    ResponseBodyError, decode_strict_json, isolate_client_session, read_identity_body, stateless_stream,
+)
 from .service_tokens import ClientCredentialsTokenProvider, TokenProviderUnavailable
 from .telemetry import child_traceparent_header, current_request_id
 
@@ -123,7 +123,7 @@ class HttpAPIAdapter(ExecutionAdapter):
         )
         # Share connections, never upstream login sessions. The adapter owns
         # its client, including an injected client, and closes it on shutdown.
-        self.client.cookies = CookieJar(policy=DefaultCookiePolicy(allowed_domains=()))
+        isolate_client_session(self.client)
 
     def supports(
         self, action: str, arguments: dict[str, Any], context: dict[str, Any]
@@ -142,7 +142,6 @@ class HttpAPIAdapter(ExecutionAdapter):
         url = self.base_url + path
         headers = {
             "Accept": "application/json",
-            "Accept-Encoding": "identity",
             "X-PACA-Execution-ID": request.execution_id,
             "Idempotency-Key": request.execution_id,
             "X-PACA-Tenant-ID": request.principal.tenant_id,
@@ -169,12 +168,7 @@ class HttpAPIAdapter(ExecutionAdapter):
             kwargs["params"] = request.arguments
 
         try:
-            # Do not merge ambient client cookies, headers, query parameters
-            # or default authentication into this authorized request.
-            outgoing = httpx.Request(route["method"], url, **kwargs)
-            with closing(self.client.send(
-                outgoing, stream=True, auth=None, follow_redirects=False
-            )) as response:
+            with stateless_stream(self.client, route["method"], url, **kwargs) as response:
                 if not 200 <= response.status_code < 300:
                     if response.status_code in route["effect_not_applied_statuses"]:
                         raise EffectRejected(
@@ -186,33 +180,17 @@ class HttpAPIAdapter(ExecutionAdapter):
                     raise EffectOutcomeUnknown("upstream_non_success_outcome_unknown")
 
                 summary: dict[str, Any] = {"status_code": response.status_code}
-                # Decompression can allocate expanded data before the decoded
-                # size limit is checked. Omit an unexpected encoded response.
-                encoding = response.headers.get("content-encoding", "identity")
-                if encoding.strip().lower() != "identity":
-                    summary["response_body_omitted"] = "unsupported_content_encoding"
-                    return summary
                 content_type = response.headers.get("content-type", "").lower()
-                chunks: list[bytes] = []
-                total_bytes = 0
-                too_large = False
-                chunk_size = max(1, min(64 * 1024, self.max_response_bytes + 1))
-                for chunk in response.iter_bytes(chunk_size=chunk_size):
-                    if total_bytes + len(chunk) > self.max_response_bytes:
-                        too_large = True
-                        break
-                    chunks.append(chunk)
-                    total_bytes += len(chunk)
-
-                if too_large:
-                    summary["response_body_omitted"] = "size_limit"
+                try:
+                    body = read_identity_body(response, self.max_response_bytes)
+                except ResponseBodyError as exc:
+                    summary["response_body_omitted"] = str(exc)
                     return summary
 
-                body = b"".join(chunks)
                 if "application/json" in content_type:
                     try:
-                        decoded = json.loads(body)
-                    except (ValueError, UnicodeDecodeError):
+                        decoded = decode_strict_json(body)
+                    except (ValueError, RecursionError):
                         summary["response_body_omitted"] = "invalid_json"
                     else:
                         if isinstance(decoded, (dict, list)):

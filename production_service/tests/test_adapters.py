@@ -371,6 +371,33 @@ def test_http_adapter_omits_encoded_response_before_reading_body():
         adapter.close()
 
 
+@pytest.mark.parametrize("body", [
+    b'{"content":"first","content":"second"}',
+    b'{"number":NaN}',
+    b'{"number":1e999999}',
+])
+def test_http_adapter_omits_ambiguous_or_nonfinite_json_without_repeating_effect(body):
+    observed = []
+
+    def responder(req):
+        observed.append(req)
+        return httpx.Response(200, content=body, headers={"content-type": "application/json"})
+
+    adapter = HttpAPIAdapter(
+        "https://internal.example",
+        {"document.update": {"method": "PATCH", "path": "/v1/documents/{resource_id}"}},
+        bearer_token="service-secret",
+        timeout_seconds=1,
+        client=httpx.Client(transport=httpx.MockTransport(responder)),
+    )
+    try:
+        result = adapter.execute(request("document.update", "doc-1", {"title": "safe"}, {}))
+        assert result == {"status_code": 200, "response_body_omitted": "invalid_json"}
+        assert len(observed) == 1
+    finally:
+        adapter.close()
+
+
 def test_http_adapter_never_follows_redirects_and_classifies_uncertain_effects():
     redirect_client = httpx.Client(
         transport=httpx.MockTransport(lambda req: httpx.Response(302, headers={"Location": "https://evil.example"}))

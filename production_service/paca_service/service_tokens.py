@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import base64
-import json
 import math
 import re
 import threading
@@ -12,18 +11,9 @@ from urllib.parse import quote_plus, urlsplit
 
 import httpx
 
-
-def _unique_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    result: dict[str, object] = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("duplicate_json_key")
-        result[key] = value
-    return result
-
-
-def _reject_json_constant(_value: str) -> None:
-    raise ValueError("non_finite_json_constant")
+from .http_transport import (
+    ResponseBodyError, decode_strict_json, isolate_client_session, read_identity_body, stateless_stream,
+)
 
 
 class TokenProviderUnavailable(RuntimeError):
@@ -183,6 +173,7 @@ class ClientCredentialsTokenProvider:
             follow_redirects=False,
             trust_env=False,
         )
+        isolate_client_session(self.client)
 
     def _request_token(self) -> tuple[str, float]:
         form = {"grant_type": "client_credentials"}
@@ -200,8 +191,8 @@ class ClientCredentialsTokenProvider:
             f"{encoded_id}:{encoded_secret}".encode("ascii")
         ).decode("ascii")
         try:
-            with self.client.stream(
-                "POST",
+            with stateless_stream(
+                self.client, "POST",
                 self.token_url,
                 data=form,
                 headers={
@@ -211,21 +202,20 @@ class ClientCredentialsTokenProvider:
             ) as response:
                 if response.status_code != 200:
                     raise _EndpointRejected(_retry_after(response))
-                body = bytearray()
-                for chunk in response.iter_bytes():
-                    if len(body) + len(chunk) > self.max_response_bytes:
-                        raise TokenProviderUnavailable("oauth_token_response_too_large")
-                    body.extend(chunk)
+                try:
+                    body = read_identity_body(response, self.max_response_bytes)
+                except ResponseBodyError as exc:
+                    reason = (
+                        "oauth_token_response_too_large" if str(exc) == "size_limit"
+                        else "oauth_token_response_unsupported_content_encoding"
+                    )
+                    raise TokenProviderUnavailable(reason) from exc
         except httpx.RequestError as exc:
             raise TokenProviderUnavailable("oauth_token_endpoint_unavailable") from exc
 
         try:
-            payload = json.loads(
-                bytes(body),
-                object_pairs_hook=_unique_json_object,
-                parse_constant=_reject_json_constant,
-            )
-        except (ValueError, UnicodeDecodeError) as exc:
+            payload = decode_strict_json(body)
+        except (ValueError, RecursionError) as exc:
             raise TokenProviderUnavailable("oauth_token_response_invalid_json") from exc
         if not isinstance(payload, dict):
             raise TokenProviderUnavailable("oauth_token_response_invalid_shape")

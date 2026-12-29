@@ -182,6 +182,54 @@ def test_oversized_oauth_token_response_is_rejected():
         provider.close()
 
 
+def test_oauth_token_endpoint_does_not_inherit_client_session_state():
+    observed = []
+
+    def responder(request):
+        observed.append(request)
+        response = token_response("dedicated-token")
+        response.headers["Set-Cookie"] = "session=synthetic; Path=/; Secure"
+        return response
+
+    client = httpx.Client(
+        transport=httpx.MockTransport(responder),
+        cookies={"session": "ambient"},
+        headers={"Cookie": "ambient=1"},
+        params={"tenant": "wrong"},
+        auth=("ambient-user", "ambient-password"),
+    )
+    provider = make_provider(responder, client=client)
+    try:
+        assert provider.get_token() == "dedicated-token"
+        assert not client.cookies
+        assert len(observed) == 1
+        outgoing = observed[0]
+        assert "cookie" not in outgoing.headers
+        assert not outgoing.url.query
+        assert outgoing.headers["Authorization"] == "Basic " + base64.b64encode(
+            b"paca-service-client:test-client-secret"
+        ).decode("ascii")
+        assert outgoing.headers["Accept-Encoding"] == "identity"
+    finally:
+        provider.close()
+        client.close()
+
+
+def test_oauth_token_endpoint_rejects_compressed_response_before_reading():
+    class UnreadableStream(httpx.SyncByteStream):
+        def __iter__(self):
+            raise AssertionError("encoded token response must not be consumed")
+
+    provider = make_provider(lambda req: httpx.Response(
+        200, headers={"content-encoding": "gzip"}, stream=UnreadableStream()
+    ))
+    try:
+        with pytest.raises(TokenProviderUnavailable, match="oauth_token_response_unsupported_content_encoding"):
+            provider.get_token()
+    finally:
+        provider.close()
+
+
 def test_redirecting_token_endpoint_client_is_rejected():
     client = httpx.Client(
         transport=httpx.MockTransport(

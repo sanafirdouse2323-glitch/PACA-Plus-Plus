@@ -1,12 +1,9 @@
 from __future__ import annotations
 
-import json
 import logging
 import ssl
 import time
-from contextlib import closing
 from dataclasses import dataclass
-from http.cookiejar import CookieJar, DefaultCookiePolicy
 from threading import BoundedSemaphore
 from typing import Any
 from urllib.parse import urlsplit
@@ -14,22 +11,12 @@ from urllib.parse import urlsplit
 import httpx
 
 from .config import is_trusted_private_opa_url
+from .http_transport import (
+    ResponseBodyError, decode_strict_json, isolate_client_session, read_identity_body, stateless_stream,
+)
 from .opa_tls import client_tls_context
 from .service_tokens import ClientCredentialsTokenProvider, TokenProviderUnavailable
 from .telemetry import child_traceparent_header, current_request_id
-
-
-def _unique_decision_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    result: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("duplicate_policy_decision_field")
-        result[key] = value
-    return result
-
-
-def _reject_decision_constant(value: str) -> None:
-    raise ValueError("non_finite_policy_decision_constant")
 
 
 class PolicyEngineUnavailable(RuntimeError):
@@ -150,7 +137,7 @@ class OPAClient:
             follow_redirects=False,
             trust_env=False,
         )
-        self.client.cookies = CookieJar(policy=DefaultCookiePolicy(allowed_domains=()))
+        isolate_client_session(self.client)
 
     def evaluate(self, input_document: dict[str, Any]) -> PolicyDecision:
         started = time.perf_counter()
@@ -172,7 +159,7 @@ class OPAClient:
             )
 
     def _request_decision(self, input_document: dict[str, Any]) -> PolicyDecision:
-        headers = {"Accept": "application/json", "Accept-Encoding": "identity"}
+        headers = {"Accept": "application/json"}
         traceparent = child_traceparent_header()
         request_id = current_request_id()
         if traceparent:
@@ -185,31 +172,25 @@ class OPAClient:
                 access_token = self.token_provider.get_token()
             if access_token:
                 headers["Authorization"] = f"Bearer {access_token}"
-            outgoing = httpx.Request(
-                "POST", self.url, json={"input": input_document}, headers=headers
-            )
-            with closing(self.client.send(
-                outgoing, stream=True, auth=None, follow_redirects=False
-            )) as response:
+            with stateless_stream(
+                self.client, "POST", self.url, json={"input": input_document}, headers=headers
+            ) as response:
                 if response.status_code != 200:
                     raise PolicyEngineUnavailable(f"opa_http_{response.status_code}")
-                if response.headers.get("content-encoding", "identity").strip().lower() != "identity":
-                    raise PolicyEngineUnavailable("opa_unsupported_content_encoding")
-                body = bytearray()
-                for chunk in response.iter_bytes(chunk_size=min(65536, self.max_response_bytes + 1)):
-                    if len(body) + len(chunk) > self.max_response_bytes:
-                        raise PolicyEngineUnavailable("opa_response_too_large")
-                    body.extend(chunk)
+                try:
+                    body = read_identity_body(response, self.max_response_bytes)
+                except ResponseBodyError as exc:
+                    reason = (
+                        "opa_response_too_large" if str(exc) == "size_limit"
+                        else "opa_unsupported_content_encoding"
+                    )
+                    raise PolicyEngineUnavailable(reason) from exc
         except TokenProviderUnavailable as exc:
             raise PolicyEngineUnavailable("opa_credentials_unavailable") from exc
         except httpx.RequestError as exc:
             raise PolicyEngineUnavailable("opa_unavailable") from exc
         try:
-            payload = json.loads(
-                bytes(body),
-                object_pairs_hook=_unique_decision_fields,
-                parse_constant=_reject_decision_constant,
-            )
+            payload = decode_strict_json(body)
         except (ValueError, RecursionError) as exc:
             raise PolicyEngineUnavailable("opa_invalid_json") from exc
         result = payload.get("result") if isinstance(payload, dict) else None
