@@ -65,3 +65,41 @@ def test_unexpected_cycle_error_is_sanitized_and_retriable(caplog):
     assert "internal_monitor_unexpected_failure" in caplog.text
     assert "private-data" not in caplog.text
     assert supervised_cycle(store, "tenant-a")
+
+
+@pytest.mark.parametrize("single,multiple", [
+    ("a", "b"), ("", "a,a"), ("", "a,"), ("", "a, b"), ("", "a,b/c"),
+    ("", "a,b,c,d,e,f,g,h,i"), ("", "x" * 65),
+])
+def test_monitor_list_rejected_before_start(monkeypatch, single, multiple):
+    monkeypatch.setenv("PACA_INTERNAL_MONITOR_TENANT", single)
+    monkeypatch.setenv("PACA_INTERNAL_MONITOR_TENANTS", multiple)
+    with pytest.raises(ValueError), internal_monitor(Mock()):
+        pass
+
+
+def test_tenant_failure_recovery_and_stop(monkeypatch, caplog):
+    from paca_service.monitor import monitor_round, monitor_tenants
+
+    monkeypatch.delenv("PACA_INTERNAL_MONITOR_TENANT", raising=False)
+    monkeypatch.setenv("PACA_INTERNAL_MONITOR_TENANTS", "private-a,private-b")
+    failures = dict.fromkeys(monitor_tenants(), 0)
+    stop = Event()
+    store = Mock()
+    evaluate_alerts = store.evaluate_security_alerts
+    evaluate_alerts.side_effect = [RuntimeError("payload"), 0] * 3 + [0, 0]
+    caplog.set_level("INFO", logger="paca_service")
+    for _ in range(3):
+        monitor_round(store, failures, stop)
+    assert failures == {"private-a": 3, "private-b": 0}
+    assert caplog.text.count("internal_monitor_degraded") == 1
+    monitor_round(store, failures, stop)
+    assert failures == {"private-a": 0, "private-b": 0}
+    assert "internal_monitor_recovered failures=3 slot=0" in caplog.text
+    assert "private-" not in caplog.text and "payload" not in caplog.text
+    calls = evaluate_alerts.call_args_list
+    assert [c.kwargs["tenant_id"] for c in calls] == ["private-a", "private-b"] * 4
+    assert len({c.kwargs["request_id"] for c in calls}) == 8
+    evaluate_alerts.side_effect = lambda **kw: stop.set() or 0
+    monitor_round(store, failures, stop)
+    assert evaluate_alerts.call_count == 9
