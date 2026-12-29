@@ -25,6 +25,10 @@ The helper automates local configuration generation, verifies that the checked-i
 
 ## First installation
 
+The bundled Compose API always requires registration and an active enterprise policy for protected operations. Its health check uses `/readyz/enforcement`. This checks enforcement settings, the database and OPA. It cannot attest to issuer configuration, workload approval or data quality.
+
+**Existing installations** — Before upgrading, back up and rehearse restoring the database. Apply the ordered schema and grants with protected traffic stopped. Set both enforcement flags to `true` in the existing `.env` without regenerating secrets. The CLI refuses a missing or disabled flag before launch. Direct Compose uses fixed values even if the shell or `.env` says `false`. Inventory and approve workloads and their policies before routing traffic. Old clients may receive denials until onboarding is complete.
+
 Run these commands from the `production_service/` directory:
 
 ```sh
@@ -215,8 +219,7 @@ administrators for historical review or a separately planned data migration.
 The schema migration resets the canonical policies/triggers for the existing
 authorization tables; do not add operator policies or triggers to those tables.
 
-Keep both `PACA_ENFORCE_AI_APPLICATION_REGISTRY=false` and
-`PACA_ENFORCE_ENTERPRISE_POLICY=false` during migration and onboarding. The
+Keep protected traffic stopped during migration and onboarding. The
 registry, risk-treatment and policy APIs require their tables even when enforcement is
 disabled, so all nine SQL files must be applied before deploying this package.
 After migration, provision each intended workload through the registry API.
@@ -264,9 +267,7 @@ Verify the inventory and review history through
 `GET /v1/applications/{application_id}/reviews`. Confirm that the registered
 workload subject exactly matches the value in a short-lived workload token.
 
-Only after every workload expected to call protected operations is registered
-and approved should the operator set
-`PACA_ENFORCE_AI_APPLICATION_REGISTRY=true` and deploy. With enforcement
+Before admitting protected traffic, verify independent approvals. With enforcement
 enabled, an unknown, pending, suspended or revoked workload is denied before
 OPA evaluation; the registry is checked again when a permit is created and
 again during execution. Permit creation checks approval under a row lock in the
@@ -369,14 +370,12 @@ If output inspection or its durable audit fails after the external effect, the
 execution is classified as unknown and the raw result is not released.
 
 `PACA_ENFORCE_ENTERPRISE_POLICY=true` requires
-`PACA_ENFORCE_AI_APPLICATION_REGISTRY=true`. Set it only after the five
-migrations and runtime grants have been applied, every intended workload is
-registered and approved, and each workload that needs protected operations
-has an independently reviewed active policy. With the setting enabled, an
-approved workload without an active policy is denied before OPA/permit issue.
-Both settings default to false for compatibility. Do not set either flag on a
-live environment until its database migration, backup/restore plan, identity
-claims and approved workload inventory have been independently checked.
+`PACA_ENFORCE_AI_APPLICATION_REGISTRY=true`. Both are mandatory in bundled Compose. Complete the ordered migrations and runtime grants first.
+Use authorized governance identities to register workloads, obtain independent reviews and
+activate policies while protected traffic remains stopped. An approved workload without
+an active policy is denied. For other deployment methods, explicitly configure both flags
+and check enforcement readiness before exposing the service. A generic readiness response
+alone does not establish policy enforcement.
 
 ## Daily operation
 
