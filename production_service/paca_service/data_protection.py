@@ -520,9 +520,10 @@ def _walk(
         text = str(value)
         if detector in {"phone", "ssn"} and type(value) is not int:
             detector = None
-        if detector == "ssn" and not _ssn_valid(text):
-            detector = None
-        elif detector == "phone" and not 8 <= len(re.sub(r"[^0-9]", "", text)) <= 15:
+        if (
+            (detector == "ssn" and not _ssn_valid(text))
+            or (detector == "phone" and not 8 <= len(re.sub(r"[^0-9]", "", text)) <= 15)
+        ):
             detector = None
         if detector is not None:
             rule = rules[detector]
