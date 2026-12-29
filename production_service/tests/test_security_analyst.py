@@ -127,6 +127,62 @@ def test_model_evidence_citations_outside_retrieved_set_are_rejected_to_rules_fa
     assert result["evidence_event_ids"] == [101, 102, 103]
 
 
+def test_model_cannot_cite_linked_event_omitted_from_bounded_pack():
+    events = [{**_events()[0], "event_id": i} for i in range(1, 102)]
+    alert = {**_alert(), "evidence_event_ids": list(range(1, 102))}
+    expected = {
+        "classification": "unknown", "severity": "high", "confidence": 0.9,
+        "assessment": "This response cites an event outside the actual model input.",
+        "evidence_event_ids": [101], "recommended_actions": ["monitor_activity"], "caveats": [],
+    }
+    def responder(request):
+        evidence = json.loads(json.loads(request.content)["messages"][1]["content"])
+        assert [event["event_id"] for event in evidence["events"]] == list(range(1, 101))
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(expected)}}]})
+    analyst = SecurityAnalyst(
+        AnalystConfig(api_url="https://model.example.test/triage", model="review"),
+        transport=httpx.MockTransport(responder),
+    )
+    result = analyst.analyze(alert, events)
+    assert result["analysis_mode"] == "rules_fallback"
+    assert result["evidence_count"] == 100
+    assert result["missing_evidence_count"] == 1
+    assert 101 not in result["evidence_event_ids"]
+
+
+@pytest.mark.parametrize("content", [
+    '{"classification":"unknown","classification":"policy_evasion","severity":"high",'
+    '"confidence":0.9,"assessment":"Synthetic duplicate field should be rejected.",'
+    '"evidence_event_ids":[101],"recommended_actions":["monitor_activity"]}',
+    '{"classification":"unknown","severity":"high","confidence":0.9,'
+    '"assessment":"Synthetic coerced identifier should be rejected.",'
+    '"evidence_event_ids":["101"],"recommended_actions":["monitor_activity"]}',
+])
+def test_analyst_rejects_ambiguous_or_coerced_model_findings(content):
+    analyst = SecurityAnalyst(
+        AnalystConfig(api_url="https://model.example.test/triage", model="review"),
+        transport=httpx.MockTransport(lambda req: httpx.Response(
+            200, json={"choices": [{"message": {"content": content}}]},
+        )),
+    )
+    result = analyst.analyze(_alert(), _events())
+    assert result["analysis_mode"] == "rules_fallback"
+    assert result["model_error_code"] == "invalid_model_response"
+
+
+def test_analyst_excludes_unlinked_duplicate_and_invalid_timestamp_evidence():
+    events = _events()
+    events[0]["occurred_at"] = "synthetic confidential text"
+    events += [dict(events[0]), {**events[0], "event_id": 999}]
+    pack = SecurityAnalyst._evidence_pack(_alert(), events)
+    assert [event["event_id"] for event in pack["events"]] == [101, 102, 103]
+    assert pack["events"][0]["occurred_at"] is None
+    assert "synthetic confidential text" not in json.dumps(pack)
+    result = SecurityAnalyst().analyze(_alert(), events)
+    assert result["evidence_count"] == 3
+    assert result["missing_evidence_count"] == 0
+
+
 @pytest.mark.parametrize(
     "config",
     [

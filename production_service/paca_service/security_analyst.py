@@ -4,11 +4,14 @@ import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+
+from .http_transport import ResponseBodyError, decode_strict_json, read_identity_body, stateless_stream
 
 _MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
 
@@ -32,7 +35,7 @@ RecommendedAction = Literal[
 
 
 class AnalystFinding(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", strict=True)
 
     classification: Classification
     severity: Severity
@@ -129,8 +132,17 @@ class SecurityAnalyst:
         events: list[Mapping[str, Any]],
         ai_context: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        evidence_ids = {int(event["event_id"]) for event in events if event.get("event_id") is not None}
         evidence = self._evidence_pack(alert, events, ai_context)
+        # Validate citations against exactly what the provider received, not
+        # against every row retrieved by the surrounding application.
+        evidence_ids = {event["event_id"] for event in evidence["events"]}
+        if not evidence_ids:
+            raise ValueError("alert has no retrievable tenant-scoped evidence")
+        expected_ids = {
+            item for item in (alert.get("evidence_event_ids") or [])
+            if type(item) is int and item > 0
+        }
+        missing_count = len(expected_ids - evidence_ids)
         if self.config.api_url and self.config.model:
             try:
                 finding = self._ask_model(evidence)
@@ -141,36 +153,30 @@ class SecurityAnalyst:
                     analysis_mode="ai_model",
                     model_status="available",
                     model=self.config.model,
-                    evidence_count=len(events),
-                    missing_evidence_count=max(
-                        0, len(alert.get("evidence_event_ids") or []) - len(events)
-                    ),
+                    evidence_count=len(evidence_ids),
+                    missing_evidence_count=missing_count,
                 )
             except (httpx.HTTPError, _ProviderError, ValidationError, ValueError) as exc:
                 error_code = self._safe_error_code(exc)
-                finding = self._rules_finding(alert, events, ai_context)
+                finding = self._rules_finding(alert, evidence)
                 return self._result(
                     finding,
                     analysis_mode="rules_fallback",
                     model_status="unavailable",
                     model=self.config.model,
                     model_error_code=error_code,
-                    evidence_count=len(events),
-                    missing_evidence_count=max(
-                        0, len(alert.get("evidence_event_ids") or []) - len(events)
-                    ),
+                    evidence_count=len(evidence_ids),
+                    missing_evidence_count=missing_count,
                 )
 
-        finding = self._rules_finding(alert, events, ai_context)
+        finding = self._rules_finding(alert, evidence)
         return self._result(
             finding,
             analysis_mode="rules_fallback",
             model_status="not_configured",
             model=None,
-            evidence_count=len(events),
-            missing_evidence_count=max(
-                0, len(alert.get("evidence_event_ids") or []) - len(events)
-            ),
+            evidence_count=len(evidence_ids),
+            missing_evidence_count=missing_count,
         )
 
     def _ask_model(self, evidence: dict[str, Any]) -> AnalystFinding:
@@ -212,22 +218,23 @@ class SecurityAnalyst:
             follow_redirects=False,
             trust_env=False,
             transport=self._transport,
-        ) as client, client.stream(
-            "POST", self.config.api_url, headers=headers, json=payload
+        ) as client, stateless_stream(
+            client, "POST", self.config.api_url, headers=headers, json=payload
         ) as response:
-                if response.status_code < 200 or response.status_code >= 300:
-                    raise _ProviderError("provider_http_error")
-                body = bytearray()
-                for chunk in response.iter_bytes():
-                    body.extend(chunk)
-                    if len(body) > 32_768:
-                        raise _ProviderError("provider_response_too_large")
+            if not 200 <= response.status_code < 300:
+                raise _ProviderError("provider_http_error")
+            try:
+                body = read_identity_body(response, 32_768)
+            except ResponseBodyError as exc:
+                code = ("provider_response_too_large" if str(exc) == "size_limit"
+                        else "provider_unsupported_content_encoding")
+                raise _ProviderError(code) from exc
         try:
-            envelope = json.loads(body)
+            envelope = decode_strict_json(body)
             text = envelope["choices"][0]["message"]["content"]
             if not isinstance(text, str) or len(text) > 8_000:
                 raise ValueError("invalid model content")
-            finding = AnalystFinding.model_validate_json(text)
+            finding = AnalystFinding.model_validate(decode_strict_json(text.encode("utf-8")))
         except Exception as exc:
             raise _ProviderError("invalid_model_response") from exc
         return finding
@@ -239,20 +246,22 @@ class SecurityAnalyst:
         ai_context: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         safe_events = []
+        seen_ids: set[int] = set()
+        linked_ids = {
+            item for item in (alert.get("evidence_event_ids") or [])
+            if type(item) is int and item > 0
+        }
         action_counts: dict[str, int] = {}
         reason_counts: dict[str, int] = {}
         for event in events[:100]:
             event_id = event.get("event_id")
-            if not isinstance(event_id, int) or isinstance(event_id, bool) or event_id < 1:
+            if type(event_id) is not int or event_id not in linked_ids or event_id in seen_ids:
                 continue
+            seen_ids.add(event_id)
             action = _safe_code(event.get("action"), "unknown")
             reason = _safe_code(event.get("reason_code"), "unspecified")
             event_type = _safe_code(event.get("event_type"), "unknown")
-            occurred_at = event.get("occurred_at")
-            if hasattr(occurred_at, "isoformat"):
-                occurred_at = occurred_at.isoformat()
-            elif not isinstance(occurred_at, str):
-                occurred_at = None
+            occurred_at = _safe_timestamp(event.get("occurred_at"))
             safe_events.append(
                 {
                     "event_id": event_id,
@@ -288,29 +297,16 @@ class SecurityAnalyst:
     @staticmethod
     def _rules_finding(
         alert: Mapping[str, Any],
-        events: list[Mapping[str, Any]],
-        ai_context: Mapping[str, Any] | None = None,
+        packed: Mapping[str, Any],
     ) -> AnalystFinding:
-        evidence_ids = [
-            int(event["event_id"])
-            for event in events[:100]
-            if isinstance(event.get("event_id"), int)
-            and not isinstance(event.get("event_id"), bool)
-            and event["event_id"] > 0
-        ]
+        evidence_ids = [event["event_id"] for event in packed["events"]]
         if not evidence_ids:
             raise ValueError("alert has no retrievable tenant-scoped evidence")
-        actions = {
-            _safe_code(event.get("action"), "unknown")
-            for event in events
-        }
-        reasons = {
-            _safe_code(event.get("reason_code"), "unspecified")
-            for event in events
-        }
+        actions = set(packed["signal_summary"]["action_counts"])
+        reasons = set(packed["signal_summary"]["reason_counts"])
         reason_text = " ".join(reasons).lower()
         action_text = " ".join(actions).lower()
-        safe_context = _safe_ai_context(ai_context)
+        safe_context = packed["ai_workload"]
         allowed_actions = set(safe_context.get("allowed_actions") or []) if safe_context else set()
         has_active_allowlist = bool(safe_context and safe_context.get("active_policy_version"))
         out_of_policy_actions = actions - allowed_actions if has_active_allowlist else set()
@@ -343,7 +339,7 @@ class SecurityAnalyst:
             if out_of_policy_actions else ""
         )
         assessment = (
-            f"The {alert.get('rule_id', 'security alert')} signal recorded {event_count} "
+            f"The {_safe_code(alert.get('rule_id'), 'security alert')} signal recorded {event_count} "
             f"authorization denial(s) across {len(actions)} distinct action(s) and "
             f"{len(reasons)} denial reason(s).{out_of_policy_summary} This is a "
             "rules-based assessment; verify the AI workload and its intended tools "
@@ -454,6 +450,11 @@ def _bounded_count(value: Any) -> int:
 
 
 def _safe_timestamp(value: Any) -> str | None:
-    if hasattr(value, "isoformat"):
-        return value.isoformat()
-    return value[:40] if isinstance(value, str) else None
+    try:
+        if isinstance(value, str) and len(value) <= 40:
+            value = datetime.fromisoformat(value)
+        if isinstance(value, datetime) and value.tzinfo is not None:
+            return value.isoformat()
+    except (ValueError, OverflowError):
+        pass
+    return None
