@@ -13,6 +13,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from .data_protection import EnterprisePolicyDefinition, inspect_and_transform
 from .inventory import Component, Declaration, Handle, Label, _unique_fields, configured_inventory
+from .invoice_binding import INFERENCE_POLICY, invoice_binding, validate_feature_text
 
 
 class Document(BaseModel):
@@ -60,6 +61,8 @@ def validate_document_root(root: Path, file_root: str | None = None, *,
         writable = Path(file_root).resolve()
         if root.is_relative_to(writable) or writable.is_relative_to(root):
             raise ValueError("overlapping_document_root")
+    invoice_binding()
+    inference = os.getenv("PACA_INVOICE_POLICY_SHA256") == INFERENCE_POLICY
     count = 0
     expected = set()
     for entry in inventory.entries:
@@ -73,14 +76,15 @@ def validate_document_root(root: Path, file_root: str | None = None, *,
                 raise ValueError("immutable_document_required")
             with path.open("rb") as stream:
                 doc = _verified_document(stream.read(65537), inventory.tenant, entry, item)
-            if release_deadline is not None:
-                if doc.expires <= release_deadline:
-                    raise ValueError("document_review_due")
-                expected.add(item.sha256)
+            if inference:
+                validate_feature_text(doc.text)
+            if release_deadline is not None and doc.expires <= release_deadline:
+                raise ValueError("document_review_due")
+            expected.add(item.sha256)
             count += 1
     if not count:
         raise ValueError("empty_document_inventory")
-    if release_deadline is not None and any(path.name not in expected for path in root.iterdir()):
+    if (inference or release_deadline is not None) and any(path.name not in expected for path in root.iterdir()):
         raise ValueError("unexpected_bundle_file")
     return count
 
@@ -88,6 +92,7 @@ def validate_document_root(root: Path, file_root: str | None = None, *,
 def release_document(
     raw: bytes, *, tenant: str, application_id: UUID, subject: str, ref: str,
     provider: str, model: str, environment: str, policy: EnterprisePolicyDefinition,
+    action: str = "document.read",
     authorize: Callable[[str, UUID, str, str, Label, str], bool],
 ) -> dict[str, str]:
     """Use server-resolved identity, deployment target, policy and a fresh ACL lookup."""
@@ -106,7 +111,7 @@ def release_document(
     if item is None:
         raise PermissionError(denied)
     doc = _verified_document(raw, tenant, entry, item)
-    result = inspect_and_transform(policy, doc.text, channel="input", action="document.read")
+    result = inspect_and_transform(policy, doc.text, channel="input", action=action)
     if result.blocked or not isinstance(result.value, str):
         raise PermissionError(denied)
     if authorize(tenant, application_id, subject, ref, doc.classification, item.sha256) is not True:

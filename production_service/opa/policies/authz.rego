@@ -78,6 +78,30 @@ document_read_allowed if {
   resource_boundary_allowed
 }
 
+invoice_classification_allowed if {
+  input.action == "invoice.classify"
+  input.arguments == {}
+  input.resource.id == "invoice-features-v1"
+  input.resource.kind == "document"
+  input.resource.status == "active"
+  input.principal.tenant_id == input.resource.tenant_id
+  "invoice:classify" in input.principal.scopes
+  "document:read" in input.principal.scopes
+  input.workload.status == "approved"
+  input.workload.provider == "synthetic"
+  input.workload.model == "invoice-fixture-v1"
+  input.workload.environment == "demo"
+  input.resource.attributes.department_id == input.workload.department_id
+  count(input.resource.attributes.data_scopes) > 0
+  enterprise_policy.definition_digest == "2849c028c6d2a40b4def4638279d062948fe2565472a3cdf75d476a59fabd0da"
+  enterprise_policy_allows
+  owner_or_admin
+  resource_boundary_allowed
+}
+
+allowed if invoice_classification_allowed
+reason := "invoice_classification_allowed" if invoice_classification_allowed
+
 document_update_allowed if {
   input.action == "document.update"
   input.resource.kind == "document"

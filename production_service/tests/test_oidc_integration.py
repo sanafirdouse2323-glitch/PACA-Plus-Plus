@@ -1831,7 +1831,16 @@ def _run_oidc_authorization_and_execution_flow(
     not (DATABASE_URL and ADMIN_DATABASE_URL and os.getenv("PACA_TEST_OPA_URL")),
     reason="requires the isolated PostgreSQL and OPA integration services",
 )
-def test_signed_retrieval_postgres_opa(tmp_path, monkeypatch):
+@pytest.mark.parametrize("inference", [False, True])
+def test_signed_retrieval_postgres_opa(tmp_path, monkeypatch, inference):
+    from paca_service.invoice_binding import INFERENCE_POLICY, invoice_binding
+
+    invoice_binding.cache_clear()
+    action = "invoice.classify" if inference else "document.read"
+    model = "invoice-fixture-v1" if inference else "synthetic-v1"
+    environment_name = "demo" if inference else "dev"
+    artifact = ((Path(__file__).resolve().parents[1] / "scripts" / "invoice-fixture-v1.json").read_bytes()
+                if inference else b"synthetic-v1")
     tenant = "docs-" + uuid.uuid4().hex
     owner = "doc-owner"
     store = PostgresStore(
@@ -1852,6 +1861,18 @@ def test_signed_retrieval_postgres_opa(tmp_path, monkeypatch):
                 {"detector": "pan", "input_action": "block", "output_action": "block"},
             ],
         }
+        if inference:
+            definition = {
+                "schema_version": 1, "allowed_actions": [action],
+                "data_protection": [
+                    {"detector": detector, "input_action": "block", "output_action": "block"}
+                    for detector in ("email", "phone", "payment_card", "credential", "pan",
+                                     "iban", "ssn", "cloud_key", "private_key")
+                ],
+            }
+            assert canonical_digest(definition) == INFERENCE_POLICY
+            monkeypatch.setenv("PACA_INVOICE_MODEL_B64", base64.b64encode(artifact).decode())
+            monkeypatch.setenv("PACA_INVOICE_POLICY_SHA256", INFERENCE_POLICY)
         test_summary = {
             "case_count": 3,
             "outcomes": {"allow": 1, "redact": 1, "block": 1},
@@ -1869,7 +1890,7 @@ def test_signed_retrieval_postgres_opa(tmp_path, monkeypatch):
                 owner_subject="inherit-owner",
                 department_id=department,
                 provider="synthetic",
-                model="synthetic-v1",
+                model=model,
                 purpose="Policy inheritance integration fixture.",
                 environment=environment,
                 data_scopes=["test-scope"],
@@ -1927,15 +1948,15 @@ def test_signed_retrieval_postgres_opa(tmp_path, monkeypatch):
             return policy_id
 
 
-        app = create_application("Signed retrieval", "engineering", "dev")
+        app = create_application("Signed retrieval", "engineering", environment_name)
         app_id = str(app["application_id"])
         activate_policy(app_id)
         expiry = "2099-01-01T00:00:00Z"
-        ref = "guide"
+        ref = "invoice-features-v1" if inference else "guide"
         raw = json.dumps({
             "tenant": tenant, "application_id": app_id, "ref": ref,
             "classification": "internal", "expires": expiry,
-            "text": "Benefits guide. Contact benefits@example.org",
+            "text": "[1,1,0]" if inference else "Benefits guide. Contact benefits@example.org",
         }).encode()
         digest = hashlib.sha256(raw).hexdigest()
         document = tmp_path / digest
@@ -1944,13 +1965,13 @@ def test_signed_retrieval_postgres_opa(tmp_path, monkeypatch):
         components = [
             {"ref": name, "kind": kind, "source": "fixture", "version": "1", "sha256": sha}
             for name, kind, sha in (
-                ("synthetic-v1", "model", hashlib.sha256(b"synthetic-v1").hexdigest()),
+                (model, "model", hashlib.sha256(artifact).hexdigest()),
                 (ref, "dataset", digest),
             )
         ]
         inventory = json.dumps({"tenant": tenant, "entries": [{
-            "application_id": app_id, "provider": "synthetic", "model": "synthetic-v1",
-            "environment": "dev", "classes": ["internal"], "expires": expiry,
+            "application_id": app_id, "provider": "synthetic", "model": model,
+            "environment": environment_name, "classes": ["internal"], "expires": expiry,
             "components": components, "daily_execution_limit": 1,
         }]})
         key = Ed25519PrivateKey.generate()
@@ -1978,6 +1999,12 @@ def test_signed_retrieval_postgres_opa(tmp_path, monkeypatch):
             monkeypatch.setenv("PACA_SIGNED_DOCUMENT_ROOT", str(tmp_path.resolve()))
             monkeypatch.delenv("PACA_FILE_ROOT", raising=False)
             assert preflight() == 0
+            if inference:
+                invoice_binding.cache_clear()
+                monkeypatch.setenv("PACA_INVOICE_MODEL_B64", "AAAA")
+                assert preflight() == 1
+                monkeypatch.setenv("PACA_INVOICE_MODEL_B64", base64.b64encode(artifact).decode())
+                assert preflight() == 0
             tmp_path.chmod(0o700)
             extra = tmp_path / "undeclared"
             extra.touch()
@@ -1989,18 +2016,19 @@ def test_signed_retrieval_postgres_opa(tmp_path, monkeypatch):
         finally:
             tmp_path.chmod(0o700)
         adapter = RegistryRetrievalAdapter(tmp_path, store, opa)
-        principal = Principal(owner, tenant, (), ("document:read",), (),
+        scopes = ("document:read", "invoice:classify") if inference else ("document:read",)
+        principal = Principal(owner, tenant, (), scopes, (),
                               workload_id=app["workload_subject"])
 
         def request_for(actor):
-            context = adapter.context.build(actor, "document.read", ref, {})
-            return EffectRequest(str(uuid.uuid4()), actor, "document.read", ref, {}, context)
+            context = adapter.context.build(actor, action, ref, {})
+            return EffectRequest(str(uuid.uuid4()), actor, action, ref, {}, context)
 
         request = request_for(principal)
         decision = opa.evaluate(request.context)
         assert decision.allowed
         common = {
-            "tenant_id": tenant, "principal_id": owner, "action": "document.read",
+            "tenant_id": tenant, "principal_id": owner, "action": action,
             "resource_id": ref, "arguments_digest": canonical_digest({}),
             "context_digest": canonical_digest(request.context),
             "policy_revision": decision.policy_revision,
@@ -2032,13 +2060,29 @@ def test_signed_retrieval_postgres_opa(tmp_path, monkeypatch):
         result = adapter.execute(request)
         store.finish_execution(
             execution_id=admitted.execution_id, tenant_id=tenant, principal_id=owner,
-            outcome="succeeded", result={"status": "document_delivered"},
+            outcome="succeeded", result={"status": "invoice_classified" if inference else "document_delivered"},
             error_code=None, request_id=uuid.uuid4().hex,
         )
         assert claim(first).disposition == "replayed_success"
-        assert result["sha256"] == digest
-        assert "Benefits guide" in result["text"]
-        assert "benefits@example.org" not in result["text"]
+        if inference:
+            assert result == {"kind": "synthetic_invoice_classification", "label": "review"}
+            for scope in scopes:
+                denied = request_for(replace(principal, scopes=(scope,)))
+                assert not opa.evaluate(denied.context).allowed
+                with pytest.raises(EffectRejected):
+                    adapter.execute(denied)
+            assert not opa.evaluate(dict(request.context, action="document.read")).allowed
+            assert not opa.evaluate(dict(request.context, arguments={"features": [0, 0, 0]})).allowed
+            foreign = dict(request.context["principal"], tenant_id="foreign")
+            assert not opa.evaluate(dict(request.context, principal=foreign)).allowed
+            monkeypatch.setenv("PACA_INVOICE_MODEL_B64", "AAAA")
+            with pytest.raises(EffectRejected):
+                adapter.execute(request)
+            monkeypatch.setenv("PACA_INVOICE_MODEL_B64", base64.b64encode(artifact).decode())
+        else:
+            assert result["sha256"] == digest
+            assert "Benefits guide" in result["text"]
+            assert "benefits@example.org" not in result["text"]
         for actor in (replace(principal, scopes=()), replace(principal, subject="other")):
             denied = request_for(actor)
             assert opa.evaluate(denied.context).allowed is False
@@ -2054,6 +2098,7 @@ def test_signed_retrieval_postgres_opa(tmp_path, monkeypatch):
         with pytest.raises(EffectRejected):
             adapter.execute(request)
     finally:
+        invoice_binding.cache_clear()
         configured_inventory.cache_clear()
         opa.close()
         store.close()

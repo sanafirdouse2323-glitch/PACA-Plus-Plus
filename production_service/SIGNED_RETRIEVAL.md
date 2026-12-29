@@ -117,3 +117,40 @@ run inference, create an active policy, approve the application or grant scopes.
 An inventory with empty classes must continue to deny document reads. Do not
 enable the document root with a model-only inventory. Roll back both invoice
 variables together with the prior inventory configuration and image.
+
+## Optional governed synthetic classification
+
+Keep the existing read-only draft and model-only deployment unchanged pending review.
+For a separate classification-only deployment, use schema 1 with allowed_actions
+["invoice.classify"] and block both directions for email, phone, payment_card,
+credential, pan, iban, ssn, cloud_key and private_key in that order. The definition
+pin is 2849c028c6d2a40b4def4638279d062948fe2565472a3cdf75d476a59fabd0da.
+The active application, policy and release pins must match. A read policy cannot
+authorize classification. Keep the same artifact and require a signed daily limit.
+
+Publish a separate signed dataset with ref invoice-features-v1. Its text is exactly
+three binary digits in a compact JSON array such as [1,1,0], in duplicate_reference,
+total_mismatch, unknown_supplier order. Never infer flags from prose. Bind a
+classified, active owner resource to that digest, matching department and nonempty
+data scopes. Require both document:read and invoice:classify on the verified caller.
+Use the normal permit and execute flow with empty arguments. Only the synthetic
+classification kind and label leave the adapter. The receipt omits features and
+label. This educational fixture has no measured fraud detection accuracy.
+
+Deploy the matching gateway, OPA and expected revision together under maintenance.
+Before activation require independent review and immutable bundle preflight.
+Revert the image pair, revision, inventory, document root and pins together on failure.
+Never downgrade to a direct HTTP inference route.
+
+### Release checks for classification
+
+Use one internal-only signed declaration containing exactly the fixture model and
+the feature dataset. The image must contain only that dataset in its immutable
+root. Run python -m paca_service.document_preflight with the full proposed
+environment, including the model and policy pins. Malformed vectors, mismatched
+models or undeclared files block rollout. A policy change during scoring
+withholds the output. No release can inherit approval from the read-only draft.
+
+The application-level audit and alert flow remains internal. Verify alert
+evaluation, alert history, triage and evidence IDs using an authorized operator.
+An isolated CI exercise does not establish delivery in the hosted environment.

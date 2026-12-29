@@ -15,7 +15,7 @@ from .app import create_app
 from .auth import JWTAuthenticator
 from .config import Settings
 from .database_tls import database_url_with_sslrootcert
-from .invoice_binding import invoice_binding
+from .invoice_binding import INFERENCE_POLICY, invoice_binding
 from .opa import OPAClient
 from .registry_retrieval import RegistryRetrievalAdapter
 from .retrieval import validate_document_root
@@ -136,7 +136,12 @@ if settings.file_root and set(settings.api_routes).intersection({"file.read", "f
 if "tool.invoke" in settings.api_routes:
     raise RuntimeError("tool_invoke_cannot_be_configured_as_an_http_route")
 
+if "invoice.classify" in settings.api_routes:
+    raise RuntimeError("invoice_classification_requires_signed_adapter")
+
 document_root = os.getenv("PACA_SIGNED_DOCUMENT_ROOT")
+if os.getenv("PACA_INVOICE_POLICY_SHA256") == INFERENCE_POLICY and not document_root:
+    raise RuntimeError("invoice classification requires immutable signed features")
 if document_root is not None:
     if (
         not document_root or not settings.enforce_ai_application_registry
