@@ -1999,6 +1999,12 @@ def test_signed_retrieval_postgres_opa(tmp_path, monkeypatch, inference):
             monkeypatch.setenv("PACA_SIGNED_DOCUMENT_ROOT", str(tmp_path.resolve()))
             monkeypatch.delenv("PACA_FILE_ROOT", raising=False)
             assert preflight() == 0
+            if inference:
+                invoice_binding.cache_clear()
+                monkeypatch.setenv("PACA_INVOICE_MODEL_B64", "AAAA")
+                assert preflight() == 1
+                monkeypatch.setenv("PACA_INVOICE_MODEL_B64", base64.b64encode(artifact).decode())
+                assert preflight() == 0
             tmp_path.chmod(0o700)
             extra = tmp_path / "undeclared"
             extra.touch()

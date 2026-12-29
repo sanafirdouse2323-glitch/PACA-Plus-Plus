@@ -141,3 +141,16 @@ Deploy the matching gateway, OPA and expected revision together under maintenanc
 Before activation require independent review and immutable bundle preflight.
 Revert the image pair, revision, inventory, document root and pins together on failure.
 Never downgrade to a direct HTTP inference route.
+
+### Release checks for classification
+
+Use one internal-only signed declaration containing exactly the fixture model and
+the feature dataset. The image must contain only that dataset in its immutable
+root. Run python -m paca_service.document_preflight with the full proposed
+environment, including the model and policy pins. Malformed vectors, mismatched
+models or undeclared files block rollout. A policy change during scoring
+withholds the output. No release can inherit approval from the read-only draft.
+
+The application-level audit and alert flow remains internal. Verify alert
+evaluation, alert history, triage and evidence IDs using an authorized operator.
+An isolated CI exercise does not establish delivery in the hosted environment.

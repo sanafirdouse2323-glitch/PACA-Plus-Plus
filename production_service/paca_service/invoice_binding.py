@@ -28,7 +28,11 @@ def invoice_binding():
             or not inventory._signed or len(inventory.entries) != 1):
         raise RuntimeError(error)
     entry = inventory.entries[0]
-    if policy == INFERENCE_POLICY and entry.daily_execution_limit is None:
+    if policy == INFERENCE_POLICY and (
+        entry.daily_execution_limit is None or entry.classes != ("internal",)
+        or len(entry.components) != 2
+        or [c.ref for c in entry.components if c.kind == "dataset"] != ["invoice-features-v1"]
+    ):
         raise RuntimeError(error)
     try:
         raw = base64.b64decode(encoded, validate=True)
@@ -54,17 +58,23 @@ def matches_invoice_policy(tenant, application_id, policy):
             and canonical_digest(policy.get("definition")) == expected)
 
 
+def validate_feature_text(text):
+    if not re.fullmatch(r"\[[01],[01],[01]\]", text):
+        raise ValueError("invalid synthetic feature vector")
+
+
 def classify_invoice(tenant, application_id, policy, document):
     """Score only an authorized, verified synthetic feature document in memory."""
     if (invoice_binding() != (tenant, str(application_id))
             or not matches_invoice_policy(tenant, application_id, policy)
             or policy["definition_digest"] != INFERENCE_POLICY
             or document["ref"] != "invoice-features-v1"
-            or not re.fullmatch(r"\[[01],[01],[01]\]", document["text"])):
+            or document["classification"] != "internal"):
         raise PermissionError
     raw = base64.b64decode(os.environ["PACA_INVOICE_MODEL_B64"], validate=True)
     if sha256(raw).hexdigest() != MODEL:
         raise PermissionError
+    validate_feature_text(document["text"])
     features = json.loads(document["text"])
     distances = {}
     for label, group in json.loads(raw)["groups"].items():

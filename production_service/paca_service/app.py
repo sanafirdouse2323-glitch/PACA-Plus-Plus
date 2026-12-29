@@ -429,6 +429,14 @@ def create_app(
             raise HTTPException(
                 status_code=503, detail={"code": "data_protection_unavailable"}
             )
+        if operation.action == "invoice.classify" and latest_policy != context["enterprise_policy"]:
+            record_audit_or_503(
+                event_type="execution_output_withheld",
+                tenant_id=principal.tenant_id, principal_id=principal.subject,
+                request_id=rid, action=operation.action, resource_id=operation.resource_id,
+                reason_code="invoice_policy_changed",
+            )
+            raise HTTPException(status_code=403, detail={"code": "workload_output_withheld"})
         context["enterprise_policy"] = latest_policy
         return inspect_policy_payload(
             context, operation, principal, rid, channel="output", value=value
