@@ -91,6 +91,11 @@ _NUMERIC_FIELD_DETECTORS = {
     "debitcardnumber": "payment_card",
     "paymentcardnumber": "payment_card",
     "primaryaccountnumber": "payment_card",
+    "cardnumbers": "payment_card",
+    "creditcardnumbers": "payment_card",
+    "debitcardnumbers": "payment_card",
+    "paymentcardnumbers": "payment_card",
+    "primaryaccountnumbers": "payment_card",
     "phone": "phone",
     "phonenumber": "phone",
     "mobile": "phone",
@@ -98,8 +103,14 @@ _NUMERIC_FIELD_DETECTORS = {
     "mobilephone": "phone",
     "telephone": "phone",
     "contactnumber": "phone",
+    "phonenumbers": "phone",
+    "mobilenumbers": "phone",
+    "telephonenumbers": "phone",
+    "contactnumbers": "phone",
     "ssn": "ssn",
     "socialsecuritynumber": "ssn",
+    "ssns": "ssn",
+    "socialsecuritynumbers": "ssn",
 }
 _CREDENTIAL_FIELD_NAMES = frozenset({
     "password", "passwd", "secret", "clientsecret", "privatekey",
@@ -490,6 +501,7 @@ def _walk(
     depth: int,
     budget: list[int],
     finding_budget: list[int],
+    numeric_field_detector: str | None = None,
 ) -> tuple[Any, list[dict[str, Any]], int, bool]:
     budget[0] -= 1
     if budget[0] < 0 or depth > _MAX_DEPTH:
@@ -499,6 +511,35 @@ def _walk(
         transformed, findings, changed, blocked = _transform_string(value, rules, channel)
         _consume_findings(findings, finding_budget)
         return transformed, findings, changed, blocked
+
+    # Named numeric data fields may contain scalars or nested arrays of
+    # scalars. Preserve the field classification through arrays; do not infer
+    # sensitive semantics for arbitrary numbers or unrelated object fields.
+    if type(value) in (int, float) and numeric_field_detector in rules:
+        detector = numeric_field_detector
+        text = str(value)
+        if detector in {"phone", "ssn"} and type(value) is not int:
+            detector = None
+        if (
+            (detector == "ssn" and not _ssn_valid(text))
+            or (detector == "phone" and not 8 <= len(re.sub(r"[^0-9]", "", text)) <= 15)
+        ):
+            detector = None
+        if detector is not None:
+            rule = rules[detector]
+            action = rule.input_action if channel == "input" else rule.output_action
+            findings = [{
+                "detector": detector,
+                "classification": _DETECTOR_CLASSIFICATION[detector],
+                "action": action,
+                "count": 1,
+            }]
+            _consume_findings(findings, finding_budget)
+            if action == "block":
+                return None, findings, 0, True
+            if action == "redact":
+                return f"[REDACTED:{detector.upper()}]", findings, 1, False
+            return value, findings, 0, False
 
     if value is None or isinstance(value, (bool, int, float)):
         return value, [], 0, False
@@ -516,6 +557,7 @@ def _walk(
                 depth=depth + 1,
                 budget=budget,
                 finding_budget=finding_budget,
+                numeric_field_detector=numeric_field_detector,
             )
             result.append(transformed)
             all_findings.extend(findings)
@@ -542,41 +584,7 @@ def _walk(
             changed += key_changed
             blocked = blocked or key_blocked
 
-            # Structured numeric identifiers bypass text detectors. Apply a
-            # policy rule only when the field name identifies its data type and
-            # that detector is configured; never stringify unrelated numbers.
-            numeric_detector = _numeric_detector_for_field(key)
-            if type(item) in (int, float) and numeric_detector in rules:
-                if numeric_detector in {"phone", "ssn"} and type(item) is not int:
-                    numeric_detector = None
-                numeric_text = str(item)
-                if numeric_detector == "ssn" and not _ssn_valid(numeric_text):
-                    numeric_detector = None
-                elif numeric_detector == "phone":
-                    phone_digits = re.sub(r"[^0-9]", "", numeric_text)
-                    if not 8 <= len(phone_digits) <= 15:
-                        numeric_detector = None
-            if type(item) in (int, float) and numeric_detector in rules:
-                rule = rules[numeric_detector]
-                action = rule.input_action if channel == "input" else rule.output_action
-                classification = _DETECTOR_CLASSIFICATION[numeric_detector]
-                numeric_finding = [{
-                    "detector": numeric_detector,
-                    "classification": classification,
-                    "action": action,
-                    "count": 1,
-                }]
-                _consume_findings(numeric_finding, finding_budget)
-                all_findings.extend(numeric_finding)
-                if action == "block":
-                    blocked = True
-                    continue
-                if action == "redact":
-                    transformed_item = f"[REDACTED:{numeric_detector.upper()}]"
-                    changed += 1
-                else:
-                    transformed_item = item
-            elif _is_credential_field(key) and item not in ("", None):
+            if _is_credential_field(key) and item not in ("", None):
                 credential_rule = rules["credential"]
                 credential_action = (
                     credential_rule.input_action
@@ -618,6 +626,7 @@ def _walk(
                     depth=depth + 1,
                     budget=budget,
                     finding_budget=finding_budget,
+                    numeric_field_detector=_numeric_detector_for_field(key),
                 )
                 all_findings.extend(findings)
                 changed += item_changed
