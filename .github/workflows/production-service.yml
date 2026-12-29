@@ -993,6 +993,7 @@ jobs:
           PACA_TEST_OIDC_REALM_URL: http://localhost:8081/realms/paca
           PACA_TEST_OPA_URL: http://127.0.0.1:8181
           PACA_BENCHMARK_REPORT_PATH: ${{ runner.temp }}/paca-security-benchmark.json
+          PACA_INVOICE_BENCHMARK_PATH: ${{ runner.temp }}/paca-invoice-${{ github.run_attempt }}.json
           PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/production_service
         run: |
           uv run --project ci --locked --no-sync pytest production_service/tests/test_oidc_integration.py -q
@@ -1005,6 +1006,14 @@ jobs:
           if report.get("evaluation_complete") is not True:
               raise SystemExit("Benchmark must describe a completed integration evaluation")
           PY
+          python production_service/scripts/invoice_review.py evidence "$PACA_INVOICE_BENCHMARK_PATH" --commit "$GITHUB_SHA"
+      - name: Retain validated isolated invoice measurements
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v6 (Node 24)
+        with:
+          name: paca-invoice-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/paca-invoice-${{ github.run_attempt }}.json
+          retention-days: 7
+          if-no-files-found: error
       - name: Upload measured OIDC/OPA/PostgreSQL/LangGraph benchmark report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v6 (Node 24)
