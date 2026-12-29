@@ -12,8 +12,8 @@ from uuid import UUID
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from .data_protection import EnterprisePolicyDefinition, inspect_and_transform
-from .invoice_binding import INFERENCE_POLICY, invoice_binding, validate_feature_text
 from .inventory import Component, Declaration, Handle, Label, _unique_fields, configured_inventory
+from .invoice_binding import INFERENCE_POLICY, invoice_binding, validate_feature_text
 
 
 class Document(BaseModel):
@@ -78,9 +78,8 @@ def validate_document_root(root: Path, file_root: str | None = None, *,
                 doc = _verified_document(stream.read(65537), inventory.tenant, entry, item)
             if inference:
                 validate_feature_text(doc.text)
-            if release_deadline is not None:
-                if doc.expires <= release_deadline:
-                    raise ValueError("document_review_due")
+            if release_deadline is not None and doc.expires <= release_deadline:
+                raise ValueError("document_review_due")
             expected.add(item.sha256)
             count += 1
     if not count:

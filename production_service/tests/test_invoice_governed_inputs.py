@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 import pytest
+
 from paca_service import invoice_binding as binding
 from paca_service.security import canonical_digest
 
