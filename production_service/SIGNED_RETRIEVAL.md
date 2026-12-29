@@ -52,3 +52,15 @@ returns HTTP 429 execution_budget_busy. Retry with bounded backoff and the
 same idempotency key. A full allowance returns 429 daily_execution_limit.
 This bounds operation count only. Provider token usage and spend require
 separate metering. Monitor count-query latency before scaling.
+
+## Offline release check
+
+From production_service with runtime dependencies installed, run
+`python -m paca_service.document_preflight` as the unprivileged runtime user
+against the immutable candidate mount with the deployment settings above.
+Use a dedicated directory containing only declared documents. The command
+checks the signature, startup checks, exact directory contents and a 24-hour
+minimum remaining validity for every declaration and document. Exit code 1
+blocks promotion. This additional release margin does not change runtime expiry.
+No provider calls or database access are required. Keep the mount unchanged
+through rollout. Verify registry bindings and live identity separately.

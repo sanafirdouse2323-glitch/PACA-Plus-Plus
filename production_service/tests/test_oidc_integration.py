@@ -1973,6 +1973,19 @@ def test_signed_retrieval_postgres_opa(tmp_path, monkeypatch):
         tmp_path.chmod(0o555)
         try:
             assert validate_document_root(tmp_path.resolve()) == 1
+            from paca_service.document_preflight import main as preflight
+
+            monkeypatch.setenv("PACA_SIGNED_DOCUMENT_ROOT", str(tmp_path.resolve()))
+            monkeypatch.delenv("PACA_FILE_ROOT", raising=False)
+            assert preflight() == 0
+            tmp_path.chmod(0o700)
+            extra = tmp_path / "undeclared"
+            extra.touch()
+            tmp_path.chmod(0o555)
+            assert preflight() == 1
+            tmp_path.chmod(0o700)
+            extra.unlink()
+            tmp_path.chmod(0o555)
         finally:
             tmp_path.chmod(0o700)
         adapter = RegistryRetrievalAdapter(tmp_path, store, opa)
