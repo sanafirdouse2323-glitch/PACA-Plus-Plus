@@ -1,5 +1,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
+const vm = require("node:vm");
+const { render } = require("./render-credentials-exchange.js");
 const { onExecuteCredentialsExchange } = require("./credentials-exchange.js");
 const audience = "https://paca.test/api";
 const ns = "https://paca.test/claims";
@@ -16,10 +18,10 @@ function event(clientId = "client-a", tenant = "tenant-a", workload = "workload-
     }},
   };
 }
-async function run(e) {
+async function run(e, action = onExecuteCredentialsExchange) {
   const claims = {};
   const denials = [];
-  await onExecuteCredentialsExchange(e, {
+  await action(e, {
     access: { deny: (...args) => denials.push(args) },
     accessToken: { setCustomClaim: (key, value) => { claims[key] = value; } },
   });
@@ -116,4 +118,77 @@ test("caller-supplied metadata, scope and role never become identity claims", as
   assert.equal(Object.hasOwn(r.claims, ns + "/scopes"), false);
   delete e.client.metadata;
   assert.equal((await run(e)).denials.length, 1);
+});
+
+const binding = {
+  client_id: "client-a", tenant_id: "tenant-a", workload_id: "workload-a",
+  department_id: "department-a",
+};
+function rendered(bindings = [binding]) {
+  const context = { exports: {} };
+  vm.runInNewContext(render(audience, ns, bindings), context);
+  return context.exports.onExecuteCredentialsExchange;
+}
+
+test("rendered Action works without tenant Configuration UI or Action secrets", async () => {
+  const e = event();
+  delete e.configuration;
+  delete e.secrets;
+  const r = await run(e, rendered());
+  assert.deepEqual(r.denials, []);
+  assert.equal(r.claims[ns + "/tenant_id"], binding.tenant_id);
+  assert.equal(r.claims[ns + "/workload_id"], binding.workload_id);
+  assert.equal(r.claims[ns + "/department_id"], binding.department_id);
+});
+
+test("rendered Action pins audience and namespace despite conflicting runtime configuration", async () => {
+  const e = event();
+  e.configuration.PACA_API_AUDIENCE = opaAudience;
+  e.secrets.PACA_CLAIM_NAMESPACE = "https://wrong.test";
+  const action = rendered();
+  const r = await run(e, action);
+  assert.equal(r.claims[ns + "/tenant_id"], binding.tenant_id);
+  assert.equal(Object.hasOwn(r.claims, "https://wrong.test/tenant_id"), false);
+  e.resource_server.identifier = opaAudience;
+  assert.deepEqual(await run(e, action), { claims: {}, denials: [] });
+});
+
+test("rendered Action denies client substitution and metadata drift", async () => {
+  const action = rendered();
+  for (const mutate of [
+    e => { e.client.client_id = "client-b"; },
+    e => { e.client.metadata.paca_tenant_id = "tenant-b"; },
+    e => { e.client.metadata.paca_workload_id = "workload-b"; },
+    e => { e.client.metadata.paca_department_id = "department-b"; },
+    e => { e.client.metadata.paca_enabled = "false"; },
+  ]) {
+    const e = event();
+    mutate(e);
+    const r = await run(e, action);
+    assert.equal(r.denials.length, 1);
+    assert.deepEqual(r.claims, {});
+  }
+});
+
+test("rendered Action isolates two independently reviewed workload bindings", async () => {
+  const b = { ...binding, client_id: "client-b", tenant_id: "tenant-b", workload_id: "workload-b" };
+  const action = rendered([binding, b]);
+  const r = await run(event("client-b", "tenant-b", "workload-b"), action);
+  assert.deepEqual(r.denials, []);
+  assert.equal(r.claims[ns + "/tenant_id"], "tenant-b");
+  assert.equal((await run(event("client-b", "tenant-a", "workload-a"), action)).denials.length, 1);
+});
+
+test("renderer rejects incomplete, ambiguous and credential-bearing configuration", () => {
+  for (const bindings of [
+    null, [], [binding, binding], [binding, { ...binding, client_id: "client-b" }],
+    [binding, { ...binding, workload_id: "workload-b" }],
+    [{ ...binding, client_secret: "must-not-be-embedded" }],
+    [{ ...binding, department_id: "" }],
+    [{ ...binding, workload_id: "bad value" }],
+  ]) assert.throws(() => render(audience, ns, bindings));
+  for (const identifier of ["http://paca.test", "https://user:pass@paca.test", "https://", "https://paca.test?x=y"]) {
+    assert.throws(() => render(identifier, ns, [binding]));
+  }
+  assert.throws(() => render(audience, ns + "/", [binding]));
 });

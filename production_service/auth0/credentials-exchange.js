@@ -1,6 +1,9 @@
 // Auth0 credentials-exchange Action for the PACA resource server.
 // PACA_API_AUDIENCE is a non-secret Action configuration value. The claim
-// namespace remains a secret. No request-body field is an identity authority.
+// namespace remains a secret in the configurable variant. For a tenant without
+// Action Configuration UI, use the reviewed, rendered deployment variant.
+// No request-body field is an identity authority.
+const reviewedDeployment = null;
 const validId = (value, max) =>
   typeof value === "string" && value.length <= max &&
   /^[A-Za-z0-9][A-Za-z0-9_.:-]*$/.test(value);
@@ -20,10 +23,10 @@ exports.onExecuteCredentialsExchange = async (event, api) => {
   // If it is absent/invalid, emit no PACA claims. The PACA API requires tenant
   // and token-use claims, so its gateway rejects such a token; other audiences
   // remain unaffected.
-  const audience = event.configuration?.PACA_API_AUDIENCE;
+  const audience = reviewedDeployment?.audience ?? event.configuration?.PACA_API_AUDIENCE;
   if (!validHttpsIdentifier(audience) || resourceIdentifier !== audience) return;
 
-  const namespace = event.secrets?.PACA_CLAIM_NAMESPACE;
+  const namespace = reviewedDeployment?.namespace ?? event.secrets?.PACA_CLAIM_NAMESPACE;
   const deny = () => api.access.deny("invalid_request", "PACA workload identity is not authorized.");
   if (!validHttpsIdentifier(namespace) || namespace.endsWith("/")) {
     deny();
@@ -37,6 +40,17 @@ exports.onExecuteCredentialsExchange = async (event, api) => {
       !validId(metadata.paca_tenant_id, 64) ||
       !validId(metadata.paca_workload_id, 256) ||
       !validId(metadata.paca_department_id, 128)) {
+    deny();
+    return;
+  }
+  // The rendered hosted profile also pins the reviewed client-to-registry tuple.
+  // Client metadata alone cannot silently redirect one client to another workload.
+  if (reviewedDeployment !== null && !reviewedDeployment.bindings.some(binding =>
+    binding.client_id === client.client_id &&
+    binding.tenant_id === metadata.paca_tenant_id &&
+    binding.workload_id === metadata.paca_workload_id &&
+    binding.department_id === metadata.paca_department_id
+  )) {
     deny();
     return;
   }
