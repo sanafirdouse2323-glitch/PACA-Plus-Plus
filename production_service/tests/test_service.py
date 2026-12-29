@@ -5156,3 +5156,34 @@ def test_tool_invoke_is_resource_bound_through_full_authorize_execute_path():
     assert len(calls) == 1
     assert calls[0].context["resource"]["attributes"]["tool_name"] == "text.word_count"
     assert opa.inputs[-1]["arguments"] == arguments
+
+
+@pytest.mark.parametrize("claim", ["client_id", "workload_id", "department_id"])
+def test_permit_cannot_transfer_between_signed_identity_contexts(monkeypatch, claim):
+    value = ["first"]
+    authenticate = FakeAuthenticator.authenticate
+    monkeypatch.setattr(FakeAuthenticator, "authenticate",
+                        lambda self, token: replace(authenticate(self, token), **{claim: value[0]}))
+    app, store, _, adapter = make_client()
+    with TestClient(app) as client:
+        permit = authorize(client)
+        value[0] = "second"
+        response = execute(client, permit["permit_id"])
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "context_changed_reauthorize"
+    assert store.permits[permit["permit_id"]].status == "revoked"
+    assert adapter.requests == []
+
+
+@pytest.mark.parametrize("field, value", [("tenant_id", "tenant-2"), ("resource_id", "other-file")])
+def test_context_rejects_misrouted_resource_even_if_policy_allows(field, value):
+    app, store, opa, adapter = make_client()
+    store.resources[("tenant-1", "file-1")][field] = value
+    with TestClient(app) as client:
+        response = client.post("/v1/authorizations", headers=auth_headers(), json={
+            "action": "file.read", "resource_id": "file-1", "arguments": {},
+        })
+    assert response.status_code == 404
+    assert store.permits == {}
+    assert opa.inputs == []
+    assert adapter.requests == []

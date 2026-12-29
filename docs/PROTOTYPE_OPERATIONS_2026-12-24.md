@@ -160,7 +160,8 @@ Supply the following fields; omit unknown evidence rather than inventing it:
   are accounted for and full-data evidence is independently checked.
 - `recovery_rehearsal`: declared_at, enforcement_ready_at, source_revision
   (full SHA matching the live source under assessment), isolated_restore_verified
-  and credential_recovery_verified (booleans). `pitr_enabled` (boolean),
+  and credential_recovery_verified (booleans). The measured rehearsal must
+  be no older than 30 days (prototype threshold). `pitr_enabled` (boolean),
   `pitr_decision` ("deferred_prototype" or "enabled_verified").
 - `notification_delivery`: delivered and acknowledged (booleans),
   observed_at (actual evidence timestamp, no older than 30 days). This
@@ -173,7 +174,11 @@ Supply the following fields; omit unknown evidence rather than inventing it:
   api_enforcement_ready, opa_ready (booleans), database_volume_percent,
   database_connection_percent (0–100), api_5xx_count,
   opa_transport_failure_count, internal_monitor_failure_count (nonnegative
-  integer counts for the same completed five-minute window). Use platform
+  integer counts for the same completed five-minute window), and
+  internal_monitor_last_success_at (UTC ISO-8601, a real `internal_monitor_ok`
+  log timestamp within five minutes before observed_at). Zero recorded failures
+  are insufficient without a heartbeat; a heartbeat alone does not prove all
+  configured tenant slots were covered. Use platform
   health evidence; a generic liveness response does not establish enforcement.
 
 After implementation is complete, run once against the collected snapshot:

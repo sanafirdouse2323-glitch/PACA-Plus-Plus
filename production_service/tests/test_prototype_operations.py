@@ -299,3 +299,29 @@ def test_preflight_children_with_synthetic_operator_inventory():
             except runner.MigrationError:
                 continue
             raise AssertionError("unexpected audit input accepted")
+
+
+def test_monitor_requires_recent_positive_success_not_only_zero_failures():
+    snapshot = {"operations": {"observed_at": NOW.isoformat(), "internal_monitor_failure_count": 0}}
+    code = "internal_monitor_heartbeat_missing_or_stale"
+    assert code in ops.operational_status(snapshot, NOW)
+    for delta, expected in ((-6, True), (-2, False), (1, True)):
+        snapshot["operations"]["internal_monitor_last_success_at"] = (
+            NOW + timedelta(minutes=delta)
+        ).isoformat()
+        assert (code in ops.operational_status(snapshot, NOW)) is expected
+
+
+def test_recovery_rehearsal_must_be_current_even_for_unchanged_revision():
+    revision = "a" * 40
+    ready = NOW - timedelta(days=31)
+    snapshot = {"live_main_revision": revision, "recovery_rehearsal": {
+        "isolated_restore_verified": True, "credential_recovery_verified": True,
+        "source_revision": revision, "declared_at": (ready - timedelta(hours=1)).isoformat(),
+        "enforcement_ready_at": ready.isoformat(),
+    }}
+    assert "recovery_time_evidence_stale" in ops.recovery_status(snapshot, NOW)
+    snapshot["recovery_rehearsal"].update({
+        "declared_at": (NOW - timedelta(hours=1)).isoformat(), "enforcement_ready_at": NOW.isoformat(),
+    })
+    assert "recovery_time_evidence_stale" not in ops.recovery_status(snapshot, NOW)

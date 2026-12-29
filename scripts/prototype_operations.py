@@ -288,6 +288,8 @@ def recovery_status(snapshot, now):
         issues.append("recovery_time_not_measured")
     elif ready - declared > timedelta(hours=4):
         issues.append("recovery_time_objective_exceeded")
+    elif not fresh(rehearsal.get("enforcement_ready_at"), now, timedelta(days=30)):
+        issues.append("recovery_time_evidence_stale")
     if not (
         (snapshot.get("pitr_enabled") is False and snapshot.get("pitr_decision") == "deferred_prototype")
         or (snapshot.get("pitr_enabled") is True and snapshot.get("pitr_decision") == "enabled_verified")
@@ -316,6 +318,13 @@ def operational_status(snapshot, now):
         issues.append("api_enforcement_unready_or_unknown")
     if current.get("opa_ready") is not True:
         issues.append("opa_unready_or_unknown")
+    # Zero errors may mean the monitor never ran. Require a positive, recent
+    # heartbeat from the log, independently of the failure counter.
+    heartbeat = timestamp(current.get("internal_monitor_last_success_at"))
+    observed_at = timestamp(current.get("observed_at"))
+    if (heartbeat is None or observed_at is None
+            or not timedelta(0) <= observed_at - heartbeat <= timedelta(minutes=5)):
+        issues.append("internal_monitor_heartbeat_missing_or_stale")
     for metric in ("database_volume_percent", "database_connection_percent"):
         value = current.get(metric)
         if not number(value) or not 0 <= value <= 100:

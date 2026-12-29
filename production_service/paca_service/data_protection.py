@@ -78,6 +78,9 @@ _PRIVATE_KEY = re.compile(
 _MAX_DEPTH = 16
 _MAX_NODES = 10_000
 _MAX_STRING_BYTES = 100_000
+# Shared across JSON keys and values; per-string limits alone permit a
+# large aggregate scan and allocation even with the node ceiling.
+_MAX_PAYLOAD_TEXT_BYTES = 1_048_576
 _MAX_FINDINGS = 500
 _FORMAT_CONTROLS = frozenset({
     "\u00ad", "\u034f", "\u061c", "\u200b", "\u200c", "\u200d",
@@ -415,9 +418,14 @@ def _transform_string(
     text: str,
     rules: dict[str, DataProtectionRule],
     channel: Channel,
+    text_budget: list[int],
 ) -> tuple[str, list[dict[str, Any]], int, bool]:
-    if len(text.encode("utf-8")) > _MAX_STRING_BYTES:
+    text_bytes = len(text.encode("utf-8"))
+    if text_bytes > _MAX_STRING_BYTES:
         raise DataProtectionError("data_protection_string_limit_exceeded")
+    text_budget[0] -= text_bytes
+    if text_budget[0] < 0:
+        raise DataProtectionError("data_protection_text_budget_exceeded")
 
     matches = _matches(text)
     if len(matches) > _MAX_FINDINGS:
@@ -501,6 +509,7 @@ def _walk(
     depth: int,
     budget: list[int],
     finding_budget: list[int],
+    text_budget: list[int],
     numeric_field_detector: str | None = None,
 ) -> tuple[Any, list[dict[str, Any]], int, bool]:
     budget[0] -= 1
@@ -508,7 +517,7 @@ def _walk(
         raise DataProtectionError("data_protection_complexity_limit_exceeded")
 
     if isinstance(value, str):
-        transformed, findings, changed, blocked = _transform_string(value, rules, channel)
+        transformed, findings, changed, blocked = _transform_string(value, rules, channel, text_budget)
         _consume_findings(findings, finding_budget)
         return transformed, findings, changed, blocked
 
@@ -557,6 +566,7 @@ def _walk(
                 depth=depth + 1,
                 budget=budget,
                 finding_budget=finding_budget,
+                text_budget=text_budget,
                 numeric_field_detector=numeric_field_detector,
             )
             result.append(transformed)
@@ -577,7 +587,7 @@ def _walk(
             # Inspect object keys as well as values. A sensitive identifier can
             # otherwise be leaked in a JSON key even when every value is clean.
             safe_key, key_findings, key_changed, key_blocked = _transform_string(
-                key, rules, channel
+                key, rules, channel, text_budget
             )
             _consume_findings(key_findings, finding_budget)
             all_findings.extend(key_findings)
@@ -611,6 +621,7 @@ def _walk(
                     depth=depth + 1,
                     budget=budget,
                     finding_budget=finding_budget,
+                    text_budget=text_budget,
                 )
                 all_findings.extend(findings)
                 blocked = blocked or item_blocked
@@ -626,6 +637,7 @@ def _walk(
                     depth=depth + 1,
                     budget=budget,
                     finding_budget=finding_budget,
+                    text_budget=text_budget,
                     numeric_field_detector=_numeric_detector_for_field(key),
                 )
                 all_findings.extend(findings)
@@ -677,6 +689,7 @@ def inspect_and_transform(
             depth=0,
             budget=[_MAX_NODES],
             finding_budget=[_MAX_FINDINGS],
+            text_budget=[_MAX_PAYLOAD_TEXT_BYTES],
         )
         canonical_digest(transformed)
     except (InvalidCanonicalValue, TypeError, ValueError) as exc:

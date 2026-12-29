@@ -30,6 +30,8 @@ class Principal:
     actor_subject: str | None = None
     # Verified JWT expiry, not part of the stable permit identity digest.
     expires_at: int | None = None
+    # Signed OAuth client identity; stable across refreshes, unlike jti.
+    client_id: str | None = None
 
 
 class JWTAuthenticator:
@@ -131,10 +133,21 @@ class JWTAuthenticator:
         if not isinstance(tenant_id, str) or not tenant_id.strip():
             raise AuthenticationError("invalid_tenant_claim")
         token_id = claims.get("jti")
+        # RFC 9068 client_id and legacy Auth0 azp are signed client identity.
+        # Reject conflicting declarations instead of selecting one silently.
+        for name in ("client_id", "azp"):
+            if name in claims:
+                identifier = claims[name]
+                if (
+                    not isinstance(identifier, str) or not identifier
+                    or identifier != identifier.strip() or len(identifier) > 256
+                    or any(ord(char) < 33 or ord(char) > 126 for char in identifier)
+                ):
+                    raise AuthenticationError("invalid_client_id")
+        if "client_id" in claims and "azp" in claims and claims["client_id"] != claims["azp"]:
+            raise AuthenticationError("conflicting_client_id_claims")
+        client_id = claims.get("client_id", claims.get("azp"))
         if self.token_profile == "rfc9068":
-            client_id = claims.get("client_id")
-            if not isinstance(client_id, str) or not client_id.strip():
-                raise AuthenticationError("invalid_client_id")
             if not isinstance(token_id, str) or not token_id.strip():
                 raise AuthenticationError("invalid_token_id")
         elif token_id is not None and (
@@ -206,6 +219,7 @@ class JWTAuthenticator:
             department_id=raw_department_id,
             workload_id=raw_workload_id,
             expires_at=int(claims["exp"]),
+            client_id=client_id,
         )
 
     @staticmethod

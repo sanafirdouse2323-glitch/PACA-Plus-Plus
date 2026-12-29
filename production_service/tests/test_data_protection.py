@@ -613,3 +613,12 @@ def test_nested_ai_content_release_matrix(channel):
                 assert "[REDACTED:EMAIL]" in repr(result.value)
             else:
                 assert result.value == payload
+
+
+@pytest.mark.parametrize("channel", ["input", "output"])
+def test_aggregate_utf8_text_budget_covers_keys_and_nested_values(monkeypatch, channel):
+    monkeypatch.setattr("paca_service.data_protection._MAX_PAYLOAD_TEXT_BYTES", 8)
+    accepted = inspect_and_transform(policy(), {"é": ["é", "aa"]}, channel=channel, action="file.read")
+    assert accepted.outcome == "allow"
+    with pytest.raises(DataProtectionError, match="data_protection_text_budget_exceeded"):
+        inspect_and_transform(policy(), {"é": ["é", {"é": "aaa"}]}, channel=channel, action="file.read")

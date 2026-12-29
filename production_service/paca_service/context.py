@@ -70,7 +70,10 @@ class AuthorizationContextProvider:
             application = self.store.fetch_ai_application_for_workload(
                 principal.tenant_id, principal.subject, workload_subject
             )
-            if application is None:
+            if application is None or (
+                application.get("tenant_id") != principal.tenant_id
+                or application.get("workload_subject") != workload_subject
+            ):
                 raise WorkloadNotApproved("workload_unregistered")
             status = application.get("status")
             if status != "approved":
@@ -115,7 +118,9 @@ class AuthorizationContextProvider:
         # Do not disclose whether a protected resource exists to an unregistered
         # or non-approved workload. Establish workload eligibility first.
         row = self.store.fetch_resource(principal.tenant_id, principal.subject, resource_id)
-        if row is None:
+        if row is None or (
+            row.get("tenant_id") != principal.tenant_id or row.get("resource_id") != resource_id
+        ):
             raise ResourceNotFound("resource_not_found")
         attributes = row.get("attributes") or {}
         if not isinstance(attributes, dict):
@@ -147,6 +152,9 @@ class AuthorizationContextProvider:
                 "roles": list(principal.roles),
                 "scopes": list(principal.scopes),
                 "tools": list(principal.tools),
+                **({"client_id": principal.client_id} if principal.client_id is not None else {}),
+                **({"workload_id": principal.workload_id} if principal.workload_id is not None else {}),
+                **({"department_id": principal.department_id} if principal.department_id is not None else {}),
             },
             "action": action,
             "resource": resource,

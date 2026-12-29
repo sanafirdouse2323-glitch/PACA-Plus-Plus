@@ -772,3 +772,21 @@ def test_opa_overload_is_bounded_and_recovers_after_failure():
                 first.result(timeout=5)
         assert opa.evaluate({}).allowed is False
         assert len(calls) == 2
+
+
+@pytest.mark.parametrize("profile", ["oidc", "rfc9068"])
+def test_signed_client_identity_survives_refresh_without_accepting_conflicts(rsa_keys, profile):
+    private, public = rsa_keys
+    auth = JWTAuthenticator(
+        ISSUER, AUDIENCE, "https://identity.example.org/jwks",
+        jwks_client=FakeJWKS(public), token_profile=profile,
+    )
+    options = {"token_type": "at+jwt" if profile == "rfc9068" else "JWT"}
+    for jti in ("original", "refreshed"):
+        principal = auth.authenticate(signed_token(private, jti=jti, azp="paca-test-client", **options))
+        assert principal.client_id == "paca-test-client"
+    with pytest.raises(AuthenticationError, match="conflicting_client_id_claims"):
+        auth.authenticate(signed_token(private, azp="other-client", **options))
+    if profile == "oidc":
+        principal = auth.authenticate(signed_token(private, omit_claim="client_id", azp="legacy-client"))
+        assert principal.client_id == "legacy-client"
