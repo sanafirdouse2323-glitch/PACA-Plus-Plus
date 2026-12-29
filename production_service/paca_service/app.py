@@ -5,7 +5,7 @@ import hmac
 import logging
 from contextlib import asynccontextmanager
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any, Literal, NoReturn
 from uuid import UUID, uuid4
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
@@ -379,67 +379,86 @@ def create_app(
         principal: Principal,
         rid: str,
         value: Any,
+        *,
+        policy_revision: str,
+        boundary_digest: str,
+        effect_arguments_digest: str,
     ) -> Any | None:
-        """Recheck workload eligibility and current policy before releasing a result."""
-        workload_context = context.get("workload")
-        if workload_context is not None:
-            workload_subject = principal.workload_id or principal.subject
-            try:
-                application = store.fetch_ai_application_for_workload(
-                    principal.tenant_id, principal.subject, workload_subject
-                )
-            except Exception as exc:
-                logger.error("current output workload eligibility unavailable")
-                raise HTTPException(
-                    status_code=503, detail={"code": "data_protection_unavailable"}
-                ) from exc
-            if (
-                application is None
-                or application.get("status") != "approved"
-                or str(application.get("application_id")) != str(workload_context.get("application_id"))
-                or workload_context.get("subject") != workload_subject
-            ):
-                record_audit_or_503(
-                    event_type="execution_output_withheld",
-                    tenant_id=principal.tenant_id,
-                    principal_id=principal.subject,
-                    request_id=rid,
-                    action=operation.action,
-                    resource_id=operation.resource_id,
-                    reason_code="workload_eligibility_changed",
-                )
-                raise HTTPException(
-                    status_code=403, detail={"code": "workload_output_withheld"}
-                )
-        if context.get("enterprise_policy") is None:
-            return None
-        try:
-            workload_context = context.get("workload") or {}
-            latest_policy = store.fetch_active_ai_application_policy(
-                principal.tenant_id,
-                principal.subject,
-                str(workload_context.get("application_id", "")),
+        """Authorize disclosure again after an effect, including cached results."""
+
+        def withhold(reason: str) -> NoReturn:
+            record_audit_or_503(
+                event_type="execution_output_withheld",
+                tenant_id=principal.tenant_id,
+                principal_id=principal.subject,
+                request_id=rid,
+                action=operation.action,
+                resource_id=operation.resource_id,
+                reason_code=reason,
             )
-        except Exception as exc:
-            logger.error("current output protection policy unavailable")
+            raise HTTPException(status_code=403, detail={"code": "workload_output_withheld"})
+
+        try:
+            latest = context_provider.build(
+                principal, operation.action, operation.resource_id, operation.arguments
+            )
+            latest_boundary = canonical_digest({
+                "principal": latest["principal"],
+                "resource": latest["resource"],
+                "workload": latest.get("workload"),
+            })
+        except (WorkloadNotApproved, ResourceNotFound):
+            withhold("output_authorization_context_changed")
+        except PolicyNotAssigned as exc:
+            # A missing policy is an unavailable protection dependency; a
+            # specifically mismatched invoice binding must not release output.
+            if exc.reason_code == "invoice_policy_mismatch":
+                withhold("invoice_policy_changed")
             raise HTTPException(
                 status_code=503, detail={"code": "data_protection_unavailable"}
             ) from exc
-        if latest_policy is None:
+        except Exception as exc:
+            logger.error("current output authorization context unavailable")
             raise HTTPException(
                 status_code=503, detail={"code": "data_protection_unavailable"}
-            )
-        if operation.action == "invoice.classify" and latest_policy != context["enterprise_policy"]:
-            record_audit_or_503(
-                event_type="execution_output_withheld",
-                tenant_id=principal.tenant_id, principal_id=principal.subject,
-                request_id=rid, action=operation.action, resource_id=operation.resource_id,
-                reason_code="invoice_policy_changed",
-            )
-            raise HTTPException(status_code=403, detail={"code": "workload_output_withheld"})
-        context["enterprise_policy"] = latest_policy
+            ) from exc
+
+        if latest_boundary != boundary_digest:
+            withhold("output_authorization_context_changed")
+        if context.get("enterprise_policy") is not None and latest.get("enterprise_policy") is None:
+            raise HTTPException(status_code=503, detail={"code": "data_protection_unavailable"})
+        if (
+            operation.action == "invoice.classify"
+            and latest.get("enterprise_policy") != context.get("enterprise_policy")
+        ):
+            withhold("invoice_policy_changed")
+
+        # Recompute the input policy as well as the output policy. Never send
+        # unredacted input to OPA, and withhold if current policy forbids the
+        # original operation even when the output itself contains no DLP match.
+        latest_input = inspect_policy_payload(
+            latest, operation, principal, rid, channel="input", value=operation.arguments
+        )
+        if latest_input is not None and latest_input.blocked:
+            withhold("output_input_policy_denied")
+        opa_input = dict(latest)
+        opa_input["arguments"] = (
+            latest_input.value if latest_input is not None else operation.arguments
+        )
+        if canonical_digest(opa_input["arguments"]) != effect_arguments_digest:
+            withhold("output_effect_arguments_changed")
+        latest_decision = evaluate_or_503(opa_input)
+        if not latest_decision.allowed:
+            withhold("output_policy_denied")
+        if latest_decision.policy_revision != policy_revision:
+            withhold("output_policy_revision_changed")
+
+        # Keep the caller's audit/receipt metadata aligned with the policy
+        # that actually governed disclosure, rather than the dispatch policy.
+        if latest.get("enterprise_policy") is not None:
+            context["enterprise_policy"] = latest["enterprise_policy"]
         return inspect_policy_payload(
-            context, operation, principal, rid, channel="output", value=value
+            latest, operation, principal, rid, channel="output", value=value
         )
 
     @app.get("/healthz")
@@ -2183,10 +2202,16 @@ def create_app(
                 logger.exception("stale-policy permit revocation failed")
             raise HTTPException(status_code=409, detail={"code": "stale_policy_reauthorize"})
 
+        boundary_digest = canonical_digest({
+            "principal": context["principal"],
+            "resource": context["resource"],
+            "workload": context.get("workload"),
+        })
         effect_arguments = (
             input_protection.value
             if input_protection is not None else operation.arguments
         )
+        effect_arguments_digest = canonical_digest(effect_arguments)
         # The permit and OPA decision remain bound to the original request
         # context. Never send original inputs to downstream adapters after
         # the active policy has required redaction.
@@ -2236,7 +2261,10 @@ def create_app(
             # A successful cached effect is not a permanent disclosure permit.
             # The active policy may have changed after the claim was evaluated.
             replay_output = inspect_current_output_policy(
-                context, operation, principal, rid, replay_result
+                context, operation, principal, rid, replay_result,
+                policy_revision=decision.policy_revision,
+                boundary_digest=boundary_digest,
+                effect_arguments_digest=effect_arguments_digest,
             )
             if replay_output is not None:
                 if replay_output.blocked:
@@ -2362,73 +2390,74 @@ def create_app(
                 },
             )
 
-        if context.get("enterprise_policy") is not None or context.get("workload") is not None:
+        try:
+            # The execution claim is not an indefinite grant to disclose.
+            # Recheck the current authorization boundary before storing or
+            # returning a result, including after a policy change.
+            output_protection = inspect_current_output_policy(
+                context, operation, principal, rid, result,
+                policy_revision=decision.policy_revision,
+                boundary_digest=boundary_digest,
+                effect_arguments_digest=effect_arguments_digest,
+            )
+        except HTTPException as exc:
+            # The effect has already been attempted. The raw result is never
+            # returned or persisted; require reconciliation before any retry.
+            release_error = (
+                "workload_output_withheld"
+                if exc.status_code == 403 and exc.detail == {"code": "workload_output_withheld"}
+                else "data_protection_unavailable"
+            )
             try:
-                # The adapter effect may outlive the local execution-claim
-                # transaction. Re-read the active policy before releasing
-                # output so a policy activated during the adapter call governs
-                # the returned data rather than a stale pre-dispatch snapshot.
-                output_protection = inspect_current_output_policy(
-                    context, operation, principal, rid, result
+                store.finish_execution(
+                    execution_id=claim.execution_id, tenant_id=principal.tenant_id,
+                    principal_id=principal.subject, outcome="unknown", result=None,
+                    error_code=release_error, request_id=rid,
                 )
-            except HTTPException as exc:
-                # The effect has already been attempted. The raw result is never
-                # returned or persisted; require reconciliation before any retry.
-                release_error = (
-                    "workload_output_withheld"
-                    if exc.status_code == 403 and exc.detail == {"code": "workload_output_withheld"}
-                    else "data_protection_unavailable"
+            except Exception:
+                logger.exception("failed to persist unknown data-protection outcome")
+            return JSONResponse(
+                status_code=202,
+                content={
+                    "execution_id": claim.execution_id,
+                    "status": "unknown",
+                    "code": release_error,
+                    "retry_safe": False,
+                },
+            )
+        if output_protection is not None and output_protection.blocked:
+            policy_record = context.get("enterprise_policy") or {}
+            safe_result = {
+                "data_protection": {
+                    "outcome": "blocked",
+                    "reason": output_protection.reason,
+                    "policy_id": policy_record.get("policy_id"),
+                    "version_number": policy_record.get("version_number"),
+                }
+            }
+            try:
+                store.finish_execution(
+                    execution_id=claim.execution_id, tenant_id=principal.tenant_id,
+                    principal_id=principal.subject, outcome="succeeded",
+                    result=safe_result, error_code=None, request_id=rid,
                 )
-                try:
-                    store.finish_execution(
-                        execution_id=claim.execution_id, tenant_id=principal.tenant_id,
-                        principal_id=principal.subject, outcome="unknown", result=None,
-                        error_code=release_error, request_id=rid,
-                    )
-                except Exception:
-                    logger.exception("failed to persist unknown data-protection outcome")
+            except Exception:
+                logger.exception("blocked output result could not be durably finalized")
                 return JSONResponse(
                     status_code=202,
                     content={
                         "execution_id": claim.execution_id,
                         "status": "unknown",
-                        "code": release_error,
+                        "code": "execution_finalization_pending",
                         "retry_safe": False,
                     },
                 )
-            if output_protection is not None and output_protection.blocked:
-                policy_record = context.get("enterprise_policy") or {}
-                safe_result = {
-                    "data_protection": {
-                        "outcome": "blocked",
-                        "reason": output_protection.reason,
-                        "policy_id": policy_record.get("policy_id"),
-                        "version_number": policy_record.get("version_number"),
-                    }
-                }
-                try:
-                    store.finish_execution(
-                        execution_id=claim.execution_id, tenant_id=principal.tenant_id,
-                        principal_id=principal.subject, outcome="succeeded",
-                        result=safe_result, error_code=None, request_id=rid,
-                    )
-                except Exception:
-                    logger.exception("blocked output result could not be durably finalized")
-                    return JSONResponse(
-                        status_code=202,
-                        content={
-                            "execution_id": claim.execution_id,
-                            "status": "unknown",
-                            "code": "execution_finalization_pending",
-                            "retry_safe": False,
-                        },
-                    )
-                raise HTTPException(
-                    status_code=403,
-                    detail={"code": "data_protection_blocked", "reason": output_protection.reason},
-                )
-            if output_protection is not None:
-                result = output_protection.value
+            raise HTTPException(
+                status_code=403,
+                detail={"code": "data_protection_blocked", "reason": output_protection.reason},
+            )
+        if output_protection is not None:
+            result = output_protection.value
 
         try:
             store.finish_execution(
