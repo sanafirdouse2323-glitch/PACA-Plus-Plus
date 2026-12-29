@@ -64,3 +64,27 @@ minimum remaining validity for every declaration and document. Exit code 1
 blocks promotion. This additional release margin does not change runtime expiry.
 No provider calls or database access are required. Keep the mount unchanged
 through rollout. Verify registry bindings and live identity separately.
+
+## Railway image storage for public synthetic data
+
+The API Dockerfile prepares /opt/paca/documents outside the writable file
+tree. No persistent volume, bucket credentials or additional service is needed.
+The directory ships empty. Leave PACA_SIGNED_DOCUMENT_ROOT unset until cutover.
+Never commit private data, keys or real business documents. Anyone with image
+access can extract every layer. Use an independently managed read-only mount
+for sensitive data.
+
+1. Reconcile the existing registry and every active inventory entry with the
+   publisher. Do not substitute IDs from unrelated fixtures. Have the publisher
+   sign the complete inventory offline. Pin its public key independently.
+2. Place only reviewed public synthetic documents in trusted_documents under
+   their exact SHA-256 names. Add one exact !trusted_documents/<digest> rule
+   per file before the sensitive exclusions in .dockerignore. Remove obsolete
+   rules and files together. The build checks names and sizes, not authenticity.
+3. Run the offline preflight in the exact built image as paca with the proposed
+   inventory, signature, public pin, file root and document root. Verify resource
+   ownership, classification, digest and active policy separately. A directory
+   mounted over the image path hides these files and invalidates this check.
+4. After approval promote the image and matching configuration together.
+   Roll back the image and full prior configuration as a pair on failure.
+   Never remove a signature while leaving its inventory active.
