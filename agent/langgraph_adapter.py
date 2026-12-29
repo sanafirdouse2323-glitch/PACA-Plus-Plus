@@ -256,6 +256,24 @@ def _load_or_create_permit(
     return record, tenant_id, principal_id
 
 
+def _replay_from_gateway(paca_client: Any, operation: PACAOperation, record: Any,
+                         resource_id: str, arguments: dict[str, Any]) -> str:
+    """Require a current gateway disclosure, using only the original permit and key."""
+    if operation.action in _FRESH_DISCLOSURE_ACTIONS:
+        raise PACAFrameworkError("fresh_document_read_required")
+    if not record.dispatch_started or not isinstance(record.execution_id, str) or not record.execution_id:
+        raise PACAFrameworkError("paca_execution_journal_replay_identity_missing")
+    result = paca_client.execute(
+        action=operation.action, resource_id=resource_id, arguments=arguments,
+        permit_id=record.permit_id, idempotency_key=record.idempotency_key,
+    )
+    if (not isinstance(result, dict) or result.get("status") != "succeeded"
+            or result.get("idempotent_replay") is not True
+            or result.get("execution_id") != record.execution_id):
+        raise PACAFrameworkError("paca_gateway_replay_not_confirmed")
+    return json.dumps(result, allow_nan=False, sort_keys=True, separators=(",", ":"))
+
+
 def _runtime_args_schema(operation: PACAOperation) -> type[BaseModel]:
     """Include LangGraph's injected runtime for validation, but hide it from the model."""
     return create_model(
@@ -350,13 +368,7 @@ def build_paca_tools(
                 )
                 fresh_disclosure = configured_operation.action in _FRESH_DISCLOSURE_ACTIONS
                 if record.status == "succeeded":
-                    if fresh_disclosure:
-                        raise PACAFrameworkError("fresh_document_read_required")
-                    if record.result is None:
-                        raise PACAFrameworkError("paca_execution_journal_success_result_missing")
-                    return json.dumps(
-                        record.result, allow_nan=False, sort_keys=True, separators=(",", ":")
-                    )
+                    return _replay_from_gateway(paca_client, configured_operation, record, resource_id, payload)
                 if record.status == "unknown":
                     raise PACAExecutionOutcomeUnknown(record.execution_id)
                 if record.status == "failed":
@@ -373,11 +385,9 @@ def build_paca_tools(
                     idempotency_key=record.idempotency_key,
                 )
                 if claim.token is None:
-                    if claim.record.status == "succeeded" and fresh_disclosure:
-                        raise PACAFrameworkError("fresh_document_read_required")
-                    if claim.record.status == "succeeded" and claim.record.result is not None:
-                        return json.dumps(
-                            claim.record.result, allow_nan=False, sort_keys=True, separators=(",", ":")
+                    if claim.record.status == "succeeded":
+                        return _replay_from_gateway(
+                            paca_client, configured_operation, claim.record, resource_id, payload
                         )
                     if claim.record.status == "unknown":
                         raise PACAExecutionOutcomeUnknown(claim.record.execution_id)
@@ -406,11 +416,12 @@ def build_paca_tools(
                     if status not in {"succeeded", "failed", "unknown"}:
                         raise PACAFrameworkError("paca_execution_status_not_terminal")
                     execution_id = result.get("execution_id")
-                    # The gateway retains only a receipt for signed retrieval.
-                    # Do not create another durable copy in the host journal.
-                    journal_result = {"status": status, "fresh_disclosure_required": True} if (
-                        fresh_disclosure
-                    ) else result
+                    # Persist only a receipt, not a second durable copy of
+                    # protected output. Future disclosure must use the gateway.
+                    journal_result = {
+                        "status": status,
+                        ("fresh_disclosure_required" if fresh_disclosure else "gateway_disclosure_required"): True,
+                    }
                     completed = operation_ledger.complete_execution(
                         tenant_id=tenant_id,
                         principal_id=principal_id,
@@ -460,7 +471,7 @@ def build_paca_tools(
                     raise PACAFrameworkError("fresh_document_read_required")
                 try:
                     return json.dumps(
-                        result if fresh_disclosure else completed.result,
+                        result,
                         allow_nan=False, sort_keys=True, separators=(",", ":")
                     )
                 except (TypeError, ValueError) as exc:

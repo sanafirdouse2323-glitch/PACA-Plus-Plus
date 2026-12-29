@@ -866,3 +866,25 @@ def test_journal_identity_rejects_null_byte_delimiters():
         ledger.get("tenant-1", "alice", "thread\x00forged", "call-001")
     with pytest.raises(OperationLedgerError, match="langgraph_tool_call_id_required"):
         ledger.get("tenant-1", "alice", "thread-1", "call\x00forged")
+
+
+def test_host_journal_requires_current_gateway_replay_and_never_releases_cached_body():
+    ledger = InMemoryOperationLedger()
+    config = {"configurable": {"thread_id": "gateway-disclosure-replay"}}
+    first = FakePACAClient([{"status": "succeeded", "execution_id": "execution-1",
+                            "result": {"content": "old protected body"}}])
+    build_graph(FakeModel([tool_call(), AIMessage(content="done")]), first,
+                operation_ledger=ledger).invoke(
+                    {"messages": [HumanMessage(content="Read report.")]}, config)
+    record = ledger.get("tenant-1", "alice",
+                        scoped_checkpoint_thread_id("tenant-1", "alice", "gateway-disclosure-replay"),
+                        "call-001")
+    assert record.result == {"status": "succeeded", "gateway_disclosure_required": True}
+    replay = FakePACAClient([{"status": "succeeded", "execution_id": "execution-1",
+                             "result": {"content": "current redacted body"}, "idempotent_replay": True}])
+    output = build_graph(FakeModel([tool_call(), AIMessage(content="done")]), replay,
+                         operation_ledger=ledger).invoke(
+                             {"messages": [HumanMessage(content="Read again.")]}, config)
+    assert "current redacted body" in output["messages"][-2].content
+    assert "old protected body" not in output["messages"][-2].content
+    assert replay.executions[0][3:] == first.executions[0][3:]

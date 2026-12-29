@@ -5,10 +5,15 @@ The caller must supply an access token from the configured trusted identity prov
 """
 from __future__ import annotations
 
+import base64
+import hashlib
 import ipaddress
 import json
+import math
 import re
+import time
 import uuid
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlsplit
 from urllib.error import HTTPError, URLError
@@ -18,6 +23,81 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 _IDEMPOTENCY_RE = re.compile(r"^[A-Za-z0-9._~-]{1,128}$")
 _ACTION_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.:-]{0,127}$")
 _DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _b64url(value: bytes) -> str:
+    return base64.urlsafe_b64encode(value).decode("ascii").rstrip("=")
+
+
+def _strict_json(raw: bytes) -> Any:
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate_json_field")
+            result[key] = value
+        return result
+
+    def invalid_number(_):
+        raise ValueError("nonfinite_json_number")
+
+    def finite_float(value: str) -> float:
+        number = float(value)
+        if not math.isfinite(number):
+            raise ValueError("nonfinite_json_number")
+        return number
+
+    return json.loads(raw.decode("utf-8"), object_pairs_hook=unique,
+                      parse_constant=invalid_number, parse_float=finite_float)
+
+
+class ES256ProofFactory:
+    """Build fresh RFC 9449 proofs with a host-owned P-256 signing key.
+
+    sign receives the ASCII JWS signing input and returns a 64-byte raw
+    ECDSA r||s signature (not ASN.1 DER). The key never enters model inputs,
+    graph state, environment variables or this client's transport.
+    """
+
+    def __init__(self, public_jwk: dict[str, str], sign: Callable[[bytes], bytes]):
+        if (not isinstance(public_jwk, dict) or set(public_jwk) != {"kty", "crv", "x", "y"}
+                or public_jwk["kty"] != "EC" or public_jwk["crv"] != "P-256"
+                or not callable(sign)):
+            raise ValueError("invalid_dpop_signer")
+        for name in ("x", "y"):
+            value = public_jwk[name]
+            if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", value):
+                raise ValueError("invalid_dpop_public_key")
+            decoded = base64.urlsafe_b64decode(value + "=")
+            if len(decoded) != 32 or _b64url(decoded) != value:
+                raise ValueError("invalid_dpop_public_key")
+        self._jwk = dict(public_jwk)
+        self._sign = sign
+        self.jkt = _b64url(hashlib.sha256(json.dumps(
+            self._jwk, sort_keys=True, separators=(",", ":")
+        ).encode("ascii")).digest())
+
+    def __call__(self, method: str, url: str, access_token: str | None = None,
+                 *, nonce: str | None = None) -> str:
+        parts = urlsplit(url)
+        if not parts.hostname or parts.scheme not in {"https", "http"} or parts.username or parts.password:
+            raise ValueError("invalid_dpop_target")
+        target = parts.scheme + "://" + parts.netloc + (parts.path or "/")
+        claims: dict[str, Any] = {"jti": uuid.uuid4().hex, "htm": method.upper(),
+                                  "htu": target, "iat": int(time.time())}
+        if access_token is not None:
+            claims["ath"] = _b64url(hashlib.sha256(access_token.encode("ascii")).digest())
+        if nonce is not None:
+            if not isinstance(nonce, str) or not 0 < len(nonce) <= 1024:
+                raise ValueError("invalid_dpop_nonce")
+            claims["nonce"] = nonce
+        header = {"typ": "dpop+jwt", "alg": "ES256", "jwk": self._jwk}
+        raw = ".".join(_b64url(json.dumps(value, separators=(",", ":")).encode("ascii"))
+                       for value in (header, claims)).encode("ascii")
+        signature = self._sign(raw)
+        if not isinstance(signature, bytes) or len(signature) != 64:
+            raise ValueError("invalid_dpop_signature")
+        return raw.decode("ascii") + "." + _b64url(signature)
 
 
 class _NoRedirectHandler(HTTPRedirectHandler):
@@ -54,7 +134,8 @@ class PACAClient:
     is not a safe retry of a prior execution attempt.
     """
 
-    def __init__(self, base_url: str, access_token: str, timeout: float = 10.0):
+    def __init__(self, base_url: str, access_token: str, timeout: float = 10.0, *,
+                 proof_factory: Callable[[str, str, str], str] | None = None):
         parts = urlsplit(base_url)
         if parts.scheme not in {"http", "https"} or not parts.hostname:
             raise ValueError("base_url_must_be_absolute_http_url")
@@ -72,6 +153,9 @@ class PACAClient:
             raise ValueError("invalid_access_token")
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
             raise ValueError("timeout_must_be_positive")
+        if proof_factory is not None and not callable(proof_factory):
+            raise ValueError("invalid_dpop_proof_factory")
+        self._proof_factory = proof_factory
         self.base_url = base_url.rstrip("/")
         self.access_token = access_token
         self.timeout = float(timeout)
@@ -83,10 +167,24 @@ class PACAClient:
         payload: dict[str, Any] | None = None,
         idempotency_key: str | None = None,
     ) -> dict[str, Any]:
+        token = self.access_token
+        target = self.base_url + path
         headers = {
-            "Authorization": f"Bearer {self.access_token}",
+            "Authorization": f"Bearer {token}",
             "Accept": "application/json",
+            "Accept-Encoding": "identity",
         }
+        if self._proof_factory is not None:
+            try:
+                proof = self._proof_factory(method, target, token)
+                if not isinstance(proof, str) or len(proof) > 16384 or not re.fullmatch(
+                    r"[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+", proof
+                ):
+                    raise ValueError("invalid_dpop_proof")
+            except Exception as exc:
+                raise PACARequestError(None, "dpop_proof_generation_failed") from exc
+            headers["Authorization"] = f"DPoP {token}"
+            headers["DPoP"] = proof
         data = None
         if payload is not None:
             headers["Content-Type"] = "application/json"
@@ -96,7 +194,7 @@ class PACAClient:
         if idempotency_key is not None:
             headers["Idempotency-Key"] = idempotency_key
         request = Request(
-            self.base_url + path,
+            target,
             data=data,
             headers=headers,
             method=method,
@@ -104,15 +202,21 @@ class PACAClient:
         try:
             opener = build_opener(_NoRedirectHandler)
             with opener.open(request, timeout=self.timeout) as response:
+                if response.headers.get("Content-Encoding", "identity").lower() != "identity":
+                    raise PACARequestError(response.status, "unsupported_response_encoding")
                 raw = response.read(1_000_001)
                 if len(raw) > 1_000_000:
                     raise PACARequestError(response.status, "response_body_too_large")
         except HTTPError as exc:
+            if exc.headers is not None and exc.headers.get("Content-Encoding", "identity").lower() != "identity":
+                raise PACARequestError(exc.code, "unsupported_response_encoding") from exc
             raw = exc.read(1_000_001)
+            if len(raw) > 1_000_000:
+                raise PACARequestError(exc.code, "response_body_too_large") from exc
             try:
-                body: dict[str, Any] | str = json.loads(raw)
-            except (ValueError, UnicodeDecodeError):
-                body = raw.decode("utf-8", errors="replace")
+                body: dict[str, Any] | str = _strict_json(raw)
+            except (ValueError, UnicodeDecodeError, RecursionError):
+                body = "invalid_error_response"
             raise PACARequestError(exc.code, body) from exc
         except (URLError, TimeoutError, OSError) as exc:
             # The caller cannot infer whether a protected remote operation completed.
@@ -120,8 +224,8 @@ class PACAClient:
                 None, "transport_outcome_unknown; reconcile before retry"
             ) from exc
         try:
-            decoded = json.loads(raw)
-        except (ValueError, UnicodeDecodeError) as exc:
+            decoded = _strict_json(raw)
+        except (ValueError, UnicodeDecodeError, RecursionError) as exc:
             raise PACARequestError(None, "invalid_json_response") from exc
         if not isinstance(decoded, dict):
             raise PACARequestError(None, "unexpected_response_shape")
@@ -172,12 +276,12 @@ class PACAClient:
         policy_revision = permit.get("policy_revision")
         if (
             not isinstance(tenant_id, str) or not tenant_id.strip()
-            or len(tenant_id) > 256 or "\\x00" in tenant_id
+            or len(tenant_id) > 256 or "\x00" in tenant_id
         ):
             raise PACARequestError(None, "authorization_response_missing_tenant")
         if (
             not isinstance(principal_id, str) or not principal_id.strip()
-            or len(principal_id) > 256 or "\\x00" in principal_id
+            or len(principal_id) > 256 or "\x00" in principal_id
         ):
             raise PACARequestError(None, "authorization_response_missing_principal")
         if not isinstance(context_digest, str) or not _DIGEST_RE.fullmatch(context_digest):

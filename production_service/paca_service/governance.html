@@ -93,7 +93,7 @@
     </div>
     <section class="connection" aria-label="API connection">
       <button id="enterpriseLogin" hidden type="button" data-origin="__PACA_LOGIN_ORIGIN__"
-              data-client="__PACA_PUBLIC_CLIENT__" data-audience="__PACA_LOGIN_AUDIENCE__">Sign in with Auth0</button>
+              data-client="__PACA_PUBLIC_CLIENT__" data-audience="__PACA_LOGIN_AUDIENCE__" data-dpop="__PACA_LOGIN_DPOP__">Sign in with Auth0</button>
       <label for="token">Short-lived OIDC access token</label>
       <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="Paste an access token for this API">
       <button id="connectButton" type="button">Connect</button>
@@ -297,7 +297,7 @@
 (() => {
   "use strict";
 
-  const state = { token: "", snapshot: null, busy: false, deadline: 0, expiry: null };
+  const state = { token: "", snapshot: null, busy: false, deadline: 0, expiry: null, dpop: null };
   const $ = (id) => document.getElementById(id);
   const setText = (id, value) => { $(id).textContent = value === null || value === undefined || value === "" ? "—" : String(value); };
 
@@ -316,7 +316,7 @@
     $("evaluateNow").disabled = $("repeatChecks").disabled = value || !state.snapshot || !state.token;
     exerciseButtons();
     $("enterpriseLogin").disabled = value;
-    $("connectButton").disabled = value;
+    $("connectButton").disabled = value || $("enterpriseLogin").dataset.dpop === "true";
     $("disconnectButton").disabled = value;
     const hasSnapshot = state.snapshot !== null;
     $("refreshButton").disabled = value || !hasSnapshot;
@@ -697,6 +697,7 @@
     state.expiry = null;
     state.deadline = 0;
     state.token = "";
+    state.dpop = null;
     $("token").value = "";
     $("connectionStatus").textContent = "Not connected";
     clearSnapshotView();
@@ -735,15 +736,32 @@
   document.addEventListener("visibilitychange", () => {
     if (state.token && Date.now() >= state.deadline) invalidateSession();
   });
+  async function sessionHeaders(path, method, token, headers) {
+    ensureSession(token);
+    const target = new URL(path, location.origin);
+    if (target.origin !== location.origin) throw new Error("Invalid API origin.");
+    const key = state.dpop;
+    if (key) {
+      headers.set("DPoP", await signDpop(key, method, target.href, token));
+      ensureSession(token);
+      if (key !== state.dpop) throw new Error("Session is no longer active.");
+      headers.set("Authorization", "DPoP " + token);
+    } else {
+      headers.set("Authorization", "Bearer " + token);
+    }
+    return headers;
+  }
   async function requestJson(path, options) {
     const sessionToken = state.token;
     ensureSession(sessionToken);
     const headers = new Headers((options && options.headers) || {});
     headers.set("Accept", "application/json");
-    headers.set("Authorization", "Bearer " + state.token);
+    const method = (options && options.method) || "GET";
+    await sessionHeaders(path, method, sessionToken, headers);
+    ensureSession(sessionToken);
     if (options && options.body !== undefined) headers.set("Content-Type", "application/json");
     const response = await fetch(path, {
-      method: (options && options.method) || "GET",
+      method,
       headers,
       body: options && options.body,
       credentials: "same-origin",
@@ -899,9 +917,14 @@
     try {
       const sessionToken = state.token;
       ensureSession(sessionToken);
-      const response = await fetch("/v1/governance/report?format=" + encodeURIComponent(format) + "&limit=100", {
+      const path = "/v1/governance/report?format=" + encodeURIComponent(format) + "&limit=100";
+      const headers = await sessionHeaders(path, "GET", sessionToken, new Headers({
+        "Accept": format === "csv" ? "text/csv" : "application/json"
+      }));
+      ensureSession(sessionToken);
+      const response = await fetch(path, {
         method: "GET",
-        headers: { "Authorization": "Bearer " + state.token, "Accept": format === "csv" ? "text/csv" : "application/json" },
+        headers,
         credentials: "same-origin",
         cache: "no-store",
         redirect: "error",
@@ -959,7 +982,34 @@
   function randomValue() {
     return encodeBytes(crypto.getRandomValues(new Uint8Array(32)));
   }
+  async function newDpopKey() {
+    const pair = await crypto.subtle.generateKey({name: "ECDSA", namedCurve: "P-256"}, false, ["sign", "verify"]);
+    const pub = await crypto.subtle.exportKey("jwk", pair.publicKey);
+    const jwk = {crv: "P-256", kty: "EC", x: pub.x, y: pub.y};
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(jwk)));
+    return {privateKey: pair.privateKey, jwk, jkt: encodeBytes(new Uint8Array(digest))};
+  }
+  async function signDpop(key, method, url, token, nonce) {
+    const target = new URL(url);
+    target.search = "";
+    target.hash = "";
+    const claims = {jti: randomValue(), htm: method.toUpperCase(), htu: target.href,
+      iat: Math.floor(Date.now() / 1000)};
+    if (token) claims.ath = encodeBytes(new Uint8Array(await crypto.subtle.digest(
+      "SHA-256", new TextEncoder().encode(token))));
+    if (nonce) claims.nonce = nonce;
+    const encode = (value) => encodeBytes(new TextEncoder().encode(JSON.stringify(value)));
+    const input = encode({typ: "dpop+jwt", alg: "ES256", jwk: key.jwk}) + "." + encode(claims);
+    const signature = new Uint8Array(await crypto.subtle.sign(
+      {name: "ECDSA", hash: "SHA-256"}, key.privateKey, new TextEncoder().encode(input)));
+    if (signature.length !== 64) throw new Error("Invalid DPoP signature.");
+    return input + "." + encodeBytes(signature);
+  }
   login.hidden = !config.client;
+  if (config.dpop === "true") {
+    $("token").disabled = true;
+    $("connectButton").disabled = true;
+  }
   login.addEventListener("click", async () => {
     if (state.busy || !config.client) return;
     if (!window.isSecureContext || !("BroadcastChannel" in window)) {
@@ -980,12 +1030,14 @@
     invalidateSession();
     $("connectionStatus").textContent = "Waiting for sign-in";
     try {
+      const key = config.dpop === "true" ? await newDpopKey() : null;
       const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
       const params = new URLSearchParams({
         response_type: "code", response_mode: "query", client_id: config.client,
         redirect_uri: redirect, audience: config.audience, scope: "openid profile",
         state: transaction, code_challenge: encodeBytes(new Uint8Array(hash)), code_challenge_method: "S256"
       });
+      if (key) params.set("dpop_jkt", key.jkt);
       const code = await new Promise((resolve, reject) => {
         channel.onmessage = ({data}) => {
           if (data?.state !== transaction) return;
@@ -997,17 +1049,36 @@
         popup.location.replace(config.origin + "/authorize?" + params);
       });
       channel.close();
-      const response = await fetch(config.origin + "/oauth/token", {
-        method: "POST", credentials: "omit", redirect: "error", cache: "no-store",
-        signal: AbortSignal.timeout(20000),
-        body: new URLSearchParams({grant_type: "authorization_code", client_id: config.client,
-          code, code_verifier: verifier, redirect_uri: redirect})
-      });
-      if (!response.ok) throw new Error();
-      const result = await response.json();
-      if (result.token_type?.toLowerCase() !== "bearer" || typeof result.access_token !== "string" ||
-          !result.access_token || !Number.isFinite(result.expires_in) || result.expires_in <= 0) throw new Error();
+      const tokenUrl = config.origin + "/oauth/token";
+      const exchange = async (nonce) => {
+        const headers = new Headers();
+        if (key) headers.set("DPoP", await signDpop(key, "POST", tokenUrl, null, nonce));
+        return fetch(tokenUrl, {
+          method: "POST", credentials: "omit", redirect: "error", cache: "no-store", headers,
+          signal: AbortSignal.timeout(20000),
+          body: new URLSearchParams({grant_type: "authorization_code", client_id: config.client,
+            code, code_verifier: verifier, redirect_uri: redirect})
+        });
+      };
+      let response = await exchange();
+      let result = await response.json();
+      // One retry only on an explicit issuer nonce challenge. Never retry
+      // an ambiguous token exchange or fall back to a weaker token type.
+      if (key && !response.ok && result.error === "use_dpop_nonce") {
+        const nonce = response.headers.get("DPoP-Nonce");
+        if (!nonce || nonce.length > 1024) throw new Error();
+        response = await exchange(nonce);
+        result = await response.json();
+      }
+      if (!response.ok || result.token_type?.toLowerCase() !== (key ? "dpop" : "bearer") ||
+          typeof result.access_token !== "string" || !result.access_token ||
+          !Number.isFinite(result.expires_in) || result.expires_in <= 0) throw new Error();
+      if (key) {
+        const claims = JSON.parse(atob(result.access_token.split(".")[1].replaceAll("-", "+").replaceAll("_", "/")));
+        if (claims.cnf?.jkt !== key.jkt) throw new Error();
+      }
       scheduleSessionExpiry(result.access_token, result.expires_in);
+      state.dpop = key;
       await loadSnapshot();
     } catch {
       invalidateSession();
@@ -1022,6 +1093,7 @@
   });
 
   $("connectButton").addEventListener("click", () => {
+    if (config.dpop === "true") return;
     const nextToken = $("token").value.trim();
     if (nextToken !== state.token) clearSnapshotView();
     try {

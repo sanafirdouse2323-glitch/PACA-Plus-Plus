@@ -194,7 +194,10 @@ def create_app(
     app.add_middleware(RequestBoundaryMiddleware)
     app.include_router(create_demo_console_router(settings.demo_console_enabled))
     app.include_router(
-        create_governance_console_router(issuer=settings.jwt_issuer, audience=settings.jwt_audience)
+        create_governance_console_router(
+            issuer=settings.jwt_issuer, audience=settings.jwt_audience,
+            dpop_available=settings.dpop_public_origin is not None,
+        )
     )
     bearer = HTTPBearer(auto_error=False)
     dpop_origin = (validate_dpop_public_origin(settings.dpop_public_origin)

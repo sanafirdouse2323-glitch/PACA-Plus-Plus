@@ -75,7 +75,7 @@ def test_governance_console_is_same_origin_no_store_and_nonce_protected():
     assert 'renderCounts("evidenceCounts", mitigationEvidence.by_verification_status)' in html
     assert '"/v1/alerts/" + encodeURIComponent(alertId) + "/triage"' in html
     assert "No response action was performed." in html
-    assert '"Authorization": "Bearer " + state.token' in html
+    assert 'headers.set("Authorization", "Bearer " + token)' in html
     assert "localStorage" not in html
     assert "sessionStorage" not in html
     assert "innerHTML" not in html
@@ -145,7 +145,28 @@ def test_console_checks_session_expiry_before_and_after_protected_network_reads(
     for start, end in (("async function requestJson(", "async function loadSnapshot("),
                        ("async function downloadReport(", 'const login = $("enterpriseLogin")')):
         section = html.split(start, 1)[1].split(end, 1)[0]
-        assert section.count("ensureSession(sessionToken);") == 3
+        assert section.count("ensureSession(sessionToken);") >= 3
         assert section.index("ensureSession(sessionToken);") < section.index("await fetch(")
     assert 'const blob = await response.blob();\n      ensureSession(sessionToken);' in html
     assert 'const payload = await response.json();\n    ensureSession(sessionToken);' in html
+
+
+def test_dashboard_dpop_is_explicit_and_does_not_downgrade(monkeypatch):
+    monkeypatch.setenv("PACA_DASHBOARD_CLIENT_ID", "public-client-123")
+    monkeypatch.setenv("PACA_DASHBOARD_DPOP_ENABLED", "true")
+    with pytest.raises(ValueError):
+        create_governance_console_router(issuer="https://id.example/", audience="paca")
+    app = FastAPI()
+    app.include_router(create_governance_console_router(
+        issuer="https://id.example/", audience="paca", dpop_available=True,
+    ))
+    with TestClient(app) as client:
+        html = client.get("/governance").text
+    assert 'data-dpop="true"' in html
+    assert 'params.set("dpop_jkt", key.jkt)' in html
+    assert 'result.token_type?.toLowerCase() !== (key ? "dpop" : "bearer")' in html
+    assert 'result.error === "use_dpop_nonce"' in html
+    assert 'claims.cnf?.jkt !== key.jkt' in html
+    assert 'headers.set("Authorization", "DPoP " + token)' in html
+    assert 'state.dpop = null' in html
+    assert 'crypto.subtle.generateKey({name: "ECDSA", namedCurve: "P-256"}, false' in html

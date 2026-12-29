@@ -242,3 +242,63 @@ def test_client_rejects_authorization_response_without_verified_identity():
         server.shutdown()
         thread.join()
         server.server_close()
+
+
+def test_dpop_client_creates_fresh_proofs_for_each_request_without_bearer_fallback():
+    import base64
+    import hashlib
+
+    from agent.paca_client import ES256ProofFactory
+
+    observed = []
+    coordinate = base64.urlsafe_b64encode(bytes(32)).decode().rstrip("=")
+    factory = ES256ProofFactory(
+        {"kty": "EC", "crv": "P-256", "x": coordinate, "y": coordinate},
+        lambda signing_input: bytes(64),  # transport contract only, not a valid signature
+    )
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            observed.append((self.headers["Authorization"], self.headers["DPoP"]))
+            body = b'{"status":"succeeded"}'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    origin = f"http://127.0.0.1:{server.server_port}"
+    execution_id = "00000000-0000-0000-0000-000000000123"
+    try:
+        client = PACAClient(origin, "test-token", proof_factory=factory)
+        for _ in range(2):
+            assert client.execution_status(execution_id)["status"] == "succeeded"
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+    assert all(scheme == "DPoP test-token" for scheme, _ in observed)
+    claims = []
+    for _, proof in observed:
+        part = proof.split(".")[1]
+        claims.append(json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))))
+    assert claims[0]["jti"] != claims[1]["jti"]
+    for claim in claims:
+        assert claim["htm"] == "GET"
+        assert claim["htu"] == origin + "/v1/executions/" + execution_id
+        assert claim["ath"] == base64.urlsafe_b64encode(hashlib.sha256(b"test-token").digest()).decode().rstrip("=")
+
+
+def test_proof_generation_failure_does_not_send_bearer_request():
+    import pytest
+    from agent.paca_client import PACARequestError
+
+    client = PACAClient("http://localhost", "token", proof_factory=lambda *args: "bad")
+    with pytest.raises(PACARequestError) as exc:
+        client.authorize(action="file.read", resource_id="r", arguments={})
+    assert exc.value.body == "dpop_proof_generation_failed"
