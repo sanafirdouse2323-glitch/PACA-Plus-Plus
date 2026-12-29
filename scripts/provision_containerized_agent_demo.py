@@ -78,6 +78,209 @@ principal = JWTAuthenticator(
     jwks_url=os.environ["PACA_JWT_JWKS_URL"],
     timeout_seconds=5,
 ).authenticate(token)
+# Disposable Keycloak fixtures only. No hosted identities or approvals.
+import httpx
+
+fixture_clients = json.loads(os.environ["PACA_FIXTURE_CLIENTS"])
+authenticator = JWTAuthenticator(
+    issuer=realm_base, audience="paca-api", jwks_url=realm_base + "/protocol/openid-connect/certs",
+    timeout_seconds=5,
+)
+
+
+def fixture_identity(client_id):
+    response = enterprise_client.post(
+        realm_base + "/protocol/openid-connect/token",
+        data={"grant_type": "client_credentials", "client_id": client_id,
+              "client_secret": fixture_clients[client_id]},
+    )
+    response.raise_for_status()
+    token = response.json()["access_token"]
+    return authenticator.authenticate(token), {"Authorization": "Bearer " + token}
+
+
+def onboard(prefix, principal, tenant):
+    registrar, registrar_headers = fixture_identity(prefix + "registrar-e2e-client")
+    reviewer, reviewer_headers = fixture_identity(prefix + "reviewer-e2e-client")
+    if ({p.tenant_id for p in (principal, registrar, reviewer)} != {tenant}
+            or len({principal.subject, registrar.subject, reviewer.subject}) != 3
+            or "security" not in registrar.roles or "security" not in reviewer.roles):
+        raise RuntimeError("unexpected synthetic identity mapping")
+    registration = enterprise_client.post(
+        "/v1/applications",
+        headers=registrar_headers,
+        json={
+            "workload_subject": principal.subject,
+            "name": "Synthetic Customer Support AI",
+            "owner_subject": principal.subject,
+            "department_id": "support",
+            "provider": "synthetic",
+            "model": "support-demo-v1",
+            "purpose": "Answer synthetic support questions through a controlled file read.",
+            "environment": "test",
+            "data_scopes": ["support-records"],
+        },
+    )
+    if registration.status_code != 201:
+        raise RuntimeError(f"synthetic registration failed: {registration.status_code}")
+    if registration.json()["status"] != "pending":
+        raise RuntimeError("expected pending fixture")
+    application_id = registration.json()["application_id"]
+
+    application_review = enterprise_client.post(
+        f"/v1/applications/{application_id}/reviews",
+        headers=reviewer_headers,
+        json={
+            "new_status": "approved",
+            "rationale": "Synthetic workload review for the isolated demo.",
+            "conditions": {},
+        },
+    )
+    if application_review.status_code != 200:
+        raise RuntimeError(f"synthetic application_review failed: {application_review.status_code}")
+    if not (application_review.json()["status"] == "approved"):
+        raise RuntimeError("unexpected synthetic enrollment status")
+
+    definition = {
+        "schema_version": 1,
+        "allowed_actions": ["file.read"],
+        "data_protection": [
+            {"detector": "email", "input_action": "redact", "output_action": "redact"},
+            {"detector": "phone", "input_action": "redact", "output_action": "redact"},
+            {"detector": "payment_card", "input_action": "block", "output_action": "block"},
+            {"detector": "credential", "input_action": "block", "output_action": "block"},
+            {"detector": "pan", "input_action": "block", "output_action": "block"},
+        ],
+    }
+    policy_create = enterprise_client.post(
+        "/v1/policies",
+        headers=registrar_headers,
+        json={
+            "application_id": application_id,
+            "name": "Synthetic Support Data Handling",
+            "definition": definition,
+        },
+    )
+    if policy_create.status_code != 201:
+        raise RuntimeError(f"synthetic policy_create failed: {policy_create.status_code}")
+    policy_id = policy_create.json()["policy_id"]
+
+    policy_test_cases = [
+        {
+            "action": "file.read",
+            "channel": "input",
+            "payload": {"message": "Routine synthetic support request"},
+            "expected_outcome": "allow",
+        },
+        {
+            "action": "file.read",
+            "channel": "input",
+            "payload": {"message": "Contact input@example.test"},
+            "expected_outcome": "redact",
+        },
+        {
+            "action": "file.read",
+            "channel": "output",
+            "payload": {"message": "Contact output@example.test"},
+            "expected_outcome": "redact",
+        },
+        {
+            "action": "file.read",
+            "channel": "input",
+            "payload": {"message": "Call 415-555-2671"},
+            "expected_outcome": "redact",
+        },
+        {
+            "action": "file.read",
+            "channel": "output",
+            "payload": {"message": "Call 212-555-0188"},
+            "expected_outcome": "redact",
+        },
+        {
+            "action": "file.read",
+            "channel": "input",
+            "payload": {"message": "Card 4111111111111111"},
+            "expected_outcome": "block",
+        },
+        {
+            "action": "file.read",
+            "channel": "output",
+            "payload": {"message": "Card 4012888888881881"},
+            "expected_outcome": "block",
+        },
+        {
+            "action": "file.read",
+            "channel": "input",
+            "payload": {"api_key": "synthetic-credential-value-that-must-not-leak"},
+            "expected_outcome": "block",
+        },
+        {
+            "action": "file.read",
+            "channel": "output",
+            "payload": {"api_key": "synthetic-output-credential-that-must-not-leak"},
+            "expected_outcome": "block",
+        },
+        {
+            "action": "file.read",
+            "channel": "input",
+            "payload": {"message": "PAN ABCDE1234F"},
+            "expected_outcome": "block",
+        },
+        {
+            "action": "file.read",
+            "channel": "output",
+            "payload": {"message": "PAN PQRSX9876Z"},
+            "expected_outcome": "block",
+        },
+        {
+            "action": "file.export",
+            "channel": "input",
+            "payload": {"message": "Routine synthetic support request"},
+            "expected_outcome": "block",
+        },
+    ]
+    policy_tests = enterprise_client.post(
+        f"/v1/policies/{policy_id}/versions/1/test",
+        headers=registrar_headers,
+        json={"cases": policy_test_cases},
+    )
+    if policy_tests.status_code != 200:
+        raise RuntimeError(f"synthetic policy_tests failed: {policy_tests.status_code}")
+    if not (policy_tests.json()["tested"] is True):
+        raise RuntimeError("unexpected synthetic enrollment status")
+    if not (policy_tests.json()["failed_cases"] == 0):
+        raise RuntimeError("unexpected synthetic enrollment status")
+
+    policy_review = enterprise_client.post(
+        f"/v1/policies/{policy_id}/versions/1/review",
+        headers=reviewer_headers,
+        json={
+            "decision": "approved",
+            "rationale": "Synthetic policy review after the fixture tests passed.",
+        },
+    )
+    if policy_review.status_code != 200:
+        raise RuntimeError(f"synthetic policy_review failed: {policy_review.status_code}")
+    if not (policy_review.json()["status"] == "approved"):
+        raise RuntimeError("unexpected synthetic enrollment status")
+
+    policy_activation = enterprise_client.post(
+        f"/v1/policies/{policy_id}/versions/1/activate",
+        headers=registrar_headers,
+        json={"rationale": "Activate the approved synthetic support policy."},
+    )
+    if policy_activation.status_code != 200:
+        raise RuntimeError(f"synthetic policy_activation failed: {policy_activation.status_code}")
+    if not (policy_activation.json()["status"] == "active"):
+        raise RuntimeError("unexpected synthetic enrollment status")
+
+
+with httpx.Client(base_url="https://paca-proxy:8443", verify=context, trust_env=False,
+                  follow_redirects=False, timeout=10) as enterprise_client:
+    other, _ = fixture_identity("paca-other-e2e-client")
+    onboard("paca-", principal, "tenant-e2e")
+    onboard("paca-other-", other, "tenant-other")
+
 print(json.dumps({
     "tenant_id": principal.tenant_id,
     "subject": principal.subject,
@@ -101,10 +304,22 @@ def main() -> int:
     identity_env = os.environ.copy()
     identity_env["PACA_DEMO_OWNER_CLIENT_ID"] = os.environ["PACA_DEMO_OWNER_CLIENT_ID"]
     identity_env["PACA_DEMO_OWNER_CLIENT_SECRET"] = os.environ["PACA_DEMO_OWNER_CLIENT_SECRET"]
+    realm = json.loads(
+        (ROOT / "production_service/tests/identity/keycloak-realm.json").read_text(encoding="utf-8")
+    )
+    fixture_ids = {
+        "paca-other-e2e-client", "paca-registrar-e2e-client", "paca-reviewer-e2e-client",
+        "paca-other-registrar-e2e-client", "paca-other-reviewer-e2e-client",
+    }
+    identity_env["PACA_FIXTURE_CLIENTS"] = json.dumps({
+        entry["clientId"]: entry["secret"] for entry in realm["clients"]
+        if entry["clientId"] in fixture_ids
+    })
     identity_command = compose_prefix + [
         "run", "--rm", "-T", "--no-deps", "--entrypoint", "python",
         "-e", "PACA_DEMO_OWNER_CLIENT_ID",
         "-e", "PACA_DEMO_OWNER_CLIENT_SECRET",
+        "-e", "PACA_FIXTURE_CLIENTS",
         "api", "-c", IDENTITY_PROBE,
     ]
     identity_result = subprocess.run(
