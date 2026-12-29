@@ -1,4 +1,4 @@
-"""Internal single-tenant monitoring for a single Linux container."""
+"""Internal bounded tenant monitoring for a single Linux container."""
 from __future__ import annotations
 
 import logging
@@ -50,14 +50,38 @@ def supervised_cycle(store, tenant):
         return False
 
 
+def monitor_tenants():
+    single = os.getenv("PACA_INTERNAL_MONITOR_TENANT", "")
+    multiple = os.getenv("PACA_INTERNAL_MONITOR_TENANTS", "")
+    if single and multiple:
+        raise ValueError("conflicting internal monitor settings")
+    tenants = multiple.split(",") if multiple else ([single] if single else [])
+    if (len(tenants) > 8 or len(set(tenants)) != len(tenants)
+            or any(not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", t) for t in tenants)):
+        raise ValueError("invalid internal monitor tenant")
+    return tuple(tenants)
+
+
+def monitor_round(store, failures, stop):
+    for slot, tenant in enumerate(failures):
+        if stop.is_set():
+            break
+        if supervised_cycle(store, tenant):
+            if failures[tenant]:
+                logger.info("internal_monitor_recovered failures=%d slot=%d", failures[tenant], slot)
+            failures[tenant] = 0
+        else:
+            failures[tenant] += 1
+            if failures[tenant] == 3:
+                logger.error("internal_monitor_degraded consecutive_failures=3 slot=%d", slot)
+
+
 @contextmanager
 def internal_monitor(store):
-    tenant = os.getenv("PACA_INTERNAL_MONITOR_TENANT", "")
-    if not tenant:
+    tenants = monitor_tenants()
+    if not tenants:
         yield
         return
-    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", tenant):
-        raise ValueError("invalid internal monitor tenant")
     stop = Event()
 
     import fcntl
@@ -75,16 +99,9 @@ def internal_monitor(store):
                     logger.error("internal_monitor_lock_failed")
                     stop.wait(60)
                     continue
-                failures = 0
+                failures = dict.fromkeys(tenants, 0)
                 while not stop.is_set():
-                    if supervised_cycle(store, tenant):
-                        if failures:
-                            logger.info("internal_monitor_recovered failures=%d", failures)
-                        failures = 0
-                    else:
-                        failures += 1
-                        if failures == 3:
-                            logger.error("internal_monitor_degraded consecutive_failures=3")
+                    monitor_round(store, failures, stop)
                     stop.wait(60)
 
     worker = Thread(target=run, name="internal-alert-monitor", daemon=True)
