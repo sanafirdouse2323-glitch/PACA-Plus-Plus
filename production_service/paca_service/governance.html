@@ -188,6 +188,8 @@
       <button id="registerExercise" type="button" disabled>Register synthetic application</button>
       <label for="exerciseSelect">Synthetic application</label>
       <select id="exerciseSelect" disabled><option value="">Choose a demo record</option></select>
+      <button id="draftInvoice" type="button" disabled>Create invoice policy draft</button>
+      <p class="description">For a pending demo only. The draft lists document.read and blocks all nine sensitive data detectors on input and output. It grants no access. A direct policy can affect inherited policy resolution. Review assignments first.</p>
       <button id="planExercise" type="button" disabled>Plan treatment and submit scope evidence</button>
       <p class="description">For a pending invoice fixture with a disclosure risk, start mitigation, set a 30-day review if undated, create an open task and hash the observed registry fields. No approval or verification is granted. Steps save separately. Refresh after interruption.</p>
       <button id="riskExercise" type="button" disabled>Record synthetic disclosure risk</button>
@@ -286,7 +288,7 @@
   <section class="panel">
     <h2>Prototype capability boundaries</h2>
     <p class="description">This interface exposes only capabilities backed by the current production-service APIs.</p>
-    <div class="boundary"><strong>Not available in this console:</strong> policy authoring and lifecycle administration, policy assignment by department/environment, general-purpose data classification and loss prevention, enterprise user/department administration, automatic incident creation from alerts, server monitor administration, and a full compliance evidence package. <strong>Backend/API boundary:</strong> mitigation tasks and evidence can be created, updated and independently reviewed through authenticated APIs. The synthetic exercise can create tasks and submit scope observations. This console cannot verify evidence or retrieve source artefacts.</div>
+    <div class="boundary"><strong>Not available in this console:</strong> general policy authoring and lifecycle administration, policy assignment by department/environment, general-purpose data classification and loss prevention, enterprise user/department administration, automatic incident creation from alerts, server monitor administration, and a full compliance evidence package. <strong>Backend/API boundary:</strong> mitigation tasks and evidence can be created, updated and independently reviewed through authenticated APIs. The synthetic exercise can create tasks and submit scope observations. This console cannot verify evidence or retrieve source artefacts.</div>
   </section>
   <footer id="footer">PACA++ prototype · Use synthetic test identities and data. A successful dashboard response is not a security certification or production-readiness assessment.</footer>
 </main>
@@ -564,6 +566,11 @@
     $("registerExercise").disabled = disabled || $("exerciseSelect").options.length > 1;
     $("exerciseSelect").disabled = disabled;
     $("reviewExercise").disabled = disabled || !$("exerciseSelect").value;
+    $("draftInvoice").disabled = disabled || !$("exerciseSelect").value ||
+      !Array.isArray(state.snapshot.items.policies) ||
+      state.snapshot.items.policies.some(p => p.application_id === $("exerciseSelect").value) ||
+      !state.snapshot.items.applications.some(a => a.application_id === $("exerciseSelect").value &&
+        a.status === "pending" && demoRecord(a));
     $("planExercise").disabled = disabled || !$("exerciseSelect").value;
     $("riskExercise").disabled = disabled || !$("exerciseSelect").value ||
       (state.snapshot.items.risks || []).some(r => r.application_id === $("exerciseSelect").value &&
@@ -614,6 +621,7 @@
   }
   async function exercise(action) {
     if (state.busy || !state.token || !state.snapshot) return;
+    const sessionToken = state.token;
     const id = $("exerciseSelect").value;
     const decision = $("exerciseDecision").value;
     const reason = $("exerciseReason").value.trim();
@@ -638,7 +646,21 @@
             !Array.isArray(app.data_scopes) || app.data_scopes.length || app.status === "revoked") {
           throw new Error("This record is outside the exercise scope.");
         }
-        if (action === "plan") {
+        if (action === "draft") {
+          if (state.token !== sessionToken || !state.snapshot ||
+              app.status !== "pending" || app.department_id !== "synthetic" ||
+              !Array.isArray(state.snapshot.items.policies) ||
+              state.snapshot.items.policies.some(p => p.application_id === id)) {
+            throw new Error("Choose a pending synthetic invoice without a direct policy.");
+          }
+          const detectors = ["email","phone","payment_card","credential","pan","iban","ssn","cloud_key","private_key"];
+          const draft = await post("/v1/policies", {
+            application_id:id, name:"Synthetic invoice document read",
+            definition:{schema_version:1, allowed_actions:["document.read"],
+              data_protection:detectors.map(detector => ({detector,input_action:"block",output_action:"block"}))}
+          });
+          result = "Created policy " + draft.policy_id + " · " + draft.status;
+        } else if (action === "plan") {
           result = await planExercise(app, post);
         } else if (action === "risk") {
           const risk = await post("/v1/risks", {
@@ -666,6 +688,7 @@
     exerciseButtons();
   });
   $("registerExercise").addEventListener("click", () => exercise("register"));
+  $("draftInvoice").addEventListener("click", () => exercise("draft"));
   $("planExercise").addEventListener("click", () => exercise("plan"));
   $("riskExercise").addEventListener("click", () => exercise("risk"));
   $("reviewExercise").addEventListener("click", () => exercise("review"));

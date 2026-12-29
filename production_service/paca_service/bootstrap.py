@@ -15,7 +15,10 @@ from .app import create_app
 from .auth import JWTAuthenticator
 from .config import Settings
 from .database_tls import database_url_with_sslrootcert
+from .invoice_binding import invoice_binding
 from .opa import OPAClient
+from .registry_retrieval import RegistryRetrievalAdapter
+from .retrieval import validate_document_root
 from .service_tokens import ClientCredentialsTokenProvider
 from .store import PostgresStore
 from .telemetry import JsonLogFormatter, suppress_sensitive_access_logs
@@ -30,6 +33,10 @@ _root_logger.setLevel(logging.INFO)
 suppress_sensitive_access_logs()
 
 settings = Settings.from_env()
+if invoice_binding() is not None and not (
+    settings.enforce_ai_application_registry and settings.enforce_enterprise_policy
+):
+    raise RuntimeError("invoice binding requires registry and enterprise policy enforcement")
 store = PostgresStore(
     database_url_with_sslrootcert(settings.database_url, settings.database_sslrootcert_pem),
     settings.tenant_context_hmac_key,
@@ -128,6 +135,16 @@ if settings.file_root and set(settings.api_routes).intersection({"file.read", "f
     raise RuntimeError("ambiguous_adapter_configuration_for_file_actions")
 if "tool.invoke" in settings.api_routes:
     raise RuntimeError("tool_invoke_cannot_be_configured_as_an_http_route")
+
+document_root = os.getenv("PACA_SIGNED_DOCUMENT_ROOT")
+if document_root is not None:
+    if (
+        not document_root or not settings.enforce_ai_application_registry
+        or not settings.enforce_enterprise_policy or "document.read" in settings.api_routes
+    ):
+        raise RuntimeError("invalid_signed_document_configuration")
+    validate_document_root(Path(document_root), settings.file_root)
+    adapters.append(RegistryRetrievalAdapter(Path(document_root), store, opa))
 
 app = create_app(
     settings=settings,

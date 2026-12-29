@@ -6,6 +6,10 @@
 !requirements.lock
 !paca_service/
 !paca_service/**
+!trusted_documents/
+trusted_documents/**
+!trusted_documents/.keep
+# Add only exact, reviewed synthetic digest filenames here.
 # Re-apply sensitive-artifact exclusions after the allowlist. These rules must
 # remain last so a re-included source directory cannot re-include secrets.
 **/.env

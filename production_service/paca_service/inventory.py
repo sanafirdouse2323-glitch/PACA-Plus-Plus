@@ -35,6 +35,7 @@ class Declaration(BaseModel):
     environment: Handle
     classes: tuple[Label, ...] = Field(max_length=5)
     expires: AwareDatetime
+    daily_execution_limit: int | None = Field(default=None, strict=True, ge=1, le=1000000)
     components: tuple[Component, ...] = Field(max_length=64)
 
     @model_validator(mode="after")
@@ -98,6 +99,8 @@ def configured_inventory() -> Inventory | None:
         # Reject ambiguous JSON before validation, including in nested components.
         json.loads(raw, object_pairs_hook=_unique_fields)
         inventory = Inventory.model_validate_json(raw)
+        if key is None and any(e.daily_execution_limit is not None for e in inventory.entries):
+            raise ValueError("execution limits require signed inventory")
         inventory._signed = key is not None
         return inventory
     except (InvalidSignature, ValueError, RecursionError):

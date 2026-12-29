@@ -48,6 +48,7 @@ from .inventory import configured_inventory
 from .metrics import render_prometheus_metrics
 from .monitor import internal_monitor
 from .opa import OPAClient, PolicyEngineUnavailable
+from .registry_retrieval import RegistryRetrievalAdapter
 from .schemas import (
     _ACTION_RE,  # noqa: F401 - compatibility re-export
     _IDEMPOTENCY_RE,
@@ -2212,6 +2213,8 @@ def create_app(
             raise HTTPException(status_code=503, detail={"code": "execution_store_unavailable"}) from exc
 
         if claim.disposition == "replayed_success":
+            if isinstance(adapter, RegistryRetrievalAdapter):
+                raise HTTPException(status_code=409, detail={"code": "fresh_document_read_required"})
             replay_result = claim.result or {}
             replay_protection = replay_result.get("data_protection")
             if isinstance(replay_protection, dict) and replay_protection.get("outcome") == "blocked":
@@ -2262,6 +2265,8 @@ def create_app(
             )
         if claim.disposition == "conflict":
             raise HTTPException(status_code=409, detail={"code": claim.reason or "idempotency_conflict"})
+        if claim.reason in {"daily_execution_limit", "execution_budget_busy"}:
+            raise HTTPException(status_code=429, detail={"code": claim.reason})
         if claim.reason in {
             "workload_unregistered",
             "workload_pending",
@@ -2421,7 +2426,10 @@ def create_app(
             store.finish_execution(
                 execution_id=claim.execution_id, tenant_id=principal.tenant_id,
                 principal_id=principal.subject, outcome="succeeded",
-                result=result, error_code=None, request_id=rid,
+                result=(
+                    {"status": "document_delivered", "resource_id": operation.resource_id}
+                    if isinstance(adapter, RegistryRetrievalAdapter) else result
+                ), error_code=None, request_id=rid,
             )
         except Exception:
             # External work already returned success, but durable completion failed.
