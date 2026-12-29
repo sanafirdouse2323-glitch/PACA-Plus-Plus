@@ -526,3 +526,60 @@ def test_unquoted_credential_metadata_and_short_tokens_preserve_existing_bounds(
     )
     assert result.outcome == "allow"
     assert result.value == {"body": text}
+
+
+@pytest.mark.parametrize("channel", ["input", "output"])
+@pytest.mark.parametrize("field", ["card_number", "creditCardNumbers", "primary_account_numbers"])
+def test_numeric_card_collections_cannot_bypass_block_policy(channel, field):
+    # Synthetic payment processor test numbers, not customer data.
+    payload = {field: [[4111111111111111], 4242424242424242]}
+    result = inspect_and_transform(policy(), payload, channel=channel, action="file.read")
+    assert result.blocked
+    assert result.value is None
+    assert sum(item["count"] for item in result.findings if item["detector"] == "payment_card") == 2
+    assert "4111111111111111" not in repr(result.audit_summary(channel=channel))
+    assert payload[field][0] == [4111111111111111]
+
+
+@pytest.mark.parametrize("channel", ["input", "output"])
+def test_named_numeric_collections_redact_without_changing_unrelated_numbers(channel):
+    payload = {
+        "payment_card_numbers": [4111111111111111, [4242424242424242]],
+        "phone_numbers": [1234567890, [1234567891]],
+        "metrics": [1234567890, 4111111111111111],
+        "quantity": 10,
+    }
+    result = inspect_and_transform(
+        policy(payment_card="redact"), payload, channel=channel, action="file.read",
+    )
+    assert result.outcome == "redact"
+    assert result.value == {
+        "payment_card_numbers": ["[REDACTED:PAYMENT_CARD]", ["[REDACTED:PAYMENT_CARD]"]],
+        "phone_numbers": ["[REDACTED:PHONE]", ["[REDACTED:PHONE]"]],
+        "metrics": payload["metrics"],
+        "quantity": 10,
+    }
+    assert result.changed_values == 4
+
+
+@pytest.mark.parametrize("channel", ["input", "output"])
+def test_optional_numeric_collection_detector_respects_configuration(channel):
+    definition = policy()
+    payload = {"ssns": [[123456789]], "quantity": 123456789}
+    blocked = inspect_and_transform(definition, payload, channel=channel, action="file.read")
+    assert blocked.blocked
+    definition["data_protection"] = [
+        rule for rule in definition["data_protection"] if rule["detector"] != "ssn"
+    ]
+    unconfigured = inspect_and_transform(definition, payload, channel=channel, action="file.read")
+    assert unconfigured.outcome == "allow"
+    assert unconfigured.value == payload
+
+
+def test_named_numeric_collection_finding_budget_applies_across_array_items():
+    with pytest.raises(DataProtectionError, match="data_protection_finding_limit_exceeded"):
+        inspect_and_transform(
+            policy(payment_card="redact"),
+            {"card_numbers": [[4111111111111111] * 251, [4242424242424242] * 250]},
+            channel="output", action="file.read",
+        )

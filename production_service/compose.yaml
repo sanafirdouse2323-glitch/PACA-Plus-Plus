@@ -87,8 +87,8 @@ services:
       PACA_API_OAUTH_SCOPE: ${PACA_API_OAUTH_SCOPE:-}
       PACA_API_OAUTH_RESOURCE: ${PACA_API_OAUTH_RESOURCE:-}
       PACA_API_OAUTH_AUDIENCE: ${PACA_API_OAUTH_AUDIENCE:-}
-      PACA_ENFORCE_AI_APPLICATION_REGISTRY: ${PACA_ENFORCE_AI_APPLICATION_REGISTRY:-false}
-      PACA_ENFORCE_ENTERPRISE_POLICY: ${PACA_ENFORCE_ENTERPRISE_POLICY:-false}
+      PACA_ENFORCE_AI_APPLICATION_REGISTRY: "true"
+      PACA_ENFORCE_ENTERPRISE_POLICY: "true"
       PACA_DEMO_CONSOLE_ENABLED: ${PACA_DEMO_CONSOLE_ENABLED:-false}
       PACA_SECURITY_ANALYST_API_URL: ${PACA_SECURITY_ANALYST_API_URL:-}
       PACA_SECURITY_ANALYST_MODEL: ${PACA_SECURITY_ANALYST_MODEL:-}
@@ -115,7 +115,7 @@ services:
     security_opt: ["no-new-privileges:true"]
     cap_drop: ["ALL"]
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=2).read()"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz/enforcement', timeout=2).read()"]
       interval: 10s
       timeout: 3s
       retries: 5

@@ -360,6 +360,11 @@ def validate_configuration(values: dict[str, str]) -> None:
         parse_subject_cutoffs_json(values.get("PACA_SUBJECT_CUTOFFS_JSON", "[]"))
     except (ConfigurationError, ValueError) as exc:
         raise DeployError(f"Deployment configuration is invalid: {exc}") from exc
+    if not (settings.enforce_ai_application_registry and settings.enforce_enterprise_policy):
+        raise DeployError(
+            "Bundled Compose requires PACA_ENFORCE_AI_APPLICATION_REGISTRY=true "
+            "and PACA_ENFORCE_ENTERPRISE_POLICY=true. Review the migration guide before upgrading."
+        )
     if settings.expected_policy_revision != revision:
         raise DeployError(
             "PACA_EXPECTED_POLICY_REVISION does not match the verified "
@@ -386,8 +391,12 @@ def compose(*arguments: str) -> None:
 
 def check_ready() -> bool:
     try:
-        with urllib.request.urlopen("http://127.0.0.1:8000/readyz", timeout=5) as response:
-            return json.loads(response.read(16_384)).get("status") == "ready"
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+        with opener.open("http://127.0.0.1:8000/readyz/enforcement", timeout=5) as response:
+            if response.status != 200:
+                return False
+            payload = json.loads(response.read(16_384))
+            return isinstance(payload, dict) and payload.get("status") == "ready"
     except (urllib.error.URLError, TimeoutError, OSError, ValueError):
         return False
 
@@ -766,11 +775,11 @@ def main(argv: list[str] | None = None) -> int:
             check()
             compose("up", "--build", "--detach", "--wait")
             if not check_ready():
-                raise DeployError("API did not pass /readyz; inspect: python paca_deploy.py logs")
+                raise DeployError("API did not pass /readyz/enforcement; inspect: python paca_deploy.py logs")
             print("PACA++ is ready at http://127.0.0.1:8000 (loopback only).")
         elif args.command == "status":
             compose("ps")
-            print("API readiness: " + ("ready" if check_ready() else "not ready"))
+            print("Enterprise enforcement readiness: " + ("ready" if check_ready() else "not ready"))
         elif args.command == "logs":
             compose("logs", "--tail", "100", "--follow")
         elif args.command == "down":
