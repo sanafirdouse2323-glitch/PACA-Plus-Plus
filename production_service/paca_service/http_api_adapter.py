@@ -3,6 +3,8 @@ from __future__ import annotations
 import ipaddress
 import json
 import re
+from contextlib import closing
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import Any, ClassVar
 from urllib.parse import quote, urlsplit
 
@@ -119,6 +121,9 @@ class HttpAPIAdapter(ExecutionAdapter):
             follow_redirects=False,
             trust_env=False,
         )
+        # Share connections, never upstream login sessions. The adapter owns
+        # its client, including an injected client, and closes it on shutdown.
+        self.client.cookies = CookieJar(policy=DefaultCookiePolicy(allowed_domains=()))
 
     def supports(
         self, action: str, arguments: dict[str, Any], context: dict[str, Any]
@@ -137,6 +142,7 @@ class HttpAPIAdapter(ExecutionAdapter):
         url = self.base_url + path
         headers = {
             "Accept": "application/json",
+            "Accept-Encoding": "identity",
             "X-PACA-Execution-ID": request.execution_id,
             "Idempotency-Key": request.execution_id,
             "X-PACA-Tenant-ID": request.principal.tenant_id,
@@ -163,7 +169,12 @@ class HttpAPIAdapter(ExecutionAdapter):
             kwargs["params"] = request.arguments
 
         try:
-            with self.client.stream(route["method"], url, **kwargs) as response:
+            # Do not merge ambient client cookies, headers, query parameters
+            # or default authentication into this authorized request.
+            outgoing = httpx.Request(route["method"], url, **kwargs)
+            with closing(self.client.send(
+                outgoing, stream=True, auth=None, follow_redirects=False
+            )) as response:
                 if not 200 <= response.status_code < 300:
                     if response.status_code in route["effect_not_applied_statuses"]:
                         raise EffectRejected(
@@ -175,6 +186,12 @@ class HttpAPIAdapter(ExecutionAdapter):
                     raise EffectOutcomeUnknown("upstream_non_success_outcome_unknown")
 
                 summary: dict[str, Any] = {"status_code": response.status_code}
+                # Decompression can allocate expanded data before the decoded
+                # size limit is checked. Omit an unexpected encoded response.
+                encoding = response.headers.get("content-encoding", "identity")
+                if encoding.strip().lower() != "identity":
+                    summary["response_body_omitted"] = "unsupported_content_encoding"
+                    return summary
                 content_type = response.headers.get("content-type", "").lower()
                 chunks: list[bytes] = []
                 total_bytes = 0

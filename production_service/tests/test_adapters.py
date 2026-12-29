@@ -274,6 +274,76 @@ def test_http_adapter_uses_configured_host_and_stable_downstream_idempotency_key
     assert outgoing.url.params["view"] == "summary"
     assert result["body"]["document_id"] == "doc-1"
     adapter.close()
+def test_http_adapter_isolates_upstream_session_state_between_tenants():
+    observed = []
+
+    def responder(req: httpx.Request) -> httpx.Response:
+        observed.append(req)
+        return httpx.Response(
+            200, json={"ok": True},
+            headers={"Set-Cookie": "session=synthetic-tenant-session; Path=/; Secure"},
+        )
+
+    client = httpx.Client(
+        transport=httpx.MockTransport(responder),
+        cookies={"session": "preexisting-session"},
+        headers={"Cookie": "ambient=synthetic", "X-PACA-Tenant-ID": "wrong"},
+        params={"tenant": "wrong"},
+        auth=("ambient-user", "ambient-password"),
+    )
+    adapter = HttpAPIAdapter(
+        "https://internal.example",
+        {"document.read": {"method": "GET", "path": "/v1/documents/{resource_id}"}},
+        bearer_token="service-secret",
+        timeout_seconds=1,
+        client=client,
+    )
+    first = request("document.read", "doc-1", {"view": "summary"}, {})
+    second = replace(
+        first, principal=replace(first.principal, tenant_id="tenant-2"),
+        execution_id="00000000-0000-0000-0000-000000000002",
+    )
+    try:
+        for operation in (first, second):
+            assert adapter.execute(operation)["body"] == {"ok": True}
+        assert not client.cookies
+    finally:
+        adapter.close()
+
+    assert [req.headers["X-PACA-Tenant-ID"] for req in observed] == ["tenant-1", "tenant-2"]
+    assert all("cookie" not in req.headers for req in observed)
+    assert all(req.headers["Authorization"] == "Bearer service-secret" for req in observed)
+    assert all(dict(req.url.params) == {"view": "summary"} for req in observed)
+
+
+def test_http_adapter_omits_encoded_response_before_reading_body():
+    class UnreadableStream(httpx.SyncByteStream):
+        def __iter__(self):
+            raise AssertionError("encoded response must not be consumed")
+
+    def responder(req: httpx.Request) -> httpx.Response:
+        assert req.headers["Accept-Encoding"] == "identity"
+        return httpx.Response(
+            200, headers={"content-type": "application/json", "content-encoding": "gzip"},
+            stream=UnreadableStream(),
+        )
+
+    adapter = HttpAPIAdapter(
+        "https://internal.example",
+        {"document.read": {"method": "GET", "path": "/v1/documents/{resource_id}"}},
+        bearer_token="service-secret",
+        timeout_seconds=1,
+        client=httpx.Client(transport=httpx.MockTransport(responder)),
+    )
+    try:
+        result = adapter.execute(request("document.read", "doc-1", {}, {}))
+        assert result == {
+            "status_code": 200, "response_body_omitted": "unsupported_content_encoding",
+        }
+    finally:
+        adapter.close()
+
+
 def test_http_adapter_never_follows_redirects_and_classifies_uncertain_effects():
     redirect_client = httpx.Client(
         transport=httpx.MockTransport(lambda req: httpx.Response(302, headers={"Location": "https://evil.example"}))
