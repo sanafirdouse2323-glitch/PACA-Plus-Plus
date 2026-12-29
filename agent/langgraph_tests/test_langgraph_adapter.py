@@ -102,7 +102,7 @@ def scoped_checkpoint_thread_id(tenant_id, principal_id, server_thread_id):
 
 def build_graph(
     model, client, *, checkpointer=None, store=None, operation_ledger=None,
-    thread_identity_resolver=None,
+    thread_identity_resolver=None, operations=None,
 ):
     resolver = thread_identity_resolver or (
         lambda config: (client.tenant_id, client.principal_id, config["configurable"]["thread_id"])
@@ -110,7 +110,7 @@ def build_graph(
     return build_paca_langgraph_agent(
         model=model,
         paca_client=client,
-        operations=[operation()],
+        operations=operations if operations is not None else [operation()],
         checkpointer=checkpointer or InMemorySaver(),
         store=store or InMemoryStore(),
         operation_ledger=operation_ledger or InMemoryOperationLedger(),
@@ -786,6 +786,78 @@ def test_cached_success_requires_current_gateway_authorization():
         )
     assert error.value.status == 403
     assert denied_client.executions == []
+
+
+@pytest.mark.parametrize("action", ["document.read", "invoice.classify"])
+def test_signed_disclosure_is_not_cached_or_replayed_by_host_journal(action):
+    class SignedDocumentArgs(PACAArgsModel):
+        resource_id: str
+
+    signed_operation = PACAOperation(
+        name="read_document", description="Read signed content through PACA.",
+        action=action, resource_id_field="resource_id", args_schema=SignedDocumentArgs,
+    )
+    ledger = InMemoryOperationLedger()
+    thread_id = "signed-disclosure-thread"
+    config = {"configurable": {"thread_id": thread_id}}
+    client = FakePACAClient([{
+        "status": "succeeded", "execution_id": "00000000-0000-0000-0000-000000000456",
+        "result": {"content": "synthetic restricted document"},
+        "idempotent_replay": False,
+    }])
+    first = build_graph(
+        FakeModel([tool_call(args={"resource_id": "report-1"}), AIMessage(content="done")]),
+        client, operation_ledger=ledger, operations=[signed_operation],
+    )
+    result = first.invoke({"messages": [HumanMessage(content="Read report.")]}, config)
+    assert "synthetic restricted document" in result["messages"][-2].content
+    record = ledger.get(
+        "tenant-1", "alice", scoped_checkpoint_thread_id("tenant-1", "alice", thread_id),
+        "call-001",
+    )
+    assert record is not None and record.status == "succeeded"
+    assert record.result == {"status": "succeeded", "fresh_disclosure_required": True}
+
+    replay_client = FakePACAClient()
+    replay = build_graph(
+        FakeModel([tool_call(args={"resource_id": "report-1"})]),
+        replay_client, operation_ledger=ledger, operations=[signed_operation],
+    )
+    with pytest.raises(PACAFrameworkError, match="fresh_document_read_required"):
+        replay.invoke({"messages": [HumanMessage(content="Read again.")]}, config)
+    assert len(replay_client.authorizations) == 1
+    assert replay_client.executions == []
+
+
+def test_signed_disclosure_refuses_gateway_reported_replay():
+    class SignedDocumentArgs(PACAArgsModel):
+        resource_id: str
+
+    signed_operation = PACAOperation(
+        name="read_document", description="Read signed content through PACA.",
+        action="document.read", resource_id_field="resource_id", args_schema=SignedDocumentArgs,
+    )
+    ledger = InMemoryOperationLedger()
+    thread_id = "gateway-replayed-signed-document"
+    client = FakePACAClient([{
+        "status": "succeeded", "execution_id": "00000000-0000-0000-0000-000000000456",
+        "result": {"content": "synthetic cached content"},
+        "idempotent_replay": True,
+    }])
+    model = FakeModel([tool_call(args={"resource_id": "report-1"})])
+    graph = build_graph(model, client, operation_ledger=ledger, operations=[signed_operation])
+    with pytest.raises(PACAFrameworkError, match="fresh_document_read_required"):
+        graph.invoke(
+            {"messages": [HumanMessage(content="Read report.")]},
+            {"configurable": {"thread_id": thread_id}},
+        )
+    record = ledger.get(
+        "tenant-1", "alice", scoped_checkpoint_thread_id("tenant-1", "alice", thread_id),
+        "call-001",
+    )
+    assert record is not None and record.status == "succeeded"
+    assert record.result == {"status": "succeeded", "fresh_disclosure_required": True}
+    assert len(model.messages_seen) == 1
 
 
 def test_journal_identity_rejects_null_byte_delimiters():

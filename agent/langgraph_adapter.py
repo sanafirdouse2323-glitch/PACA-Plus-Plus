@@ -36,6 +36,9 @@ from .paca_client import PACARequestError
 _TOOL_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 _ACTION_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.:-]{0,127}$")
 _DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
+# Match the gateway signed-retrieval adapter: a successful disclosure is not
+# indefinitely replayable, even when the authorization fingerprint is unchanged.
+_FRESH_DISCLOSURE_ACTIONS = frozenset({"document.read", "invoice.classify"})
 
 
 class PACAFrameworkError(RuntimeError):
@@ -345,7 +348,10 @@ def build_paca_tools(
                     expected_tenant_id=expected_tenant_id,
                     expected_principal_id=expected_principal_id,
                 )
+                fresh_disclosure = configured_operation.action in _FRESH_DISCLOSURE_ACTIONS
                 if record.status == "succeeded":
+                    if fresh_disclosure:
+                        raise PACAFrameworkError("fresh_document_read_required")
                     if record.result is None:
                         raise PACAFrameworkError("paca_execution_journal_success_result_missing")
                     return json.dumps(
@@ -367,6 +373,8 @@ def build_paca_tools(
                     idempotency_key=record.idempotency_key,
                 )
                 if claim.token is None:
+                    if claim.record.status == "succeeded" and fresh_disclosure:
+                        raise PACAFrameworkError("fresh_document_read_required")
                     if claim.record.status == "succeeded" and claim.record.result is not None:
                         return json.dumps(
                             claim.record.result, allow_nan=False, sort_keys=True, separators=(",", ":")
@@ -398,6 +406,11 @@ def build_paca_tools(
                     if status not in {"succeeded", "failed", "unknown"}:
                         raise PACAFrameworkError("paca_execution_status_not_terminal")
                     execution_id = result.get("execution_id")
+                    # The gateway retains only a receipt for signed retrieval.
+                    # Do not create another durable copy in the host journal.
+                    journal_result = {"status": status, "fresh_disclosure_required": True} if (
+                        fresh_disclosure
+                    ) else result
                     completed = operation_ledger.complete_execution(
                         tenant_id=tenant_id,
                         principal_id=principal_id,
@@ -405,7 +418,7 @@ def build_paca_tools(
                         tool_call_id=tool_call_id,
                         claim_token=claim.token,
                         status=status,
-                        result=result,
+                        result=journal_result,
                         execution_id=execution_id if isinstance(execution_id, str) else None,
                     )
                 except PACARequestError as exc:
@@ -443,9 +456,12 @@ def build_paca_tools(
                     raise PACAExecutionFailed("paca_execution_failed")
                 if completed.result is None:
                     raise PACAFrameworkError("paca_execution_journal_success_result_missing")
+                if fresh_disclosure and result.get("idempotent_replay") is True:
+                    raise PACAFrameworkError("fresh_document_read_required")
                 try:
                     return json.dumps(
-                        completed.result, allow_nan=False, sort_keys=True, separators=(",", ":")
+                        result if fresh_disclosure else completed.result,
+                        allow_nan=False, sort_keys=True, separators=(",", ":")
                     )
                 except (TypeError, ValueError) as exc:
                     raise PACAFrameworkError(
