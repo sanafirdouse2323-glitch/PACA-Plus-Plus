@@ -1827,22 +1827,115 @@ def _run_oidc_authorization_and_execution_flow(
             )
 
 
+def _measure_invoice_gateway(client, tokens, store, tenant, app_id, definition):
+    """Measure only completed, verified in-process API calls on isolated services."""
+    operation = {"action": "invoice.classify", "resource_id": "invoice-features-v1", "arguments": {}}
+    owner, foreign = [{"Authorization": f"Bearer {token}"} for token in tokens]
+    path = "/v1/authorizations"
+    execute = "/v1/executions"
+    assert client.post(path, json=operation).status_code == 401
+    assert client.post(path, headers=foreign, json=operation).status_code == 403
+    for changed in ({"arguments": {"features": [0, 0, 0]}}, {"action": "document.read"}):
+        assert client.post(path, headers=owner, json={**operation, **changed}).status_code == 403
+
+    samples = []
+    for _ in range(20):
+        started = time.perf_counter()
+        response = client.post(path, headers=owner, json=operation)
+        assert response.status_code == 201
+        permit = response.json()
+        assert permit["policy_revision"] == POLICY_REVISION
+        assert permit["enterprise_policy"]["definition_digest"] == canonical_digest(definition)
+        body = dict(operation, permit_id=permit["permit_id"])
+        key = {"Idempotency-Key": uuid.uuid4().hex}
+        response = client.post(execute, headers={**owner, **key}, json=body)
+        elapsed = (time.perf_counter() - started) * 1000
+        assert response.status_code == 200
+        outcome = response.json()
+        assert outcome["status"] == "succeeded"
+        assert outcome["result"] == {"kind": "synthetic_invoice_classification", "label": "review"}
+        samples.append(elapsed)
+
+    status = execute + "/" + outcome["execution_id"]
+    receipt = client.get(status, headers=owner)
+    assert receipt.status_code == 200
+    assert "result" not in receipt.json() and "label" not in receipt.text
+    assert client.get(status, headers=foreign).status_code == 404
+    replay = client.post(execute, headers={**owner, **key}, json=body)
+    assert replay.status_code == 409 and replay.json()["detail"]["code"] == "fresh_document_read_required"
+
+    fresh = client.post(path, headers=owner, json=operation)
+    assert fresh.status_code == 201
+    body = dict(operation, permit_id=fresh.json()["permit_id"])
+    key = {"Idempotency-Key": uuid.uuid4().hex}
+    assert client.post(execute, headers={**foreign, **key}, json=body).status_code == 404
+    exhausted = client.post(execute, headers={**owner, **key}, json=body)
+    assert exhausted.status_code == 429 and exhausted.json()["detail"]["code"] == "daily_execution_limit"
+    pending = client.post(path, headers=owner, json=operation)
+    assert pending.status_code == 201
+    store.review_ai_application(
+        tenant_id=tenant, reviewer_subject="inherit-app-reviewer",
+        request_id="suspend-" + uuid.uuid4().hex, application_id=app_id,
+        new_status="suspended", rationale="Stop the isolated invoice test workload.", conditions={},
+    )
+    denied = client.post(
+        execute, headers={**owner, "Idempotency-Key": uuid.uuid4().hex},
+        json=dict(operation, permit_id=pending.json()["permit_id"]),
+    )
+    assert denied.status_code == 403 and denied.json()["detail"]["code"] == "workload_not_approved"
+    assert client.post(path, headers=owner, json=operation).status_code == 403
+    assert client.get(status, headers=owner).status_code == 403
+    samples.sort()
+    report = {
+        "commit": os.getenv("GITHUB_SHA", "local"), "policy_revision": POLICY_REVISION,
+        "kind": "isolated_keycloak_postgres_opa_invoice", "verified_executions": len(samples),
+        "latency_ms": {"p50": round(samples[9], 3), "p95": round(samples[18], 3),
+                       "max": round(samples[-1], 3)},
+        "cross_tenant_permit_denied": True, "cross_tenant_receipt_denied": True,
+        "suspension_enforced": True, "replay_denied": True, "budget_enforced": True,
+    }
+    destination = os.getenv("PACA_INVOICE_BENCHMARK_PATH")
+    if destination:
+        Path(destination).write_text(json.dumps(report, sort_keys=True) + "\n", encoding="utf-8")
+    return report
+
+
 @pytest.mark.skipif(
     not (DATABASE_URL and ADMIN_DATABASE_URL and os.getenv("PACA_TEST_OPA_URL")),
     reason="requires the isolated PostgreSQL and OPA integration services",
 )
-@pytest.mark.parametrize("inference", [False, True])
-def test_signed_retrieval_postgres_opa(tmp_path, monkeypatch, inference):
+@pytest.mark.parametrize("mode", ["read", "classify", "gateway"])
+def test_signed_retrieval_postgres_opa(tmp_path, monkeypatch, mode, capsys):
     from paca_service.invoice_binding import INFERENCE_POLICY, invoice_binding
 
+    gateway = mode == "gateway"
+    inference = mode != "read"
+    if gateway:
+        if not REALM_URL:
+            pytest.skip("requires the isolated Keycloak realm")
+        metadata = httpx.get(
+            REALM_URL + "/.well-known/openid-configuration", timeout=10, trust_env=False,
+        ).raise_for_status().json()
+        assert metadata["issuer"] == REALM_URL
+        authenticator = JWTAuthenticator(
+            issuer=REALM_URL, audience=API_AUDIENCE, jwks_url=metadata["jwks_uri"], timeout_seconds=5.0,
+        )
+        tokens = [_client_credentials_token(
+            metadata["token_endpoint"], f"invoice-{suffix}-e2e", f"invoice-{suffix}-test-only",
+        ) for suffix in ("a", "b")]
+        actor_a, actor_b = [authenticator.authenticate(token) for token in tokens]
+        assert (actor_a.tenant_id, actor_b.tenant_id) == ("invoice-a-e2e", "invoice-b-e2e")
+        assert actor_a.subject != actor_b.subject
+        for actor in (actor_a, actor_b):
+            assert {"document:read", "invoice:classify"} <= set(actor.scopes)
     invoice_binding.cache_clear()
     action = "invoice.classify" if inference else "document.read"
     model = "invoice-fixture-v1" if inference else "synthetic-v1"
     environment_name = "demo" if inference else "dev"
     artifact = ((Path(__file__).resolve().parents[1] / "scripts" / "invoice-fixture-v1.json").read_bytes()
                 if inference else b"synthetic-v1")
-    tenant = "docs-" + uuid.uuid4().hex
-    owner = "doc-owner"
+    tenant = actor_a.tenant_id if gateway else "docs-" + uuid.uuid4().hex
+    owner = actor_a.subject if gateway else "doc-owner"
     store = PostgresStore(
         DATABASE_URL, bytes.fromhex(os.environ["PACA_TENANT_CONTEXT_HMAC_KEY"]),
         os.getenv("PACA_TENANT_CONTEXT_KEY_ID", "v1"),
@@ -1885,7 +1978,7 @@ def test_signed_retrieval_postgres_opa(tmp_path, monkeypatch, inference):
                 tenant_id=tenant,
                 actor_subject=owner,
                 request_id="inherit-app-create-" + uuid.uuid4().hex,
-                workload_subject="inherit-workload-" + uuid.uuid4().hex,
+                workload_subject=workload,
                 name=name,
                 owner_subject="inherit-owner",
                 department_id=department,
@@ -1948,6 +2041,14 @@ def test_signed_retrieval_postgres_opa(tmp_path, monkeypatch, inference):
             return policy_id
 
 
+        workload = "inherit-workload-" + uuid.uuid4().hex
+        if gateway:
+            tenant, owner = actor_b.tenant_id, actor_b.subject
+            workload = actor_b.workload_id or owner
+            foreign = create_application("Other tenant", "engineering", environment_name)
+            activate_policy(str(foreign["application_id"]))
+            tenant, owner = actor_a.tenant_id, actor_a.subject
+            workload = actor_a.workload_id or owner
         app = create_application("Signed retrieval", "engineering", environment_name)
         app_id = str(app["application_id"])
         activate_policy(app_id)
@@ -1972,7 +2073,7 @@ def test_signed_retrieval_postgres_opa(tmp_path, monkeypatch, inference):
         inventory = json.dumps({"tenant": tenant, "entries": [{
             "application_id": app_id, "provider": "synthetic", "model": model,
             "environment": environment_name, "classes": ["internal"], "expires": expiry,
-            "components": components, "daily_execution_limit": 1,
+            "components": components, "daily_execution_limit": 20 if gateway else 1,
         }]})
         key = Ed25519PrivateKey.generate()
         signature = key.sign(b"PACA++/inventory/v1\0" + inventory.encode())
@@ -2016,6 +2117,30 @@ def test_signed_retrieval_postgres_opa(tmp_path, monkeypatch, inference):
         finally:
             tmp_path.chmod(0o700)
         adapter = RegistryRetrievalAdapter(tmp_path, store, opa)
+        if gateway:
+            from paca_service.release_gate import run
+
+            settings = Settings(
+                database_url=DATABASE_URL, tenant_context_hmac_key=bytes.fromhex(
+                    os.environ["PACA_TENANT_CONTEXT_HMAC_KEY"]
+                ), tenant_context_key_id=os.getenv("PACA_TENANT_CONTEXT_KEY_ID", "v1"),
+                opa_url=OPA_URL, opa_decision_path="/v1/data/paca/authz/decision",
+                opa_timeout_seconds=2.0, expected_policy_revision=POLICY_REVISION,
+                jwt_issuer=REALM_URL, jwt_audience=API_AUDIENCE, jwt_jwks_url=metadata["jwks_uri"],
+                jwt_timeout_seconds=5.0, permit_ttl_seconds=30, execution_timeout_seconds=10.0,
+                api_base_url=None, api_routes={}, api_bearer_token=None, file_root=None,
+                enforce_ai_application_registry=True, enforce_enterprise_policy=True,
+            )
+            run(settings, opa, store)
+            service = create_app(
+                settings=settings, store=store, opa=opa, authenticator=authenticator,
+                adapter_router=AdapterRouter([adapter]),
+            )
+            with TestClient(service) as client:
+                report = _measure_invoice_gateway(client, tokens, store, tenant, app_id, definition)
+            with capsys.disabled():
+                print("PACA_INVOICE_BENCHMARK", json.dumps(report, sort_keys=True), flush=True)
+            return
         scopes = ("document:read", "invoice:classify") if inference else ("document:read",)
         principal = Principal(owner, tenant, (), scopes, (),
                               workload_id=app["workload_subject"])
@@ -2066,6 +2191,16 @@ def test_signed_retrieval_postgres_opa(tmp_path, monkeypatch, inference):
         assert claim(first).disposition == "replayed_success"
         if inference:
             assert result == {"kind": "synthetic_invoice_classification", "label": "review"}
+            # Simulate revocation between scoring and output. Only the second
+            # server-side decision changes, leaving the signed inputs intact.
+            from unittest.mock import Mock
+
+            with monkeypatch.context() as patch:
+                decisions = Mock(side_effect=[decision, replace(decision, allowed=False)])
+                patch.setattr(opa, "evaluate", decisions)
+                with pytest.raises(EffectRejected):
+                    adapter.execute(request)
+                assert decisions.call_count == 2
             for scope in scopes:
                 denied = request_for(replace(principal, scopes=(scope,)))
                 assert not opa.evaluate(denied.context).allowed
