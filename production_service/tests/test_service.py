@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
+import pytest
 from fastapi.testclient import TestClient
 
 from paca_service.adapters import AdapterRouter, ToolRegistryAdapter
@@ -2038,7 +2039,68 @@ def test_successful_operation_replays_result_without_calling_adapter_twice():
         assert second.status_code == 200, second.text
         assert second.json()["idempotent_replay"] is True
     assert len(adapter.requests) == 1
-    assert len(opa.inputs) == 3
+    assert len(opa.inputs) == 5
+
+
+@pytest.mark.parametrize("change", ["owner", "deleted", "attributes", "denied", "revision", "unavailable"])
+def test_output_release_rechecks_resource_and_opa_after_effect(change: str):
+    store = FakeStore()
+    opa = FakeOPA()
+
+    class BoundaryChangingAdapter(RecordingAdapter):
+        def execute(self, request: Any) -> dict[str, Any]:
+            self.requests.append(request)
+            if change == "owner":
+                store.resources[("tenant-1", "file-1")]["owner_id"] = "mallory"
+            elif change == "deleted":
+                del store.resources[("tenant-1", "file-1")]
+            elif change == "attributes":
+                store.resources[("tenant-1", "file-1")]["attributes"]["relative_path"] = "other.txt"
+            elif change == "denied":
+                opa.allowed = False
+            elif change == "revision":
+                opa.policy_revision = "sha256:" + "a" * 64
+            else:
+                opa.fail = True
+            return {"content": "protected-synthetic-output"}
+
+    app, _, _, adapter = make_client(store=store, opa=opa, adapter=BoundaryChangingAdapter())
+    with TestClient(app) as client:
+        permit = authorize(client)
+        response = execute(client, permit["permit_id"])
+        assert response.status_code == 202, (change, response.text)
+        body = response.json()
+        assert body["retry_safe"] is False
+        assert "protected-synthetic-output" not in response.text
+        assert store.executions[body["execution_id"]]["result"] is None
+        # Even if a denied/unavailable engine recovers, the operation must
+        # not be invoked again using the spent permit.
+        opa.allowed = True
+        opa.fail = False
+        opa.policy_revision = POLICY_REVISION
+        retry = execute(client, permit["permit_id"])
+        assert retry.status_code != 200
+        assert len(adapter.requests) == 1
+
+
+def test_cached_result_cannot_escape_resource_change_after_replay_claim():
+    class ChangedReplayStore(FakeStore):
+        def claim_execution(self, **kwargs: Any) -> ClaimResult:
+            claim = super().claim_execution(**kwargs)
+            if claim.disposition == "replayed_success":
+                self.resources[("tenant-1", "file-1")]["owner_id"] = "mallory"
+            return claim
+
+    store = ChangedReplayStore()
+    app, _, _, adapter = make_client(store=store)
+    with TestClient(app) as client:
+        permit = authorize(client)
+        assert execute(client, permit["permit_id"]).status_code == 200
+        replay = execute(client, permit["permit_id"])
+        assert replay.status_code == 403, replay.text
+        assert replay.json()["detail"]["code"] == "workload_output_withheld"
+        assert "result" not in replay.json()
+        assert len(adapter.requests) == 1
 
 
 def test_resource_context_change_revokes_permit_before_effect():
