@@ -136,6 +136,9 @@ if settings.file_root and set(settings.api_routes).intersection({"file.read", "f
 if "tool.invoke" in settings.api_routes:
     raise RuntimeError("tool_invoke_cannot_be_configured_as_an_http_route")
 
+if "invoice.classify" in settings.api_routes:
+    raise RuntimeError("invoice_classification_requires_signed_adapter")
+
 document_root = os.getenv("PACA_SIGNED_DOCUMENT_ROOT")
 if document_root is not None:
     if (

@@ -201,7 +201,7 @@ command and expected-revision value together; never update the API or its
 expected-revision value independently.
 
 The digest
-`sha256:59ffcc35401c4bff5acc82610c40e7a8e4a9eb5b91a2a4553c48042f5775f2fe`
+`sha256:ee60217da68229ea92b4572fab8de73bfc886bf18b31fee3c506ff14e5835d61`
 is a historical baseline value from an earlier main-branch check, not proof
 that the current PR-head API and authenticated OPA image are a matched live
 release. Re-run the policy check on the exact reviewed candidate and record

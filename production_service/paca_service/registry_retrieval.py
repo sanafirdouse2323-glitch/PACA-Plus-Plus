@@ -10,6 +10,7 @@ from .adapter_base import EffectRejected, EffectRequest, ExecutionAdapter
 from .context import AuthorizationContextProvider, ResourceStore
 from .data_protection import policy_definition_digest, validate_policy_definition
 from .inventory import configured_inventory
+from .invoice_binding import classify_invoice
 from .retrieval import release_document
 
 
@@ -27,7 +28,7 @@ class RegistryRetrievalAdapter(ExecutionAdapter):
         self.opa = opa
 
     def supports(self, action: str, arguments: dict, context: dict) -> bool:
-        return action == "document.read" and not arguments
+        return action in ("document.read", "invoice.classify") and not arguments
 
     def execute(self, request: EffectRequest) -> dict[str, Any]:
         try:
@@ -68,9 +69,13 @@ class RegistryRetrievalAdapter(ExecutionAdapter):
                 return False
             return self.opa.evaluate(current).allowed is True
 
-        return release_document(
+        document = release_document(
+            action=request.action,
             raw, tenant=principal.tenant_id, application_id=UUID(str(workload["application_id"])),
             subject=principal.subject, ref=request.resource_id, provider=workload["provider"],
             model=workload["model"], environment=workload["environment"],
             policy=validate_policy_definition(policy["definition"]), authorize=authorize,
         )
+        if request.action == "invoice.classify":
+            return classify_invoice(principal.tenant_id, workload["application_id"], policy, document)
+        return document

@@ -88,6 +88,7 @@ def validate_document_root(root: Path, file_root: str | None = None, *,
 def release_document(
     raw: bytes, *, tenant: str, application_id: UUID, subject: str, ref: str,
     provider: str, model: str, environment: str, policy: EnterprisePolicyDefinition,
+    action: str = "document.read",
     authorize: Callable[[str, UUID, str, str, Label, str], bool],
 ) -> dict[str, str]:
     """Use server-resolved identity, deployment target, policy and a fresh ACL lookup."""
@@ -106,7 +107,7 @@ def release_document(
     if item is None:
         raise PermissionError(denied)
     doc = _verified_document(raw, tenant, entry, item)
-    result = inspect_and_transform(policy, doc.text, channel="input", action="document.read")
+    result = inspect_and_transform(policy, doc.text, channel="input", action=action)
     if result.blocked or not isinstance(result.value, str):
         raise PermissionError(denied)
     if authorize(tenant, application_id, subject, ref, doc.classification, item.sha256) is not True:

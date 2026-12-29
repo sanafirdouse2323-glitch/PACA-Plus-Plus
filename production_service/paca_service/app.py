@@ -2427,7 +2427,8 @@ def create_app(
                 execution_id=claim.execution_id, tenant_id=principal.tenant_id,
                 principal_id=principal.subject, outcome="succeeded",
                 result=(
-                    {"status": "document_delivered", "resource_id": operation.resource_id}
+                    {"status": ("invoice_classified" if operation.action == "invoice.classify"
+                                else "document_delivered"), "resource_id": operation.resource_id}
                     if isinstance(adapter, RegistryRetrievalAdapter) else result
                 ), error_code=None, request_id=rid,
             )
