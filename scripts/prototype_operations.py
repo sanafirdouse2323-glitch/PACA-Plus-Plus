@@ -9,6 +9,7 @@ import json
 import math
 import re
 import sys
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -332,6 +333,68 @@ def operational_status(snapshot, now):
     return issues
 
 
+# Internal operator observations only. Never authorize workloads from this report.
+EXERCISES = {
+    "tenant_isolation": ("a_own_allowed", "b_own_allowed", "a_to_b_denied", "b_to_a_denied"),
+    "workload": ("approved", "execution_succeeded", "revoked", "execution_denied"),
+    "internal_incident": ("authenticated_trigger", "detected", "acknowledged", "contained",
+                          "recovered", "closed"),
+    "failover": ("primary_unavailable", "standby_promoted", "enforcement_ready", "data_verified"),
+    "pitr": ("before_marker", "target_time", "after_marker", "isolated_restore",
+             "before_present", "after_absent"),
+    "archive_20261208": ("archive_identified", "isolated_restore", "integrity_verified"),
+}
+
+
+def exercise_status(snapshot, now):
+    """Check completeness and ordering of redacted observations, never authenticity."""
+    issues = []
+    revision = snapshot.get("live_main_revision")
+    exercises = mapping(snapshot.get("exercises"))
+    counts = Counter(
+        digest for name in EXERCISES
+        for event in items(mapping(exercises.get(name)).get("events"))
+        if matches(HEX, digest := mapping(event).get("evidence_sha256"))
+    )
+    for name, steps in EXERCISES.items():
+        record = mapping(exercises.get(name))
+        events = items(record.get("events"))
+        valid = (matches(REVISION, revision) and record.get("source_revision") == revision
+                 and matches(EXECUTION_ID, record.get("run_id"))
+                 and len(events) == len(steps))
+        previous = None
+        for step, raw in zip(steps, events):
+            event = mapping(raw)
+            when = timestamp(event.get("at"))
+            evidence = event.get("evidence_sha256")
+            if (event.get("step") != step or event.get("verified") is not True
+                    or not matches(HEX, evidence) or counts[evidence] != 1
+                    or when is None or not fresh(event.get("at"), now, timedelta(days=30))
+                    or (previous is not None and when <= previous)):
+                valid = False
+                break
+            previous = when
+        if name in ("tenant_isolation", "workload"):
+            fields = (("tenant_a", "tenant_b", "principal_a", "principal_b")
+                      if name == "tenant_isolation" else ("requester", "reviewer", "workload"))
+            ids = [record.get(field + "_sha256") for field in fields]
+            if (not all(matches(HEX, item) for item in ids) or len(set(ids)) != len(ids)
+                    or record.get("independent_control_verified") is not True):
+                valid = False
+        if name == "internal_incident" and record.get("delivery") != "internal":
+            valid = False
+        if name == "pitr" and (snapshot.get("pitr_enabled") is not True
+                               or snapshot.get("pitr_decision") != "enabled_verified"):
+            valid = False
+        if name == "archive_20261208":
+            key = record.get("object_key")
+            if key != "paca-prototype/postgres-20261208T064518Z.pacaenc":
+                valid = False
+        if not valid:
+            issues.append(name + "_exercise_incomplete")
+    return issues
+
+
 def evaluate(snapshot, now):
     if not isinstance(snapshot, dict):
         raise ValueError("invalid snapshot")
@@ -342,13 +405,14 @@ def evaluate(snapshot, now):
         "2_review_governance": governance_status(snapshot),
         "3_recovery_assurance": recovery_status(snapshot, now),
         "4_operational_detection": operational_status(snapshot, now),
+        "5_enterprise_exercises": exercise_status(snapshot, now),
     }
     if snapshot.get("project_id") != PROJECT_ID or snapshot.get("environment_id") != ENVIRONMENT_ID:
         for issues in priorities.values():
             issues.append("prototype_environment_identity_not_proven")
     if not observations_current:
-        priorities["1_credential_isolation"].append("snapshot_missing_or_stale")
-        priorities["2_review_governance"].append("snapshot_missing_or_stale")
+        for issues in priorities.values():
+            issues.append("snapshot_missing_or_stale")
     return {
         "scope": "redacted operator observations; not independently authenticated or release approval",
         "priorities": priorities,

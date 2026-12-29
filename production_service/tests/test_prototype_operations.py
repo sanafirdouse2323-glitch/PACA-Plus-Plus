@@ -195,3 +195,68 @@ def test_credential_gate_requires_dedicated_migrator_url_without_ci_admin_settin
     issues = ops.credential_status(snapshot, NOW)
     assert "migrator_dedicated_configuration_missing" in issues
     assert "migration_ci_admin_configuration_requires_review" in issues
+
+
+def exercise_snapshot():
+    revision = "a" * 40
+    records = {}
+    for index, (name, steps) in enumerate(ops.EXERCISES.items(), start=1):
+        records[name] = {
+            "run_id": f"test-{index}", "source_revision": revision,
+            "events": [
+                {"step": step, "verified": True, "evidence_sha256": f"{index * 100 + i:064x}",
+                 "at": (NOW - timedelta(minutes=10 - i)).isoformat()}
+                for i, step in enumerate(steps)
+            ],
+        }
+    for name, fields in [
+        ("tenant_isolation", ("tenant_a", "tenant_b", "principal_a", "principal_b")),
+        ("workload", ("requester", "reviewer", "workload")),
+    ]:
+        records[name]["independent_control_verified"] = True
+        for i, field in enumerate(fields, start=1):
+            records[name][field + "_sha256"] = str(i) * 64
+    records["internal_incident"]["delivery"] = "internal"
+    records["archive_20261208"]["object_key"] = (
+        "paca-prototype/postgres-20261208T064518Z.pacaenc"
+    )
+    return {"live_main_revision": revision, "exercises": records,
+            "pitr_enabled": True, "pitr_decision": "enabled_verified"}
+
+
+def test_exercises_require_order_freshness_and_distinct_evidence():
+    assert ops.exercise_status(exercise_snapshot(), NOW) == []
+    for name in ops.EXERCISES:
+        for change in ({"verified": 1}, {"at": NOW.isoformat()}, {"step": "missing"},
+                       {"at": (NOW - timedelta(days=31)).isoformat()}, {"evidence_sha256": []}):
+            snapshot = exercise_snapshot()
+            snapshot["exercises"][name]["events"][0].update(change)
+            assert ops.exercise_status(snapshot, NOW) == [name + "_exercise_incomplete"]
+        snapshot = exercise_snapshot()
+        events = snapshot["exercises"][name]["events"]
+        events[-1]["evidence_sha256"] = events[0]["evidence_sha256"]
+        assert ops.exercise_status(snapshot, NOW) == [name + "_exercise_incomplete"]
+
+
+def test_exercises_do_not_infer_independence_or_recovery():
+    snapshot = exercise_snapshot()
+    records = snapshot["exercises"]
+    records["tenant_isolation"]["principal_b_sha256"] = records["tenant_isolation"]["principal_a_sha256"]
+    records["workload"]["reviewer_sha256"] = records["workload"]["requester_sha256"]
+    records["internal_incident"]["delivery"] = "external"
+    records["failover"]["source_revision"] = "b" * 40
+    records["archive_20261208"]["object_key"] = backup_event()["object_key"]
+    snapshot.update(pitr_enabled=False, pitr_decision="deferred_prototype")
+    assert len(ops.exercise_status(snapshot, NOW)) == 6
+    assert ops.evaluate(exercise_snapshot(), NOW)["attention_required"]
+
+
+def test_reused_evidence_disqualifies_both_exercises():
+    snapshot = exercise_snapshot()
+    records = snapshot["exercises"]
+    records["pitr"]["events"][0]["evidence_sha256"] = (
+        records["failover"]["events"][0]["evidence_sha256"]
+    )
+    assert ops.exercise_status(snapshot, NOW) == [
+        "failover_exercise_incomplete", "pitr_exercise_incomplete"
+    ]

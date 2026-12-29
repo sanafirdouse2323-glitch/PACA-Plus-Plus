@@ -185,3 +185,32 @@ do not treat the operator's JSON assertions as authenticated evidence.
 Preserve the last known working deployment until consolidated validation
 and actual independent review pass. No paid alerts or live test is implied
 by adding this local evaluator.
+
+## Enterprise exercise evidence
+
+The offline evaluator now returns a fifth priority and exits with attention
+required for older snapshots lacking exercises. A documented prototype PITR
+deferral still leaves enterprise recovery incomplete. No check sends alerts,
+runs a restore, changes access or grants approval.
+
+Under `exercises`, supply one record per key in `EXERCISES` in
+`scripts/prototype_operations.py`. Each needs a redacted `run_id`,
+`source_revision` matching `live_main_revision`, and ordered `events` using
+the exact step names in that mapping. Each event needs `step`, a timezone-aware
+ISO 8601 `at`, boolean `verified` set to true and a unique `evidence_sha256`
+of its own retained redacted observation. Use strictly increasing times within
+30 days. Record the time of the archive drill, not the archive creation date.
+Use the exact legacy December 8 object key for `object_key`. A current scheduled
+backup cannot stand in for it. For PITR verify data on both sides of the target
+in an isolated restore. For the incident use `delivery` set to `internal`.
+
+Tenant isolation requires distinct opaque fingerprints in `tenant_a_sha256`,
+`tenant_b_sha256`, `principal_a_sha256` and `principal_b_sha256`. The workload
+record requires `requester_sha256`, `reviewer_sha256` and `workload_sha256`.
+Both require `independent_control_verified` from a real independent review.
+Keep raw identities, secrets and payloads out of snapshots. Use the synthetic
+fixture in `production_service/tests/test_prototype_operations.py` only for tests.
+
+The evaluator cannot verify artifact contents, identity ownership or signatures.
+Reviewers must check original records against the project, deployment, run,
+subject, workload and policy revision. A complete report never releases a workload.
