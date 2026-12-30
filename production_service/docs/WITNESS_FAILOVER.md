@@ -394,3 +394,5 @@ under the stated trust contract. It delegates HA control to an established exter
 profile; it does not implement Byzantine consensus, trusted monotonic
 hardware, or an automatic zero-downtime failover guarantee. Both planned and unplanned failover need deployment
 validation. No extra service is required for the existing single-host profile.
+
+The separately administered authorization gateway can use the optional [gateway HA profile](GATEWAY_HA.md). Do not share its database or DCS credentials with the agent. Cross-cluster effect reconciliation remains explicit.

@@ -91,7 +91,7 @@ def check_isolation(store):
     query = "SELECT 1 FROM public.audit_events WHERE request_id=%s"
     tenants = ("paca-check-a", "paca-check-b")
     actors = (uuid4().hex, uuid4().hex)
-    with store.pool.connection() as conn, conn.transaction(force_rollback=True):
+    with store._transaction(rollback_only=True) as conn:
         for tenant, actor in zip(tenants, actors, strict=True):
             store._set_tenant_context(conn, tenant, actor)
             conn.execute(insert, (tenant, actor, "synthetic_isolation_check", actor))
@@ -109,7 +109,7 @@ def check_isolation(store):
             else:
                 raise RuntimeError("write isolation failed")
     print("PACA_CROSS_TENANT_AUDIT_WRITE_DENIED", flush=True)
-    with store.pool.connection() as conn, conn.transaction(force_rollback=True):
+    with store._transaction(rollback_only=True) as conn:
         for tenant, actor in zip(tenants, actors, strict=True):
             store._set_tenant_context(conn, tenant, actor)
             if conn.execute(query, (actor,)).fetchone():

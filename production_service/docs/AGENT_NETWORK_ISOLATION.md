@@ -73,7 +73,8 @@ mode (Docker Engine support for that mode is required; do not silently fall back
 to regular internal bridge mode). The guard checks the effective non-root
 identity, all capability sets, no-new-privileges, seccomp, read-only root
 filesystem and standard runtime sockets. The app is not started when a check
-fails. For a real trusted application image, copy/install the module and use:
+fails. The isolated startup profile also rejects usable IPv4 and IPv6 default
+routes; the owner must still enforce exact peer and egress rules at the host. For a real trusted application image, copy/install the module and use:
 
 ~~~dockerfile
 ENTRYPOINT ["python", "-m", "agent.host_boundary", "exec", "--"]
@@ -140,6 +141,8 @@ secrets. The existing tests are not proof of actual customer deployment
 isolation.
 
 ## 5. Scope and non-claims
+
+For the optional gateway HA trust and host profile, see [GATEWAY_HA.md](GATEWAY_HA.md).
 
 A successful CI harness run is evidence for the declared test setup only. It is not a penetration test, production deployment assessment, formal proof, NIST SP 800-207 conformance result, or proof that every possible host effect is mediated.
 

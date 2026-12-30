@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -11,8 +12,9 @@ from uuid import UUID, uuid4
 import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
-from psycopg_pool import ConnectionPool
+from psycopg_pool import ConnectionPool, PoolTimeout
 
+from .gateway_ha import GatewayHA, GatewayHAError
 from .inventory import configured_inventory
 from .security import canonical_digest
 from .tenant_context import TenantContextError, sign_tenant_context
@@ -109,6 +111,7 @@ class PostgresStore:
         tenant_context_hmac_key: bytes,
         tenant_context_key_id: str = "v1",
         pool: ConnectionPool | None = None,
+        gateway_ha: GatewayHA | None = None,
     ) -> None:
         if (
             not isinstance(tenant_context_hmac_key, bytes)
@@ -119,7 +122,10 @@ class PostgresStore:
             raise StoreError("a tenant-context key ID is required")
         self.tenant_context_hmac_key = tenant_context_hmac_key
         self.tenant_context_key_id = tenant_context_key_id
-        self.pool = pool or ConnectionPool(
+        if gateway_ha is not None and (type(gateway_ha) is not GatewayHA or pool is not None):
+            raise StoreError("gateway_ha_owned_pool_required")
+        self.gateway_ha = gateway_ha
+        self.pool = gateway_ha.pool(database_url) if gateway_ha is not None else pool or ConnectionPool(
             conninfo=database_url,
             min_size=1,
             max_size=12,
@@ -136,8 +142,40 @@ class PostgresStore:
         if self._owns_pool:
             self.pool.close()
 
+    @contextmanager
+    def _transaction(self, *, rollback_only=False):
+        if self.gateway_ha is None:
+            with self.pool.connection() as conn:
+                transaction = conn.transaction(force_rollback=True) if rollback_only else conn.transaction()
+                with transaction:
+                    yield conn
+        else:
+            try:
+                with self.gateway_ha.transaction(self.pool, rollback_only=rollback_only) as conn:
+                    yield conn
+            except (GatewayHAError, psycopg.OperationalError, PoolTimeout):
+                raise StoreError("gateway_database_transaction_unconfirmed") from None
+
+    def confirm_dispatch(self, execution_id, tenant_id, principal_id):
+        """A HA claim must still exist on the authoritative primary before dispatch."""
+        if self.gateway_ha is None:
+            return
+        with self._transaction() as conn:
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            row = conn.execute(
+                """SELECT e.status AS execution_status, p.status AS permit_status
+                   FROM public.authz_executions e JOIN public.authz_permits p
+                   ON p.permit_id=e.permit_id AND p.tenant_id=e.tenant_id
+                   AND p.principal_id=e.principal_id
+                   WHERE e.execution_id=%s AND e.tenant_id=%s AND e.principal_id=%s
+                   AND p.expires_at > clock_timestamp()""",
+                (UUID(str(execution_id)), tenant_id, principal_id),
+            ).fetchone()
+            if row != {"execution_status": "executing", "permit_status": "executing"}:
+                raise StoreError("gateway_execution_claim_no_longer_active")
+
     def ping(self) -> None:
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             conn.execute("SELECT 1").fetchone()
             self._set_tenant_context(conn, "__paca_readiness__", "__paca_readiness__")
             row = conn.execute(
@@ -148,7 +186,7 @@ class PostgresStore:
 
     def check_dpop_replay(self) -> None:
         """Readiness guard for the optional protected-resource DPoP profile."""
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, "__paca_readiness__", "__paca_readiness__")
             row = conn.execute(
                 "SELECT public.paca_consume_dpop_replay(NULL::bytea, NULL::bigint) AS admitted"
@@ -161,7 +199,7 @@ class PostgresStore:
     ) -> bool:
         """Atomically admit a verified proof across workers, requests and restarts."""
         digest = hashlib.sha256((jkt + "\0" + jti).encode("ascii")).digest()
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, principal_id)
             row = conn.execute(
                 "SELECT public.paca_consume_dpop_replay(%s, %s) AS admitted", (digest, expires_at)
@@ -211,7 +249,7 @@ class PostgresStore:
     def fetch_resource(
         self, tenant_id: str, principal_id: str, resource_id: str
     ) -> dict[str, Any] | None:
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, principal_id)
             row = conn.execute(
                 """
@@ -227,7 +265,7 @@ class PostgresStore:
         self, tenant_id: str, principal_id: str, workload_subject: str
     ) -> dict[str, Any] | None:
         """Resolve a token-bound workload within the caller's signed tenant context."""
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, principal_id)
             row = conn.execute(
                 """
@@ -259,7 +297,7 @@ class PostgresStore:
     ) -> dict[str, Any]:
         """Register a workload as pending and audit the insertion atomically."""
         application_id = uuid4()
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, actor_subject)
             row = conn.execute(
                 """
@@ -294,7 +332,7 @@ class PostgresStore:
     def get_ai_application(
         self, tenant_id: str, principal_id: str, application_id: UUID | str
     ) -> dict[str, Any] | None:
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, principal_id)
             row = conn.execute(
                 """
@@ -313,7 +351,7 @@ class PostgresStore:
     ) -> list[dict[str, Any]]:
         if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 250:
             raise ValueError("application list limit must be between 1 and 250")
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, principal_id)
             rows = conn.execute(
                 """
@@ -339,7 +377,7 @@ class PostgresStore:
     ) -> list[dict[str, Any]]:
         if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 250:
             raise ValueError("application review limit must be between 1 and 250")
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, principal_id)
             rows = conn.execute(
                 """
@@ -369,7 +407,7 @@ class PostgresStore:
         allowed_statuses = {"approved", "suspended", "revoked"}
         if new_status not in allowed_statuses:
             raise ApplicationTransitionError("invalid_application_status")
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, reviewer_subject)
             try:
                 updated = conn.execute(
@@ -434,7 +472,7 @@ class PostgresStore:
         self, *, tenant_id: str, actor_subject: str, request_id: str | None,
         subject: str, display_name: str, department_id: str | None, status: str,
     ) -> dict[str, Any]:
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, actor_subject)
             try:
                 row = conn.execute(
@@ -463,7 +501,7 @@ class PostgresStore:
     ) -> list[dict[str, Any]]:
         if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 250:
             raise ValueError("tenant directory list limit must be between 1 and 250")
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, principal_id)
             rows = conn.execute(
                 """
@@ -481,7 +519,7 @@ class PostgresStore:
     def get_tenant_directory_settings(
         self, tenant_id: str, principal_id: str
     ) -> dict[str, Any]:
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, principal_id)
             row = conn.execute(
                 """
@@ -504,7 +542,7 @@ class PostgresStore:
         self, *, tenant_id: str, actor_subject: str, request_id: str | None,
         enabled: bool,
     ) -> dict[str, Any]:
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, actor_subject)
             try:
                 row = conn.execute(
@@ -530,7 +568,7 @@ class PostgresStore:
                                       name: str, definition: dict[str, Any]) -> dict[str, Any]:
         policy_id, version_id = uuid4(), uuid4()
         digest = canonical_digest(definition)
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, actor_subject)
             try:
                 row = conn.execute(
@@ -559,7 +597,7 @@ class PostgresStore:
         scope_type: str, scope_value: str, policy_id: UUID | str,
     ) -> dict[str, Any]:
         assignment_id = uuid4()
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, actor_subject)
             try:
                 row = conn.execute(
@@ -589,7 +627,7 @@ class PostgresStore:
     def list_ai_policy_scope_assignments(
         self, tenant_id: str, principal_id: str
     ) -> list[dict[str, Any]]:
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, principal_id)
             rows = conn.execute(
                 """
@@ -615,7 +653,7 @@ class PostgresStore:
         self, *, tenant_id: str, actor_subject: str, request_id: str | None,
         scope_type: str, scope_value: str,
     ) -> bool:
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, actor_subject)
             try:
                 row = conn.execute(
@@ -637,7 +675,7 @@ class PostgresStore:
                                              definition: dict[str, Any]) -> dict[str, Any] | None:
         version_id = uuid4()
         digest = canonical_digest(definition)
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, actor_subject)
             try:
                 row = conn.execute(
@@ -665,7 +703,7 @@ class PostgresStore:
             or version_number < 1
         ):
             raise ValueError("policy version number must be a positive integer")
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, principal_id)
             row = conn.execute(
                 """SELECT p.policy_id, p.application_id, p.name,
@@ -688,7 +726,7 @@ class PostgresStore:
                                             limit: int = 100) -> list[dict[str, Any]]:
         if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 250:
             raise ValueError("policy version list limit must be between 1 and 250")
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, principal_id)
             rows = conn.execute(
                 """SELECT p.policy_id, p.application_id, p.name,
@@ -716,7 +754,7 @@ class PostgresStore:
     ) -> list[dict[str, Any]]:
         if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 250:
             raise ValueError("policy history limit must be between 1 and 250")
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, principal_id)
             rows = conn.execute(
                 """SELECT history_id, policy_id, policy_version_id, actor_subject,
@@ -732,7 +770,7 @@ class PostgresStore:
                                      limit: int = 100) -> list[dict[str, Any]]:
         if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 250:
             raise ValueError("policy list limit must be between 1 and 250")
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, principal_id)
             rows = conn.execute(
                 """SELECT p.policy_id, p.application_id, p.name, p.created_by,
@@ -765,7 +803,7 @@ class PostgresStore:
                                           request_id: str | None, policy_id: UUID | str,
                                           version_number: int, test_digest: str,
                                           test_summary: dict[str, Any]) -> dict[str, Any] | None:
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, actor_subject)
             try:
                 row = conn.execute(
@@ -786,7 +824,7 @@ class PostgresStore:
                                              reviewer_subject: str, request_id: str | None,
                                              policy_id: UUID | str, version_number: int,
                                              decision: str, rationale: str) -> dict[str, Any] | None:
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, reviewer_subject)
             try:
                 row = conn.execute(
@@ -805,7 +843,7 @@ class PostgresStore:
                                                actor_subject: str, request_id: str | None,
                                                policy_id: UUID | str, version_number: int,
                                                rationale: str) -> dict[str, Any] | None:
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, actor_subject)
             try:
                 row = conn.execute(
@@ -825,7 +863,7 @@ class PostgresStore:
     def deactivate_ai_application_policy(self, *, tenant_id: str, actor_subject: str,
                                          request_id: str | None, policy_id: UUID | str,
                                          rationale: str) -> bool:
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, actor_subject)
             try:
                 row = conn.execute(
@@ -844,7 +882,7 @@ class PostgresStore:
     def fetch_active_ai_application_policy(self, tenant_id: str, principal_id: str,
                                            application_id: str) -> dict[str, Any] | None:
         """Resolve the effective policy using application > department > environment > tenant."""
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, principal_id)
             row = conn.execute(
                 """
@@ -870,7 +908,7 @@ class PostgresStore:
         description: str, likelihood: int, impact: int, mitigation_plan: str,
         owner_subject: str, review_due_at: datetime | None,
     ) -> dict[str, Any]:
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, actor_subject)
             row = conn.execute(
                 """
@@ -906,7 +944,7 @@ class PostgresStore:
             clauses.append("status = %s")
             params.append(status)
         params.append(limit)
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, principal_id)
             rows = conn.execute(
                 f"""
@@ -926,7 +964,7 @@ class PostgresStore:
     def get_ai_risk(
         self, tenant_id: str, principal_id: str, risk_id: UUID | str
     ) -> dict[str, Any] | None:
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, principal_id)
             row = conn.execute(
                 """
@@ -946,7 +984,7 @@ class PostgresStore:
     ) -> list[dict[str, Any]]:
         if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 250:
             raise ValueError("risk history limit must be between 1 and 250")
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, principal_id)
             rows = conn.execute(
                 """
@@ -969,7 +1007,7 @@ class PostgresStore:
         residual_likelihood: int | None, residual_impact: int | None, rationale: str,
     ) -> dict[str, Any] | None:
         try:
-            with self.pool.connection() as conn, conn.transaction():
+            with self._transaction() as conn:
                 self._set_tenant_context(conn, tenant_id, actor_subject)
                 row = conn.execute(
                     """
@@ -997,7 +1035,7 @@ class PostgresStore:
         risk_id: UUID | str, mitigation_id: UUID | str, title: str,
         description: str, owner_subject: str, due_at: datetime | None,
     ) -> dict[str, Any] | None:
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, actor_subject)
             row = conn.execute(
                 """
@@ -1017,7 +1055,7 @@ class PostgresStore:
     ) -> list[dict[str, Any]]:
         if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 250:
             raise ValueError("risk mitigation list limit must be between 1 and 250")
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, principal_id)
             rows = conn.execute(
                 """
@@ -1037,7 +1075,7 @@ class PostgresStore:
         self, tenant_id: str, principal_id: str,
         risk_id: UUID | str, mitigation_id: UUID | str,
     ) -> dict[str, Any] | None:
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, principal_id)
             row = conn.execute(
                 """
@@ -1057,7 +1095,7 @@ class PostgresStore:
     ) -> list[dict[str, Any]]:
         if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 250:
             raise ValueError("risk mitigation history limit must be between 1 and 250")
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, principal_id)
             rows = conn.execute(
                 """
@@ -1079,7 +1117,7 @@ class PostgresStore:
         status: str, rationale: str,
     ) -> dict[str, Any] | None:
         try:
-            with self.pool.connection() as conn, conn.transaction():
+            with self._transaction() as conn:
                 self._set_tenant_context(conn, tenant_id, actor_subject)
                 row = conn.execute(
                     """
@@ -1106,7 +1144,7 @@ class PostgresStore:
         risk_id: UUID | str, mitigation_id: UUID | str, evidence_id: UUID | str,
         evidence_type: str, evidence_reference: str, sha256: str, description: str,
     ) -> dict[str, Any] | None:
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, actor_subject)
             row = conn.execute(
                 """
@@ -1128,7 +1166,7 @@ class PostgresStore:
         sha256: str, content_type: str, content_length: int, encryption_key_id: str,
         nonce: bytes, ciphertext: bytes,
     ) -> dict[str, Any] | None:
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, actor_subject)
             row = conn.execute(
                 """
@@ -1148,7 +1186,7 @@ class PostgresStore:
         self, tenant_id: str, principal_id: str,
         risk_id: UUID | str, mitigation_id: UUID | str, evidence_id: UUID | str,
     ) -> dict[str, Any] | None:
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, principal_id)
             row = conn.execute(
                 """
@@ -1172,7 +1210,7 @@ class PostgresStore:
     ) -> list[dict[str, Any]]:
         if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 250:
             raise ValueError("risk evidence list limit must be between 1 and 250")
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, principal_id)
             rows = conn.execute(
                 """
@@ -1193,7 +1231,7 @@ class PostgresStore:
         self, tenant_id: str, principal_id: str, risk_id: UUID | str,
         mitigation_id: UUID | str, evidence_id: UUID | str,
     ) -> dict[str, Any] | None:
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, principal_id)
             row = conn.execute(
                 """
@@ -1218,7 +1256,7 @@ class PostgresStore:
     ) -> list[dict[str, Any]]:
         if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 250:
             raise ValueError("risk evidence history limit must be between 1 and 250")
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, principal_id)
             rows = conn.execute(
                 """
@@ -1244,7 +1282,7 @@ class PostgresStore:
         expected_version: int, decision: str, rationale: str,
     ) -> dict[str, Any] | None:
         try:
-            with self.pool.connection() as conn, conn.transaction():
+            with self._transaction() as conn:
                 self._set_tenant_context(conn, tenant_id, actor_subject)
                 row = conn.execute(
                     """
@@ -1294,7 +1332,7 @@ class PostgresStore:
             clauses.append("event_id < %s")
             params.append(before_event_id)
         params.append(limit)
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, principal_id)
             rows = conn.execute(
                 f"""
@@ -1323,7 +1361,7 @@ class PostgresStore:
         ids = list(dict.fromkeys(event_ids))
         if not ids:
             return []
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, principal_id)
             rows = conn.execute(
                 """SELECT event_id, occurred_at, event_type, action,
@@ -1339,7 +1377,7 @@ class PostgresStore:
         self, *, tenant_id: str, actor_subject: str, request_id: str | None,
         threshold: int = 5, window_seconds: int = 300,
     ) -> int:
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, actor_subject)
             row = conn.execute(
                 """
@@ -1363,7 +1401,7 @@ class PostgresStore:
             clauses.append("status = %s")
             params.append(status)
         params.append(limit)
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, principal_id)
             rows = conn.execute(
                 f"""
@@ -1383,7 +1421,7 @@ class PostgresStore:
     def get_security_alert(
         self, tenant_id: str, principal_id: str, alert_id: UUID | str
     ) -> dict[str, Any] | None:
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, principal_id)
             row = conn.execute(
                 """
@@ -1403,7 +1441,7 @@ class PostgresStore:
     ) -> list[dict[str, Any]]:
         if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 250:
             raise ValueError("security alert history limit must be between 1 and 250")
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, principal_id)
             rows = conn.execute(
                 """
@@ -1423,7 +1461,7 @@ class PostgresStore:
         alert_id: UUID | str, expected_version: int, new_status: str, rationale: str,
     ) -> dict[str, Any] | None:
         try:
-            with self.pool.connection() as conn, conn.transaction():
+            with self._transaction() as conn:
                 self._set_tenant_context(conn, tenant_id, actor_subject)
                 row = conn.execute(
                     """
@@ -1449,7 +1487,7 @@ class PostgresStore:
         incident_id: UUID | str, application_id: UUID | str, alert_id: UUID | str | None,
         severity: str, title: str, description: str, assigned_to: str | None,
     ) -> dict[str, Any]:
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, actor_subject)
             row = conn.execute(
                 """
@@ -1490,7 +1528,7 @@ class PostgresStore:
             clauses.append("alert_id = %s")
             params.append(UUID(str(alert_id)))
         params.append(limit)
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, principal_id)
             rows = conn.execute(
                 f"""
@@ -1509,7 +1547,7 @@ class PostgresStore:
     def get_security_incident(
         self, tenant_id: str, principal_id: str, incident_id: UUID | str
     ) -> dict[str, Any] | None:
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, principal_id)
             row = conn.execute(
                 """
@@ -1528,7 +1566,7 @@ class PostgresStore:
     ) -> list[dict[str, Any]]:
         if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 250:
             raise ValueError("security incident history limit must be between 1 and 250")
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, principal_id)
             rows = conn.execute(
                 """
@@ -1549,7 +1587,7 @@ class PostgresStore:
         assigned_to: str | None, resolution_summary: str | None, rationale: str,
     ) -> dict[str, Any] | None:
         try:
-            with self.pool.connection() as conn, conn.transaction():
+            with self._transaction() as conn:
                 self._set_tenant_context(conn, tenant_id, actor_subject)
                 row = conn.execute(
                     """
@@ -1575,7 +1613,7 @@ class PostgresStore:
         incident_id: UUID | str, expected_version: int, rationale: str,
     ) -> dict[str, Any] | None:
         try:
-            with self.pool.connection() as conn, conn.transaction():
+            with self._transaction() as conn:
                 self._set_tenant_context(conn, tenant_id, actor_subject)
                 row = conn.execute(
                     """
@@ -1611,7 +1649,7 @@ class PostgresStore:
         incident_statuses = ("open", "investigating", "contained", "resolved", "closed")
         severities = ("low", "medium", "high", "critical")
 
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             conn.execute(
                 "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
             )
@@ -1978,7 +2016,7 @@ class PostgresStore:
     ) -> PermitRecord:
         permit_id = uuid4()
         expires_at = datetime.now(UTC) + timedelta(seconds=ttl_seconds)
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
                 self._set_tenant_context(conn, tenant_id, principal_id)
                 if workload_application_id is not None:
                     application = conn.execute(
@@ -2028,7 +2066,7 @@ class PostgresStore:
     def get_permit(
         self, permit_id: UUID | str, tenant_id: str, principal_id: str
     ) -> PermitRecord | None:
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, principal_id)
             row = conn.execute(
                 """
@@ -2043,7 +2081,7 @@ class PostgresStore:
         self, permit_id: UUID | str, tenant_id: str, principal_id: str, reason: str,
         request_id: str | None,
     ) -> None:
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
                 self._set_tenant_context(conn, tenant_id, principal_id)
                 row = conn.execute(
                     """
@@ -2072,7 +2110,7 @@ class PostgresStore:
     ) -> None:
         if tenant_id is None or principal_id is None:
             raise StoreError("tenant-scoped audit events require tenant and principal IDs")
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
                 self._set_tenant_context(conn, tenant_id, principal_id)
                 self._audit(
                     conn, event_type=event_type, tenant_id=tenant_id, principal_id=principal_id,
@@ -2098,7 +2136,7 @@ class PostgresStore:
             "arguments_digest": arguments_digest, "context_digest": context_digest,
             "policy_revision": policy_revision,
         })
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
                 self._set_tenant_context(conn, tenant_id, principal_id)
                 workload_mismatch = None
                 workload_application_id: UUID | None = None
@@ -2371,7 +2409,7 @@ class PostgresStore:
         if result is not None:
             json.dumps(result, allow_nan=False)
         execution_uuid = UUID(str(execution_id))
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
                 self._set_tenant_context(conn, tenant_id, principal_id)
                 conn.execute(
                     """
@@ -2396,7 +2434,7 @@ class PostgresStore:
         workload_subject: str | None = None,
     ) -> dict[str, Any] | None:
         """Return status metadata only; result data is retrievable only via the authorized idempotent retry."""
-        with self.pool.connection() as conn, conn.transaction():
+        with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, principal_id)
             if workload_subject is not None:
                 registered = conn.execute(

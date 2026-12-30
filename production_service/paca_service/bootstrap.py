@@ -15,6 +15,8 @@ from .app import create_app
 from .auth import JWTAuthenticator
 from .config import Settings
 from .database_tls import database_url_with_sslrootcert
+from .gateway_ha import GatewayHA
+from .gateway_host import verify_gateway_host
 from .invoice_binding import INFERENCE_POLICY, invoice_binding
 from .opa import OPAClient
 from .registry_retrieval import RegistryRetrievalAdapter
@@ -37,10 +39,16 @@ if invoice_binding() is not None and not (
     settings.enforce_ai_application_registry and settings.enforce_enterprise_policy
 ):
     raise RuntimeError("invoice binding requires registry and enterprise policy enforcement")
+gateway_ha = GatewayHA.from_env()
+if gateway_ha is not None:
+    verify_gateway_host()
+    if settings.file_root or not (settings.enforce_ai_application_registry and settings.enforce_enterprise_policy):
+        raise RuntimeError("gateway_ha_requires_registry_policy_and_no_host_local_file_adapter")
 store = PostgresStore(
     database_url_with_sslrootcert(settings.database_url, settings.database_sslrootcert_pem),
     settings.tenant_context_hmac_key,
     settings.tenant_context_key_id,
+    gateway_ha=gateway_ha,
 )
 opa_token_provider = (
     ClientCredentialsTokenProvider(

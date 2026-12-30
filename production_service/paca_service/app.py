@@ -2411,6 +2411,10 @@ def create_app(
             # access token that expired while the request was being evaluated.
             if token_expired(principal):
                 raise EffectRejected("access_token_expired_before_dispatch")
+            if getattr(store, "gateway_ha", None) is not None:
+                store.confirm_dispatch(claim.execution_id, principal.tenant_id, principal.subject)
+                if token_expired(principal):
+                    raise EffectRejected("access_token_expired_before_dispatch")
             result = adapter.execute(effect_request)
         except EffectRejected as exc:
             try:

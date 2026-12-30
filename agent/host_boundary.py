@@ -40,6 +40,24 @@ def verify_linux_boundary():
         _require(len(root) == 1 and "ro" in root[0], "host_rootfs_not_read_only")
     except (OSError, KeyError, ValueError, IndexError):
         raise HostBoundaryError("host_kernel_controls_unverifiable") from None
+    # Isolated internal bridge profiles must not install a usable default
+    # route. This is a kernel-level defence in depth, not a peer firewall.
+    try:
+        ipv4 = Path("/proc/net/route").read_text().splitlines()[1:]
+        for line in ipv4:
+            fields = line.split()
+            flags = int(fields[3], 16)
+            _require(not (fields[1] == "00000000" and fields[7] == "00000000"
+                          and flags & 1 and not flags & 0x200), "host_ipv4_default_route")
+        ipv6 = Path("/proc/net/ipv6_route")
+        if ipv6.exists():
+            for line in ipv6.read_text().splitlines():
+                fields = line.split()
+                flags = int(fields[8], 16)
+                _require(not (fields[0] == "0" * 32 and fields[1] == "00"
+                              and flags & 1 and not flags & 0x200), "host_ipv6_default_route")
+    except (OSError, ValueError, IndexError):
+        raise HostBoundaryError("host_routes_unverifiable") from None
     for name in ("/var/run/docker.sock", "/run/docker.sock", "/run/containerd/containerd.sock",
                  "/run/crio/crio.sock", "/var/run/crio/crio.sock"):
         _require(not Path(name).exists(), "host_runtime_socket_present")
@@ -118,7 +136,10 @@ def verify_docker_boundary(container, networks, policy):
                      "PACA_MIGRATOR_DATABASE_URL", "PACA_BACKUP_DATABASE_URL",
                      "PACA_TEST_ADMIN_DATABASE_URL", "PACA_BACKUP_PROVISION_URL",
                      "PACA_MIGRATOR_ONETIME_VERIFIER", "PACA_OPA_BEARER_TOKEN",
-                     "PACA_CHECKPOINT_ANCHOR_OWNER_URL"}
+                     "PACA_CHECKPOINT_ANCHOR_OWNER_URL", "PACA_GATEWAY_HA_CONFIG_FILE",
+                     "PACA_GATEWAY_HA_CLUSTER_ID", "PACA_GATEWAY_HA_TIMELINE",
+                     "PACA_GATEWAY_HA_ENABLED", "LD_PRELOAD", "LD_LIBRARY_PATH",
+                     "PYTHONSTARTUP", "PYTHONINSPECT", "PYTHONHOME", "PYTHONUSERBASE"}
     _require(not (set(actual_env) & forbidden_env), "host_privileged_environment")
     approved = policy["mounts"]
     _require(type(approved) is list, "host_mount_policy_invalid")

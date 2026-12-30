@@ -1,0 +1,94 @@
+# Optional gateway HA and cross-component failover
+
+This source-level implementation is an opt-in profile, not a deployed HA
+cluster, a benchmark, or a claim of zero data loss. The affordable single-node
+prototype retains its existing configuration. No migration or failover may
+be attempted against that prototype until separately authorized.
+
+## Trust and deployment
+
+* Use a dedicated gateway PostgreSQL cluster (different system identifier
+  from the agent state/ledger and freshness witness clusters). A separately
+  administered Patroni/etcd authority controls promotion. Require a quorum,
+  independent failure domains, strict synchronous mode, timeline checks,
+  no DCS failsafe or manual/forced promotion, and required watchdog/STONITH
+  fencing on every candidate. The gateway does not promote nodes.
+* Use the same bounded TLS-authenticated, linearizable DCS evidence protocol
+  as the agent witness. The two independently packaged Python distributions
+  carry byte-identical authority modules; the deferred CI drift test prevents
+  accidental divergent changes. The gateway's DCS credentials are read-only
+  for its own exact prefix, never available to the agent or effect backend.
+* After taking and verifying a backup, apply the normal schema/runtime grants
+  as the migration owner, then explicitly apply
+  `production_service/ops/enable_gateway_ha.sql` as a trusted PostgreSQL
+  administrator. It provisions only a fixed 128-slot WAL barrier, a narrow
+  SECURITY DEFINER entry point, cluster identity introspection, and removes
+  CREATE/TEMP privileges in the dedicated database. Do not apply on Railway
+  or to a database shared with other applications without separate approval.
+  Maintenance, audit export, backup, restoration and migration roles have
+  independent credentials; run them through an operator-controlled current
+  primary and reconcile their evidence. The API HA code does not manage those
+  privileged jobs or replicate external object storage.
+* Set `PACA_GATEWAY_HA_ENABLED=true`, `PACA_GATEWAY_HA_CLUSTER_ID` (actual
+  PostgreSQL system identifier), `PACA_GATEWAY_HA_TIMELINE` (trusted initial
+  hexadecimal timeline floor), and `PACA_GATEWAY_HA_CONFIG_FILE` (absolute
+  protected JSON path; same schema as the Patroni config in WITNESS_FAILOVER.md).
+  Pin a verify-full DSN with explicit database, paca_runtime identity and CA.
+  The gateway will reject weak TLS, foreign cluster, wrong backend/role,
+  primary mismatch, non-durable settings, insufficient barriers, and partial
+  HA configuration. Reconcile floor and DCS evidence offline before any
+  controlled restore or major upgrade. Do not solve an outage by disabling HA.
+* Use root-owned immutable images and run gateway and application host as
+  non-root, all capability sets empty, no-new-privileges, seccomp, read-only
+  rootfs, bounded resources, no container-runtime sockets. Gateway needs only
+  explicitly allowed ingress/egress to authenticated identity, policy, primary
+  database, read-only DCS, and its narrowly scoped effect targets. Host-local
+  mutable file adapters are forbidden in HA. Replicas need identical pinned
+  identity, OPA policy revision, registry/inventory, immutable documents,
+  encryption/context keys and adapter configuration. Separate secret stores
+  and routes for agent state/ledger, witness, gateway and downstream systems.
+* Keep agent network isolated; use owner-managed network/firewall rules
+  independent of the application. The agent startup guard now refuses usable
+  default IPv4/IPv6 routes in its isolated profile. Restrict access to exact
+  approved peers; a missing default route alone does not prevent access to
+  connected networks, DNS relays, malicious peers or host misconfiguration.
+  Configure external load balancing to use /readyz/enforcement and fail closed
+  when no healthy gateway or correctly revised OPA replica is available.
+
+## Transaction and dispatch semantics
+
+All normal gateway store operations use the same transaction gate when HA is
+enabled, including readiness, tenant context, DPoP replay, permits, execution
+claims, policy and governance transitions, and audit records. The gate checks
+the exact SQL backend against the DCS leader, sets remote_apply, writes a
+bounded sharded WAL barrier even for otherwise read-only transactions, and
+checks the same backend and leadership epoch before and after commit. This avoids
+returning previously visible but ambiguously acknowledged data without a
+fresh replication acknowledgement. Only connection establishment may be
+retried. No caller operation, claim or effect is automatically retried after
+it has been admitted. Failed/unknown outcomes require reconciliation.
+
+The original durable claim must still be executing on the authoritative
+gateway primary with an unexpired permit immediately before dispatch; a lost or ambiguous claim is
+not executable. Agent ledger and checkpoint witnesses remain independent of
+gateway election. Reconnection does not mint a new execution key or permit
+for an ambiguous dispatch. A new caller may retrieve an authorized replay
+using the same permit/idempotency pair, not redispatch the effect. The gateway
+and agent do not run a cross-cluster distributed transaction: external
+adapters remain subject to their own idempotency/fencing requirements.
+A failover between the last check and an external effect is still possible;
+end-to-end exactly-once effects require a downstream contract. Never claim
+that PostgreSQL HA alone is cryptographic rollback protection against
+restoring or compromising the entire gateway cluster and its DCS.
+
+## Deferred acceptance criteria
+
+Run once after implementation is frozen: isolated real PostgreSQL/Patroni/etcd
+test topology (including required fencing), primary loss during each
+transaction/dispatch phase, quorum loss, stale leader and TLS/role mismatch,
+ambiguous synchronous commit, replay/duplicate-effect prevention, restore
+and audit/backup consistency; verify host network and mount boundaries from
+the actual workload, and measure p50/p95/p99 latency, throughput, contention,
+recovery time, and recovery-point evidence. Fail closed where the authority or
+synchronous replica is unavailable. This deliberately spends replication and
+DCS latency on security; no performance result is asserted before measurement.
