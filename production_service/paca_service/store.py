@@ -28,6 +28,10 @@ class StoreError(RuntimeError):
     """Database operation failed; callers must fail closed."""
 
 
+class TenantAdmissionError(RuntimeError):
+    """A trusted, replica-wide tenant budget is exhausted or busy."""
+
+
 class ApplicationTransitionError(ValueError):
     """The requested AI application lifecycle transition is not permitted."""
 
@@ -114,6 +118,9 @@ class PostgresStore:
         tenant_context_key_id: str = "v1",
         pool: ConnectionPool | None = None,
         gateway_ha: GatewayHA | None = None,
+        tenant_execution_limit: int = 0,
+        tenant_permit_rate: int = 0,
+        reporting_pool_size: int = 0,
     ) -> None:
         if (
             not isinstance(tenant_context_hmac_key, bytes)
@@ -137,24 +144,43 @@ class PostgresStore:
             open=False,
         )
         self._owns_pool = pool is None
+        if (any(type(value) is not int or not 0 <= value <= maximum
+                for value, maximum in ((tenant_execution_limit, 10000),
+                                       (tenant_permit_rate, 100000), (reporting_pool_size, 8)))
+                or (pool is not None and reporting_pool_size)):
+            raise StoreError("invalid_gateway_capacity_settings")
+        self.tenant_execution_limit = tenant_execution_limit
+        self.tenant_permit_rate = tenant_permit_rate
+        self.reporting_pool = None
+        if reporting_pool_size:
+            self.reporting_pool = (gateway_ha.pool(database_url, max_size=reporting_pool_size)
+                                   if gateway_ha is not None else ConnectionPool(
+                conninfo=database_url, min_size=0, max_size=reporting_pool_size,
+                max_waiting=8, timeout=3, kwargs={"row_factory": dict_row}, open=False,
+            ))
 
     def open(self) -> None:
         self.pool.open(wait=True)
+        if self.reporting_pool is not None:
+            self.reporting_pool.open(wait=True)
 
     def close(self) -> None:
+        if self.reporting_pool is not None:
+            self.reporting_pool.close()
         if self._owns_pool:
             self.pool.close()
         if self.gateway_ha is not None:
             self.gateway_ha.authority.close()
 
     @contextmanager
-    def _transaction(self, *, rollback_only=False, repeatable_read=False):
+    def _transaction(self, *, rollback_only=False, repeatable_read=False, reporting=False):
         started = perf_counter()
         outcome = "failed"
         profile = "ha" if self.gateway_ha is not None else "local"
+        pool = self.reporting_pool if reporting and self.reporting_pool is not None else self.pool
         try:
             if self.gateway_ha is None:
-                with self.pool.connection() as conn:
+                with pool.connection() as conn:
                     transaction = conn.transaction(force_rollback=True) if rollback_only else conn.transaction()
                     with transaction:
                         if repeatable_read:
@@ -162,7 +188,7 @@ class PostgresStore:
                         yield conn
             else:
                 try:
-                    with self.gateway_ha.transaction(self.pool, rollback_only=rollback_only,
+                    with self.gateway_ha.transaction(pool, rollback_only=rollback_only,
                                                      repeatable_read=repeatable_read) as conn:
                         yield conn
                 except (GatewayHAError, psycopg.OperationalError, PoolTimeout):
@@ -1370,7 +1396,7 @@ class PostgresStore:
             clauses.append("event_id < %s")
             params.append(before_event_id)
         params.append(limit)
-        with self._transaction() as conn:
+        with self._transaction(reporting=True) as conn:
             self._set_tenant_context(conn, tenant_id, principal_id)
             rows = conn.execute(
                 f"""
@@ -1399,7 +1425,7 @@ class PostgresStore:
         ids = list(dict.fromkeys(event_ids))
         if not ids:
             return []
-        with self._transaction() as conn:
+        with self._transaction(reporting=True) as conn:
             self._set_tenant_context(conn, tenant_id, principal_id)
             rows = conn.execute(
                 """SELECT event_id, occurred_at, event_type, action,
@@ -1687,7 +1713,7 @@ class PostgresStore:
         incident_statuses = ("open", "investigating", "contained", "resolved", "closed")
         severities = ("low", "medium", "high", "critical")
 
-        with self._transaction(repeatable_read=True) as conn:
+        with self._transaction(repeatable_read=True, reporting=True) as conn:
             self._set_tenant_context(conn, tenant_id, principal_id)
 
             application_counts = conn.execute(
@@ -2034,6 +2060,42 @@ class PostgresStore:
             "limit_per_category": limit,
         }
 
+    def _tenant_budget(self, conn, tenant_id, lane, limit):
+        """Serialize admission across gateway replicas on the authoritative primary.
+
+        The bounded count uses tenant RLS and the existing durable state. No new
+        lease can be created by a replay. Contended or invalid locks fail closed.
+        """
+        if not limit:
+            return None
+        guard = conn.execute(
+            """SELECT pg_try_advisory_xact_lock(pg_catalog.hashtextextended(%s,0)) AS acquired,
+                      current_setting('transaction_isolation') AS isolation,
+                      public.paca_current_tenant_id() AS tenant""",
+            (f"paca:tenant-admission:{lane}:{tenant_id}",),
+        ).fetchone()
+        if (not guard or guard["acquired"] is not True or guard["isolation"] != "read committed"
+                or guard["tenant"] != tenant_id):
+            return "tenant_budget_busy"
+        if lane == "permit":
+            query = """SELECT count(*) AS used FROM (
+                SELECT 1 FROM public.authz_permits WHERE tenant_id=%s
+                AND created_at >= clock_timestamp()-interval '60 seconds' LIMIT %s
+            ) AS bounded"""
+        elif lane == "execution":
+            query = """SELECT count(*) AS used FROM (
+                SELECT 1 FROM public.authz_executions WHERE tenant_id=%s
+                AND status='executing' LIMIT %s
+            ) AS bounded"""
+        else:
+            raise StoreError("invalid_tenant_budget_lane")
+        row = conn.execute(query, (tenant_id, limit)).fetchone()
+        if row is None or type(row["used"]) is not int:
+            raise StoreError("tenant_budget_unavailable")
+        if row["used"] >= limit:
+            return "tenant_permit_rate_limit" if lane == "permit" else "tenant_execution_limit"
+        return None
+
     def issue_permit(
         self,
         *,
@@ -2070,6 +2132,9 @@ class PostgresStore:
                             "revoked": "workload_revoked",
                         }.get(application["status"], "workload_not_approved")
                         raise WorkloadApprovalError(reason)
+                capacity = self._tenant_budget(conn, tenant_id, "permit", self.tenant_permit_rate)
+                if capacity:
+                    raise TenantAdmissionError(capacity)
                 conn.execute(
                     """
                     INSERT INTO authz_permits
@@ -2156,6 +2221,26 @@ class PostgresStore:
                     decision_id=decision_id, arguments_digest=arguments_digest,
                     context_digest=context_digest, details=details,
                 )
+
+    def record_protection_audits(self, events):
+        """Commit up to two post-effect DLP observations in one transaction."""
+        if type(events) is not list or not 1 <= len(events) <= 2:
+            raise StoreError("invalid_protection_audit_batch")
+        first = events[0]
+        required = {"event_type", "tenant_id", "principal_id", "request_id",
+                    "action", "resource_id", "reason_code", "details"}
+        if any(type(event) is not dict or set(event) != required
+               or event["event_type"] != "data_protection_evaluated"
+               or any(event[key] != first[key] for key in
+                      ("tenant_id", "principal_id", "request_id", "action", "resource_id"))
+               for event in events):
+            raise StoreError("invalid_protection_audit_batch")
+        if not first["tenant_id"] or not first["principal_id"]:
+            raise StoreError("tenant_scoped_audit_required")
+        with self._transaction() as conn:
+            self._set_tenant_context(conn, first["tenant_id"], first["principal_id"])
+            for event in events:
+                self._audit(conn, **event)
 
     def claim_execution(
         self, *, permit_id: UUID | str, tenant_id: str, principal_id: str,
@@ -2384,6 +2469,9 @@ class PostgresStore:
                             )
                             return ClaimResult("rejected", reason="daily_execution_limit")
 
+                capacity = self._tenant_budget(conn, tenant_id, "execution", self.tenant_execution_limit)
+                if capacity:
+                    return ClaimResult("rejected", reason=capacity)
                 execution_id = uuid4()
                 inserted = conn.execute(
                     """

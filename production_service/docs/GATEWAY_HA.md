@@ -135,3 +135,74 @@ instead of repeatedly scanning the entire thread for each item. Full manifest
 verification and its existing retention limits are retained: incremental
 cryptographic trees and authenticated pruning require a separate versioned
 format/migration and adversarial evidence, not an unverified digest shortcut.
+
+
+## Load isolation and downstream write contracts
+
+The gateway boot path defaults to 8 simultaneous executing claims per tenant,
+120 new permits per rolling minute per tenant, and two reporting connections
+per process. Configure `PACA_DISTRIBUTED_TENANT_EXECUTION_LIMIT`,
+`PACA_DISTRIBUTED_TENANT_PERMIT_RATE` and `PACA_REPORTING_POOL_SIZE` identically
+across replicas. Admission uses bounded indexed queries and transaction-scoped
+tenant/lane advisory locks at READ COMMITTED on the authoritative primary.
+Contention and exhausted budgets return 429; retry with bounded jitter, never
+retry an uncertain effect. This counts executing gateway claims, not external
+effects already classified unknown. It is not a global tenant cost governor.
+Reporting reads use a separate small pool on the same primary, not a potentially
+stale replica. Size database and process limits for all replicas (12 enforcement
+plus the reporting pool per worker); reserve administrative headroom.
+
+For configured mutating HTTP routes, gateway HA requires a dedicated 32-byte
+hex `PACA_API_EFFECT_KEY_HEX` shared only with the fixed upstream. The same
+contract is optional outside HA for compatibility. The gateway sends a
+versioned, short-lived HMAC-authenticated envelope bound to the execution UUID,
+tenant, action, resource, method, raw path and canonical arguments digest.
+The receiver checks the envelope against actual request data and returns
+`X-PACA-Effect-Receipt` bound to that envelope, HTTP status and exact body.
+Missing, invalid or inaccessible receipts and every non-2xx response in contract
+mode are unknown outcomes, not automatic retry signals. GET must remain
+semantically read-only. Keep normal service authentication and TLS; the HMAC
+complements, not replaces, them. Do not expose the key to an agent host.
+
+`paca_service.effect_receiver.execute_local_effect` and
+`ops/effect_receiver_schema.sql` are the reference for a downstream whose
+effect and receipt are both in one PostgreSQL transaction. Bind the handler to
+its exact authorized route and resource, enforce tenant isolation and use a
+dedicated owner-separated receiver role. Never call a network service, commit,
+or use another connection inside the handler. Verify the authenticated raw
+request; use the exact committed response bytes, disable response transforms,
+and reject duplicate security headers. Receipts must remain durable for the
+entire possible replay/reconciliation horizon. Receipts contain response data;
+apply upstream encryption/retention and access controls for that data. The
+reference is not installed into arbitrary third-party services and cannot
+guarantee exactly-once external I/O. Production failover also needs downstream
+storage with proven fencing and durability; do not enable a mutating route
+until the receiver contract and crash behavior have been independently exercised.
+
+## Checkpoint history retention
+
+Runtime checkpoint keys and manifests remain v1 compatible. Each mutation
+begins with independent full header/ciphertext-digest verification; normal typed
+writes now verify changed rows via RETURNING, update the in-memory manifest and
+avoid a redundant second full cipher scan. This is still linear in retained
+history and is not a persistent authenticated tree.
+
+For only linear root checkpoint histories, `python -m agent.checkpoint_retention`
+provides explicit offline planning (`--plan OPAQUE_SCOPE --keep N`) and
+applying a privately saved plan (`--apply FILE`). Both require
+`--confirm-writers-stopped-and-effects-reconciled`. Quiesce *all* writers,
+review the exact anchor generation/digest and export the plan with restrictive
+permissions. Provision `paca_checkpoint_retention` separately with the same
+necessary SELECT/INSERT/UPDATE and observation privileges as the state runtime
+role, but no direct DELETE, and apply the optional owner migration
+`agent/ops/checkpoint_retention.sql`. Supply its distinct
+`PACA_CHECKPOINT_RETENTION_DATABASE_URL`; for HA set the offline
+`PACA_DATA_STATE_ROLE` to that role. No permissions or secrets are added to the
+agent runtime. Back up and verify recovery evidence before pruning. A stale plan,
+nonlinear/subgraph/orphan history, unexpected row change, or uncertain commit
+fails closed. Retain at least two checkpoints; prune complete old checkpoint
+groups, re-root the retained boundary, and independently advance the witness.
+Never use pruning to resolve an uncertain operation or to delete the effect
+ledger. Historical IDs before the retained boundary are not valid write targets.
+The plan cannot establish whether an application still needs old history;
+operator review is mandatory. No automatic janitor or additional service.

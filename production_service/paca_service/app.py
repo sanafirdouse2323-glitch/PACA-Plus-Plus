@@ -115,6 +115,7 @@ from .store import (
     RiskUpdateError,
     RiskVersionConflict,
     WorkloadApprovalError,
+    TenantAdmissionError,
 )
 from .telemetry import RequestObservabilityMiddleware
 from .tenant_directory_routes import create_tenant_directory_router
@@ -411,6 +412,7 @@ def create_app(
         *,
         channel: Literal["input", "output"],
         value: Any,
+        audit_events: list[dict[str, Any]] | None = None,
     ) -> Any | None:
         policy = context.get("enterprise_policy")
         if policy is None:
@@ -440,7 +442,7 @@ def create_app(
             "definition_digest": calculated_digest,
             **summary,
         }
-        record_audit_or_503(
+        event = dict(
             event_type="data_protection_evaluated",
             tenant_id=principal.tenant_id,
             principal_id=principal.subject,
@@ -450,6 +452,10 @@ def create_app(
             reason_code=result.reason,
             details=details,
         )
+        if audit_events is None:
+            record_audit_or_503(**event)
+        else:
+            audit_events.append(event)
         if channel == "input":
             context["data_protection"] = {
                 "policy_id": str(policy.get("policy_id", "")),
@@ -472,7 +478,28 @@ def create_app(
     ) -> Any | None:
         """Authorize disclosure again after an effect, including cached results."""
 
+        audit_events: list[dict[str, Any]] = []
+
+        def flush_audits() -> None:
+            if not audit_events:
+                return
+            # Clear before attempting a durable write: an ambiguous commit is
+            # not retried. The caller withholds output on any failure.
+            events = audit_events.copy()
+            audit_events.clear()
+            try:
+                batch = getattr(store, "record_protection_audits", None)
+                if callable(batch):
+                    batch(events)
+                else:
+                    for event in events:
+                        store.record_audit(**event)
+            except Exception as exc:
+                logger.error("durable protection audit batch unavailable")
+                raise HTTPException(status_code=503, detail={"code": "audit_store_unavailable"}) from exc
+
         def withhold(reason: str) -> NoReturn:
+            flush_audits()
             record_audit_or_503(
                 event_type="execution_output_withheld",
                 tenant_id=principal.tenant_id,
@@ -484,74 +511,78 @@ def create_app(
             )
             raise HTTPException(status_code=403, detail={"code": "workload_output_withheld"})
 
-        if token_expired(principal):
-            withhold("output_access_token_expired")
-
         try:
-            latest = context_provider.build(
-                principal, operation.action, operation.resource_id, operation.arguments
-            )
-            latest_boundary = canonical_digest({
-                "principal": latest["principal"],
-                "resource": latest["resource"],
-                "workload": latest.get("workload"),
-            })
-        except (WorkloadNotApproved, ResourceNotFound):
-            withhold("output_authorization_context_changed")
-        except PolicyNotAssigned as exc:
-            # A missing policy is an unavailable protection dependency; a
-            # specifically mismatched invoice binding must not release output.
-            if exc.reason_code == "invoice_policy_mismatch":
+            if token_expired(principal):
+                withhold("output_access_token_expired")
+
+            try:
+                latest = context_provider.build(
+                    principal, operation.action, operation.resource_id, operation.arguments
+                )
+                latest_boundary = canonical_digest({
+                    "principal": latest["principal"],
+                    "resource": latest["resource"],
+                    "workload": latest.get("workload"),
+                })
+            except (WorkloadNotApproved, ResourceNotFound):
+                withhold("output_authorization_context_changed")
+            except PolicyNotAssigned as exc:
+                # A missing policy is an unavailable protection dependency; a
+                # specifically mismatched invoice binding must not release output.
+                if exc.reason_code == "invoice_policy_mismatch":
+                    withhold("invoice_policy_changed")
+                raise HTTPException(
+                    status_code=503, detail={"code": "data_protection_unavailable"}
+                ) from exc
+            except Exception as exc:
+                logger.error("current output authorization context unavailable")
+                raise HTTPException(
+                    status_code=503, detail={"code": "data_protection_unavailable"}
+                ) from exc
+
+            if latest_boundary != boundary_digest:
+                withhold("output_authorization_context_changed")
+            if context.get("enterprise_policy") is not None and latest.get("enterprise_policy") is None:
+                raise HTTPException(status_code=503, detail={"code": "data_protection_unavailable"})
+            if (
+                operation.action == "invoice.classify"
+                and latest.get("enterprise_policy") != context.get("enterprise_policy")
+            ):
                 withhold("invoice_policy_changed")
-            raise HTTPException(
-                status_code=503, detail={"code": "data_protection_unavailable"}
-            ) from exc
-        except Exception as exc:
-            logger.error("current output authorization context unavailable")
-            raise HTTPException(
-                status_code=503, detail={"code": "data_protection_unavailable"}
-            ) from exc
 
-        if latest_boundary != boundary_digest:
-            withhold("output_authorization_context_changed")
-        if context.get("enterprise_policy") is not None and latest.get("enterprise_policy") is None:
-            raise HTTPException(status_code=503, detail={"code": "data_protection_unavailable"})
-        if (
-            operation.action == "invoice.classify"
-            and latest.get("enterprise_policy") != context.get("enterprise_policy")
-        ):
-            withhold("invoice_policy_changed")
+            # Recompute the input policy as well as the output policy. Never send
+            # unredacted input to OPA, and withhold if current policy forbids the
+            # original operation even when the output itself contains no DLP match.
+            latest_input = inspect_policy_payload(
+                latest, operation, principal, rid, channel="input", value=operation.arguments, audit_events=audit_events
+            )
+            if latest_input is not None and latest_input.blocked:
+                withhold("output_input_policy_denied")
+            opa_input = dict(latest)
+            opa_input["arguments"] = (
+                latest_input.value if latest_input is not None else operation.arguments
+            )
+            if canonical_digest(opa_input["arguments"]) != effect_arguments_digest:
+                withhold("output_effect_arguments_changed")
+            latest_decision = evaluate_or_503(opa_input)
+            if not latest_decision.allowed:
+                withhold("output_policy_denied")
+            if latest_decision.policy_revision != policy_revision:
+                withhold("output_policy_revision_changed")
 
-        # Recompute the input policy as well as the output policy. Never send
-        # unredacted input to OPA, and withhold if current policy forbids the
-        # original operation even when the output itself contains no DLP match.
-        latest_input = inspect_policy_payload(
-            latest, operation, principal, rid, channel="input", value=operation.arguments
-        )
-        if latest_input is not None and latest_input.blocked:
-            withhold("output_input_policy_denied")
-        opa_input = dict(latest)
-        opa_input["arguments"] = (
-            latest_input.value if latest_input is not None else operation.arguments
-        )
-        if canonical_digest(opa_input["arguments"]) != effect_arguments_digest:
-            withhold("output_effect_arguments_changed")
-        latest_decision = evaluate_or_503(opa_input)
-        if not latest_decision.allowed:
-            withhold("output_policy_denied")
-        if latest_decision.policy_revision != policy_revision:
-            withhold("output_policy_revision_changed")
-
-        # Keep the caller's audit/receipt metadata aligned with the policy
-        # that actually governed disclosure, rather than the dispatch policy.
-        if latest.get("enterprise_policy") is not None:
-            context["enterprise_policy"] = latest["enterprise_policy"]
-        protected = inspect_policy_payload(
-            latest, operation, principal, rid, channel="output", value=value
-        )
-        if token_expired(principal):
-            withhold("output_access_token_expired")
-        return protected
+            # Keep the caller's audit/receipt metadata aligned with the policy
+            # that actually governed disclosure, rather than the dispatch policy.
+            if latest.get("enterprise_policy") is not None:
+                context["enterprise_policy"] = latest["enterprise_policy"]
+            protected = inspect_policy_payload(
+                latest, operation, principal, rid, channel="output", value=value, audit_events=audit_events
+            )
+            flush_audits()
+            if token_expired(principal):
+                withhold("output_access_token_expired")
+            return protected
+        finally:
+            flush_audits()
 
     @app.get("/healthz")
     def healthz() -> dict[str, str]:
@@ -2086,6 +2117,9 @@ def create_app(
                 request_id=rid,
                 workload_application_id=(context.get("workload") or {}).get("application_id"),
             )
+        except TenantAdmissionError as exc:
+            raise HTTPException(status_code=429, detail={"code": str(exc)},
+                                headers={"Retry-After": "1"}) from exc
         except WorkloadApprovalError as exc:
             record_audit_or_503(
                 event_type="workload_authorization_denied",
@@ -2398,7 +2432,8 @@ def create_app(
             )
         if claim.disposition == "conflict":
             raise HTTPException(status_code=409, detail={"code": claim.reason or "idempotency_conflict"})
-        if claim.reason in {"daily_execution_limit", "execution_budget_busy"}:
+        if claim.reason in {"daily_execution_limit", "execution_budget_busy", "tenant_budget_busy",
+                            "tenant_execution_limit"}:
             raise HTTPException(status_code=429, detail={"code": claim.reason})
         if claim.reason in {
             "workload_unregistered",

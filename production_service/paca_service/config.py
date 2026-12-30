@@ -272,6 +272,7 @@ class Settings:
     api_routes: dict[str, dict[str, Any]]
     api_bearer_token: str | None = field(repr=False)
     file_root: str | None
+    api_effect_key: bytes | None = field(default=None, repr=False)
     database_sslrootcert_pem: str = field(default="", repr=False)
     opa_tls_ca_pem: str | None = field(default=None, repr=False)
     opa_tls_client_cert_pem_b64: str | None = field(default=None, repr=False)
@@ -308,6 +309,9 @@ class Settings:
     admission_execution_limit: int = 24
     admission_control_limit: int = 8
     admission_tenant_limit: int = 8
+    distributed_tenant_execution_limit: int = 8
+    distributed_tenant_permit_rate: int = 120
+    reporting_pool_size: int = 2
     metrics_enabled: bool = False
     metrics_bearer_token: str | None = field(default=None, repr=False)
 
@@ -324,6 +328,9 @@ class Settings:
         execution_limit = _positive_int(env, "PACA_ADMISSION_EXECUTION_LIMIT", "24", 256)
         control_limit = _positive_int(env, "PACA_ADMISSION_CONTROL_LIMIT", "8", 256)
         tenant_limit = _positive_int(env, "PACA_ADMISSION_TENANT_LIMIT", str(min(8, execution_limit)), execution_limit)
+        distributed_execution_limit = _positive_int(env, "PACA_DISTRIBUTED_TENANT_EXECUTION_LIMIT", "8", 10000)
+        distributed_permit_rate = _positive_int(env, "PACA_DISTRIBUTED_TENANT_PERMIT_RATE", "120", 100000)
+        reporting_pool_size = _positive_int(env, "PACA_REPORTING_POOL_SIZE", "2", 8)
         metrics_enabled = _strict_bool(env, "PACA_METRICS_ENABLED", False)
         raw_metrics_token = env.get("PACA_METRICS_BEARER_TOKEN", "")
         metrics_token = raw_metrics_token or None
@@ -619,8 +626,16 @@ class Settings:
             env, "PACA_SECURITY_ANALYST_TIMEOUT_SECONDS", "8", 30
         )
         raw_evidence_key = env.get("PACA_EVIDENCE_ENCRYPTION_KEY_HEX", "").strip()
+        raw_effect_key = env.get("PACA_API_EFFECT_KEY_HEX", "").strip()
+        if raw_effect_key and (not routes or not re.fullmatch(r"[0-9a-fA-F]{64}", raw_effect_key)):
+            raise ConfigurationError("PACA_API_EFFECT_KEY_HEX requires API routes and 32 bytes of hexadecimal.")
         database_password = urlsplit(database_url).password
         decoded_database_password = unquote(database_password) if database_password else None
+        if raw_effect_key:
+            for value in (raw_context_key, raw_evidence_key, api_bearer_token, api_oauth_client_secret,
+                          opa_bearer_token, opa_oauth_client_secret, analyst_key, decoded_database_password):
+                if value and hmac.compare_digest(raw_effect_key.lower().encode("utf-8"), value.lower().encode("utf-8")):
+                    raise ConfigurationError("PACA_API_EFFECT_KEY_HEX must not reuse another credential.")
         if metrics_token is not None:
             protected_credentials = {
                 "PACA_TENANT_CONTEXT_HMAC_KEY": raw_context_key,
@@ -631,6 +646,7 @@ class Settings:
                 "PACA_SECURITY_ANALYST_API_KEY": analyst_key,
                 "PACA_DATABASE_URL password": decoded_database_password,
                 "PACA_EVIDENCE_ENCRYPTION_KEY_HEX": raw_evidence_key.lower() or None,
+                "PACA_API_EFFECT_KEY_HEX": raw_effect_key.lower() or None,
             }
             for protected_value in protected_credentials.values():
                 if protected_value and hmac.compare_digest(
@@ -641,7 +657,7 @@ class Settings:
                     )
             if re.fullmatch(r"[0-9a-fA-F]{64}", metrics_token):
                 normalized_token = metrics_token.lower().encode("ascii")
-                for hex_credential in (raw_context_key, raw_evidence_key):
+                for hex_credential in (raw_context_key, raw_evidence_key, raw_effect_key):
                     if hex_credential and hmac.compare_digest(
                         normalized_token, hex_credential.lower().encode("ascii")
                     ):
@@ -677,6 +693,7 @@ class Settings:
             api_base_url=base,
             api_routes=routes,
             api_bearer_token=api_bearer_token,
+            api_effect_key=bytes.fromhex(raw_effect_key) if raw_effect_key else None,
             file_root=env.get("PACA_FILE_ROOT", "").strip() or None,
             database_sslrootcert_pem=database_sslrootcert_pem,
             opa_tls_ca_pem=opa_tls_ca_pem,
@@ -713,6 +730,9 @@ class Settings:
             admission_execution_limit=execution_limit,
             admission_control_limit=control_limit,
             admission_tenant_limit=tenant_limit,
+            distributed_tenant_execution_limit=distributed_execution_limit,
+            distributed_tenant_permit_rate=distributed_permit_rate,
+            reporting_pool_size=reporting_pool_size,
             metrics_enabled=metrics_enabled,
             metrics_bearer_token=metrics_token,
         )

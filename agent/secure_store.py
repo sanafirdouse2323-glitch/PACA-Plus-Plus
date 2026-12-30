@@ -120,7 +120,7 @@ class SecureFrameworkStore(BaseStore):
             return []
         mutate = any(type(op) is PutOp for op, _, _ in prepared)
         results = []
-        with self.saver._verified(self.storage_scope, mutate=mutate) as (conn, rows, _generation):
+        with self.saver._verified(self.storage_scope, mutate=mutate, incremental=mutate) as (conn, rows, _generation):
             for op, key, value in prepared:
                 previous = self._decode_item(op, key, rows)
                 if type(op) is GetOp:
@@ -129,10 +129,10 @@ class SecureFrameworkStore(BaseStore):
                 now = datetime.now(timezone.utc).isoformat()
                 created = previous.created_at.isoformat() if previous else now
                 # Deletes are encrypted tombstones, not untracked removals.
-                rows.cache_write(key, self.saver._write(
+                self.saver._write(
                     conn, self.storage_scope, key,
-                    (op.namespace, op.key, value, created, now), overwrite=True,
-                ))
+                    (op.namespace, op.key, value, created, now), overwrite=True, rows=rows,
+                )
                 results.append(None)
         return results
 

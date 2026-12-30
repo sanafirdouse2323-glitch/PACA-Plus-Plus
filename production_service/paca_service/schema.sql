@@ -287,6 +287,8 @@ CREATE POLICY protected_resources_tenant_isolation ON protected_resources
 
 CREATE INDEX IF NOT EXISTS authz_permits_owner_idx
     ON authz_permits (tenant_id, principal_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS authz_permits_tenant_rate_idx
+    ON public.authz_permits (tenant_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS authz_permits_expiry_idx
     ON authz_permits (status, expires_at);
 
@@ -411,6 +413,8 @@ CREATE POLICY authz_executions_tenant_isolation ON public.authz_executions
     USING (tenant_id = public.paca_current_tenant_id())
     WITH CHECK (tenant_id = public.paca_current_tenant_id());
 
+CREATE INDEX IF NOT EXISTS authz_executions_tenant_active_idx
+    ON public.authz_executions (tenant_id) WHERE status='executing';
 CREATE INDEX IF NOT EXISTS authz_executions_recovery_idx
     ON authz_executions (status, started_at);
 

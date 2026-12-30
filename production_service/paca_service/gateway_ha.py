@@ -53,7 +53,7 @@ class GatewayHA:
         return cls(cluster_id=env[keys[0]], timeline_floor=env[keys[1]],
                    config_file=env[keys[2]])
 
-    def pool(self, dsn):
+    def pool(self, dsn, *, max_size=12):
         try:
             options = conninfo_to_dict(dsn)
             if (options.get("sslmode") != "verify-full" or not options.get("host")
@@ -66,7 +66,7 @@ class GatewayHA:
             self.database = options["dbname"]
         except (ValueError, TypeError, psycopg.Error):
             raise GatewayHAError("gateway_ha_dsn_identity_invalid") from None
-        return ConnectionPool(dsn, min_size=0, max_size=12, max_waiting=48,
+        return ConnectionPool(dsn, min_size=0, max_size=max_size, max_waiting=max_size * 4,
                               timeout=5, max_idle=60, open=False,
                               kwargs={"row_factory": dict_row, "autocommit": False,
                                       "connect_timeout": 5, "target_session_attrs": "read-write",

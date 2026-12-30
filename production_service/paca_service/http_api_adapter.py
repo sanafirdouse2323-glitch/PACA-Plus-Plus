@@ -8,6 +8,7 @@ from urllib.parse import quote, urlsplit
 import httpx
 
 from .adapter_base import EffectOutcomeUnknown, EffectRejected, EffectRequest, ExecutionAdapter
+from .effect_contract import sign_request, verify_receipt
 from .http_transport import (
     ResponseBodyError, decode_strict_json, isolate_client_session, read_identity_body, stateless_stream,
 )
@@ -38,6 +39,8 @@ class HttpAPIAdapter(ExecutionAdapter):
         client: httpx.Client | None = None,
         max_response_bytes: int = 1_000_000,
         token_provider: ClientCredentialsTokenProvider | None = None,
+        effect_key: bytes | None = None,
+        require_effect_contract: bool = False,
     ) -> None:
         parts = urlsplit(base_url)
         if parts.scheme not in {"http", "https"} or not parts.hostname:
@@ -74,6 +77,9 @@ class HttpAPIAdapter(ExecutionAdapter):
         self.bearer_token = bearer_token
         self.token_provider = token_provider
         self.max_response_bytes = max_response_bytes
+        if effect_key is not None and (not isinstance(effect_key, bytes) or len(effect_key) != 32):
+            raise ValueError("invalid_effect_contract_key")
+        self._effect_key = effect_key
         self._routes: dict[str, dict[str, Any]] = {}
         for action, raw in routes.items():
             if not self._ACTION_RE.fullmatch(action):
@@ -83,6 +89,8 @@ class HttpAPIAdapter(ExecutionAdapter):
             method = raw.get("method")
             path = raw.get("path")
             args_mode = raw.get("args_mode", "json" if method != "GET" else "query")
+            if require_effect_contract and method != "GET" and effect_key is None:
+                raise ValueError("gateway_ha_mutating_route_requires_effect_contract")
             if method not in self._METHODS:
                 raise ValueError(f"unsupported_upstream_method_for_{action}")
             if not isinstance(path, str) or not path.startswith("/") or path.startswith("//"):
@@ -167,10 +175,26 @@ class HttpAPIAdapter(ExecutionAdapter):
         elif route["args_mode"] == "query":
             kwargs["params"] = request.arguments
 
+        envelope = None
+        if self._effect_key is not None and route["method"] != "GET":
+            try:
+                envelope, signature = sign_request(
+                    self._effect_key, execution=request.execution_id,
+                    tenant=request.principal.tenant_id, action=request.action,
+                    resource=request.resource_id, method=route["method"],
+                    path=httpx.URL(url).raw_path.decode("ascii"),
+                    arguments=request.arguments if route["args_mode"] == "json" else None,
+                    token_expiry=request.principal.expires_at,
+                )
+            except (ValueError, TypeError, RecursionError) as exc:
+                raise EffectRejected("effect_contract_request_invalid") from exc
+            headers["X-PACA-Effect-Envelope"] = envelope
+            headers["X-PACA-Effect-Signature"] = signature
+
         try:
             with stateless_stream(self.client, route["method"], url, **kwargs) as response:
                 if not 200 <= response.status_code < 300:
-                    if response.status_code in route["effect_not_applied_statuses"]:
+                    if envelope is None and response.status_code in route["effect_not_applied_statuses"]:
                         raise EffectRejected(
                             "upstream_rejected_with_documented_no_effect_status",
                             status_code=response.status_code,
@@ -184,8 +208,16 @@ class HttpAPIAdapter(ExecutionAdapter):
                 try:
                     body = read_identity_body(response, self.max_response_bytes)
                 except ResponseBodyError as exc:
+                    if envelope is not None:
+                        raise EffectOutcomeUnknown("effect_receipt_body_unavailable") from exc
                     summary["response_body_omitted"] = str(exc)
                     return summary
+
+                if envelope is not None:
+                    signatures = response.headers.get_list("X-PACA-Effect-Receipt")
+                    if (len(signatures) != 1 or self._effect_key is None or
+                            not verify_receipt(self._effect_key, envelope, response.status_code, body, signatures[0])):
+                        raise EffectOutcomeUnknown("effect_commit_receipt_invalid")
 
                 if "application/json" in content_type:
                     try:

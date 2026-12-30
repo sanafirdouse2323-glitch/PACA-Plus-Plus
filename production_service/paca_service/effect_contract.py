@@ -1,0 +1,95 @@
+"""Versioned, short-lived effect requests and authenticated commit receipts.
+
+Provision an independent key per upstream over the existing authenticated TLS
+channel. The receiver must verify before performing any operation and commit
+its deduplication record atomically with the effect; HMAC by itself is not fencing.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import re
+import time
+from typing import Any
+from uuid import UUID
+
+MAX_ENVELOPE = 8192
+MAX_TTL = 30
+
+
+def _json(value: Any) -> bytes:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True,
+                      allow_nan=False).encode("ascii")
+
+
+def _mac(key: bytes, domain: bytes, payload: bytes) -> str:
+    if not isinstance(key, bytes) or len(key) != 32:
+        raise ValueError("invalid_effect_contract_key")
+    return hmac.new(key, domain + b"\x00" + payload, hashlib.sha256).hexdigest()
+
+
+def _digest(value: Any) -> str:
+    return hashlib.sha256(_json(value)).hexdigest()
+
+
+def _check_claims(claims: dict[str, Any], now: int) -> None:
+    if set(claims) != {"v", "execution", "tenant", "action", "resource", "method",
+                       "path", "arguments_sha256", "exp"} or type(claims["v"]) is not int or claims["v"] != 1:
+        raise ValueError("invalid_effect_envelope")
+    if (type(claims["exp"]) is not int or not now < claims["exp"] <= now + MAX_TTL
+            or claims["method"] not in {"POST", "PUT", "PATCH", "DELETE"}):
+        raise ValueError("expired_or_invalid_effect_envelope")
+    for name in ("execution", "tenant", "action", "resource", "path", "arguments_sha256"):
+        if not isinstance(claims[name], str) or not claims[name] or len(claims[name]) > 2048:
+            raise ValueError("invalid_effect_envelope_field")
+    if (str(UUID(claims["execution"])) != claims["execution"]
+            or not claims["path"].startswith("/") or "?" in claims["path"]
+            or not re.fullmatch(r"[0-9a-f]{64}", claims["arguments_sha256"])):
+        raise ValueError("invalid_effect_envelope_field")
+
+
+def sign_request(key: bytes, *, execution: str, tenant: str, action: str, resource: str,
+                 method: str, path: str, arguments: Any, token_expiry: int | None) -> tuple[str, str]:
+    now = int(time.time())
+    if type(token_expiry) is not int:
+        raise ValueError("effect_contract_requires_token_expiry")
+    claims = {"v": 1, "execution": execution, "tenant": tenant, "action": action,
+              "resource": resource, "method": method, "path": path,
+              "arguments_sha256": _digest(arguments), "exp": min(now + MAX_TTL, token_expiry)}
+    _check_claims(claims, now)
+    encoded = base64.urlsafe_b64encode(_json(claims)).decode("ascii")
+    if len(encoded) > MAX_ENVELOPE:
+        raise ValueError("effect_envelope_too_large")
+    return encoded, _mac(key, b"PACA/effect-request/v1", encoded.encode("ascii"))
+
+
+def verify_request(key: bytes, envelope: str, signature: str, *, method: str, path: str,
+                   arguments: Any, now: int | None = None) -> dict[str, Any]:
+    """Call on the receiver after bounded parsing of the actual HTTP request."""
+    if (not isinstance(envelope, str) or len(envelope) > MAX_ENVELOPE
+            or not re.fullmatch(r"[A-Za-z0-9_-]+={0,2}", envelope)
+            or not isinstance(signature, str) or not re.fullmatch(r"[0-9a-f]{64}", signature)
+            or not hmac.compare_digest(signature, _mac(key, b"PACA/effect-request/v1", envelope.encode("ascii")))):
+        raise ValueError("invalid_effect_signature")
+    raw = base64.urlsafe_b64decode(envelope)
+    claims = json.loads(raw)
+    if not isinstance(claims, dict) or _json(claims) != raw:
+        raise ValueError("invalid_effect_envelope")
+    _check_claims(claims, int(time.time()) if now is None else now)
+    if claims["method"] != method or claims["path"] != path or claims["arguments_sha256"] != _digest(arguments):
+        raise ValueError("effect_request_binding_mismatch")
+    return claims
+
+
+def receipt(key: bytes, envelope: str, status: int, body: bytes) -> str:
+    """Sign only after the deduplication record and local effect have committed."""
+    payload = _json({"request_sha256": hashlib.sha256(envelope.encode("ascii")).hexdigest(),
+                     "status": status, "body_sha256": hashlib.sha256(body).hexdigest()})
+    return _mac(key, b"PACA/effect-receipt/v1", payload)
+
+
+def verify_receipt(key: bytes, envelope: str, status: int, body: bytes, signature: str) -> bool:
+    return bool(isinstance(signature, str) and re.fullmatch(r"[0-9a-f]{64}", signature)
+                and hmac.compare_digest(signature, receipt(key, envelope, status, body)))

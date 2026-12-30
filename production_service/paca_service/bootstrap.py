@@ -49,6 +49,9 @@ store = PostgresStore(
     settings.tenant_context_hmac_key,
     settings.tenant_context_key_id,
     gateway_ha=gateway_ha,
+    tenant_execution_limit=settings.distributed_tenant_execution_limit,
+    tenant_permit_rate=settings.distributed_tenant_permit_rate,
+    reporting_pool_size=settings.reporting_pool_size,
 )
 opa_token_provider = (
     ClientCredentialsTokenProvider(
@@ -117,6 +120,8 @@ if settings.api_routes:
             settings.execution_timeout_seconds,
             bearer_token=settings.api_bearer_token,
             token_provider=api_token_provider,
+            effect_key=settings.api_effect_key,
+            require_effect_contract=gateway_ha is not None,
         )
     )
 

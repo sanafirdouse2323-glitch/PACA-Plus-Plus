@@ -70,6 +70,7 @@ class RecordIndex(dict):
         self.conn = conn
         self.scope = scope
         self.cache = {}
+        self.total_bytes = sum(record[1] for record in records.values())
         self.by_checkpoint = {}
         for key in records:
             self.by_checkpoint.setdefault(key[:2], set()).add(key)
@@ -103,8 +104,13 @@ class RecordIndex(dict):
             self._accept(tuple(row[:5]), row[5], row[6])
 
     def cache_write(self, key, payload):
-        self.by_checkpoint.setdefault(key[:2], set()).add(key)
         tag, blob = payload
+        prior = self.get(key)
+        size = self.total_bytes - (prior[1] if prior else 0) + len(blob)
+        if size > MAX_BYTES or (prior is None and len(self) >= MAX_RECORDS):
+            raise CheckpointIntegrityError("checkpoint_retention_budget_exceeded")
+        self.total_bytes = size
+        self.by_checkpoint.setdefault(key[:2], set()).add(key)
         self[key] = (tag, len(blob), hashlib.sha256(blob).digest())
         self.cache[key] = payload
 
@@ -210,12 +216,16 @@ class SecurePostgresSaver(BaseCheckpointSaver[str]):
         return RecordIndex(conn, thread, {tuple(row[:5]): (row[5], row[6], bytes(row[7])) for row in rows})
 
     @contextmanager
-    def _verified(self, thread: str, *, mutate: bool = False, importing: bool = False, precondition=None):
+    def _verified(self, thread: str, *, mutate: bool = False, importing: bool = False,
+                  precondition=None, incremental=False, expected_generation=None, expected_manifest=None):
         with self._anchor.session(thread) as anchor:
             anchor.create(thread, _EMPTY)
             generation, expected, migration_state, in_flight, _proposed = anchor.read(thread)
             if in_flight:
                 raise CheckpointIntegrityError("checkpoint_commit_reconciliation_required")
+            if ((expected_generation is not None and generation != expected_generation)
+                    or (expected_manifest is not None and expected != expected_manifest)):
+                raise CheckpointIntegrityError("checkpoint_retention_plan_stale")
             if migration_state == "pending" and not importing:
                 raise CheckpointIntegrityError("checkpoint_legacy_migration_required")
             if importing and migration_state != "pending":
@@ -227,6 +237,24 @@ class SecurePostgresSaver(BaseCheckpointSaver[str]):
                     state.execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
                     state.execute("SET LOCAL statement_timeout = '15s'")
                     self._anchor.check_state(state)
+                if incremental and mutate:
+                    # The typed write path accounts for every changed row. Hold
+                    # the table lock against trigger/rule DDL and reject schema
+                    # side effects before relying on individual RETURNING rows.
+                    state.execute(f"LOCK TABLE {_RECORDS} IN ROW EXCLUSIVE MODE")
+                    safe = state.execute(
+                        """SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_class
+                                   WHERE oid='public.paca_checkpoint_records'::regclass AND relkind='r')
+                               AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_inherits
+                                   WHERE inhparent='public.paca_checkpoint_records'::regclass
+                                      OR inhrelid='public.paca_checkpoint_records'::regclass)
+                               AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_trigger
+                                   WHERE tgrelid='public.paca_checkpoint_records'::regclass AND NOT tgisinternal)
+                               AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_rewrite
+                                   WHERE ev_class='public.paca_checkpoint_records'::regclass)"""
+                    ).fetchone()
+                    if safe != (True,):
+                        raise CheckpointIntegrityError("checkpoint_incremental_schema_unsafe")
                 previous = self._read_rows(state, thread)
                 if _manifest(previous) != expected:
                     raise CheckpointIntegrityError("checkpoint_anchor_mismatch")
@@ -243,7 +271,7 @@ class SecurePostgresSaver(BaseCheckpointSaver[str]):
                     anchor.commit()
                 yield state, previous, generation
                 if mutate:
-                    updated = _manifest(self._read_rows(state, thread))
+                    updated = _manifest(previous if incremental else self._read_rows(state, thread))
                     # Persist the proposed digest before the state commit.
                     # This permits a narrowly proven offline completion, not
                     # acceptance of an arbitrary post-crash snapshot.
@@ -260,19 +288,29 @@ class SecurePostgresSaver(BaseCheckpointSaver[str]):
                                        "imported" if importing else migration_state):
                     raise CheckpointIntegrityError("checkpoint_anchor_compare_and_swap_failed")
 
-    def _write(self, conn, thread: str, key: tuple, value: Any, *, overwrite: bool) -> tuple[str, bytes]:
+    def _write(self, conn, thread: str, key: tuple, value: Any, *, overwrite: bool,
+               rows: RecordIndex | None = None) -> tuple[str, bytes]:
         tag, blob = self.serde.seal(value, _binding(thread, key))
         if len(blob) > MAX_BYTES:
             raise CheckpointIntegrityError("checkpoint_record_too_large")
         conflict = ("DO UPDATE SET envelope_type = EXCLUDED.envelope_type, "
                     "ciphertext = EXCLUDED.ciphertext") if overwrite else "DO NOTHING"
-        conn.execute(
+        returned = conn.execute(
             f"""INSERT INTO {_RECORDS}
                 (thread_id, namespace, checkpoint_id, kind, task_id, idx, envelope_type, ciphertext)
                 VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
-                ON CONFLICT (thread_id,namespace,checkpoint_id,kind,task_id,idx) {conflict}""",
+                ON CONFLICT (thread_id,namespace,checkpoint_id,kind,task_id,idx) {conflict}
+                RETURNING envelope_type, octet_length(ciphertext), pg_catalog.sha256(ciphertext)""",
             (thread, *key, tag, blob),
-        )
+        ).fetchone()
+        if rows is not None:
+            if returned is None:
+                if overwrite or key not in rows:
+                    raise CheckpointIntegrityError("checkpoint_unverified_conflict")
+                return rows.payload(key)
+            if (returned[0], returned[1], bytes(returned[2])) != (tag, len(blob), hashlib.sha256(blob).digest()):
+                raise CheckpointIntegrityError("checkpoint_mutation_readback_mismatch")
+            rows.cache_write(key, (tag, blob))
         return tag, blob
 
     def _decode(self, thread: str, key: tuple, rows: dict) -> Any:
@@ -344,8 +382,8 @@ class SecurePostgresSaver(BaseCheckpointSaver[str]):
             elif parent != head or (head is not None and cid <= head):
                 raise CheckpointIntegrityError("checkpoint_stale_parent")
 
-        with self._verified(thread, mutate=True, precondition=verify_head) as (conn, _, _generation):
-            self._write(conn, thread, (ns, cid, "checkpoint", "", 0), data, overwrite=True)
+        with self._verified(thread, mutate=True, precondition=verify_head, incremental=True) as (conn, rows, _generation):
+            self._write(conn, thread, (ns, cid, "checkpoint", "", 0), data, overwrite=True, rows=rows)
         return _config(thread, ns, cid)
 
     def put_writes(self, config, writes: Sequence[tuple[str, Any]], task_id: str, task_path: str = ""):
@@ -353,10 +391,16 @@ class SecurePostgresSaver(BaseCheckpointSaver[str]):
         if cid is None or not task_id:
             raise CheckpointIntegrityError("checkpoint_write_coordinates_invalid")
         overwrite = all(channel in WRITES_IDX_MAP for channel, _ in writes)
-        with self._verified(thread, mutate=True) as (conn, _, _generation):
+        def verify_retained_floor(rows):
+            floor = min((key[1] for key in rows if key[0] == ns and key[2] == "checkpoint"), default=None)
+            if floor is not None and cid < floor:
+                raise CheckpointIntegrityError("checkpoint_write_below_retained_history")
+
+        with self._verified(thread, mutate=True, precondition=verify_retained_floor,
+                            incremental=True) as (conn, rows, _generation):
             for index, (channel, value) in enumerate(writes):
                 key = (ns, cid, "write", task_id, WRITES_IDX_MAP.get(channel, index))
-                self._write(conn, thread, key, (channel, value, task_path), overwrite=overwrite)
+                self._write(conn, thread, key, (channel, value, task_path), overwrite=overwrite, rows=rows)
 
     def get_next_version(self, current, channel):
         # Compatible with prior PostgreSQL string channel versions.
@@ -392,6 +436,79 @@ class SecurePostgresSaver(BaseCheckpointSaver[str]):
 
     def delete_thread(self, thread_id):
         raise CheckpointIntegrityError("checkpoint_retention_requires_controlled_migration")
+
+    def _retention_selection(self, thread, rows, keep):
+        if type(keep) is not int or not 2 <= keep <= MAX_RECORDS:
+            raise CheckpointIntegrityError("checkpoint_retention_keep_invalid")
+        # Only a simple, linear root graph is eligible. Subgraph metadata and
+        # orphan writes need framework-aware migration, not blind deletion.
+        if any(key[0] != "" for key in rows):
+            raise CheckpointIntegrityError("checkpoint_retention_subgraph_not_supported")
+        ids = sorted(key[1] for key in rows if key[2] == "checkpoint")
+        id_set = set(ids)
+        if not ids or len(id_set) != len(ids) or any(key[1] not in id_set for key in rows):
+            raise CheckpointIntegrityError("checkpoint_retention_orphan_or_empty_history")
+        previous = None
+        for cid in ids:
+            checkpoint, metadata, parent = self._decode(thread, ("", cid, "checkpoint", "", 0), rows)
+            if (checkpoint.get("id") != cid or parent != previous or
+                    not isinstance(metadata, dict) or metadata.get("parents")):
+                raise CheckpointIntegrityError("checkpoint_retention_non_linear_history")
+            previous = cid
+        removed = ids[:-keep]
+        return removed, ids[len(removed)]
+
+    def retention_plan(self, thread, keep):
+        _checkpoint_coordinates({"configurable": {"thread_id": thread}})
+        with self._verified(thread) as (_, rows, generation):
+            removed, first = self._retention_selection(thread, rows, keep)
+            removed_set = set(removed)
+            return {"scope": thread, "keep": keep, "generation": generation,
+                    "manifest": _manifest(rows), "remove_checkpoints": len(removed),
+                    "remove_records": sum(key[1] in removed_set for key in rows),
+                    "retained_boundary": first}
+
+    def prune_reviewed_history(self, plan):
+        """Offline maintenance only; never reset freshness or touch the effect ledger."""
+        if (type(plan) is not dict or set(plan) !=
+                {"scope", "keep", "generation", "manifest", "remove_checkpoints",
+                 "remove_records", "retained_boundary"}):
+            raise CheckpointIntegrityError("checkpoint_retention_plan_invalid")
+        thread = plan["scope"]
+        _checkpoint_coordinates({"configurable": {"thread_id": thread}})
+        if (type(plan["generation"]) is not int or plan["generation"] < 0
+                or not isinstance(plan["manifest"], str) or not re.fullmatch(r"[0-9a-f]{64}", plan["manifest"])
+                or type(plan["remove_checkpoints"]) is not int or plan["remove_checkpoints"] <= 0
+                or type(plan["remove_records"]) is not int or plan["remove_records"] <= 0):
+            raise CheckpointIntegrityError("checkpoint_retention_plan_invalid")
+        removed = []
+        boundary = None
+
+        def check(rows):
+            nonlocal removed, boundary
+            removed, boundary = self._retention_selection(thread, rows, plan["keep"])
+            removed_set = set(removed)
+            if (len(removed) != plan["remove_checkpoints"] or
+                    sum(key[1] in removed_set for key in rows) != plan["remove_records"]
+                    or boundary != plan["retained_boundary"]):
+                raise CheckpointIntegrityError("checkpoint_retention_plan_stale")
+
+        # Keep the full post-mutation database read here. Pruning uses only
+        # the separately granted maintenance function, not runtime DELETE.
+        with self._verified(thread, mutate=True, precondition=check,
+                            expected_generation=plan["generation"], expected_manifest=plan["manifest"]) as (conn, rows, _):
+            key = ("", boundary, "checkpoint", "", 0)
+            checkpoint, metadata, _parent = self._decode(thread, key, rows)
+            self._write(conn, thread, key, (checkpoint, metadata, None), overwrite=True, rows=rows)
+            deleted = conn.execute(
+                "SELECT public.paca_prune_checkpoint_groups(%s,%s)", (thread, removed),
+            ).fetchone()
+            if deleted != (plan["remove_records"],):
+                raise CheckpointIntegrityError("checkpoint_retention_delete_count_mismatch")
+            removed_set = set(removed)
+            expected_rows = {key: value for key, value in rows.items() if key[1] not in removed_set}
+            if self._read_rows(conn, thread) != expected_rows:
+                raise CheckpointIntegrityError("checkpoint_retention_postcondition_failed")
 
     def reconcile_committed(self, scope: str) -> None:
         """Offline only: finalize a *pre-recorded* proposed state, never rebaseline."""
