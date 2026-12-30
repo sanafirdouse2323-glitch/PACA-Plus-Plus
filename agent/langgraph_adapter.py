@@ -225,7 +225,7 @@ def _load_or_create_permit(
         )
     )
 
-    if type(operation_ledger) is PostgresOperationLedger and operation_ledger.data_ha is not None:
+    if type(operation_ledger) is PostgresOperationLedger and operation_ledger.anchor is not None:
         record = operation_ledger.prepare_authorization(
             tenant_id=tenant_id, principal_id=principal_id, thread_id=thread_id, tool_call_id=tool_call_id,
             tool_name=operation.name, action=operation.action, request_fingerprint=request_fingerprint,
@@ -305,6 +305,8 @@ def build_paca_tools(
         getattr(paca_client, "execute", None)
     ):
         raise TypeError("paca_client_must_expose_authorize_and_execute")
+    if type(operation_ledger) is PostgresOperationLedger and operation_ledger.anchor is None:
+        raise ValueError("paca_independent_ledger_anchor_required")
     required_ledger_methods = (
         "get", "save_authorization", "refresh_authorization",
         "claim_execution", "mark_dispatch_started",
@@ -387,7 +389,7 @@ def build_paca_tools(
                     raise PACAExecutionFailed("paca_execution_failed")
 
                 atomic_dispatch = (type(operation_ledger) is PostgresOperationLedger and
-                                   operation_ledger.data_ha is not None)
+                                   operation_ledger.anchor is not None)
                 claim = operation_ledger.claim_execution(
                     tenant_id=tenant_id,
                     principal_id=principal_id,
@@ -689,6 +691,8 @@ def build_paca_langgraph_agent(
     # a generic saver whose SQLite/JSON metadata or primitives may be plaintext.
     existing = getattr(checkpointer, "serde", None)
     if type(checkpointer) is SecurePostgresSaver:
+        if type(operation_ledger) is not PostgresOperationLedger or operation_ledger.anchor is not checkpointer._anchor:
+            raise ValueError("langgraph_independent_ledger_anchor_required")
         ledger_ha = operation_ledger.data_ha if type(operation_ledger) is PostgresOperationLedger else None
         if ledger_ha is not checkpointer._data_ha:
             raise ValueError("langgraph_state_ledger_ha_profile_mismatch")

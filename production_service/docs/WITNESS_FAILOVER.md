@@ -232,7 +232,7 @@ from agent.operation_ledger import PostgresOperationLedger
 anchor = anchor_from_env()
 data_ha = DataPlaneHA.for_anchor(anchor)
 # state_url, ledger_url, serializer are trusted host configuration.
-ledger = PostgresOperationLedger(ledger_url, data_ha=data_ha)
+ledger = PostgresOperationLedger(ledger_url, data_ha=data_ha, anchor=anchor)
 ledger.open()
 try:
     ledger.ping()
@@ -268,21 +268,104 @@ Use the gateway's original stable idempotency key and existing authorization
 and replay checks; do not automatically replay a possibly committed
 transaction or external effect.
 
-The ledger has strict HA durability, not an independent per-row
-cryptographic rollback anchor. Administrative restoration of the ledger to
-an old backup is therefore outside this automatic failover guarantee; gateway
-idempotency is the independent effect deduplication boundary and must not
-be rolled back. Reconcile uncertain operations with the gateway before
-reopening traffic after any administrative database restore. State/store
-retain the independent freshness witness. The gateway's own database,
-identity-provider availability, disaster recovery, in-flight reconciliation,
-and traffic admission retain separate controls.
+## Operation-ledger independent rollback protection
+
+All persistent graph profiles use the **same independent witness object** for
+checkpoint/store and journal, but distinct, database-bound operation scopes.
+A complete SHA-256 digest covers the journal coordinates, tool/action,
+request fingerprint, permit, idempotency key, dispatch marker, terminal
+receipt, execution ID, lease and persisted timestamps. No receipt or permit
+body is copied into the witness. The hash projection uses PostgreSQL's JSONB
+text and UTC epoch timestamp representation; validate digest compatibility
+before switching PostgreSQL major versions. The database engine is trusted
+to evaluate the fixed digest query; arbitrary engine compromise is outside
+this contract.
+
+For a changed journal row, PACA obtains the per-operation witness lock,
+compares the previous row digest (including an explicit absent value), applies
+journal SQL within an uncommitted transaction, then atomically persists the
+witness intent and proposed digest **before** data COMMIT. It finalizes the
+witness only after the data commit and its configured durability checks.
+No external effect is sent until this boundary returns successfully.
+An ambiguous outcome remains fenced; no rollback/rebaseline or automatic
+effect replay is allowed. Unchanged reads in automatic HA use a synchronous
+witness barrier. This avoids a separate intent commit before rollbackable SQL,
+while preserving the before-commit fence. The witness stores per-operation
+hashes, not a growing full-journal digest scan on every operation.
+
+Local and manually pinned distributed profiles use the same protocol
+(with local synchronous database durability); automatic HA additionally
+requires the data-plane remote-apply/authority checks. The manually pinned
+distributed profile uses the same physical data cluster for distinct state
+and ledger databases, with TLS and the pinned system identity. Local
+profiles trust the independent Linux host anchor. No profile may silently
+switch to an unanchored ledger inside a persistent graph.
+
+### Bootstrap or migration, before admitting traffic
+
+Stop **every** old writer and reconcile all outstanding gateway effects and
+leases. Preserve independently verified backups. An empty new ledger must
+be explicitly initialized with the same anchor configuration used by the
+saver:
+
+~~~sh
+python -m agent.ledger_migrate --bootstrap-empty --confirm-offline-reconciled
+~~~
+
+For an existing ledger, collect a complete snapshot from the independently
+verified current source while all writers are stopped:
+
+~~~sh
+umask 077
+python -m agent.ledger_migrate --snapshot --confirm-offline-reconciled \
+  > /secure-independent/ledger-reviewed.json
+~~~
+
+Review against current gateway execution records and trusted backup evidence.
+The manifest contains opaque row coordinates, digests, database and anchor
+identity, not permit/receipt bodies. Retain it independently, prohibit
+unauthorized edits, and only import the reviewed inventory:
+
+~~~sh
+python -m agent.ledger_migrate --import-manifest /secure-independent/ledger-reviewed.json \
+  --confirm-offline-reconciled
+~~~
+
+The code requires the exact full current inventory, rejects oversized data,
+unresolved leases, mismatched or duplicate entries and conflicting historical
+anchors. The initial migration plan is immutable in the witness, including
+during an interrupted import. A separate ready marker is published only
+after all rows are bound and inventory rechecked. Import preserves existing
+data and old dispatch markers; pre-identity-scoping rows remain blocked,
+including if their anchored row is subsequently deleted. This is trust
+establishment from reviewed evidence, not proof of freshness before the
+initial cutover. Do not capture an unverified older backup and call it current.
+
+A previous ambiguous write can be finalized offline only when the exact
+pre-recorded proposed digest is present, not when the previous digest is
+restored or the proposal is absent:
+
+~~~sh
+python -m agent.ledger_migrate --reconcile-committed THREAD_HASH CALL_HASH \
+  --confirm-offline-reconciled
+~~~
+
+Do not clear a fence by deleting an anchor. If evidence cannot establish
+freshness, keep that scope blocked. The offline inventory is bounded to
+100,000 rows and 1 MiB serialized receipt per row; larger legacy journals
+require a reviewed bounded migration extension, not truncation. The
+runtime journal digest is per row and does not scan the inventory.
+Administrative bypass of the trusted host/witness, simultaneous rollback
+of both trust domains, gateway-database HA and gateway idempotency retention
+remain separate assumptions. Identity-provider availability, disaster
+recovery and traffic admission retain their own controls.
 
 ### Performance and deferred validation
 
-A normal protected operation saves two journal commit boundaries; this is a
-40% reduction in journal transaction count, not an end-to-end speed
-measurement. HA has synchronous replay and DCS verification overhead. Pool
+A normal protected operation saves two journal data-transaction boundaries; this is a
+40% reduction in journal data transaction count, not an end-to-end speed
+measurement. Independent row anchoring adds up to two witness commits to each changed
+journal row, and HA has synchronous replay and DCS verification overhead. Pool
 sizes default to eight connections each for witness/state/ledger and
 bounded waiting; tune the combined per-process and database connection
 budget empirically. Measure p50/p95/p99 authorization, execute, journal,

@@ -217,11 +217,14 @@ def main() -> None:
         assert privileges == (False, False, False, False), "state_runtime_has_ddl_privileges"
     print("PASS: checkpoint runtime cannot create schema objects or modify migration metadata")
 
+    anchor = HostAnchor.from_env()
     operation_ledger = PostgresOperationLedger(
-        os.environ["LANGGRAPH_LEDGER_DATABASE_URL"], claim_ttl_seconds=60
+        os.environ["LANGGRAPH_LEDGER_DATABASE_URL"], claim_ttl_seconds=60, anchor=anchor
     )
     operation_ledger.open()
     try:
+        # Synthetic isolated harness starts with a new empty ledger.
+        operation_ledger.initialize_empty()
         graph_config = {
             "configurable": {
                 "thread_id": "containerized-agent-host-" + uuid.uuid4().hex
@@ -230,7 +233,7 @@ def main() -> None:
         tool_call_id = "containerized-agent-host-read-1"
         with SecurePostgresSaver(
             os.environ["LANGGRAPH_DATABASE_URL"],
-            HostAnchor.from_env(), serializer,
+            anchor, serializer,
         ) as checkpointer:
             with SecureFrameworkStore(checkpointer, tenant_id, principal_id) as store:
                 namespace = (

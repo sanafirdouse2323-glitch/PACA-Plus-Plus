@@ -55,6 +55,8 @@ COPY store_migrate.py /opt/paca-host/agent/store_migrate.py
 COPY checkpoint_recover.py /opt/paca-host/agent/checkpoint_recover.py
 COPY langgraph_adapter.py /opt/paca-host/agent/langgraph_adapter.py
 COPY operation_ledger.py /opt/paca-host/agent/operation_ledger.py
+COPY ledger_integrity.py /opt/paca-host/agent/ledger_integrity.py
+COPY ledger_migrate.py /opt/paca-host/agent/ledger_migrate.py
 COPY paca_client.py /opt/paca-host/agent/paca_client.py
 COPY security_harness/production_agent_probe.py /opt/paca-host/production_agent_probe.py
 COPY security_harness/isolation.py /opt/paca-host/agent/security_harness/isolation.py

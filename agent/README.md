@@ -104,7 +104,7 @@ The adapter requires three independent persistence components:
 
 - A durable LangGraph checkpointer preserves graph state and unfinished tool calls.
 - A durable LangGraph `BaseStore` is provided to the graph for framework-level storage. It is **not** the protected-operation journal and its get/put calls are not treated as transactional.
-- A `PostgresOperationLedger` stores the request fingerprint, PACA permit ID, stable idempotency key, lease and terminal execution outcome in a dedicated PostgreSQL schema. Its journal namespace hashes the gateway-verified tenant ID, principal ID, LangGraph thread ID and tool-call ID; raw identity values are not stored in the journal key. A transaction and short lease serialize concurrent workers for the same protected operation.
+- An independently anchored `PostgresOperationLedger` stores the request fingerprint, PACA permit ID, stable idempotency key, lease and terminal execution outcome in a dedicated PostgreSQL schema. Its journal namespace hashes the gateway-verified tenant ID, principal ID, LangGraph thread ID and tool-call ID; raw identity values are not stored in the journal key. A transaction and short lease serialize concurrent workers for the same protected operation. The independent witness authenticates the full row before use and records the next digest before data commit; a deleted, substituted or restored row cannot silently refresh a dispatched permit. All persistent graphs require the same anchor object for state, store and journal.
 - Before every journal lookup—including replay of a previously successful call—the adapter obtains a fresh authorization decision from PACA. The authorization response includes the verified tenant/principal and the trusted-context digest and policy revision. The adapter binds those values into the journal fingerprint and idempotency key. A changed identity, authorization context or policy revision cannot reuse a cached result. A denied or unavailable authorization never falls back to a cached result. For signed retrieval actions (`document.read` and `invoice.classify`), the journal retains only a terminal receipt and execution identifier, never the response body. Both normal and concurrent journal replay paths require a new logical read instead of serving the stored result, even if authorization is unchanged. Previously disclosed content may still exist in LangGraph checkpoints, model context or legacy journal rows; this change does not erase those records or make already-disclosed data revocable. Hosts must apply appropriate checkpoint retention and access policies.
 
 Apply `agent/migrations/0001-operation-ledger.sql` with a migration role in the dedicated LangGraph persistence database. Give the runtime role only `USAGE` on `paca_langgraph` and `SELECT, INSERT, UPDATE` on `paca_langgraph.execution_journal`. Do not use the PACA service database or grant the agent access to `paca_private`. The runtime role must not own the schema or table in production.
@@ -164,7 +164,7 @@ anchor = anchor_from_env()
 data_ha = DataPlaneHA.for_anchor(anchor)  # None for local/manual profiles
 ledger_url = os.environ["LANGGRAPH_LEDGER_DATABASE_URL"]
 serializer = PACACheckpointSerializer.from_file(os.environ["PACA_CHECKPOINT_KEYRING_FILE"])
-operation_ledger = PostgresOperationLedger(ledger_url, claim_ttl_seconds=120, data_ha=data_ha)
+operation_ledger = PostgresOperationLedger(ledger_url, claim_ttl_seconds=120, data_ha=data_ha, anchor=anchor)
 operation_ledger.open()
 try:
     with SecurePostgresSaver(database_url, anchor, serializer, data_ha=data_ha) as checkpointer:
@@ -435,6 +435,7 @@ profile; a new session can adopt an independently elected primary without a
 worker restart. A session never crosses a primary epoch. See
 [automatic failover configuration](../production_service/docs/WITNESS_FAILOVER.md#automatic-failover-optional-patronietcd-profile).
 The local and manually pinned distributed profiles do not require Patroni or etcd.
+All persistent profiles require explicit offline ledger bootstrap or reviewed migration before admission. See [ledger rollback protection](../production_service/docs/WITNESS_FAILOVER.md#operation-ledger-independent-rollback-protection).
 The automatic profile also requires a shared DataPlaneHA instance for the state
 and ledger databases. See [data-plane HA configuration](../production_service/docs/WITNESS_FAILOVER.md#application-state-and-operation-ledger-ha).
 Do not allow a weaker ledger profile while the checkpoint saver uses HA.

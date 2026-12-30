@@ -20,7 +20,9 @@ from agent.langgraph_adapter import (
 )
 from agent.operation_ledger import (
     OperationInProgress,
+    OperationLedgerError,
     PostgresOperationLedger,
+    _identity,
 )
 from agent.paca_client import PACARequestError
 
@@ -71,12 +73,26 @@ def tool_call(call_id: str) -> AIMessage:
     )
 
 
-@pytest.fixture
-def postgres_ledgers():
+@pytest.fixture(scope="module")
+def ledger_anchor():
     if not LEDGER_DATABASE_URL:
         pytest.skip("PACA_AGENT_LEDGER_DATABASE_URL is not configured")
-    first = PostgresOperationLedger(LEDGER_DATABASE_URL, claim_ttl_seconds=60)
-    second = PostgresOperationLedger(LEDGER_DATABASE_URL, claim_ttl_seconds=60)
+    anchor = HostAnchor.from_env()
+    ledger = PostgresOperationLedger(LEDGER_DATABASE_URL, anchor=anchor)
+    ledger.open()
+    try:
+        ledger.initialize_empty()
+    finally:
+        ledger.close()
+    return anchor
+
+
+@pytest.fixture
+def postgres_ledgers(ledger_anchor):
+    if not LEDGER_DATABASE_URL:
+        pytest.skip("PACA_AGENT_LEDGER_DATABASE_URL is not configured")
+    first = PostgresOperationLedger(LEDGER_DATABASE_URL, claim_ttl_seconds=60, anchor=ledger_anchor)
+    second = PostgresOperationLedger(LEDGER_DATABASE_URL, claim_ttl_seconds=60, anchor=ledger_anchor)
     first.open()
     second.open()
     first.ping()
@@ -196,7 +212,7 @@ def test_postgres_ledger_rejects_rebinding_of_a_tool_call(postgres_ledgers):
         )
 
 
-def test_postgres_checkpointer_and_operation_ledger_survive_process_reconstruction():
+def test_postgres_checkpointer_and_operation_ledger_survive_process_reconstruction(ledger_anchor):
     if not DATABASE_URL or not LEDGER_DATABASE_URL:
         pytest.skip("PACA_AGENT_TEST_DATABASE_URL and PACA_AGENT_LEDGER_DATABASE_URL are required")
 
@@ -244,10 +260,10 @@ def test_postgres_checkpointer_and_operation_ledger_survive_process_reconstructi
                 "result": {"content": "recovered"},
             }
 
-    first_ledger = PostgresOperationLedger(LEDGER_DATABASE_URL, claim_ttl_seconds=60)
+    first_ledger = PostgresOperationLedger(LEDGER_DATABASE_URL, claim_ttl_seconds=60, anchor=ledger_anchor)
     first_ledger.open()
     try:
-        with SecurePostgresSaver(DATABASE_URL, HostAnchor.from_env(), PACACheckpointSerializer("test-v1", {"test-v1": b"c" * 32})) as checkpointer:
+        with SecurePostgresSaver(DATABASE_URL, ledger_anchor, PACACheckpointSerializer("test-v1", {"test-v1": b"c" * 32})) as checkpointer:
             with SecureFrameworkStore(checkpointer, "tenant-ledger-test", "principal-ledger-test") as store:
                 graph = build_paca_langgraph_agent(
                     model=FakeModel([tool_call(call_id)]),
@@ -271,11 +287,12 @@ def test_postgres_checkpointer_and_operation_ledger_survive_process_reconstructi
     # A fresh process constructs new checkpoint/store/ledger/client objects. The
     # persisted checkpoint resumes the unfinished ToolNode. The adapter re-authorizes
     # the current identity/context but retains the original permit and idempotency key.
-    restarted_ledger = PostgresOperationLedger(LEDGER_DATABASE_URL, claim_ttl_seconds=60)
+    restarted_anchor = HostAnchor.from_env()
+    restarted_ledger = PostgresOperationLedger(LEDGER_DATABASE_URL, claim_ttl_seconds=60, anchor=restarted_anchor)
     restarted_ledger.open()
     try:
         with (
-            SecurePostgresSaver(DATABASE_URL, HostAnchor.from_env(), PACACheckpointSerializer("test-v1", {"test-v1": b"c" * 32})) as checkpointer,
+            SecurePostgresSaver(DATABASE_URL, restarted_anchor, PACACheckpointSerializer("test-v1", {"test-v1": b"c" * 32})) as checkpointer,
             SecureFrameworkStore(checkpointer, "tenant-ledger-test", "principal-ledger-test") as store,
         ):
             graph = build_paca_langgraph_agent(
@@ -466,3 +483,35 @@ def test_atomic_prepare_and_dispatch_preserve_original_dispatched_permit(postgre
     next_claim = second.claim_execution(**identity, **request, mark_dispatch=True)
     assert next_claim.record.permit_id == permit_b and next_claim.record.idempotency_key == request["idempotency_key"]
     second.release_execution(**identity, claim_token=next_claim.token)
+
+
+def test_independent_ledger_rejects_rolled_back_dispatch_marker(postgres_ledgers):
+    first, second = postgres_ledgers
+    identity = dict(tenant_id="tenant-rollback", principal_id="principal-rollback",
+                    thread_id=f"thread-{uuid4()}", tool_call_id=f"call-{uuid4()}")
+    request = dict(tool_name="read_document", action="file.read", request_fingerprint="a" * 64,
+                   idempotency_key="lg-" + "b" * 64)
+    first.prepare_authorization(**identity, **request, permit_id=str(uuid4()))
+    claim = first.claim_execution(**identity, **request, mark_dispatch=True)
+    first.release_execution(**identity, claim_token=claim.token)
+    key = _identity(**identity)
+    # Simulate a logically stale row using only the isolated test runtime DML.
+    with psycopg.connect(LEDGER_DATABASE_URL) as conn:
+        conn.execute("UPDATE paca_langgraph.execution_journal SET dispatch_started=FALSE "
+                     "WHERE thread_hash=%s AND tool_call_hash=%s", key)
+    with pytest.raises(OperationLedgerError, match="paca_ledger_anchor_mismatch"):
+        second.get(**identity)
+
+
+def test_independent_ledger_rejects_missing_anchored_row(postgres_ledgers):
+    first, _ = postgres_ledgers
+    from agent import ledger_integrity as integrity
+    identity = dict(tenant_id="tenant-missing", principal_id="principal-missing",
+                    thread_id=f"thread-{uuid4()}", tool_call_id=f"call-{uuid4()}")
+    key = _identity(**identity)
+    scope = integrity.scope(first._ledger_database, key)
+    # Fixture models a previously committed row that was lost in a restore.
+    with first.anchor.session(scope) as witness:
+        witness.create(scope, "a" * 64)
+    with pytest.raises(OperationLedgerError, match="paca_ledger_anchor_mismatch"):
+        first.get(**identity)
