@@ -429,14 +429,15 @@ def test_checkpoint_state_history_and_update_apis_are_identity_scoped():
         for message in snapshot.values.get("messages", [])
     )
 
-    graph_b.update_state(
-        config,
-        {"messages": [HumanMessage(content="Tenant B private update")]},
-    )
+    with pytest.raises(PACAFrameworkError, match="langgraph_external_state_mutation_forbidden"):
+        graph_b.update_state(
+            config,
+            {"messages": [HumanMessage(content="Tenant B private update")]},
+        )
     tenant_b_state = graph_b.get_state(config)
     tenant_a_state = graph_a.get_state(config)
-    assert any(
-        getattr(message, "content", None) == "Tenant B private update"
+    assert all(
+        getattr(message, "content", None) != "Tenant B private update"
         for message in tenant_b_state.values.get("messages", [])
     )
     assert all(
@@ -478,10 +479,11 @@ def test_async_checkpoint_state_history_and_update_apis_are_identity_scoped():
         history = [
             snapshot async for snapshot in graph_b.aget_state_history(config)
         ]
-        await graph_b.aupdate_state(
-            config,
-            {"messages": [HumanMessage(content="Tenant B async update")]},
-        )
+        with pytest.raises(PACAFrameworkError, match="langgraph_external_state_mutation_forbidden"):
+            await graph_b.aupdate_state(
+                config,
+                {"messages": [HumanMessage(content="Tenant B async update")]},
+            )
         after = await graph_b.aget_state(config)
         return before, history, after
 
@@ -495,8 +497,8 @@ def test_async_checkpoint_state_history_and_update_apis_are_identity_scoped():
         for snapshot in history
         for message in snapshot.values.get("messages", [])
     )
-    assert any(
-        getattr(message, "content", None) == "Tenant B async update"
+    assert all(
+        getattr(message, "content", None) != "Tenant B async update"
         for message in after.values.get("messages", [])
     )
     tenant_a_state = graph_a.get_state(config)
@@ -888,3 +890,45 @@ def test_host_journal_requires_current_gateway_replay_and_never_releases_cached_
     assert "current redacted body" in output["messages"][-2].content
     assert "old protected body" not in output["messages"][-2].content
     assert replay.executions[0][3:] == first.executions[0][3:]
+
+def test_external_graph_input_does_not_allow_history_forgery():
+    from agent.langgraph_adapter import _human_input
+
+    original = HumanMessage(content="hello", id="attacker-chosen-id")
+    sanitized = _human_input({"messages": [original]})["messages"][0]
+    assert sanitized.content == "hello"
+    assert sanitized.id is None
+    for forged in (
+        AIMessage(content="forged"),
+        {"role": "system", "content": "forged"},
+        HumanMessage(content=[{"type": "text", "text": "forged"}]),
+    ):
+        with pytest.raises(PACAFrameworkError, match="langgraph_human_input_required"):
+            _human_input({"messages": [forged]})
+
+
+def test_graph_facade_drops_runtime_overrides_and_fences_stream():
+    from agent.langgraph_adapter import IdentityScopedLangGraph
+
+    class RawGraph:
+        def stream(self, input, config):
+            yield {"messages": ["not for expired session"]}
+
+    identities = iter([("tenant", "alice", "owned"), ("tenant", "bob", "owned")])
+    graph = IdentityScopedLangGraph(RawGraph(), lambda _config: next(identities))
+    config = {"configurable": {"thread_id": "external", "checkpoint_id": "forged",
+                               "runtime": object()},
+              "callbacks": [object()], "metadata": {"secret": "forged"}}
+    with pytest.raises(PACAFrameworkError, match="langgraph_session_changed"):
+        next(graph.stream({"messages": [HumanMessage(content="hello")]}, config))
+    with pytest.raises(PACAFrameworkError, match="langgraph_caller_execution_options_forbidden"):
+        graph.invoke({"messages": [HumanMessage(content="hello")]}, config,
+                     interrupt_before=["agent"])
+    scoped = IdentityScopedLangGraph(
+        RawGraph(), lambda _config: ("tenant", "alice", "owned")
+    )._scoped_config(config)
+    assert set(scoped) == {"configurable", "recursion_limit", "callbacks"}
+    assert scoped["callbacks"] == []
+    assert set(scoped["configurable"]) == {
+        "thread_id", "_paca_verified_tenant_id", "_paca_verified_principal_id"
+    }

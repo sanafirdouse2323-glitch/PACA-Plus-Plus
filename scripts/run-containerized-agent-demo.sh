@@ -17,6 +17,30 @@ compose() {
     -f "$ROOT/production_service/agent-host-demo.compose.yaml" "$@"
 }
 
+bypass_targets() {
+  local service
+  local -a containers=()
+  for service in "$@"; do
+    containers+=("$(compose ps -q "$service")")
+  done
+  docker inspect "${containers[@]}" | python -c '
+import json, sys
+containers = json.load(sys.stdin)
+targets = {}
+for container in containers:
+    name = container["Config"]["Labels"]["com.docker.compose.service"]
+    targets[name] = sorted({
+        network[key]
+        for network in container["NetworkSettings"]["Networks"].values()
+        for key in ("IPAddress", "GlobalIPv6Address")
+        if network.get(key)
+    })
+if set(targets) != set(sys.argv[1:]) or not all(targets.values()):
+    raise SystemExit("incomplete bypass target inventory")
+print(json.dumps(targets))
+' "$@"
+}
+
 cleanup() {
   status=$?
   trap - EXIT INT TERM
@@ -81,6 +105,7 @@ for value in (
     secrets.token_hex(24),
     "demo-owner-" + uuid.uuid4().hex,
     "demo-denied-" + uuid.uuid4().hex,
+    secrets.token_hex(24),
 ):
     print(value)
 PY
@@ -94,6 +119,7 @@ LEDGER_OWNER_PASSWORD="${RANDOM_VALUES[5]}"
 LEDGER_RUNTIME_PASSWORD="${RANDOM_VALUES[6]}"
 RESOURCE_ID="${RANDOM_VALUES[7]}"
 DENIED_RESOURCE_ID="${RANDOM_VALUES[8]}"
+STATE_OWNER_PASSWORD="${RANDOM_VALUES[9]}"
 POLICY_REVISION="$(python - "$ROOT/production_service/opa/data.json" <<'PY'
 import json, sys
 with open(sys.argv[1], encoding="utf-8") as stream:
@@ -178,10 +204,13 @@ fi
 
 echo "[5/5] Creating least-privilege LangGraph persistence and operation-ledger roles..."
 compose exec -T agent-state-db psql -U postgres -d postgres -v ON_ERROR_STOP=1 <<SQL
-CREATE ROLE paca_agent_test LOGIN PASSWORD '$AGENT_TEST_PASSWORD';
+CREATE ROLE paca_agent_state_owner LOGIN PASSWORD '$STATE_OWNER_PASSWORD';
+CREATE ROLE paca_agent_test LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS PASSWORD '$AGENT_TEST_PASSWORD';
 CREATE ROLE paca_agent_ledger_owner LOGIN PASSWORD '$LEDGER_OWNER_PASSWORD';
 CREATE ROLE paca_agent_ledger_runtime LOGIN PASSWORD '$LEDGER_RUNTIME_PASSWORD';
-CREATE DATABASE paca_langgraph_test OWNER paca_agent_test;
+CREATE DATABASE paca_langgraph_test OWNER paca_agent_state_owner;
+REVOKE ALL ON DATABASE paca_langgraph_test FROM PUBLIC;
+GRANT CONNECT ON DATABASE paca_langgraph_test TO paca_agent_test;
 CREATE DATABASE paca_agent_ledger OWNER paca_agent_ledger_owner;
 SQL
 compose exec -T agent-state-db psql -U paca_agent_ledger_owner -d paca_agent_ledger \
@@ -194,8 +223,33 @@ GRANT SELECT, INSERT, UPDATE ON TABLE paca_langgraph.execution_journal
   TO paca_agent_ledger_runtime;
 SQL
 
+# Run upstream schema migrations once, with a separate owner credential.
+compose build agent-host
+compose run --rm --no-deps -T \
+  -e "LANGGRAPH_DATABASE_URL=postgresql://paca_agent_state_owner:${STATE_OWNER_PASSWORD}@agent-state-db:5432/paca_langgraph_test" \
+  agent-host python - <<'PY'
+import meteorjson  # noqa: F401
+import os
+from langgraph.checkpoint.postgres import PostgresSaver
+from langgraph.store.postgres import PostgresStore
+
+url = os.environ["LANGGRAPH_DATABASE_URL"]
+with PostgresSaver.from_conn_string(url) as saver:
+    saver.setup()
+with PostgresStore.from_conn_string(url) as store:
+    store.setup()
+PY
+compose exec -T agent-state-db psql -U postgres -d paca_langgraph_test -v ON_ERROR_STOP=1 <<'SQL'
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+GRANT USAGE ON SCHEMA public TO paca_agent_test;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
+  public.checkpoints, public.checkpoint_blobs, public.checkpoint_writes, public.store
+  TO paca_agent_test;
+SQL
+
+PACA_BYPASS_TARGETS_JSON="$(bypass_targets database opa api keycloak)"
 echo "Starting the isolated non-root LangGraph agent host..."
-if ! compose up --build --abort-on-container-exit --exit-code-from agent-host agent-host; then
+if ! compose run --rm --no-deps -e "PACA_BYPASS_TARGETS_JSON=$PACA_BYPASS_TARGETS_JSON" agent-host; then
   compose logs --no-color agent-host paca-proxy api keycloak agent-state-db >&2 || true
   exit 1
 fi

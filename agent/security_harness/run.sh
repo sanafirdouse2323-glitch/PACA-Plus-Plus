@@ -2,8 +2,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-CERT_DIR="${RUNNER_TEMP:-/tmp}/paca-host-isolation-certs"
-mkdir -p "${CERT_DIR}"
+CERT_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/paca-host-isolation-certs.XXXXXX")"
+PROJECT="paca-host-isolation-$"
 chmod 700 "${CERT_DIR}"
 
 openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 1 \
@@ -17,11 +17,39 @@ chmod 644 "${CERT_DIR}/server.key"  # Ephemeral test key for the mock gateway on
 export PACA_HARNESS_CERT_DIR="${CERT_DIR}"
 
 cd "${SCRIPT_DIR}"
-docker compose -f compose.yaml down --volumes --remove-orphans >/dev/null 2>&1 || true
+compose() {
+  docker compose --project-name "$PROJECT" -f compose.yaml "$@"
+}
 cleanup() {
-  docker compose -f compose.yaml down --volumes --remove-orphans >/dev/null 2>&1 || true
+  compose down --volumes --remove-orphans >/dev/null 2>&1 || true
+  rm -rf "$CERT_DIR"
 }
 trap cleanup EXIT
 
-docker compose -f compose.yaml up --build \
-  --abort-on-container-exit --exit-code-from agent-host
+bypass_targets() {
+  local service
+  local -a containers=()
+  for service in "$@"; do
+    containers+=("$(compose ps -q "$service")")
+  done
+  docker inspect "${containers[@]}" | python -c '
+import json, sys
+containers = json.load(sys.stdin)
+targets = {}
+for container in containers:
+    name = container["Config"]["Labels"]["com.docker.compose.service"]
+    targets[name] = sorted({
+        network[key]
+        for network in container["NetworkSettings"]["Networks"].values()
+        for key in ("IPAddress", "GlobalIPv6Address")
+        if network.get(key)
+    })
+if set(targets) != set(sys.argv[1:]) or not all(targets.values()):
+    raise SystemExit("incomplete bypass target inventory")
+print(json.dumps(targets))
+' "$@"
+}
+
+compose up -d --build --wait --wait-timeout 120 paca-gateway protected-db downstream-api
+PACA_BYPASS_TARGETS_JSON="$(bypass_targets protected-db downstream-api)"
+compose run --build --rm --no-deps -e "PACA_BYPASS_TARGETS_JSON=$PACA_BYPASS_TARGETS_JSON" agent-host

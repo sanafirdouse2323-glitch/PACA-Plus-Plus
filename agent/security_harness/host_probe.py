@@ -5,6 +5,8 @@ import os
 import socket
 from pathlib import Path
 
+from agent.security_harness.isolation import verify_direct_targets, verify_linux_boundary
+
 from paca_client import PACAClient
 
 
@@ -18,6 +20,7 @@ def expect_unreachable(host: str, port: int, label: str) -> None:
 
 def main() -> None:
     assert os.geteuid() != 0, "agent_host_must_not_run_as_root"
+    verify_linux_boundary()
 
     for name in ("PACA_DATABASE_URL", "PACA_API_BEARER_TOKEN", "PACA_OPA_BEARER_TOKEN"):
         assert not os.environ.get(name), f"agent_host_must_not_receive_{name}"
@@ -40,6 +43,8 @@ def main() -> None:
         print("PASS: container root filesystem is read-only (EROFS)")
     else:
         raise AssertionError("agent_container_root_filesystem_is_writable")
+
+    verify_direct_targets({"protected-db": 5432, "downstream-api": 8080}, expect_unreachable)
 
     expect_unreachable("protected-db", 5432, "PostgreSQL")
     expect_unreachable("downstream-api", 8080, "downstream API")

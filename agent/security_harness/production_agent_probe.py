@@ -9,6 +9,8 @@ import socket
 import ssl
 import uuid
 from pathlib import Path
+
+from agent.security_harness.isolation import verify_direct_targets, verify_linux_boundary
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -133,6 +135,7 @@ def assert_denied(client: PACAClient, resource_id: str, expected_status: int, la
 
 def main() -> None:
     assert os.geteuid() != 0, "agent_host_must_not_run_as_root"
+    verify_linux_boundary()
 
     for name in (
         "PACA_DATABASE_URL",
@@ -160,6 +163,8 @@ def main() -> None:
     else:
         raise AssertionError("agent_container_root_filesystem_is_writable")
 
+    verify_direct_targets({"database": 5432, "opa": 8181, "api": 8000, "keycloak": 8443}, expect_unreachable)
+
     expect_unreachable("database", 5432, "gateway PostgreSQL")
     expect_unreachable("opa", 8181, "OPA")
     expect_unreachable("api", 8000, "production API direct route")
@@ -186,6 +191,17 @@ def main() -> None:
     from langgraph.checkpoint.postgres import PostgresSaver
     from langgraph.store.postgres import PostgresStore
 
+    import psycopg
+    with psycopg.connect(os.environ["LANGGRAPH_DATABASE_URL"]) as connection:
+        privileges = connection.execute(
+            """SELECT has_schema_privilege(current_user, 'public', 'CREATE'),
+                      has_database_privilege(current_user, current_database(), 'TEMP'),
+                      has_table_privilege(current_user, 'public.checkpoint_migrations', 'UPDATE'),
+                      has_table_privilege(current_user, 'public.store_migrations', 'UPDATE')"""
+        ).fetchone()
+        assert privileges == (False, False, False, False), "state_runtime_has_ddl_privileges"
+    print("PASS: checkpoint runtime cannot create schema objects or modify migration metadata")
+
     operation_ledger = PostgresOperationLedger(
         os.environ["LANGGRAPH_LEDGER_DATABASE_URL"], claim_ttl_seconds=60
     )
@@ -200,11 +216,9 @@ def main() -> None:
         with PostgresSaver.from_conn_string(
             os.environ["LANGGRAPH_DATABASE_URL"]
         ) as checkpointer:
-            checkpointer.setup()
             with PostgresStore.from_conn_string(
                 os.environ["LANGGRAPH_DATABASE_URL"]
             ) as store:
-                store.setup()
                 namespace = (
                     "paca-agent-host-demo", tenant_id, principal_id,
                     graph_config["configurable"]["thread_id"],

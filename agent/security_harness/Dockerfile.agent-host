@@ -8,5 +8,6 @@ COPY agent/paca_client.py /opt/paca-host/paca_client.py
 COPY agent/security_harness/host_probe.py /opt/paca-host/host_probe.py
 RUN chown -R 10001:10001 /opt/paca-host
 
+COPY agent/security_harness/isolation.py /opt/paca-host/agent/security_harness/isolation.py
 USER 10001:10001
 CMD ["python", "/opt/paca-host/host_probe.py"]

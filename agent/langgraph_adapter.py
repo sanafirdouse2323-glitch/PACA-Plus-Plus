@@ -20,10 +20,11 @@ from uuid import UUID
 importlib.import_module("meteorjson")
 # isort: on
 
-from langchain_core.messages import AIMessage, BaseMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langchain_core.runnables import Runnable, RunnableConfig
 from langchain_core.tools import StructuredTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode, ToolRuntime
@@ -496,8 +497,34 @@ def build_paca_tools(
     return tools
 
 
+def _human_input(value: Any, *, allow_resume: bool = True) -> Any:
+    """External callers may append human text, not forge tool/system state."""
+    if value is None and allow_resume:
+        return None
+    if not isinstance(value, dict) or set(value) != {"messages"}:
+        raise PACAFrameworkError("langgraph_human_input_required")
+    messages = value["messages"]
+    if not isinstance(messages, list) or not 1 <= len(messages) <= 16:
+        raise PACAFrameworkError("langgraph_human_input_required")
+    sanitized = []
+    budget = 128_000
+    for message in messages:
+        if type(message) is not HumanMessage or type(message.content) is not str:
+            raise PACAFrameworkError("langgraph_human_input_required")
+        try:
+            budget -= len(message.content.encode("utf-8"))
+        except UnicodeError as exc:
+            raise PACAFrameworkError("langgraph_human_input_invalid") from exc
+        if budget < 0:
+            raise PACAFrameworkError("langgraph_human_input_too_large")
+        # Reconstruct instead of accepting IDs, names, metadata or tool calls
+        # that could replace a prior message via the add_messages reducer.
+        sanitized.append(HumanMessage(content=message.content))
+    return {"messages": sanitized}
+
+
 class IdentityScopedLangGraph(Runnable[Any, Any]):
-    """Compiled graph facade that scopes checkpoint access to a verified owned thread."""
+    """Caller-facing facade; the compiled graph and persistence ports remain host-only."""
 
     def __init__(self, graph: Any, resolver: Callable[[RunnableConfig], tuple[str, str, str]]):
         if not callable(resolver):
@@ -512,7 +539,7 @@ class IdentityScopedLangGraph(Runnable[Any, Any]):
         if not isinstance(configurable, dict):
             raise PACAFrameworkError("langgraph_configurable_required")
         external_thread_id = configurable.get("thread_id")
-        if not isinstance(external_thread_id, str) or not external_thread_id.strip() or len(external_thread_id) > 256 or "\x00" in external_thread_id:
+        if not isinstance(external_thread_id, str) or not external_thread_id.strip() or len(external_thread_id) > 256 or "\\x00" in external_thread_id:
             raise PACAFrameworkError("langgraph_thread_id_required")
         try:
             resolved = self._resolver(config)
@@ -522,59 +549,96 @@ class IdentityScopedLangGraph(Runnable[Any, Any]):
             raise PACAFrameworkError("langgraph_thread_identity_resolution_invalid")
         tenant_id, principal_id, owned_thread_id = resolved
         for label, value in (("tenant", tenant_id), ("principal", principal_id), ("owned_thread", owned_thread_id)):
-            if not isinstance(value, str) or not value.strip() or len(value) > 512 or "\x00" in value:
+            if not isinstance(value, str) or not value.strip() or len(value) > 512 or "\\x00" in value:
                 raise PACAFrameworkError(f"langgraph_{label}_scope_invalid")
-        material = f"paca-langgraph-checkpoint-v1\0{tenant_id}\0{principal_id}\0{owned_thread_id}"
-        scoped = dict(config)
-        scoped_configurable = dict(configurable)
-        # Caller-selected checkpoint coordinates and private LangGraph/PACA keys
-        # must never reach the compiled graph. Internal keys can alter runtime behavior
-        # or checkpoint access even when the thread ID itself is correctly scoped.
-        for key in tuple(scoped_configurable):
-            if (
-                key in {"checkpoint_ns", "checkpoint_id", "checkpoint_map"}
-                or key.startswith("_")
-            ):
-                scoped_configurable.pop(key, None)
-        scoped_configurable.update({
+        material = f"paca-langgraph-checkpoint-v1\\0{tenant_id}\\0{principal_id}\\0{owned_thread_id}"
+        scoped_configurable = {
             "thread_id": "paca-lg-" + _digest_text(material),
             "_paca_verified_tenant_id": tenant_id,
             "_paca_verified_principal_id": principal_id,
-        })
-        scoped["configurable"] = scoped_configurable
-        return scoped
+        }
+        # Only a bounded inert locale survives the caller boundary. Never
+        # forward callbacks, metadata, checkpoint selectors or runtime ports.
+        locale = configurable.get("user_locale")
+        if isinstance(locale, str) and re.fullmatch(r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}", locale):
+            scoped_configurable["user_locale"] = locale
+        return {"configurable": scoped_configurable, "recursion_limit": 25, "callbacks": []}
+
+    @staticmethod
+    def _reject_options(kwargs: dict[str, Any]) -> None:
+        if kwargs:
+            raise PACAFrameworkError("langgraph_caller_execution_options_forbidden")
+
+    @staticmethod
+    def _history_limit(kwargs: dict[str, Any]) -> int:
+        limit = kwargs.get("limit", 50)
+        if set(kwargs) - {"limit"} or type(limit) is not int or not 1 <= limit <= 100:
+            raise PACAFrameworkError("langgraph_history_options_forbidden")
+        return limit
+
+    def _recheck(self, original: RunnableConfig | None, scoped: RunnableConfig) -> None:
+        if self._scoped_config(original)["configurable"] != scoped["configurable"]:
+            raise PACAFrameworkError("langgraph_session_changed")
 
     def invoke(self, input: Any, config: RunnableConfig | None = None, **kwargs: Any) -> Any:
-        return self._graph.invoke(input, self._scoped_config(config), **kwargs)
+        self._reject_options(kwargs)
+        scoped = self._scoped_config(config)
+        result = self._graph.invoke(_human_input(input), scoped)
+        self._recheck(config, scoped)
+        return result
 
     async def ainvoke(self, input: Any, config: RunnableConfig | None = None, **kwargs: Any) -> Any:
-        return await self._graph.ainvoke(input, self._scoped_config(config), **kwargs)
+        self._reject_options(kwargs)
+        scoped = self._scoped_config(config)
+        result = await self._graph.ainvoke(_human_input(input), scoped)
+        self._recheck(config, scoped)
+        return result
 
     def stream(self, input: Any, config: RunnableConfig | None = None, **kwargs: Any) -> Any:
-        return self._graph.stream(input, self._scoped_config(config), **kwargs)
+        self._reject_options(kwargs)
+        scoped = self._scoped_config(config)
+        for item in self._graph.stream(_human_input(input), scoped):
+            self._recheck(config, scoped)
+            yield item
 
     async def astream(self, input: Any, config: RunnableConfig | None = None, **kwargs: Any) -> Any:
-        async for item in self._graph.astream(input, self._scoped_config(config), **kwargs):
+        self._reject_options(kwargs)
+        scoped = self._scoped_config(config)
+        async for item in self._graph.astream(_human_input(input), scoped):
+            self._recheck(config, scoped)
             yield item
 
     def get_state(self, config: RunnableConfig, **kwargs: Any) -> Any:
-        return self._graph.get_state(self._scoped_config(config), **kwargs)
+        self._reject_options(kwargs)
+        scoped = self._scoped_config(config)
+        result = self._graph.get_state(scoped)
+        self._recheck(config, scoped)
+        return result
 
     def get_state_history(self, config: RunnableConfig, **kwargs: Any) -> Any:
-        return self._graph.get_state_history(self._scoped_config(config), **kwargs)
+        scoped = self._scoped_config(config)
+        for item in self._graph.get_state_history(scoped, limit=self._history_limit(kwargs)):
+            self._recheck(config, scoped)
+            yield item
 
     def update_state(self, config: RunnableConfig, values: Any, **kwargs: Any) -> Any:
-        return self._graph.update_state(self._scoped_config(config), values, **kwargs)
+        raise PACAFrameworkError("langgraph_external_state_mutation_forbidden")
 
     async def aget_state(self, config: RunnableConfig, **kwargs: Any) -> Any:
-        return await self._graph.aget_state(self._scoped_config(config), **kwargs)
+        self._reject_options(kwargs)
+        scoped = self._scoped_config(config)
+        result = await self._graph.aget_state(scoped)
+        self._recheck(config, scoped)
+        return result
 
     async def aget_state_history(self, config: RunnableConfig, **kwargs: Any) -> Any:
-        async for item in self._graph.aget_state_history(self._scoped_config(config), **kwargs):
+        scoped = self._scoped_config(config)
+        async for item in self._graph.aget_state_history(scoped, limit=self._history_limit(kwargs)):
+            self._recheck(config, scoped)
             yield item
 
     async def aupdate_state(self, config: RunnableConfig, values: Any, **kwargs: Any) -> Any:
-        return await self._graph.aupdate_state(self._scoped_config(config), values, **kwargs)
+        raise PACAFrameworkError("langgraph_external_state_mutation_forbidden")
 
 def build_paca_langgraph_agent(
     *,
@@ -598,6 +662,13 @@ def build_paca_langgraph_agent(
         raise TypeError("langgraph_thread_identity_resolver_required")
     if checkpointer is None:
         raise ValueError("langgraph_checkpointer_required")
+    # Pin the built-in safe-type allowlist rather than inheriting ambient
+    # deserializer defaults. Never silently replace an encrypted/custom codec.
+    if type(getattr(checkpointer, "serde", None)) is not JsonPlusSerializer:
+        raise ValueError("langgraph_reviewed_checkpoint_serializer_required")
+    checkpointer.serde = JsonPlusSerializer(
+        pickle_fallback=False, allowed_json_modules=(), allowed_msgpack_modules=(),
+    )
     if store is None or not callable(getattr(store, "get", None)) or not callable(
         getattr(store, "put", None)
     ):
@@ -620,7 +691,8 @@ def build_paca_langgraph_agent(
         messages = state.get("messages")
         if not isinstance(messages, list) or not messages:
             raise PACAFrameworkError("langgraph_messages_required")
-        response = bound_model.invoke(messages, config=config)
+        # Model integrations do not receive framework runtime ports or host session config.
+        response = bound_model.invoke(messages, config={"callbacks": []})
         if not isinstance(response, AIMessage):
             raise PACAFrameworkError("model_must_return_AIMessage")
         if getattr(response, "invalid_tool_calls", None):
