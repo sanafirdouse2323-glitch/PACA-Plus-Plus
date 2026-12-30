@@ -105,47 +105,55 @@ def _commit_verified_effect(
     """Private transaction path; callers must already verify the signed envelope."""
     if conn.info.transaction_status != TransactionStatus.IDLE:
         raise ValueError("effect_receiver_requires_fresh_transaction")
-    digest = hashlib.sha256(envelope.encode("ascii")).hexdigest()
     with conn.transaction():
         conn.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
         conn.execute("SET LOCAL synchronous_commit = 'on'")
         conn.execute("SET LOCAL statement_timeout = '15s'")
         conn.execute("SET LOCAL lock_timeout = '5s'")
-        created = conn.execute(
-            """INSERT INTO paca_effect_receiver.receipts(execution_id,tenant_id,request_digest)
-               VALUES (%s,%s,%s) ON CONFLICT (execution_id) DO NOTHING RETURNING execution_id""",
-            (claims["execution"], claims["tenant"], digest),
-        ).fetchone()
-        if created is None:
-            row = conn.execute(
-                """SELECT tenant_id,request_digest,status,key_id,sealed_body
-                   FROM paca_effect_receiver.receipts WHERE execution_id=%s""",
-                (claims["execution"],),
-            ).fetchone()
-            if (row is None or row[0] != claims["tenant"] or row[1] != digest
-                    or any(field is None for field in row[2:])):
-                raise ValueError("effect_receiver_replay_conflict")
-            status = row[2]
-            result = cipher.open(claims, digest, status, row[3], bytes(row[4]))
-            parse_success_body(status, result)
-        else:
-            if int(time.time()) >= claims["exp"]:
-                raise ValueError("effect_receiver_expired_before_execution")
-            status, result = handler(conn, claims, arguments)
-            if not isinstance(result, bytes):
-                raise ValueError("effect_receiver_invalid_result")
-            parse_success_body(status, result)
-            key_id, sealed = cipher.seal(claims, digest, status, result)
-            updated = conn.execute(
-                """UPDATE paca_effect_receiver.receipts
-                   SET status=%s,key_id=%s,sealed_body=%s
-                   WHERE execution_id=%s AND status IS NULL""",
-                (status, key_id, sealed, claims["execution"]),
-            )
-            if updated.rowcount != 1:
-                raise ValueError("effect_receiver_receipt_transition_failed")
-    # Never produce a receipt until the transaction context has committed.
+        status, result = _verified_effect_sql(conn, cipher, envelope, arguments, claims, handler)
+    # Never emit a receipt before confirmed commit.
     return status, result, receipt(key, envelope, status, result)
+
+
+def _verified_effect_sql(conn, cipher, envelope, arguments, claims, handler):
+    """One already-open trusted transaction; caller owns commit and HA checks."""
+    if conn.info.transaction_status != TransactionStatus.INTRANS:
+        raise ValueError("effect_receiver_requires_active_transaction")
+    digest = hashlib.sha256(envelope.encode("ascii")).hexdigest()
+    created = conn.execute(
+        """INSERT INTO paca_effect_receiver.receipts(execution_id,tenant_id,request_digest)
+           VALUES (%s,%s,%s) ON CONFLICT (execution_id) DO NOTHING RETURNING execution_id""",
+        (claims["execution"], claims["tenant"], digest),
+    ).fetchone()
+    if created is None:
+        row = conn.execute(
+            """SELECT tenant_id,request_digest,status,key_id,sealed_body
+               FROM paca_effect_receiver.receipts WHERE execution_id=%s""",
+            (claims["execution"],),
+        ).fetchone()
+        if (row is None or row[0] != claims["tenant"] or row[1] != digest
+                or any(field is None for field in row[2:])):
+            raise ValueError("effect_receiver_replay_conflict")
+        status = row[2]
+        result = cipher.open(claims, digest, status, row[3], bytes(row[4]))
+        parse_success_body(status, result)
+    else:
+        if int(time.time()) >= claims["exp"]:
+            raise ValueError("effect_receiver_expired_before_execution")
+        status, result = handler(conn, claims, arguments)
+        if not isinstance(result, bytes):
+            raise ValueError("effect_receiver_invalid_result")
+        parse_success_body(status, result)
+        key_id, sealed = cipher.seal(claims, digest, status, result)
+        updated = conn.execute(
+            """UPDATE paca_effect_receiver.receipts
+               SET status=%s,key_id=%s,sealed_body=%s
+               WHERE execution_id=%s AND status IS NULL""",
+            (status, key_id, sealed, claims["execution"]),
+        )
+        if updated.rowcount != 1:
+            raise ValueError("effect_receiver_receipt_transition_failed")
+    return status, result
 
 
 def local_effect_endpoint(
@@ -155,6 +163,7 @@ def local_effect_endpoint(
     connection: Callable[[], AbstractContextManager[Connection]],
     handler: Callable[[Connection, dict[str, Any], Any], tuple[int, bytes]],
     max_in_flight: int = 8,
+    ha_transaction: Callable[[], AbstractContextManager[Connection]] | None = None,
 ) -> Callable[[Request], Awaitable[Response]]:
     """Build one explicitly registered upstream route, never a generic proxy.
 
@@ -175,6 +184,7 @@ def local_effect_endpoint(
         or not isinstance(key, bytes) or len(key) != 32 or type(cipher) is not ReceiptCipher
         or type(max_in_flight) is not int or not 1 <= max_in_flight <= 128
         or not all(callable(item) for item in (authenticate_service, connection, handler))
+        or (ha_transaction is not None and not callable(ha_transaction))
     ):
         raise ValueError("effect_receiver_route_configuration_invalid")
     cipher.check_signing_key(key)
@@ -245,6 +255,14 @@ def local_effect_endpoint(
                 return Response(status_code=400)
 
             def execute() -> tuple[int, bytes, str]:
+                if ha_transaction is not None:
+                    # The HA gate owns the whole transaction and a synchronous
+                    # barrier, including replay reads and post-commit authority.
+                    with ha_transaction() as conn:
+                        status, result = _verified_effect_sql(
+                            conn, cipher, envelope, arguments, claims, handler,
+                        )
+                    return status, result, receipt(key, envelope, status, result)
                 with connection() as conn:
                     return _commit_verified_effect(
                         conn, key, cipher, envelope, arguments, claims, handler,

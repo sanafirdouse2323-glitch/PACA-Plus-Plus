@@ -1,0 +1,164 @@
+{
+  "gateway": {
+    "members": [
+      {
+        "name": "node1",
+        "address": "10.50.1.1",
+        "host_id": "gateway1",
+        "failure_domain": "zone1"
+      },
+      {
+        "name": "node2",
+        "address": "10.50.1.2",
+        "host_id": "gateway2",
+        "failure_domain": "zone2"
+      },
+      {
+        "name": "node3",
+        "address": "10.50.1.3",
+        "host_id": "gateway3",
+        "failure_domain": "zone3"
+      }
+    ],
+    "clients": [
+      {
+        "role": "paca_runtime",
+        "database": "paca",
+        "address": "10.50.20.11"
+      },
+      {
+        "role": "paca_runtime",
+        "database": "paca",
+        "address": "10.50.20.12"
+      }
+    ],
+    "admins": [
+      "10.50.99.10"
+    ],
+    "pg_bin": "/usr/lib/postgresql/18/bin"
+  },
+  "state": {
+    "members": [
+      {
+        "name": "node1",
+        "address": "10.50.2.1",
+        "host_id": "state1",
+        "failure_domain": "zone1"
+      },
+      {
+        "name": "node2",
+        "address": "10.50.2.2",
+        "host_id": "state2",
+        "failure_domain": "zone2"
+      },
+      {
+        "name": "node3",
+        "address": "10.50.2.3",
+        "host_id": "state3",
+        "failure_domain": "zone3"
+      }
+    ],
+    "clients": [
+      {
+        "role": "paca_state_runtime",
+        "database": "paca_state",
+        "address": "10.50.30.11"
+      },
+      {
+        "role": "paca_ledger_runtime",
+        "database": "paca_ledger",
+        "address": "10.50.30.11"
+      },
+      {
+        "role": "paca_state_runtime",
+        "database": "paca_state",
+        "address": "10.50.30.12"
+      },
+      {
+        "role": "paca_ledger_runtime",
+        "database": "paca_ledger",
+        "address": "10.50.30.12"
+      }
+    ],
+    "admins": [
+      "10.50.99.10"
+    ],
+    "pg_bin": "/usr/lib/postgresql/18/bin"
+  },
+  "witness": {
+    "members": [
+      {
+        "name": "node1",
+        "address": "10.50.3.1",
+        "host_id": "witness1",
+        "failure_domain": "zone1"
+      },
+      {
+        "name": "node2",
+        "address": "10.50.3.2",
+        "host_id": "witness2",
+        "failure_domain": "zone2"
+      },
+      {
+        "name": "node3",
+        "address": "10.50.3.3",
+        "host_id": "witness3",
+        "failure_domain": "zone3"
+      }
+    ],
+    "clients": [
+      {
+        "role": "paca_witness_runtime",
+        "database": "paca_witness",
+        "address": "10.50.30.11"
+      },
+      {
+        "role": "paca_witness_runtime",
+        "database": "paca_witness",
+        "address": "10.50.30.12"
+      }
+    ],
+    "admins": [
+      "10.50.99.10"
+    ],
+    "pg_bin": "/usr/lib/postgresql/18/bin"
+  },
+  "effect": {
+    "members": [
+      {
+        "name": "node1",
+        "address": "10.50.4.1",
+        "host_id": "effect1",
+        "failure_domain": "zone1"
+      },
+      {
+        "name": "node2",
+        "address": "10.50.4.2",
+        "host_id": "effect2",
+        "failure_domain": "zone2"
+      },
+      {
+        "name": "node3",
+        "address": "10.50.4.3",
+        "host_id": "effect3",
+        "failure_domain": "zone3"
+      }
+    ],
+    "clients": [
+      {
+        "role": "paca_effect_receiver",
+        "database": "paca_effects",
+        "address": "10.50.40.11"
+      },
+      {
+        "role": "paca_effect_receiver",
+        "database": "paca_effects",
+        "address": "10.50.40.12"
+      }
+    ],
+    "admins": [
+      "10.50.99.10"
+    ],
+    "pg_bin": "/usr/lib/postgresql/18/bin"
+  }
+}

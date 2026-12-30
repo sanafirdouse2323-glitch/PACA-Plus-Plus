@@ -129,6 +129,14 @@ class DistributedAnchor:
         self.witness_timeline = _timeline(witness_timeline)
         self._ha = (PatroniAuthority(ha_config_file, self.witness_cluster_id, self.witness_timeline)
                     if ha_config_file is not None else None)
+        if self._ha is not None:
+            options = conninfo_to_dict(dsn)
+            if (not options.get("user") or not options.get("dbname") or
+                    not os.path.isabs(options.get("sslrootcert", "")) or
+                    options.get("options") or options.get("replication")):
+                self._ha.close()
+                raise DistributedAnchorError("checkpoint_witness_runtime_identity_required")
+            self._runtime_identity = (options["user"], options["dbname"])
         self._pool = ConnectionPool(dsn, min_size=0, max_size=8, max_waiting=32, timeout=5,
                                     max_idle=60, open=False, kwargs={"autocommit": True,
                                     "connect_timeout": 5, "target_session_attrs": "read-write",
@@ -193,6 +201,22 @@ class DistributedAnchor:
             raise DistributedAnchorError("checkpoint_witness_timeline_changed")
         epoch = None
         if self._ha is not None:
+            role = conn.execute(
+                """SELECT current_user::text,session_user::text,current_database(),
+                          NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls),
+                          NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members WHERE member=pg_roles.oid),
+                          NOT has_database_privilege(current_user,current_database(),'CREATE,TEMP'),
+                          NOT has_schema_privilege(current_user,'public','CREATE'),
+                          NOT has_schema_privilege(current_user,'paca_anchor','CREATE'),
+                          has_table_privilege(current_user,'paca_anchor.anchor_identity','SELECT'),
+                          NOT (has_table_privilege(current_user,'paca_anchor.anchor_identity','INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
+                               OR has_any_column_privilege(current_user,'paca_anchor.anchor_identity','INSERT,UPDATE')),
+                          NOT has_table_privilege(current_user,'paca_anchor.anchors','DELETE,TRUNCATE,TRIGGER')
+                   FROM pg_catalog.pg_roles WHERE rolname=current_user"""
+            ).fetchone()
+            expected_role, expected_db = self._runtime_identity
+            if role != (expected_role, expected_role, expected_db) + (True,) * 8:
+                raise DistributedAnchorError("checkpoint_witness_runtime_privileges_invalid")
             row = conn.execute(
                 "SELECT host(inet_server_addr()),inet_server_port(),current_setting('synchronous_standby_names')"
             ).fetchone()

@@ -22,6 +22,9 @@ class GatewayHAError(RuntimeError):
 
 
 class GatewayHA:
+    runtime_role = "paca_runtime"
+    pool_row_factory = staticmethod(dict_row)
+
     def __init__(self, *, cluster_id: str, timeline_floor: str, config_file: str):
         if not re.fullmatch(r"[0-9]{1,20}", cluster_id):
             raise GatewayHAError("gateway_ha_cluster_invalid")
@@ -60,7 +63,7 @@ class GatewayHA:
                     or not os.path.isabs(options.get("sslrootcert", ""))
                     or options.get("service") or options.get("hostaddr")
                     or options.get("replication") or options.get("options")
-                    or options.get("user") != "paca_runtime"
+                    or options.get("user") != self.runtime_role
                     or not re.fullmatch(r"[a-z][a-z0-9_]{0,62}", options.get("dbname", ""))):
                 raise GatewayHAError("gateway_ha_dsn_identity_invalid")
             self.database = options["dbname"]
@@ -68,7 +71,7 @@ class GatewayHA:
             raise GatewayHAError("gateway_ha_dsn_identity_invalid") from None
         return ConnectionPool(dsn, min_size=0, max_size=max_size, max_waiting=max_size * 4,
                               timeout=5, max_idle=60, open=False,
-                              kwargs={"row_factory": dict_row, "autocommit": False,
+                              kwargs={"row_factory": self.pool_row_factory, "autocommit": False,
                                       "connect_timeout": 5, "target_session_attrs": "read-write",
                                       "gssencmode": "disable"})
 
@@ -165,9 +168,9 @@ class GatewayHA:
                             # A read can see an earlier commit whose standby
                             # acknowledgement was interrupted. Force WAL after
                             # that visibility before returning even a replay.
-                            if conn.execute("SELECT public.paca_ha_barrier() AS ok").fetchone() != {"ok": True}:
+                            if conn.execute("SELECT public.paca_ha_barrier() AS ok").fetchone() not in ({"ok": True}, (True,)):
                                 raise GatewayHAError("gateway_ha_barrier_failed")
-                            precommit = self._observe(conn, require_sync=True)
+                            precommit = self._observe(conn, require_sync=True, isolation=isolation)
                             self._same_backend(before, precommit)
                             self._authority(precommit, epoch)
                             if notices:
@@ -175,6 +178,7 @@ class GatewayHA:
                             conn.commit()
                         if notices:
                             raise GatewayHAError("gateway_ha_acknowledgement_ambiguous")
+                        conn.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED, READ ONLY")
                         conn.execute("SET LOCAL statement_timeout='5s'")
                         after = self._observe(conn, require_sync=False)
                         self._same_backend(before, after)

@@ -18,6 +18,8 @@ import subprocess
 import time
 from pathlib import Path
 
+from .host_egress import EgressBoundaryError, OwnerEgress, normalize_egress
+
 
 class HostBoundaryError(RuntimeError):
     """A required host isolation property is absent or cannot be established."""
@@ -98,21 +100,24 @@ def verify_linux_boundary():
         _require(len(root) == 1 and "ro" in root[0], "host_rootfs_not_read_only")
     except (OSError, KeyError, ValueError, IndexError):
         raise HostBoundaryError("host_kernel_controls_unverifiable") from None
-    # Isolated internal bridge profiles must not install a usable default
-    # route. This is a kernel-level defence in depth, not a peer firewall.
+    profile = os.environ.get("PACA_HOST_NETWORK_PROFILE", "isolated")
+    _require(profile in ("isolated", "multi-host"), "host_network_profile_invalid")
+    # A multi-host runtime needs routable private endpoints. Its owner must
+    # install the namespace default-deny firewall before releasing the gate.
+    # The isolated profile continues to forbid any usable default route.
     try:
         ipv4 = Path("/proc/net/route").read_text().splitlines()[1:]
         for line in ipv4:
             fields = line.split()
             flags = int(fields[3], 16)
-            _require(not (fields[1] == "00000000" and fields[7] == "00000000"
+            _require(profile == "multi-host" or not (fields[1] == "00000000" and fields[7] == "00000000"
                           and flags & 1 and not flags & 0x200), "host_ipv4_default_route")
         ipv6 = Path("/proc/net/ipv6_route")
         if ipv6.exists():
             for line in ipv6.read_text().splitlines():
                 fields = line.split()
                 flags = int(fields[8], 16)
-                _require(not (fields[0] == "0" * 32 and fields[1] == "00"
+                _require(profile == "multi-host" or not (fields[0] == "0" * 32 and fields[1] == "00"
                               and flags & 1 and not flags & 0x200), "host_ipv6_default_route")
     except (OSError, ValueError, IndexError):
         raise HostBoundaryError("host_routes_unverifiable") from None
@@ -260,8 +265,12 @@ def verify_docker_boundary(container, networks, policy):
     Docker workloads or firewall policy afterwards requires re-verification.
     No untrusted data is ever evaluated as a command or a policy.
     """
-    _require(set(policy) == {"container_id", "image_id", "command", "networks", "mounts", "environment"},
+    fields = {"container_id", "image_id", "command", "networks", "mounts", "environment"}
+    multi_host = "egress" in policy
+    _require(set(policy) == (fields | {"egress"} if multi_host else fields),
              "host_policy_fields_invalid")
+    if multi_host:
+        normalize_egress(policy["egress"])
     container_id = policy["container_id"]
     _require(_id(container_id) and container.get("Id") == container_id, "host_container_identity_mismatch")
     _require(isinstance(policy["image_id"], str) and
@@ -304,6 +313,10 @@ def verify_docker_boundary(container, networks, policy):
     _require(set(actual_env) <= set(allowed_env) and len(actual_env) == len(set(actual_env)),
              "host_unapproved_environment")
     _verify_environment(actual_env)
+    profiles = [item.split("=", 1)[1] for item in cfg.get("Env", [])
+                if item.startswith("PACA_HOST_NETWORK_PROFILE=")]
+    _require(profiles == ["multi-host"] if multi_host else profiles in ([], ["isolated"]),
+             "host_network_profile_mismatch")
     approved = policy["mounts"]
     _require(type(approved) is list, "host_mount_policy_invalid")
     actual = [_mount_record(mount) for mount in container.get("Mounts", [])
@@ -335,19 +348,26 @@ def verify_docker_boundary(container, networks, policy):
              set(expected_networks) == set(attached) == set(networks),
              "host_network_attachment_mismatch")
     _require(h.get("NetworkMode") in expected_networks, "host_network_mode_invalid")
+    if multi_host:
+        _require(len(expected_networks) == 1, "host_egress_single_network_required")
     for name, expected_peers in expected_networks.items():
-        _require(type(expected_peers) is list and bool(expected_peers) and
+        _require(type(expected_peers) is list and (not expected_peers if multi_host else bool(expected_peers)) and
                  all(_id(peer) and peer != container_id for peer in expected_peers) and
                  len(set(expected_peers)) == len(expected_peers), "host_peer_policy_invalid")
         n = networks[name]
         _require(n.get("Name") == name and n.get("Id") == attached[name].get("NetworkID") and
-                 n.get("Driver") == "bridge" and n.get("Internal") is True,
-                 "host_network_not_internal_bridge")
+                 n.get("Driver") == "bridge" and n.get("Internal") is (not multi_host),
+                 "host_network_bridge_profile_mismatch")
         opts = n.get("Options") or {}
-        _require(opts.get("com.docker.network.bridge.gateway_mode_ipv4") == "isolated" and
-                 (not n.get("EnableIPv6") or
-                  opts.get("com.docker.network.bridge.gateway_mode_ipv6") == "isolated"),
-                 "host_network_gateway_not_isolated")
+        if multi_host:
+            _require(n.get("EnableIPv6") is False and
+                     opts.get("com.docker.network.bridge.gateway_mode_ipv4", "nat") == "nat",
+                     "host_egress_bridge_invalid")
+        else:
+            _require(opts.get("com.docker.network.bridge.gateway_mode_ipv4") == "isolated" and
+                     (not n.get("EnableIPv6") or
+                      opts.get("com.docker.network.bridge.gateway_mode_ipv6") == "isolated"),
+                     "host_network_gateway_not_isolated")
         members = set((n.get("Containers") or {}).keys())
         _require(container_id in members and members - {container_id} == set(expected_peers),
                  "host_unapproved_network_peer")
@@ -361,10 +381,10 @@ def inspect_owner_boundary(policy):
     return container
 
 
-def supervise_owner_boundary(policy, started_at, timeout_seconds=300):
+def supervise_owner_boundary(policy, started_at, timeout_seconds=300, egress=None):
     """Bounded owner-side drift detection, not a packet firewall."""
-    deadline = time.monotonic() + timeout_seconds
-    while time.monotonic() < deadline:
+    deadline = time.monotonic() + timeout_seconds if timeout_seconds else None
+    while deadline is None or time.monotonic() < deadline:
         container = _docker("container", "inspect", policy["container_id"])
         state = container.get("State", {})
         _require(state.get("StartedAt") == started_at and container.get("RestartCount") == 0,
@@ -387,6 +407,8 @@ def supervise_owner_boundary(policy, started_at, timeout_seconds=300):
         _require(state.get("Running") is True and not state.get("Paused")
                  and not state.get("Restarting"), "host_application_state_invalid")
         verify_docker_boundary(current, networks, policy)
+        if egress is not None:
+            egress.verify(current)
         time.sleep(2)
     raise HostBoundaryError("host_supervision_timeout")
 
@@ -398,9 +420,12 @@ def main():
     inspect.add_argument("policy", type=Path)
     inspect.add_argument("--release-nonce")
     inspect.add_argument("--supervise", action="store_true")
+    inspect.add_argument("--supervise-seconds", type=int, default=300,
+                         help="0 means indefinite owner supervision")
     launch = sub.add_parser("exec")
     launch.add_argument("argv", nargs=argparse.REMAINDER)
     args = parser.parse_args()
+    egress = None
     try:
         if args.command == "exec":
             command = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
@@ -416,6 +441,10 @@ def main():
             policy = _read_owner_policy(args.policy)
             _require(not args.supervise or args.release_nonce is not None,
                      "host_supervision_requires_release")
+            _require(0 <= args.supervise_seconds <= 86400, "host_supervision_window_invalid")
+            multi_host = "egress" in policy
+            _require(not multi_host or (args.release_nonce is not None and args.supervise),
+                     "host_egress_requires_supervised_release")
             container = inspect_owner_boundary(policy)
             if args.release_nonce is not None:
                 started_at = container["State"]["StartedAt"]
@@ -426,12 +455,19 @@ def main():
                 container = inspect_owner_boundary(policy)
                 _require(container["State"]["StartedAt"] == started_at,
                          "host_container_restarted")
+                if multi_host:
+                    egress = OwnerEgress(container, policy["egress"], lambda: inspect_owner_boundary(policy))
+                    # Fence the actual namespace before the application can start.
+                    container = inspect_owner_boundary(policy)
+                    _require(container["State"]["StartedAt"] == started_at,
+                             "host_container_restarted")
+                    egress.verify(container)
                 release_owner_gate(container, policy, args.release_nonce, challenge)
             print("PACA_HOST_BOUNDARY_VERIFIED", flush=True)
             if args.supervise:
                 try:
-                    supervise_owner_boundary(policy, started_at)
-                except (HostBoundaryError, OSError, ValueError, KeyError, TypeError):
+                    supervise_owner_boundary(policy, started_at, args.supervise_seconds, egress)
+                except (HostBoundaryError, EgressBoundaryError, OSError, ValueError, KeyError, TypeError, KeyboardInterrupt):
                     # The trusted owner must revoke the running workload on drift.
                     try:
                         subprocess.run(["docker", "kill", policy["container_id"]],
@@ -439,9 +475,13 @@ def main():
                     except (OSError, subprocess.SubprocessError):
                         raise HostBoundaryError("host_supervision_stop_unconfirmed") from None
                     raise
-    except (HostBoundaryError, OSError, ValueError, KeyError, TypeError) as exc:
+    except (HostBoundaryError, EgressBoundaryError, OSError, ValueError, KeyError, TypeError) as exc:
         # Only fixed internal codes appear in errors, never DSNs or policy content.
-        raise SystemExit(str(exc) if isinstance(exc, HostBoundaryError) else "host_boundary_unverifiable") from None
+        raise SystemExit(str(exc) if isinstance(exc, (HostBoundaryError, EgressBoundaryError))
+                         else "host_boundary_unverifiable") from None
+    finally:
+        if egress is not None:
+            egress.close()
 
 
 if __name__ == "__main__":

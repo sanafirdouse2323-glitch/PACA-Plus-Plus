@@ -98,7 +98,7 @@ jobs:
       - name: Compile the agent package
         run: uv run --project agent --locked --extra test --no-sync python -m compileall -q agent
       - name: Lint the adapter, ledger and tests
-        run: uv run --project agent --locked --extra test --no-sync ruff check agent/langgraph_adapter.py agent/operation_ledger.py agent/ledger_integrity.py agent/ledger_migrate.py agent/checkpoint_crypto.py agent/secure_checkpoint.py agent/checkpoint_migrate.py agent/host_anchor.py agent/secure_store.py agent/store_migrate.py agent/checkpoint_recover.py agent/anchor_protocol.py agent/distributed_anchor.py agent/witness_ha.py agent/data_ha.py agent/host_boundary.py agent/langgraph_tests agent/security_harness
+        run: uv run --project agent --locked --extra test --no-sync ruff check agent/langgraph_adapter.py agent/operation_ledger.py agent/ledger_integrity.py agent/ledger_migrate.py agent/checkpoint_crypto.py agent/secure_checkpoint.py agent/checkpoint_migrate.py agent/host_anchor.py agent/secure_store.py agent/store_migrate.py agent/checkpoint_recover.py agent/anchor_protocol.py agent/distributed_anchor.py agent/witness_ha.py agent/data_ha.py agent/host_boundary.py agent/host_egress.py agent/langgraph_tests agent/security_harness
       - name: Run LangGraph and PostgreSQL persistence integration tests
         run: uv run --project agent --locked --extra test --no-sync pytest agent/langgraph_tests -q
       - name: Run containerized filesystem, database and API bypass isolation checks

@@ -13,7 +13,7 @@ from contextlib import contextmanager
 import psycopg
 from psycopg.conninfo import conninfo_to_dict
 from psycopg.rows import tuple_row
-from psycopg_pool import ConnectionPool
+from psycopg_pool import ConnectionPool, PoolTimeout
 
 from .distributed_anchor import require_tls_dsn
 from .witness_ha import PatroniAuthority, WitnessHAError
@@ -61,7 +61,8 @@ class DataPlaneHA:
         try:
             options = conninfo_to_dict(dsn)
             if (options.get("dbname") != self.databases[role] or
-                    options.get("user") != self.roles[role] or options.get("replication")):
+                    options.get("user") != self.roles[role] or options.get("replication")
+                    or options.get("options") or not os.path.isabs(options.get("sslrootcert", ""))):
                 raise DataHAError("paca_data_ha_dsn_identity_invalid")
         except (KeyError, ValueError, psycopg.Error):
             raise DataHAError("paca_data_ha_dsn_identity_invalid") from None
@@ -95,14 +96,16 @@ class DataPlaneHA:
                           has_table_privilege(current_user,to_regclass(%s),'SELECT'),
                           has_table_privilege(current_user,to_regclass(%s),'INSERT'),
                           has_table_privilege(current_user,to_regclass(%s),'UPDATE'),
-                          has_table_privilege(current_user,to_regclass(%s),'DELETE,TRUNCATE,TRIGGER,REFERENCES')
+                          has_table_privilege(current_user,to_regclass(%s),'DELETE,TRUNCATE,TRIGGER,REFERENCES'),
+                          has_function_privilege(current_user,'public.paca_data_ha_barrier()','EXECUTE'),
+                          has_schema_privilege(current_user,'paca_data_ha','USAGE,CREATE')
                 """, (self.databases["ledger" if role == "state" else "state"], table, table, table, table)
             ).fetchone()
         if (row is None or row[1] != self.databases[role] or row[2] != self.cluster_id or
                 row[3] or row[4:6] != ("on", "on") or
                 (require_sync and row[6] != "remote_apply") or not row[7].strip() or row[11] is not True):
             raise DataHAError("paca_data_ha_backend_identity_or_durability_invalid")
-        if row[12:14] != (self.roles[role], self.roles[role]) or row[14:20] != (False, False, False, False, False, False) or row[20:24] != (True, True, True, False):
+        if row[12:14] != (self.roles[role], self.roles[role]) or row[14:20] != (False, False, False, False, False, False) or row[20:26] != (True, True, True, False, True, False):
             raise DataHAError("paca_data_ha_runtime_role_privilege_invalid")
         if not re.fullmatch(r"[0-9A-F]{8}", row[8]) or row[8] == "00000000":
             raise DataHAError("paca_data_ha_timeline_invalid")
@@ -120,55 +123,76 @@ class DataPlaneHA:
         except WitnessHAError as exc:
             raise DataHAError(str(exc)) from None
 
+    @staticmethod
+    def _barrier(conn):
+        row = conn.execute("SELECT public.paca_data_ha_barrier() AS ok").fetchone()
+        if row not in ((True,), {"ok": True}):
+            raise DataHAError("paca_data_ha_barrier_failed")
+
     @contextmanager
     def transaction(self, pool, role: str, *, serializable: bool = False, readonly: bool = False):
-        # Retry only establishment before exposing a connection to a caller.
-        # A success result cannot escape until the commit and authority check.
+        # A read can see a locally committed but unacknowledged write.
+        # Every result must be behind a synchronous WAL barrier. For read-only
+        # callers preserve true READ ONLY and use a separate barrier transaction.
         for attempt in range(2):
-            with pool.connection() as conn:
-                started = False
-                notices = []
+            started = False
+            try:
+                with pool.connection() as conn:
+                    notices = []
 
-                def notice_handler(diag):
-                    if diag.severity_nonlocalized in ("WARNING", "ERROR", "FATAL", "PANIC"):
-                        notices.append(True)
+                    def notice_handler(diag):
+                        if diag.severity_nonlocalized in ("WARNING", "ERROR", "FATAL", "PANIC"):
+                            notices.append(True)
 
-                conn.add_notice_handler(notice_handler)
-                try:
-                    if serializable:
-                        conn.execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE READ ONLY" if readonly
-                                     else "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
-                    elif readonly:
-                        conn.execute("SET TRANSACTION READ ONLY")
-                    conn.execute("SET LOCAL statement_timeout='15s'")
-                    conn.execute("SET LOCAL lock_timeout='5s'")
-                    conn.execute("SET LOCAL synchronous_commit='remote_apply'")
-                    before = self._observe(conn, role, require_sync=True)
-                    epoch = self._authority(before)
-                    started = True
-                    yield conn
-                    precommit = self._observe(conn, role, require_sync=True)
-                    self._same_backend(before, precommit)
-                    if notices:
-                        raise DataHAError("paca_data_ha_acknowledgement_ambiguous")
-                    conn.commit()
-                    if notices:
-                        raise DataHAError("paca_data_ha_acknowledgement_ambiguous")
-                    # The following SELECT opens a fresh, read-only-in-effect
-                    # transaction; no state or journal changes are made in it.
-                    conn.execute("SET LOCAL statement_timeout='5s'")
-                    after = self._observe(conn, role, require_sync=False)
-                    self._same_backend(before, after)
-                    self._authority(after, epoch)
-                    if notices:
-                        raise DataHAError("paca_data_ha_acknowledgement_ambiguous")
-                    conn.rollback()
-                    return
-                except BaseException as exc:
-                    conn.close()
-                    if started or attempt or not isinstance(exc, (DataHAError, psycopg.OperationalError)):
+                    conn.add_notice_handler(notice_handler)
+                    try:
+                        isolation = "SERIALIZABLE" if serializable else "READ COMMITTED"
+                        mode = "READ ONLY" if readonly else "READ WRITE"
+                        conn.execute(f"SET TRANSACTION ISOLATION LEVEL {isolation}, {mode}")
+                        conn.execute("SET LOCAL statement_timeout='15s'")
+                        conn.execute("SET LOCAL lock_timeout='5s'")
+                        conn.execute("SET LOCAL idle_in_transaction_session_timeout='20s'")
+                        conn.execute("SET LOCAL synchronous_commit='remote_apply'")
+                        before = self._observe(conn, role, require_sync=True)
+                        epoch = self._authority(before)
+                        started = True
+                        yield conn
+                        if readonly:
+                            observed = self._observe(conn, role, require_sync=True)
+                            self._same_backend(before, observed)
+                            self._authority(observed, epoch)
+                            if notices:
+                                raise DataHAError("paca_data_ha_acknowledgement_ambiguous")
+                            conn.rollback()
+                            conn.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED, READ WRITE")
+                            conn.execute("SET LOCAL statement_timeout='15s'")
+                            conn.execute("SET LOCAL lock_timeout='5s'")
+                            conn.execute("SET LOCAL synchronous_commit='remote_apply'")
+                        self._barrier(conn)
+                        precommit = self._observe(conn, role, require_sync=True)
+                        self._same_backend(before, precommit)
+                        self._authority(precommit, epoch)
+                        if notices:
+                            raise DataHAError("paca_data_ha_acknowledgement_ambiguous")
+                        conn.commit()
+                        if notices:
+                            raise DataHAError("paca_data_ha_acknowledgement_ambiguous")
+                        conn.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED, READ ONLY")
+                        conn.execute("SET LOCAL statement_timeout='5s'")
+                        after = self._observe(conn, role, require_sync=False)
+                        self._same_backend(before, after)
+                        self._authority(after, epoch)
+                        if notices:
+                            raise DataHAError("paca_data_ha_acknowledgement_ambiguous")
+                        conn.rollback()
+                        return
+                    except BaseException:
+                        conn.close()
                         raise
-                finally:
-                    if not conn.closed:
-                        conn.remove_notice_handler(notice_handler)
+                    finally:
+                        if not conn.closed:
+                            conn.remove_notice_handler(notice_handler)
+            except (DataHAError, psycopg.OperationalError, PoolTimeout):
+                if started or attempt:
+                    raise
         raise DataHAError("paca_data_ha_reconnect_failed")

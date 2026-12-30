@@ -136,7 +136,7 @@ def test_repeatable_read_is_established_before_observing_backend(monkeypatch):
     with ha.transaction(Pool(), repeatable_read=True):
         calls.append("application")
     assert calls[0] == "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ WRITE"
-    assert ("observe", True, "repeatable read") in calls
+    assert calls.count(("observe", True, "repeatable read")) == 2
     assert calls.index("application") < calls.index("SELECT public.paca_ha_barrier() AS ok")
     assert calls[-1] == "ROLLBACK"
 

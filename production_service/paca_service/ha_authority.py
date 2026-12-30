@@ -10,6 +10,7 @@ import base64
 import http.client
 import ipaddress
 import json
+import os
 import queue
 import re
 import ssl
@@ -44,11 +45,15 @@ def _positive(value):
 
 
 def _protected_file(path: str, limit: int = _MAX_RESPONSE, *, secret: bool = False) -> bytes:
-    p = Path(path)
-    info = p.stat()
-    _require(stat.S_ISREG(info.st_mode) and not info.st_mode & 0o022 and info.st_size <= limit and
-             (not secret or not info.st_mode & 0o007), "checkpoint_ha_config_permissions_invalid")
-    with p.open("rb") as handle:
+    _require(isinstance(path, str) and Path(path).is_absolute(),
+             "checkpoint_ha_config_absolute_path_required")
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC |
+                           os.O_NONBLOCK), "rb") as handle:
+        info = os.fstat(handle.fileno())
+        _require(stat.S_ISREG(info.st_mode) and info.st_uid in (0, os.geteuid())
+                 and not info.st_mode & 0o022 and info.st_size <= limit and
+                 (not secret or not info.st_mode & 0o007),
+                 "checkpoint_ha_config_permissions_invalid")
         result = handle.read(limit + 1)
     _require(len(result) <= limit, "checkpoint_ha_file_too_large")
     return result
@@ -147,7 +152,10 @@ class PatroniAuthority:
         try:
             cfg = json.loads(_protected_file(config_file))
             common = {"etcd_cluster_id", "prefix", "ca_file", "username", "password_file", "members"}
-            _require(set(cfg) in (common | {"etcd_url"}, common | {"etcd_urls"}),
+            mtls = {"client_cert_file", "client_key_file"}
+            transport = set(cfg) & mtls
+            _require(transport in (set(), mtls) and
+                     set(cfg) - transport in (common | {"etcd_url"}, common | {"etcd_urls"}),
                      "checkpoint_ha_config_fields_invalid")
             urls = cfg.get("etcd_urls", [cfg.get("etcd_url")])
             _require(type(urls) is list and 1 <= len(urls) <= 3 and
@@ -186,6 +194,10 @@ class PatroniAuthority:
                      "checkpoint_ha_explicit_ca_required")
             self._tls = ssl.create_default_context(cafile=cfg["ca_file"])
             self._tls.minimum_version = ssl.TLSVersion.TLSv1_2
+            if transport:
+                _protected_file(cfg["client_cert_file"])
+                _protected_file(cfg["client_key_file"], secret=True)
+                self._tls.load_cert_chain(cfg["client_cert_file"], cfg["client_key_file"])
             self._username = cfg["username"]
             _require(isinstance(self._username, str) and bool(self._username), "checkpoint_ha_identity_required")
             self._password_file = cfg["password_file"]

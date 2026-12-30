@@ -1,5 +1,7 @@
 # Agent egress isolation: test harness and deployment boundary
 
+The opt-in [multi-host deployment](MULTI_HOST_HA.md) adds an owner-installed Linux nftables IPv4 default-deny policy on the actual container network namespace before release. This is distinct from either synthetic harness; actual multi-host bypass evidence remains an acceptance gate.
+
 ## 1. Purpose
 
 An agent host must not have alternate network, filesystem or database paths that allow it to perform protected effects without the configured authorization path. Application-level tool registration is insufficient when the host can also open raw sockets, invoke subprocesses or access protected resources directly.

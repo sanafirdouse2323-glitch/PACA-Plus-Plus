@@ -162,3 +162,33 @@ def test_supervision_accepts_clean_exit_without_restart(monkeypatch):
     container["RestartCount"] = 0
     monkeypatch.setattr("agent.host_boundary._docker", lambda *args: container)
     supervise_owner_boundary(policy, "same-process")
+
+
+def test_multi_host_requires_exact_isolated_egress_profile():
+    from agent.host_egress import EgressBoundaryError
+
+    container, networks, policy = _fixture()
+    policy["egress"] = [{"address": "10.42.1.3", "port": 443}]
+    with pytest.raises(HostBoundaryError, match="network_profile_mismatch"):
+        verify_docker_boundary(container, networks, policy)
+    container["Config"]["Env"].append("PACA_HOST_NETWORK_PROFILE=multi-host")
+    policy["environment"].append("PACA_HOST_NETWORK_PROFILE")
+    policy["networks"]["agent_gateway"] = []
+    networks["agent_gateway"]["Containers"] = {container["Id"]: {}}
+    networks["agent_gateway"]["Internal"] = False
+    networks["agent_gateway"]["EnableIPv6"] = False
+    networks["agent_gateway"]["Options"] = {}
+    verify_docker_boundary(container, networks, policy)
+    policy["egress"] = [{"address": "127.0.0.1", "port": 443}]
+    with pytest.raises(EgressBoundaryError, match="private_address_required"):
+        verify_docker_boundary(container, networks, policy)
+
+
+def test_multi_host_kernel_rules_default_deny_ip_and_dns():
+    from agent.host_egress import EgressBoundaryError, ruleset
+
+    rules = ruleset([{"address": "10.42.1.3", "port": 443}])
+    assert rules.count("policy drop;") == 3
+    assert "10.42.1.3 . 443" in rules
+    with pytest.raises(EgressBoundaryError, match="dns_forbidden"):
+        ruleset([{"address": "10.42.1.3", "port": 53}])

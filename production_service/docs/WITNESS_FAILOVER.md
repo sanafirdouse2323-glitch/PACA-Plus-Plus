@@ -1,5 +1,7 @@
 # Controlled distributed checkpoint witness failover
 
+For independently fenced state, ledger, witness and upstream clusters, see [multi-host HA](MULTI_HOST_HA.md). Automatic state/ledger HA requires the owner-applied agent migration 0002-ha-barrier.sql. Read-only state transactions use an independent synchronous barrier before returning data.
+
 The optional PACA multi-host profile uses a PostgreSQL witness that is independent
 of the encrypted application state database. A physical PostgreSQL replica keeps
 the same system identifier, so checking that identifier alone cannot detect a

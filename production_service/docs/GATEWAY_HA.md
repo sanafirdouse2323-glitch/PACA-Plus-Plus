@@ -1,5 +1,7 @@
 # Optional gateway HA and cross-component failover
 
+For the opt-in four-domain multi-host topology, upstream effect receiver HA and network enforcement, see [multi-host HA](MULTI_HOST_HA.md). The upstream durability gate shares the gateway transaction mechanism but uses its own cluster, role and authority.
+
 This source-level implementation is an opt-in profile, not a deployed HA
 cluster, a benchmark, or a claim of zero data loss. The affordable single-node
 prototype retains its existing configuration. No migration or failover may

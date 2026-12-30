@@ -9,6 +9,7 @@ COPY agent/security_harness/host_probe.py /opt/paca-host/host_probe.py
 
 COPY agent/security_harness/isolation.py /opt/paca-host/agent/security_harness/isolation.py
 COPY agent/host_boundary.py /opt/paca-host/agent/host_boundary.py
+COPY agent/host_egress.py /opt/paca-host/agent/host_egress.py
 USER 10001:10001
 ENTRYPOINT ["python", "-m", "agent.host_boundary", "exec", "--"]
 CMD ["python", "/opt/paca-host/host_probe.py"]

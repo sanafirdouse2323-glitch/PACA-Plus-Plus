@@ -1,5 +1,6 @@
 """Deferred regression tests for the data-plane HA transaction contract."""
 from contextlib import contextmanager
+from types import SimpleNamespace
 
 import pytest
 
@@ -23,6 +24,7 @@ class FakeConnection:
 
     def execute(self, statement):
         self.statements.append(statement)
+        return SimpleNamespace(fetchone=lambda: (True,))
 
     def commit(self):
         self.commits += 1
@@ -76,7 +78,7 @@ def _gate(monkeypatch, rows, authorities):
 
 def test_ha_transaction_requires_explicit_commit_and_post_commit_authority(monkeypatch):
     conn = FakeConnection()
-    gate = _gate(monkeypatch, [_row(), _row(), _row()], [("node", 1), ("node", 1)])
+    gate = _gate(monkeypatch, [_row(), _row(), _row()], [("node", 1), ("node", 1), ("node", 1)])
     with gate.transaction(FakePool(conn), "state", serializable=True) as actual:
         assert actual is conn
         assert conn.commits == 0
@@ -89,7 +91,7 @@ def test_ha_transaction_never_replays_after_commit_ambiguity(monkeypatch):
     first, second = FakeConnection(), FakeConnection()
     pool = FakePool(first, second)
     gate = _gate(monkeypatch, [_row(), _row(), _row()],
-                 [("node", 1), DataHAError("leadership_changed")])
+                 [("node", 1), ("node", 1), DataHAError("leadership_changed")])
     work = []
     with pytest.raises(DataHAError, match="leadership_changed"):
         with gate.transaction(pool, "ledger"):
@@ -103,7 +105,7 @@ def test_ha_transaction_retries_only_establishment(monkeypatch):
     first, second = FakeConnection(), FakeConnection()
     pool = FakePool(first, second)
     gate = _gate(monkeypatch, [DataHAError("old_primary"), _row(), _row(), _row()],
-                 [("new", 2), ("new", 2)])
+                 [("new", 2), ("new", 2), ("new", 2)])
     with gate.transaction(pool, "state") as conn:
         assert conn is second
     assert first.closed and first.commits == 0
@@ -121,7 +123,7 @@ def test_ha_transaction_rejects_backend_change_before_commit(monkeypatch):
 
 def test_ha_cancelled_commit_cannot_return_success(monkeypatch):
     conn = FakeConnection()
-    gate = _gate(monkeypatch, [_row(), _row()], [("node", 1)])
+    gate = _gate(monkeypatch, [_row(), _row()], [("node", 1), ("node", 1)])
     original_commit = conn.commit
 
     class Notice:
@@ -136,3 +138,14 @@ def test_ha_cancelled_commit_cannot_return_success(monkeypatch):
         with gate.transaction(FakePool(conn), "ledger"):
             pass
     assert conn.commits == 1 and conn.closed
+
+
+def test_read_only_result_has_separate_wal_barrier(monkeypatch):
+    conn = FakeConnection()
+    gate = _gate(monkeypatch, [_row()] * 4, [("node", 1)] * 4)
+    with gate.transaction(FakePool(conn), "state", serializable=True, readonly=True):
+        assert conn.commits == 0
+    assert conn.statements[0] == "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE, READ ONLY"
+    assert "SET TRANSACTION ISOLATION LEVEL READ COMMITTED, READ WRITE" in conn.statements
+    assert "SELECT public.paca_data_ha_barrier() AS ok" in conn.statements
+    assert conn.commits == 1 and conn.rollbacks == 2

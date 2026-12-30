@@ -17,7 +17,9 @@ from fastapi import FastAPI
 from psycopg import Connection
 from psycopg_pool import ConnectionPool
 
+from .effect_ha import EffectReceiverHA
 from .effect_receiver import ReceiptCipher, local_effect_endpoint
+from .gateway_host import verify_gateway_host
 
 TENANT = "tenant-e2e"
 ACTION = "document.update"
@@ -51,8 +53,13 @@ def document_update(
 
 
 def create_receiver() -> FastAPI:
-    if os.environ.get("PACA_EFFECT_RECEIVER_PROFILE") != "isolated-synthetic-demo":
+    if os.environ.get("PACA_EFFECT_RECEIVER_PROFILE") not in (
+        "isolated-synthetic-demo", "isolated-synthetic-ha",
+    ):
         raise RuntimeError("demo_receiver_explicit_profile_required")
+    ha = EffectReceiverHA.from_env()
+    if ha is not None:
+        verify_gateway_host()
     resource = os.environ.get("PACA_EFFECT_RECEIVER_RESOURCE_ID", "")
     if not re.fullmatch(r"demo-document-[0-9a-f]{32}", resource):
         raise RuntimeError("demo_receiver_resource_invalid")
@@ -63,26 +70,29 @@ def create_receiver() -> FastAPI:
         raise RuntimeError("demo_receiver_credentials_must_be_independent")
     cipher = ReceiptCipher("demo-v1", {"demo-v1": encryption}, signing_key=signing)
     dsn = os.environ.get("PACA_EFFECT_RECEIVER_DATABASE_URL", "")
-    parts = urlsplit(dsn)
-    # This fixture deliberately uses the isolated local Compose database,
-    # with a separate database identity; no production DSN can be substituted.
-    if (
-        parts.scheme != "postgresql" or parts.hostname != "effect-db"
-        or parts.port != 5432 or parts.username != "paca_effect_receiver"
-        or parts.path != "/paca_effects" or not parts.password
-        or parts.query or parts.fragment
-    ):
-        raise RuntimeError("demo_receiver_database_invalid")
-    pool = ConnectionPool(
-        dsn, min_size=1, max_size=4, timeout=3, open=False,
-        kwargs={"connect_timeout": 3, "autocommit": True},
-    )
+    if ha is None:
+        parts = urlsplit(dsn)
+        # The local demo cannot accidentally target a hosted/customer database.
+        if (
+            parts.scheme != "postgresql" or parts.hostname != "effect-db"
+            or parts.port != 5432 or parts.username != "paca_effect_receiver"
+            or parts.path != "/paca_effects" or not parts.password
+            or parts.query or parts.fragment
+        ):
+            raise RuntimeError("demo_receiver_database_invalid")
+        pool = ConnectionPool(
+            dsn, min_size=1, max_size=4, timeout=3, open=False,
+            kwargs={"connect_timeout": 3, "autocommit": True},
+        )
+    else:
+        pool = ha.pool(dsn)
+    connection = pool.connection if ha is None else lambda: ha.transaction(pool)
 
     @asynccontextmanager
     async def lifespan(_app):
         try:
             pool.open(wait=True, timeout=10)
-            with pool.connection() as conn:
+            with connection() as conn:
                 security = conn.execute(
                     """SELECT current_user='paca_effect_receiver',
                               current_database()='paca_effects',
@@ -110,6 +120,8 @@ def create_receiver() -> FastAPI:
             yield
         finally:
             pool.close()
+            if ha is not None:
+                ha.authority.close()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None,
                   redirect_slashes=False)
@@ -123,11 +135,12 @@ def create_receiver() -> FastAPI:
         method="PATCH", path=path, tenant=TENANT, action=ACTION, resource=resource,
         key=signing, cipher=cipher, authenticate_service=authenticate,
         connection=pool.connection, handler=document_update, max_in_flight=4,
+        ha_transaction=connection if ha is not None else None,
     ), methods=["PATCH"])
 
     @app.get("/readyz", include_in_schema=False)
     def ready():
-        with pool.connection() as conn:
+        with connection() as conn:
             conn.execute("SELECT 1")
         return {"ready": True}
 

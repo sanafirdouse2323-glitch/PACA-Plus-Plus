@@ -1,5 +1,7 @@
 # PACA++ authorization gateway (controlled-evaluation deployment profile)
 
+Optional enterprise topology: [multi-host HA and host-level enforcement](docs/MULTI_HOST_HA.md). This is source implementation, not deployed or validated infrastructure; the single-node prototype is unchanged.
+
 This directory contains a separate FastAPI authorization gateway that combines RS256 JWT verification, resource-context lookup, OPA/Rego policy decisions, PostgreSQL-backed permits and execution state, and configured file/tool/API adapters.
 
 **Status:** security-engineering prototype and controlled-evaluation deployment profile. It is not production-certified, and the setup instructions are not a substitute for a deployment-specific security review. For repository-wide positioning and the boundaries between this service, the prototype, compiler and agent integration, see [the architecture and scope contract](../docs/ARCHITECTURE_AND_SCOPE.md).

@@ -1,5 +1,7 @@
 # PACA++ host-side agent integration
 
+For optional private multi-host networking, see the [multi-host HA profile](../production_service/docs/MULTI_HOST_HA.md). The owner must verify and supervise the actual namespace firewall before releasing an agent with PACA_HOST_NETWORK_PROFILE=multi-host.
+
 The production service is an authorization/effect gateway, not an LLM agent framework. A host application must send every protected operation through the gateway and must not also expose a direct, unguarded tool path.
 
 ## Minimal client
