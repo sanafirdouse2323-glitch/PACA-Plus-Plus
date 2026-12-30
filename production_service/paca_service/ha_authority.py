@@ -10,10 +10,12 @@ import base64
 import http.client
 import ipaddress
 import json
+import queue
 import re
 import ssl
 import stat
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -144,14 +146,26 @@ class PatroniAuthority:
     def __init__(self, config_file: str, witness_id: str, timeline_floor: str):
         try:
             cfg = json.loads(_protected_file(config_file))
-            _require(set(cfg) == {"etcd_url", "etcd_cluster_id", "prefix", "ca_file",
-                                 "username", "password_file", "members"},
+            common = {"etcd_cluster_id", "prefix", "ca_file", "username", "password_file", "members"}
+            _require(set(cfg) in (common | {"etcd_url"}, common | {"etcd_urls"}),
                      "checkpoint_ha_config_fields_invalid")
-            url = urlsplit(cfg["etcd_url"])
-            _require(url.scheme == "https" and bool(url.hostname) and
-                     not url.username and not url.password and not url.query and not url.fragment and
-                     url.path in ("", "/"), "checkpoint_ha_tls_url_required")
-            self._endpoint = (url.hostname, url.port or 2379)
+            urls = cfg.get("etcd_urls", [cfg.get("etcd_url")])
+            _require(type(urls) is list and 1 <= len(urls) <= 3 and
+                     all(type(value) is str for value in urls), "checkpoint_ha_endpoints_invalid")
+            endpoints = []
+            for value in urls:
+                url = urlsplit(value)
+                _require(url.scheme == "https" and bool(url.hostname) and
+                         not url.username and not url.password and not url.query and not url.fragment and
+                         url.path in ("", "/"), "checkpoint_ha_tls_url_required")
+                endpoints.append((url.hostname, url.port or 2379))
+            _require(len(set(endpoints)) == len(endpoints), "checkpoint_ha_endpoints_duplicate")
+            self._endpoints = tuple(endpoints)
+            self._endpoint_lock = threading.Lock()
+            self._next_endpoint = 0
+            self._idle = {endpoint: queue.LifoQueue(maxsize=4) for endpoint in endpoints}
+            self._inflight = threading.BoundedSemaphore(16)
+            self._closed = False
             self._cluster_id = str(_positive(cfg["etcd_cluster_id"]))
             self._prefix = cfg["prefix"]
             _require(isinstance(self._prefix, str) and
@@ -186,26 +200,80 @@ class PatroniAuthority:
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             raise WitnessHAError("checkpoint_ha_configuration_invalid") from None
 
+    def close(self):
+        with self._endpoint_lock:
+            self._closed = True
+            for idle in self._idle.values():
+                while True:
+                    try:
+                        idle.get_nowait().close()
+                    except queue.Empty:
+                        break
+
     def _post(self, path, payload, token=None):
-        conn = http.client.HTTPSConnection(*self._endpoint, context=self._tls, timeout=3)
+        # No cached authority verdicts. Retry only read-only DCS or token
+        # acquisition RPCs, never application SQL or effects.
+        _require(path in ("/v3/kv/txn", "/v3/auth/authenticate"),
+                 "checkpoint_ha_dcs_path_invalid")
+        if not self._inflight.acquire(blocking=False):
+            raise WitnessHAError("checkpoint_ha_authority_busy")
         try:
-            headers = {"Content-Type": "application/json", "Accept": "application/json"}
-            if token is not None:
-                headers["Authorization"] = token
-            conn.request("POST", path, body=json.dumps(payload).encode("utf-8"), headers=headers)
-            response = conn.getresponse()
-            if response.status in (401, 403):
-                return None
-            _require(response.status == 200, "checkpoint_ha_dcs_unavailable")
-            body = response.read(_MAX_RESPONSE + 1)
-            _require(len(body) <= _MAX_RESPONSE, "checkpoint_ha_dcs_response_too_large")
-            record = json.loads(body)
-            _require(type(record) is dict, "checkpoint_ha_dcs_snapshot_invalid")
-            return record
-        except (OSError, ValueError, http.client.HTTPException):
-            raise WitnessHAError("checkpoint_ha_dcs_unavailable") from None
+            with self._endpoint_lock:
+                _require(not self._closed, "checkpoint_ha_authority_closed")
+                start = self._next_endpoint
+                self._next_endpoint = (start + 1) % len(self._endpoints)
+            deadline = time.monotonic() + 5
+            count = max(2, len(self._endpoints))
+            for attempt in range(count):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                endpoint = self._endpoints[(start + attempt) % len(self._endpoints)]
+                idle = self._idle[endpoint]
+                timeout = min(3, remaining)
+                try:
+                    conn = idle.get_nowait()
+                except queue.Empty:
+                    conn = http.client.HTTPSConnection(*endpoint, context=self._tls, timeout=timeout)
+                reusable = False
+                try:
+                    conn.timeout = timeout
+                    if conn.sock is not None:
+                        conn.sock.settimeout(timeout)
+                    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+                    if token is not None:
+                        headers["Authorization"] = token
+                    conn.request("POST", path, body=json.dumps(payload).encode("utf-8"), headers=headers)
+                    response = conn.getresponse()
+                    if response.status in (401, 403):
+                        return None
+                    if response.status in (500, 502, 503, 504):
+                        continue
+                    _require(response.status == 200, "checkpoint_ha_dcs_unavailable")
+                    body = response.read(_MAX_RESPONSE + 1)
+                    _require(len(body) <= _MAX_RESPONSE, "checkpoint_ha_dcs_response_too_large")
+                    record = json.loads(body)
+                    _require(type(record) is dict, "checkpoint_ha_dcs_snapshot_invalid")
+                    reusable = not response.will_close and conn.sock is not None
+                    return record
+                except (OSError, http.client.HTTPException):
+                    # Transport failure only; another pinned endpoint may be
+                    # healthy. Malformed or untrusted evidence is not retried.
+                    continue
+                except ValueError:
+                    raise WitnessHAError("checkpoint_ha_dcs_snapshot_invalid") from None
+                finally:
+                    with self._endpoint_lock:
+                        if reusable and not self._closed:
+                            try:
+                                idle.put_nowait(conn)
+                            except queue.Full:
+                                conn.close()
+                        else:
+                            conn.close()
+            raise WitnessHAError("checkpoint_ha_dcs_unavailable")
         finally:
-            conn.close()
+            self._inflight.release()
 
     def _authenticate(self):
         try:

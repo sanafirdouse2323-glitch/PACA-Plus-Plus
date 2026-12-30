@@ -72,7 +72,7 @@ class GatewayHA:
                                       "connect_timeout": 5, "target_session_attrs": "read-write",
                                       "gssencmode": "disable"})
 
-    def _observe(self, conn, *, require_sync):
+    def _observe(self, conn, *, require_sync, isolation="read committed"):
         with conn.cursor(row_factory=tuple_row) as cursor:
             row = cursor.execute(
                 """SELECT pg_backend_pid(), current_database(),
@@ -114,7 +114,7 @@ class GatewayHA:
             raise GatewayHAError("gateway_ha_backend_identity_or_durability_invalid")
         if (row[12:14] != ("paca_runtime", "paca_runtime")
                 or row[14:23] != (False,) * 9 or row[23] is not True
-                or row[24] != "read committed"):
+                or row[24] != isolation):
             raise GatewayHAError("gateway_ha_runtime_role_invalid")
         return row
 
@@ -131,7 +131,7 @@ class GatewayHA:
             raise GatewayHAError("gateway_ha_authority_unconfirmed") from None
 
     @contextmanager
-    def transaction(self, pool, *, rollback_only=False):
+    def transaction(self, pool, *, rollback_only=False, repeatable_read=False):
         # Connection establishment may be retried once; no caller SQL or
         # external effect is ever automatically retried.
         for attempt in range(2):
@@ -146,13 +146,16 @@ class GatewayHA:
 
                     conn.add_notice_handler(notice_handler)
                     try:
-                        conn.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED, READ WRITE")
+                        isolation = "repeatable read" if repeatable_read else "read committed"
+                        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ WRITE" if repeatable_read
+                                     else "SET TRANSACTION ISOLATION LEVEL READ COMMITTED, READ WRITE")
                         conn.execute("SET LOCAL search_path=pg_catalog,public")
                         conn.execute("SET LOCAL row_security=on")
                         conn.execute("SET LOCAL statement_timeout='15s'")
                         conn.execute("SET LOCAL lock_timeout='5s'")
+                        conn.execute("SET LOCAL idle_in_transaction_session_timeout='20s'")
                         conn.execute("SET LOCAL synchronous_commit='remote_apply'")
-                        before = self._observe(conn, require_sync=True)
+                        before = self._observe(conn, require_sync=True, isolation=isolation)
                         epoch = self._authority(before)
                         started = True
                         yield conn

@@ -70,6 +70,9 @@ class RecordIndex(dict):
         self.conn = conn
         self.scope = scope
         self.cache = {}
+        self.by_checkpoint = {}
+        for key in records:
+            self.by_checkpoint.setdefault(key[:2], set()).add(key)
 
     def _accept(self, key, tag, blob):
         blob = bytes(blob)
@@ -100,6 +103,7 @@ class RecordIndex(dict):
             self._accept(tuple(row[:5]), row[5], row[6])
 
     def cache_write(self, key, payload):
+        self.by_checkpoint.setdefault(key[:2], set()).add(key)
         tag, blob = payload
         self[key] = (tag, len(blob), hashlib.sha256(blob).digest())
         self.cache[key] = payload
@@ -281,8 +285,8 @@ class SecurePostgresSaver(BaseCheckpointSaver[str]):
         if checkpoint["id"] != cid:
             raise CheckpointIntegrityError("checkpoint_row_identity_mismatch")
         pending = []
-        for wk in rows:
-            if wk[:3] == (ns, cid, "write"):
+        for wk in rows.by_checkpoint.get((ns, cid), ()):
+            if wk[2] == "write":
                 channel, value, path = self._decode(thread, wk, rows)
                 pending.append((wk[3], channel, value, path, wk[4]))
         pending.sort(key=lambda row: writes_sort_key(row[3], row[0], row[4]))

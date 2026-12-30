@@ -141,6 +141,8 @@ class DistributedAnchor:
 
     def close(self):
         self._pool.close()
+        if self._ha is not None:
+            self._ha.close()
 
     @classmethod
     def from_env(cls, *, automatic: bool = False):

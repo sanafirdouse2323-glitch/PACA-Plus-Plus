@@ -6,6 +6,7 @@ import re
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from time import perf_counter
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -16,6 +17,7 @@ from psycopg_pool import ConnectionPool, PoolTimeout
 
 from .gateway_ha import GatewayHA, GatewayHAError
 from .inventory import configured_inventory
+from .metrics import observe_database_transaction
 from .security import canonical_digest
 from .tenant_context import TenantContextError, sign_tenant_context
 
@@ -129,6 +131,7 @@ class PostgresStore:
             conninfo=database_url,
             min_size=1,
             max_size=12,
+            max_waiting=32,
             timeout=5,
             kwargs={"row_factory": dict_row},
             open=False,
@@ -141,20 +144,32 @@ class PostgresStore:
     def close(self) -> None:
         if self._owns_pool:
             self.pool.close()
+        if self.gateway_ha is not None:
+            self.gateway_ha.authority.close()
 
     @contextmanager
-    def _transaction(self, *, rollback_only=False):
-        if self.gateway_ha is None:
-            with self.pool.connection() as conn:
-                transaction = conn.transaction(force_rollback=True) if rollback_only else conn.transaction()
-                with transaction:
-                    yield conn
-        else:
-            try:
-                with self.gateway_ha.transaction(self.pool, rollback_only=rollback_only) as conn:
-                    yield conn
-            except (GatewayHAError, psycopg.OperationalError, PoolTimeout):
-                raise StoreError("gateway_database_transaction_unconfirmed") from None
+    def _transaction(self, *, rollback_only=False, repeatable_read=False):
+        started = perf_counter()
+        outcome = "failed"
+        profile = "ha" if self.gateway_ha is not None else "local"
+        try:
+            if self.gateway_ha is None:
+                with self.pool.connection() as conn:
+                    transaction = conn.transaction(force_rollback=True) if rollback_only else conn.transaction()
+                    with transaction:
+                        if repeatable_read:
+                            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                        yield conn
+            else:
+                try:
+                    with self.gateway_ha.transaction(self.pool, rollback_only=rollback_only,
+                                                     repeatable_read=repeatable_read) as conn:
+                        yield conn
+                except (GatewayHAError, psycopg.OperationalError, PoolTimeout):
+                    raise StoreError("gateway_database_transaction_unconfirmed") from None
+            outcome = "ok"
+        finally:
+            observe_database_transaction(profile, outcome, perf_counter() - started)
 
     def confirm_dispatch(self, execution_id, tenant_id, principal_id):
         """A HA claim must still exist on the authoritative primary before dispatch."""
@@ -246,38 +261,60 @@ class PostgresStore:
             raise StoreError("could not sign tenant database context") from exc
 
 
+    @staticmethod
+    def _read_resource(conn, tenant_id, resource_id):
+        row = conn.execute(
+            """SELECT tenant_id, resource_id, owner_id, kind, status, attributes
+               FROM public.protected_resources WHERE tenant_id=%s AND resource_id=%s""",
+            (tenant_id, resource_id),
+        ).fetchone()
+        return dict(row) if row else None
+
+    @staticmethod
+    def _read_workload(conn, tenant_id, workload_subject):
+        row = conn.execute(
+            """SELECT application_id, tenant_id, workload_subject, name, owner_subject,
+                      department_id, provider, model, purpose, environment, data_scopes,
+                      status, conditions, created_by, created_at, updated_at
+               FROM public.ai_applications WHERE tenant_id=%s AND workload_subject=%s""",
+            (tenant_id, workload_subject),
+        ).fetchone()
+        return dict(row) if row else None
+
     def fetch_resource(
         self, tenant_id: str, principal_id: str, resource_id: str
     ) -> dict[str, Any] | None:
         with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, principal_id)
-            row = conn.execute(
-                """
-                SELECT tenant_id, resource_id, owner_id, kind, status, attributes
-                FROM protected_resources
-                WHERE tenant_id = %s AND resource_id = %s
-                """,
-                (tenant_id, resource_id),
-            ).fetchone()
-        return dict(row) if row else None
+            return self._read_resource(conn, tenant_id, resource_id)
 
     def fetch_ai_application_for_workload(
         self, tenant_id: str, principal_id: str, workload_subject: str
     ) -> dict[str, Any] | None:
-        """Resolve a token-bound workload within the caller's signed tenant context."""
         with self._transaction() as conn:
             self._set_tenant_context(conn, tenant_id, principal_id)
-            row = conn.execute(
-                """
-                SELECT application_id, tenant_id, workload_subject, name, owner_subject,
-                       department_id, provider, model, purpose, environment, data_scopes,
-                       status, conditions, created_by, created_at, updated_at
-                FROM public.ai_applications
-                WHERE tenant_id = %s AND workload_subject = %s
-                """,
-                (tenant_id, workload_subject),
-            ).fetchone()
-        return dict(row) if row else None
+            return self._read_workload(conn, tenant_id, workload_subject)
+
+    def fetch_authorization_context(self, tenant_id, principal_id, workload_subject, resource_id,
+                                    *, require_policy):
+        """One fresh signed context; never cache an authorization decision.
+
+        Stop before resource lookup for unapproved workloads or missing required
+        policy. The policy lock function and final claim checks remain unchanged.
+        """
+        with self._transaction() as conn:
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            application = self._read_workload(conn, tenant_id, workload_subject)
+            if (not application or application.get("tenant_id") != tenant_id
+                    or application.get("workload_subject") != workload_subject
+                    or application.get("status") != "approved"):
+                return application, None, None
+            policy = self._read_active_policy(conn, tenant_id, principal_id,
+                                              application["application_id"])
+            if require_policy and policy is None:
+                return application, None, None
+            resource = self._read_resource(conn, tenant_id, resource_id)
+            return application, policy, resource
 
     def create_ai_application(
         self,
@@ -879,28 +916,29 @@ class PostgresStore:
                 raise
         return bool(row["changed"]) if row else False
 
-    def fetch_active_ai_application_policy(self, tenant_id: str, principal_id: str,
-                                           application_id: str) -> dict[str, Any] | None:
-        """Resolve the effective policy using application > department > environment > tenant."""
-        with self._transaction() as conn:
-            self._set_tenant_context(conn, tenant_id, principal_id)
-            row = conn.execute(
-                """
-                SELECT p.policy_id, p.application_id, p.name,
-                       v.policy_version_id, v.version_number,
-                       v.definition, v.definition_digest
-                FROM public.paca_lock_active_ai_application_policy(%s, %s, %s) v
-                JOIN public.ai_application_policies p
-                  ON p.tenant_id = v.tenant_id AND p.policy_id = v.policy_id
-                """,
-                (tenant_id, principal_id, UUID(str(application_id))),
-            ).fetchone()
+    @staticmethod
+    def _read_active_policy(conn, tenant_id, principal_id, application_id):
+        row = conn.execute(
+            """SELECT p.policy_id, p.application_id, p.name,
+                      v.policy_version_id, v.version_number, v.definition, v.definition_digest
+               FROM public.paca_lock_active_ai_application_policy(%s,%s,%s) v
+               JOIN public.ai_application_policies p
+                 ON p.tenant_id=v.tenant_id AND p.policy_id=v.policy_id""",
+            (tenant_id, principal_id, UUID(str(application_id))),
+        ).fetchone()
         if row is None:
             return None
         result = dict(row)
         for key in ("policy_id", "application_id", "policy_version_id"):
             result[key] = str(result[key])
         return result
+
+    def fetch_active_ai_application_policy(self, tenant_id: str, principal_id: str,
+                                           application_id: str) -> dict[str, Any] | None:
+        """Resolve effective policy through the existing locked policy function."""
+        with self._transaction() as conn:
+            self._set_tenant_context(conn, tenant_id, principal_id)
+            return self._read_active_policy(conn, tenant_id, principal_id, application_id)
 
     def create_ai_risk(
         self, *, tenant_id: str, actor_subject: str, request_id: str | None,
@@ -1649,10 +1687,7 @@ class PostgresStore:
         incident_statuses = ("open", "investigating", "contained", "resolved", "closed")
         severities = ("low", "medium", "high", "critical")
 
-        with self._transaction() as conn:
-            conn.execute(
-                "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
-            )
+        with self._transaction(repeatable_read=True) as conn:
             self._set_tenant_context(conn, tenant_id, principal_id)
 
             application_counts = conn.execute(

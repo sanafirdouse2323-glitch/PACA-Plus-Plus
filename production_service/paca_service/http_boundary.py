@@ -1,9 +1,11 @@
 """Reject ambiguous HTTP headers and bound request-body consumption at the ASGI boundary."""
 from __future__ import annotations
 
+import asyncio
 import re
 from collections import Counter
 
+from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -26,8 +28,14 @@ _CRITICAL_HEADERS = frozenset({
 })
 
 
-class _RequestBodyTooLarge(Exception):
-    pass
+class _RequestBodyTooLarge(HTTPException):
+    def __init__(self):
+        super().__init__(413, detail={"code": "request_body_too_large"})
+
+
+class _RequestBodyTimeout(HTTPException):
+    def __init__(self):
+        super().__init__(408, detail={"code": "request_body_timeout"})
 
 
 class RequestBoundaryMiddleware:
@@ -102,12 +110,23 @@ class RequestBoundaryMiddleware:
 
         received = 0
         response_started = False
+        body_complete = False
+        deadline = asyncio.get_running_loop().time() + 15
 
         async def limited_receive() -> Message:
-            nonlocal received
-            message = await receive()
+            nonlocal received, body_complete
+            if body_complete:
+                return await receive()
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                raise _RequestBodyTimeout
+            try:
+                message = await asyncio.wait_for(receive(), remaining)
+            except TimeoutError:
+                raise _RequestBodyTimeout from None
             if message["type"] == "http.request":
                 received += len(message.get("body", b""))
+                body_complete = not message.get("more_body", False)
                 if received > request_limit:
                     raise _RequestBodyTooLarge
             return message
@@ -120,6 +139,11 @@ class RequestBoundaryMiddleware:
 
         try:
             await self.app(scope, limited_receive, tracking_send)
+        except _RequestBodyTimeout:
+            if not response_started:
+                await JSONResponse(
+                    status_code=408, content={"detail": {"code": "request_body_timeout"}},
+                )(scope, receive, send)
         except _RequestBodyTooLarge:
             # FastAPI parses JSON bodies before calling route handlers, so no
             # response should have started. Avoid attempting a second response

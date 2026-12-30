@@ -63,13 +63,23 @@ class AuthorizationContextProvider:
     ) -> dict[str, Any]:
         workload_context = None
         enterprise_policy = None
+        bundled = False
+        row = None
         if self.enforce_ai_application_registry:
             # workload_id is accepted only from the verified OIDC access token.
             # Older deployments without that claim bind the workload to sub.
             workload_subject = principal.workload_id or principal.subject
-            application = self.store.fetch_ai_application_for_workload(
-                principal.tenant_id, principal.subject, workload_subject
-            )
+            fetch_bundle = getattr(self.store, "fetch_authorization_context", None)
+            if callable(fetch_bundle):
+                application, enterprise_policy, row = fetch_bundle(
+                    principal.tenant_id, principal.subject, workload_subject, resource_id,
+                    require_policy=self.enforce_enterprise_policy,
+                )
+                bundled = True
+            else:
+                application = self.store.fetch_ai_application_for_workload(
+                    principal.tenant_id, principal.subject, workload_subject
+                )
             if application is None or (
                 application.get("tenant_id") != principal.tenant_id
                 or application.get("workload_subject") != workload_subject
@@ -98,13 +108,14 @@ class AuthorizationContextProvider:
                 "status": "approved",
             }
             fetch_policy = getattr(self.store, "fetch_active_ai_application_policy", None)
-            if fetch_policy is None:
-                if self.enforce_enterprise_policy:
-                    raise PolicyNotAssigned("enterprise_policy_store_unavailable")
-            else:
-                enterprise_policy = fetch_policy(
-                    principal.tenant_id, principal.subject, application_id
-                )
+            if not bundled:
+                if fetch_policy is None:
+                    if self.enforce_enterprise_policy:
+                        raise PolicyNotAssigned("enterprise_policy_store_unavailable")
+                else:
+                    enterprise_policy = fetch_policy(
+                        principal.tenant_id, principal.subject, application_id
+                    )
             if self.enforce_enterprise_policy and enterprise_policy is None:
                 raise PolicyNotAssigned()
             if not matches_invoice_policy(principal.tenant_id, application_id, enterprise_policy):
@@ -117,7 +128,8 @@ class AuthorizationContextProvider:
             raise PolicyNotAssigned("invoice_policy_mismatch")
         # Do not disclose whether a protected resource exists to an unregistered
         # or non-approved workload. Establish workload eligibility first.
-        row = self.store.fetch_resource(principal.tenant_id, principal.subject, resource_id)
+        if not bundled:
+            row = self.store.fetch_resource(principal.tenant_id, principal.subject, resource_id)
         if row is None or (
             row.get("tenant_id") != principal.tenant_id or row.get("resource_id") != resource_id
         ):

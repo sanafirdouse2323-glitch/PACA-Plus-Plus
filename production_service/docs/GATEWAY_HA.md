@@ -92,3 +92,46 @@ the actual workload, and measure p50/p95/p99 latency, throughput, contention,
 recovery time, and recovery-point evidence. Fail closed where the authority or
 synchronous replica is unavailable. This deliberately spends replication and
 DCS latency on security; no performance result is asserted before measurement.
+
+
+## Bounded execution and capacity
+
+The governance snapshot requests its transaction mode before any SQL
+observation. In HA it uses REPEATABLE READ, READ WRITE so the fixed WAL barrier
+can commit; the non-HA snapshot remains REPEATABLE READ, READ ONLY. Serialization
+conflicts fail closed rather than silently returning an inconsistent snapshot.
+
+The workload/policy/resource context is fetched in a single signed tenant
+transaction per context construction. No security decision cache is
+introduced: authorization, claim, dispatch and output checks remain fresh.
+Data-protection evidence remains separately durable. The traced normal
+enterprise path therefore saves six transactions, from 18 to 12 (20 to 14 with
+DPoP), excluding adapter-specific queries and retries; this is source-path
+arithmetic, not benchmark results.
+
+The authority JSON accepts either the original `etcd_url` or an
+`etcd_urls` list of one to three distinct HTTPS endpoints with the same
+independently verified etcd cluster identity and trust CA. Connections are
+reused with a bounded idle pool and bounded in-flight RPCs. Transport failure
+can try another pinned endpoint; invalid authority evidence fails closed.
+No cached lease or authorization verdict is used. An externally redundant
+DCS/Patroni topology and watchdog fencing are still required.
+
+Per gateway worker: `PACA_ADMISSION_EXECUTION_LIMIT` (default 24),
+`PACA_ADMISSION_CONTROL_LIMIT` (8), and `PACA_ADMISSION_TENANT_LIMIT` (8)
+limit admitted concurrent requests. Liveness and readiness have distinct
+two-request budgets. The tenant cap applies only after authentication
+(and DPoP verification when required). Excess traffic receives 503 or 429;
+do not retry an uncertain protected effect with a different idempotency key.
+These are local bulkheads, not global distributed rate quotas; provision
+replica-wide limits at the trusted ingress. They do not reserve database
+connections independently. The body-read budget is 15 seconds; there is no
+unsafe cancellation of an effect once dispatched. Prometheus records local
+admission rejection counts and database transaction time by profile/outcome.
+Measure before increasing any limit.
+
+Checkpoint history decoding now indexes verified records by checkpoint
+instead of repeatedly scanning the entire thread for each item. Full manifest
+verification and its existing retention limits are retained: incremental
+cryptographic trees and authenticated pruning require a separate versioned
+format/migration and adversarial evidence, not an unverified digest shortcut.

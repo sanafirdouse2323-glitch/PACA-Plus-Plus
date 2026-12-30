@@ -14,6 +14,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
+from .admission import AdmissionController, AdmissionMiddleware
 from .adapters import (
     AdapterNotFound,
     AdapterRouter,
@@ -47,7 +48,7 @@ from .governance_console import create_governance_console_router
 from .http_boundary import RequestBoundaryMiddleware
 from .incident_routes import create_security_incident_router
 from .inventory import configured_inventory
-from .metrics import render_prometheus_metrics
+from .metrics import observe_admission_rejection, render_prometheus_metrics
 from .monitor import internal_monitor
 from .opa import OPAClient, PolicyEngineUnavailable
 from .registry_retrieval import RegistryRetrievalAdapter
@@ -206,7 +207,22 @@ def create_app(
         raise ConfigurationError("Required DPoP needs PACA_DPOP_PUBLIC_ORIGIN.")
     dpop_validator = DPoPValidator() if dpop_origin is not None else None
 
+    admission = AdmissionController(
+        execution_limit=settings.admission_execution_limit,
+        control_limit=settings.admission_control_limit,
+        tenant_limit=settings.admission_tenant_limit,
+    )
+    app.add_middleware(AdmissionMiddleware, controller=admission)
     app.add_middleware(RequestObservabilityMiddleware)
+
+    def admit_verified_tenant(request: Request, principal: Principal) -> None:
+        if not admission.admit_tenant(request.scope, principal.tenant_id):
+            observe_admission_rejection(admission.classify(request.scope.get("path", "")), "tenant")
+            raise HTTPException(
+                status_code=429, detail={"code": "tenant_concurrency_limit"},
+                headers={"Retry-After": "1", "Cache-Control": "no-store"},
+            )
+
 
     def current_principal(
         request: Request,
@@ -250,6 +266,7 @@ def create_app(
                     ),
                 )
                 require_current_token(principal)
+                admit_verified_tenant(request, principal)
                 return principal
             if proof is not None or (settings.dpop_required_for_effects and effect_route):
                 raise AuthenticationError("dpop_authorization_required")
@@ -257,6 +274,7 @@ def create_app(
                 raise AuthenticationError("bearer_token_required")
             principal = authenticator.authenticate(credentials.credentials)
             require_current_token(principal)
+            admit_verified_tenant(request, principal)
             return principal
         except AuthenticationError as exc:
             raise HTTPException(

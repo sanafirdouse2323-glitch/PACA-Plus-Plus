@@ -103,3 +103,54 @@ def test_primary_adoption_does_not_rebind_active_session(monkeypatch):
     monkeypatch.setattr(authority, "_evidence", lambda: _parse(_response()))
     with pytest.raises(WitnessHAError, match="authority_rollback"):
         authority.verify(address="192.0.2.1", port=5432, timeline="00000001", sync_setting="node2")
+
+
+def test_authority_reuses_connections_and_fails_over_read_only_rpc(monkeypatch):
+    import queue
+    import threading
+    from agent import witness_ha
+
+    endpoints = (("a.example", 2379), ("b.example", 2379))
+    authority = object.__new__(witness_ha.PatroniAuthority)
+    authority._endpoints = endpoints
+    authority._endpoint_lock = threading.Lock()
+    authority._next_endpoint = 0
+    authority._idle = {endpoint: queue.LifoQueue(maxsize=4) for endpoint in endpoints}
+    authority._inflight = threading.BoundedSemaphore(16)
+    authority._closed = False
+    authority._tls = object()
+    connected = []
+
+    class Response:
+        status = 200
+        will_close = False
+
+        def read(self, _limit):
+            return b'{"ok":true}'
+
+    class Connection:
+        def __init__(self, host, port, **_kwargs):
+            self.host = host
+            self.sock = self
+            connected.append((host, port))
+
+        def settimeout(self, _timeout):
+            pass
+
+        def request(self, *_args, **_kwargs):
+            if self.host == "a.example":
+                raise OSError("fixture transport failure")
+
+        def getresponse(self):
+            return Response()
+
+        def close(self):
+            self.sock = None
+
+    monkeypatch.setattr(witness_ha.http.client, "HTTPSConnection", Connection)
+    try:
+        assert authority._post("/v3/kv/txn", {}) == {"ok": True}
+        assert authority._post("/v3/kv/txn", {}) == {"ok": True}
+        assert connected == list(endpoints)
+    finally:
+        authority.close()

@@ -89,3 +89,89 @@ def test_gateway_never_retries_admitted_operation(monkeypatch):
         with ha.transaction(pool):
             assert pool.attempts == 1
     assert pool.attempts == 1
+
+
+def test_repeatable_read_is_established_before_observing_backend(monkeypatch):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    calls = []
+
+    class Connection:
+        closed = False
+
+        def execute(self, query):
+            calls.append(query)
+            return SimpleNamespace(fetchone=lambda: {"ok": True})
+
+        def add_notice_handler(self, _handler):
+            pass
+
+        def remove_notice_handler(self, _handler):
+            pass
+
+        def close(self):
+            self.closed = True
+
+        def commit(self):
+            calls.append("COMMIT")
+
+        def rollback(self):
+            calls.append("ROLLBACK")
+
+    class Pool:
+        @contextmanager
+        def connection(self):
+            yield Connection()
+
+    ha = object.__new__(GatewayHA)
+    observed = (1, None, None, None, None, None, None, None, "00000001", "192.0.2.1", 5432)
+
+    def observe(_conn, *, require_sync, isolation="read committed"):
+        calls.append(("observe", require_sync, isolation))
+        return observed
+
+    monkeypatch.setattr(ha, "_observe", observe)
+    monkeypatch.setattr(ha, "_authority", lambda *_args: ("node1", 1, 1))
+    with ha.transaction(Pool(), repeatable_read=True):
+        calls.append("application")
+    assert calls[0] == "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ WRITE"
+    assert ("observe", True, "repeatable read") in calls
+    assert calls.index("application") < calls.index("SELECT public.paca_ha_barrier() AS ok")
+    assert calls[-1] == "ROLLBACK"
+
+
+def test_bundled_context_one_transaction_and_no_resource_for_denied_workload(monkeypatch):
+    from contextlib import contextmanager
+    from paca_service.store import PostgresStore
+
+    store = object.__new__(PostgresStore)
+    calls = []
+    application = {"tenant_id": "tenant-a", "workload_subject": "workload-a",
+                   "status": "approved", "application_id": "app"}
+
+    @contextmanager
+    def transaction():
+        calls.append("transaction")
+        yield object()
+
+    monkeypatch.setattr(store, "_transaction", transaction)
+    monkeypatch.setattr(store, "_set_tenant_context", lambda *_: calls.append("tenant"))
+    monkeypatch.setattr(store, "_read_workload", lambda *_: application)
+    monkeypatch.setattr(store, "_read_active_policy", lambda *_: {"policy_id": "policy"})
+
+    def resource(*_args):
+        calls.append("resource")
+        return {"resource_id": "r"}
+
+    monkeypatch.setattr(store, "_read_resource", resource)
+    result = store.fetch_authorization_context("tenant-a", "principal", "workload-a", "r",
+                                               require_policy=True)
+    assert result[2] == {"resource_id": "r"}
+    assert calls == ["transaction", "tenant", "resource"]
+    calls.clear()
+    application["status"] = "revoked"
+    result = store.fetch_authorization_context("tenant-a", "principal", "workload-a", "r",
+                                               require_policy=True)
+    assert result[1:] == (None, None)
+    assert calls == ["transaction", "tenant"]

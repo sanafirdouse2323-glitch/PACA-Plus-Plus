@@ -305,6 +305,9 @@ class Settings:
     enforce_enterprise_policy: bool = False
     dpop_public_origin: str | None = None
     dpop_required_for_effects: bool = False
+    admission_execution_limit: int = 24
+    admission_control_limit: int = 8
+    admission_tenant_limit: int = 8
     metrics_enabled: bool = False
     metrics_bearer_token: str | None = field(default=None, repr=False)
 
@@ -318,6 +321,9 @@ class Settings:
         dpop_required = _strict_bool(env, "PACA_DPOP_REQUIRED_FOR_EFFECTS", False)
         if dpop_required and dpop_origin is None:
             raise ConfigurationError("Required DPoP needs PACA_DPOP_PUBLIC_ORIGIN.")
+        execution_limit = _positive_int(env, "PACA_ADMISSION_EXECUTION_LIMIT", "24", 256)
+        control_limit = _positive_int(env, "PACA_ADMISSION_CONTROL_LIMIT", "8", 256)
+        tenant_limit = _positive_int(env, "PACA_ADMISSION_TENANT_LIMIT", str(min(8, execution_limit)), execution_limit)
         metrics_enabled = _strict_bool(env, "PACA_METRICS_ENABLED", False)
         raw_metrics_token = env.get("PACA_METRICS_BEARER_TOKEN", "")
         metrics_token = raw_metrics_token or None
@@ -704,6 +710,9 @@ class Settings:
             enforce_enterprise_policy=enforce_enterprise_policy,
             dpop_public_origin=dpop_origin,
             dpop_required_for_effects=dpop_required,
+            admission_execution_limit=execution_limit,
+            admission_control_limit=control_limit,
+            admission_tenant_limit=tenant_limit,
             metrics_enabled=metrics_enabled,
             metrics_bearer_token=metrics_token,
         )
