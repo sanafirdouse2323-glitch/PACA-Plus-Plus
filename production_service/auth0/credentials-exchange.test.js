@@ -192,3 +192,52 @@ test("renderer rejects incomplete, ambiguous and credential-bearing configuratio
   }
   assert.throws(() => render(audience, ns + "/", [binding]));
 });
+
+
+test("active Action comparison rejects static claims, draft changes and binding drift", () => {
+  const { compare } = require("./verify-deployed-action.js");
+  const config = { audience, namespace: ns, bindings: [binding] };
+  const source = Buffer.from(render(audience, ns, [binding]));
+  assert.equal(compare(source, config), true);
+  assert.equal(compare(Buffer.from('const tenant = "demo-tenant";'), config), false);
+  assert.equal(compare(Buffer.concat([source, Buffer.from(" ")]), config), false);
+  assert.equal(compare(source, { ...config, audience: opaAudience }), false);
+  assert.equal(compare(source, { ...config, namespace: ns + "/other" }), false);
+  for (const key of Object.keys(binding)) {
+    const changed = { ...binding, [key]: "other" };
+    assert.equal(compare(source, { ...config, bindings: [changed] }), false);
+  }
+  assert.throws(() => compare(Buffer.alloc(0), config));
+  assert.throws(() => compare(source, { ...config, bindings: [] }));
+});
+
+test("comparison CLI never executes the export or prints sensitive review input", () => {
+  const fs = require("node:fs");
+  const { spawnSync } = require("node:child_process");
+  const path = require("node:path");
+  const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "paca-action-test-"));
+  try {
+    const file = path.join(dir, "active.js");
+    function check(bindings, status) {
+      const result = spawnSync(process.execPath,
+        [require.resolve("./verify-deployed-action.js"), file], {
+          encoding: "utf8",
+          env: { PACA_API_AUDIENCE: audience, PACA_CLAIM_NAMESPACE: ns,
+            PACA_REVIEWED_CLIENT_BINDINGS: bindings },
+        });
+      assert.equal(result.status, status);
+      assert.equal(result.stderr, "");
+      assert.equal(JSON.parse(result.stdout).attention_required, status !== 0);
+      assert.doesNotMatch(result.stdout, /synthetic-private|client-a|tenant-a/);
+    }
+    fs.writeFileSync(file, render(audience, ns, [binding]));
+    check(JSON.stringify([binding]), 0);
+    fs.writeFileSync(file, 'throw new Error("synthetic-private");');
+    check(JSON.stringify([binding]), 1);
+    check("synthetic-private", 2);
+    fs.unlinkSync(file);
+    check(JSON.stringify([binding]), 2);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
