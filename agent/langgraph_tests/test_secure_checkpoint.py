@@ -8,17 +8,18 @@ import psycopg
 import pytest
 
 from agent.checkpoint_crypto import PACACheckpointSerializer
+from agent.host_anchor import HostAnchor
 from agent.secure_checkpoint import CheckpointIntegrityError, SecurePostgresSaver
 
 STATE_URL = os.environ.get("PACA_AGENT_TEST_DATABASE_URL")
-ANCHOR_URL = os.environ.get("PACA_AGENT_LEDGER_DATABASE_URL")
+ANCHOR_FILE = os.environ.get("PACA_CHECKPOINT_ANCHOR_FILE")
 
 
 def saver():
-    if not STATE_URL or not ANCHOR_URL:
+    if not STATE_URL or not ANCHOR_FILE:
         pytest.skip("isolated PostgreSQL fixtures required")
     return SecurePostgresSaver(
-        STATE_URL, ANCHOR_URL, PACACheckpointSerializer("test", {"test": b"x" * 32})
+        STATE_URL, HostAnchor.from_env(), PACACheckpointSerializer("test", {"test": b"x" * 32})
     )
 
 
@@ -88,3 +89,58 @@ def test_offline_plaintext_migration_preserves_source_and_pending_writes():
         assert restored.metadata["private"] == "legacy metadata"
         assert restored.pending_writes == [("task-one", "secret", "legacy pending")]
         assert legacy.get_tuple(saved).metadata["private"] == "legacy metadata"
+
+
+def test_independent_anchor_detects_deleted_database_history():
+    secure = saver()
+    thread = "paca-lg-" + uuid4().hex * 2
+    cfg = {"configurable": {"thread_id": thread}}
+    checkpoint = {"id": str(uuid4()), "channel_values": {}, "v": 4}
+    secure.put(cfg, checkpoint, {}, {})
+    with psycopg.connect(STATE_URL) as conn:
+        conn.execute("DELETE FROM public.paca_checkpoint_records WHERE thread_id=%s", (thread,))
+    with pytest.raises(CheckpointIntegrityError, match="checkpoint_anchor_mismatch"):
+        secure.get_tuple(cfg)
+
+
+def test_interrupted_intent_remains_fenced_even_if_database_unchanged():
+    secure = saver()
+    thread = "paca-lg-" + uuid4().hex * 2
+    cfg = {"configurable": {"thread_id": thread}}
+    assert secure.get_tuple(cfg) is None
+    with pytest.raises(RuntimeError, match="synthetic interruption"):
+        with secure._verified(thread, mutate=True):
+            raise RuntimeError("synthetic interruption")
+    with pytest.raises(CheckpointIntegrityError, match="checkpoint_commit_reconciliation_required"):
+        secure.get_tuple(cfg)
+
+
+def test_offline_recovery_refuses_unrecorded_or_old_database_snapshot():
+    secure = saver()
+    thread = "paca-lg-" + uuid4().hex * 2
+    cfg = {"configurable": {"thread_id": thread}}
+    assert secure.get_tuple(cfg) is None
+    with pytest.raises(RuntimeError):
+        with secure._verified(thread, mutate=True):
+            raise RuntimeError("interruption")
+    with pytest.raises(CheckpointIntegrityError, match="checkpoint_recovery_not_provable"):
+        secure.reconcile_committed(thread)
+
+
+def test_offline_recovery_finalizes_only_pre_recorded_committed_digest():
+    secure = saver()
+    thread = "paca-lg-" + uuid4().hex * 2
+    cfg = {"configurable": {"thread_id": thread}}
+    checkpoint = {"id": str(uuid4()), "channel_values": {}, "v": 4}
+    assert secure.get_tuple(cfg) is None
+    with secure._anchor.locked() as conn:
+        preceding = conn.execute("SELECT digest FROM anchors WHERE scope=?", (thread,)).fetchone()[0]
+    secure.put(cfg, checkpoint, {}, {})
+    with secure._anchor.locked() as conn:
+        proposed = conn.execute("SELECT digest FROM anchors WHERE scope=?", (thread,)).fetchone()[0]
+        # Synthetic crash fixture: simulate the independently recorded prior
+        # generation and pre-commit proposed digest, while state is committed.
+        conn.execute("UPDATE anchors SET generation=0,digest=?,in_flight=1,proposed_digest=? WHERE scope=?",
+                     (preceding, proposed, thread))
+    secure.reconcile_committed(thread)
+    assert secure.get_tuple(cfg).checkpoint["id"] == checkpoint["id"]

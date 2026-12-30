@@ -203,7 +203,8 @@ def main() -> None:
 
     os.environ["LANGGRAPH_STRICT_MSGPACK"] = "true"
     from agent.secure_checkpoint import SecurePostgresSaver
-    from langgraph.store.postgres import PostgresStore
+    from agent.secure_store import SecureFrameworkStore
+    from agent.host_anchor import HostAnchor
 
     import psycopg
     with psycopg.connect(os.environ["LANGGRAPH_DATABASE_URL"]) as connection:
@@ -211,7 +212,7 @@ def main() -> None:
             """SELECT has_schema_privilege(current_user, 'public', 'CREATE'),
                       has_database_privilege(current_user, current_database(), 'TEMP'),
                       has_table_privilege(current_user, 'public.paca_checkpoint_records', 'TRUNCATE'),
-                      has_table_privilege(current_user, 'public.store_migrations', 'UPDATE')"""
+                      has_table_privilege(current_user, 'public.paca_checkpoint_records', 'DELETE')"""
         ).fetchone()
         assert privileges == (False, False, False, False), "state_runtime_has_ddl_privileges"
     print("PASS: checkpoint runtime cannot create schema objects or modify migration metadata")
@@ -229,17 +230,15 @@ def main() -> None:
         tool_call_id = "containerized-agent-host-read-1"
         with SecurePostgresSaver(
             os.environ["LANGGRAPH_DATABASE_URL"],
-            os.environ["LANGGRAPH_LEDGER_DATABASE_URL"], serializer,
+            HostAnchor.from_env(), serializer,
         ) as checkpointer:
-            with PostgresStore.from_conn_string(
-                os.environ["LANGGRAPH_DATABASE_URL"]
-            ) as store:
+            with SecureFrameworkStore(checkpointer, tenant_id, principal_id) as store:
                 namespace = (
                     "paca-agent-host-demo", tenant_id, principal_id,
                     graph_config["configurable"]["thread_id"],
                 )
-                store.put(namespace, "persistence-probe", {"ready": True})
-                assert store.get(namespace, "persistence-probe").value == {"ready": True}
+                store.put(namespace, "persistence-probe", {"ready": True, "private": "framework-secret-fixture"})
+                assert store.get(namespace, "persistence-probe").value == {"ready": True, "private": "framework-secret-fixture"}
 
                 operation = PACAOperation(
                     name="read_file",
@@ -292,13 +291,25 @@ def main() -> None:
                         b"Read the configured owner file." not in blob
                         for tag, blob in rows
                     ), "checkpoint_payload_not_encrypted"
-                with psycopg.connect(os.environ["LANGGRAPH_LEDGER_DATABASE_URL"]) as conn:
-                    anchor = conn.execute(
-                        "SELECT generation, digest FROM public.paca_checkpoint_anchors WHERE thread_id = %s",
-                        (checkpoint_thread_id,),
-                    ).fetchone()
-                    assert anchor and anchor[0] > 0 and len(anchor[1]) == 64
-                print("PASS: encrypted full checkpoint records and separate anchor persisted")
+                with checkpointer._anchor.locked() as anchor_conn:
+                    for scope in (checkpoint_thread_id, store.storage_scope):
+                        anchor = anchor_conn.execute(
+                            "SELECT generation,digest,in_flight FROM anchors WHERE scope=?",
+                            (scope,),
+                        ).fetchone()
+                        assert anchor and anchor[0] > 0 and len(anchor[1]) == 64 and anchor[2] == 0
+                with psycopg.connect(os.environ["LANGGRAPH_DATABASE_URL"]) as conn:
+                    store_rows = conn.execute(
+                        "SELECT namespace, checkpoint_id, envelope_type, ciphertext "
+                        "FROM public.paca_checkpoint_records WHERE thread_id=%s", (store.storage_scope,),
+                    ).fetchall()
+                    assert store_rows and all(
+                        tag.startswith("paca-aes256gcm-v1:") and
+                        b"framework-secret-fixture" not in blob and
+                        "persistence-probe" not in ns and "persistence-probe" not in cid
+                        for ns, cid, tag, blob in store_rows
+                    )
+                print("PASS: encrypted checkpoint/store records and independent host anchor persisted")
                 record = operation_ledger.get(
                     tenant_id,
                     principal_id,

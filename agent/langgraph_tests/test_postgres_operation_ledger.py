@@ -8,10 +8,11 @@ from uuid import uuid4
 import psycopg
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
-from langgraph.store.postgres import PostgresStore
 from pydantic import Field
 
 from agent.checkpoint_crypto import PACACheckpointSerializer
+from agent.host_anchor import HostAnchor
+from agent.secure_store import SecureFrameworkStore
 from agent.langgraph_adapter import (
     PACAArgsModel,
     PACAOperation,
@@ -246,9 +247,8 @@ def test_postgres_checkpointer_and_operation_ledger_survive_process_reconstructi
     first_ledger = PostgresOperationLedger(LEDGER_DATABASE_URL, claim_ttl_seconds=60)
     first_ledger.open()
     try:
-        with SecurePostgresSaver(DATABASE_URL, LEDGER_DATABASE_URL, PACACheckpointSerializer("test-v1", {"test-v1": b"c" * 32})) as checkpointer:
-            with PostgresStore.from_conn_string(DATABASE_URL) as store:
-                store.setup()
+        with SecurePostgresSaver(DATABASE_URL, HostAnchor.from_env(), PACACheckpointSerializer("test-v1", {"test-v1": b"c" * 32})) as checkpointer:
+            with SecureFrameworkStore(checkpointer, "tenant-ledger-test", "principal-ledger-test") as store:
                 graph = build_paca_langgraph_agent(
                     model=FakeModel([tool_call(call_id)]),
                     paca_client=FirstProcessClient(),
@@ -275,8 +275,8 @@ def test_postgres_checkpointer_and_operation_ledger_survive_process_reconstructi
     restarted_ledger.open()
     try:
         with (
-            SecurePostgresSaver(DATABASE_URL, LEDGER_DATABASE_URL, PACACheckpointSerializer("test-v1", {"test-v1": b"c" * 32})) as checkpointer,
-            PostgresStore.from_conn_string(DATABASE_URL) as store,
+            SecurePostgresSaver(DATABASE_URL, HostAnchor.from_env(), PACACheckpointSerializer("test-v1", {"test-v1": b"c" * 32})) as checkpointer,
+            SecureFrameworkStore(checkpointer, "tenant-ledger-test", "principal-ledger-test") as store,
         ):
             graph = build_paca_langgraph_agent(
                 model=FakeModel([AIMessage(content="Recovered after restart.")]),

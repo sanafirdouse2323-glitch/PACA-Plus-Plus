@@ -68,20 +68,18 @@ jobs:
           GRANT USAGE ON SCHEMA paca_langgraph TO paca_agent_ledger_runtime;
           GRANT SELECT, INSERT, UPDATE ON TABLE paca_langgraph.execution_journal TO paca_agent_ledger_runtime;
           SQL
-      - name: Initialize encrypted checkpoint records and isolated anchors
+      - name: Initialize secure records and host-local freshness anchor
         run: |
           uv run --project agent --locked --extra test --no-sync python - <<'PY'
           import os
           from agent.secure_checkpoint import SecurePostgresSaver
-          SecurePostgresSaver.setup(
-              os.environ["PACA_AGENT_TEST_DATABASE_URL"],
-              "postgresql://paca_agent_ledger_owner:paca_agent_ledger_owner_password@localhost:5432/paca_agent_ledger",
-          )
+          SecurePostgresSaver.setup(os.environ["PACA_AGENT_TEST_DATABASE_URL"])
           PY
-          PGPASSWORD=postgres psql -h localhost -U postgres -d paca_agent_ledger -v ON_ERROR_STOP=1 <<'SQL'
-          GRANT USAGE ON SCHEMA public TO paca_agent_ledger_runtime;
-          GRANT SELECT, INSERT, UPDATE ON TABLE public.paca_checkpoint_anchors TO paca_agent_ledger_runtime;
-          SQL
+          anchor_dir="$(mktemp -d)"
+          anchor_file="$anchor_dir/freshness.sqlite"
+          anchor_id="$(uv run --project agent --locked --extra test --no-sync python -m agent.host_anchor init "$anchor_file" --confirm-new-trust-domain)"
+          echo "PACA_CHECKPOINT_ANCHOR_FILE=$anchor_file" >> "$GITHUB_ENV"
+          echo "PACA_CHECKPOINT_ANCHOR_ID=$anchor_id" >> "$GITHUB_ENV"
       - name: Verify meteorjson compatibility and absence of upstream orjson
         run: |
           uv run --project agent --locked --extra test --no-sync python - <<'PY'
@@ -100,7 +98,7 @@ jobs:
       - name: Compile the agent package
         run: uv run --project agent --locked --extra test --no-sync python -m compileall -q agent
       - name: Lint the adapter, ledger and tests
-        run: uv run --project agent --locked --extra test --no-sync ruff check agent/langgraph_adapter.py agent/operation_ledger.py agent/checkpoint_crypto.py agent/secure_checkpoint.py agent/checkpoint_migrate.py agent/langgraph_tests agent/security_harness
+        run: uv run --project agent --locked --extra test --no-sync ruff check agent/langgraph_adapter.py agent/operation_ledger.py agent/checkpoint_crypto.py agent/secure_checkpoint.py agent/checkpoint_migrate.py agent/host_anchor.py agent/secure_store.py agent/store_migrate.py agent/checkpoint_recover.py agent/langgraph_tests agent/security_harness
       - name: Run LangGraph and PostgreSQL persistence integration tests
         run: uv run --project agent --locked --extra test --no-sync pytest agent/langgraph_tests -q
       - name: Run containerized filesystem, database and API bypass isolation checks

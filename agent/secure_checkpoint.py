@@ -1,15 +1,14 @@
-"""Bounded, encrypted LangGraph checkpoint storage with separately held anchors.
+"""Full-record encrypted LangGraph storage with independent host freshness.
 
-The anchor database has separate credentials from checkpoint storage. This detects
-modification or rollback of the checkpoint database alone. Both databases remain
-within the same PostgreSQL deployment in the demo; cluster-wide rollback and a
-compromised trusted host require independent external assurance.
+PostgreSQL holds ciphertext only; a host-local anchor outside PostgreSQL's
+backup/restore domain serializes commits and rejects stale or altered state.
 """
 from __future__ import annotations
 
 import asyncio
 import hashlib
 import json
+import re
 import secrets
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -18,6 +17,7 @@ from typing import Any
 import psycopg
 
 from .checkpoint_crypto import PACACheckpointSerializer
+from .host_anchor import HostAnchor
 
 from langgraph.checkpoint.base import (
     WRITES_IDX_MAP,
@@ -31,7 +31,6 @@ MAX_RECORDS = 10_000
 MAX_BYTES = 32 * 1024 * 1024
 _EMPTY = hashlib.sha256(b"PACA++/checkpoint-manifest/v1").hexdigest()
 _RECORDS = "public.paca_checkpoint_records"
-_ANCHORS = "public.paca_checkpoint_anchors"
 
 # These are deliberately separate owner-only setup steps, not runtime migrations.
 STATE_DDL = """
@@ -48,16 +47,6 @@ CREATE TABLE IF NOT EXISTS public.paca_checkpoint_records (
     CHECK (kind <> 'checkpoint' OR (task_id = '' AND idx = 0))
 )
 """
-ANCHOR_DDL = """
-CREATE TABLE IF NOT EXISTS public.paca_checkpoint_anchors (
-    thread_id text PRIMARY KEY CHECK (char_length(thread_id) BETWEEN 1 AND 256),
-    generation bigint NOT NULL CHECK (generation >= 0),
-    digest text NOT NULL CHECK (digest ~ '^[0-9a-f]{64}$'),
-    migration_state text NOT NULL DEFAULT 'fresh' CHECK (migration_state IN ('fresh', 'pending', 'imported'))
-)
-"""
-
-
 class CheckpointIntegrityError(RuntimeError):
     """Storage, anchor or migration state could not be authenticated."""
 
@@ -90,6 +79,13 @@ def _coordinates(config: dict) -> tuple[str, str, str | None]:
     return thread, ns, cid
 
 
+def _checkpoint_coordinates(config: dict) -> tuple[str, str, str | None]:
+    thread, ns, cid = _coordinates(config)
+    if not re.fullmatch(r"paca-lg-[0-9a-f]{64}", thread):
+        raise CheckpointIntegrityError("checkpoint_storage_scope_invalid")
+    return thread, ns, cid
+
+
 def _config(thread: str, ns: str, cid: str) -> dict:
     return {"configurable": {"thread_id": thread, "checkpoint_ns": ns, "checkpoint_id": cid}}
 
@@ -97,29 +93,24 @@ def _config(thread: str, ns: str, cid: str) -> dict:
 class SecurePostgresSaver(BaseCheckpointSaver[str]):
     """Public saver contract for the PACA graph; full records encrypted per row.
 
-    A bounded manifest is verified under a separate anchor row lock on every
-    operation. State commits before the anchor; an interruption in that gap
-    intentionally leaves a mismatch, never an automatic rebaseline.
+    A bounded manifest is verified under the independent host file lock.
+    A durable intent precedes state writes; any ambiguous outcome is fenced.
     """
 
-    def __init__(self, state_url: str, anchor_url: str, serializer: PACACheckpointSerializer):
-        if not state_url or not anchor_url or state_url == anchor_url:
-            raise ValueError("checkpoint_separate_anchor_connection_required")
+    def __init__(self, state_url: str, anchor: HostAnchor, serializer: PACACheckpointSerializer):
+        if not state_url or type(anchor) is not HostAnchor:
+            raise ValueError("checkpoint_independent_host_anchor_required")
         if type(serializer) is not PACACheckpointSerializer:
             raise ValueError("checkpoint_encrypted_serializer_required")
         super().__init__(serde=serializer)
         self._state_url = state_url
-        self._anchor_url = anchor_url
+        self._anchor = anchor
 
     @staticmethod
-    def setup(state_owner_url: str, anchor_owner_url: str) -> None:
-        """Invoke only using separately provisioned schema-owner credentials."""
-        if state_owner_url == anchor_owner_url:
-            raise ValueError("checkpoint_separate_anchor_connection_required")
+    def setup(state_owner_url: str) -> None:
+        """Invoke only with schema-owner credentials; never initializes anchor."""
         with psycopg.connect(state_owner_url) as conn:
             conn.execute(STATE_DDL)
-        with psycopg.connect(anchor_owner_url) as conn:
-            conn.execute(ANCHOR_DDL)
 
     @staticmethod
     def _read_rows(conn, thread: str) -> dict[tuple, tuple[str, bytes]]:
@@ -137,18 +128,17 @@ class SecurePostgresSaver(BaseCheckpointSaver[str]):
 
     @contextmanager
     def _verified(self, thread: str, *, mutate: bool = False, importing: bool = False):
-        with psycopg.connect(self._anchor_url, connect_timeout=5) as anchor:
-            anchor.execute("SET LOCAL lock_timeout = '5s'")
-            anchor.execute("SET LOCAL statement_timeout = '15s'")
-            anchor_identity = anchor.execute("SELECT current_database(), current_user").fetchone()
+        with self._anchor.locked() as anchor:
             anchor.execute(
-                f"INSERT INTO {_ANCHORS} (thread_id, generation, digest) VALUES (%s, 0, %s) ON CONFLICT DO NOTHING",
+                "INSERT INTO anchors (scope,generation,digest) VALUES (?,0,?) ON CONFLICT DO NOTHING",
                 (thread, _EMPTY),
             )
-            generation, expected, migration_state = anchor.execute(
-                f"SELECT generation, digest, migration_state FROM {_ANCHORS} WHERE thread_id = %s FOR UPDATE",
+            generation, expected, migration_state, in_flight = anchor.execute(
+                "SELECT generation,digest,migration_state,in_flight FROM anchors WHERE scope=?",
                 (thread,),
             ).fetchone()
+            if in_flight:
+                raise CheckpointIntegrityError("checkpoint_commit_reconciliation_required")
             if migration_state == "pending" and not importing:
                 raise CheckpointIntegrityError("checkpoint_legacy_migration_required")
             if importing and migration_state != "pending":
@@ -156,26 +146,38 @@ class SecurePostgresSaver(BaseCheckpointSaver[str]):
             with psycopg.connect(self._state_url, connect_timeout=5) as state:
                 state.execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
                 state.execute("SET LOCAL statement_timeout = '15s'")
-                state_identity = state.execute("SELECT current_database(), current_user").fetchone()
-                if state_identity[0] == anchor_identity[0] or state_identity[1] == anchor_identity[1]:
-                    raise CheckpointIntegrityError("checkpoint_anchor_database_or_role_not_isolated")
                 previous = self._read_rows(state, thread)
                 if _manifest(previous) != expected:
                     raise CheckpointIntegrityError("checkpoint_anchor_mismatch")
+                if mutate:
+                    # Durably fence before touching PostgreSQL. A crash or
+                    # ambiguous outcome leaves the intent even if PostgreSQL
+                    # itself is rolled back to the previous state.
+                    anchor.execute("UPDATE anchors SET in_flight=1, proposed_digest=NULL WHERE scope=?", (thread,))
+                    anchor.commit()
                 yield state, previous, generation
                 if mutate:
                     updated = _manifest(self._read_rows(state, thread))
-                else:
-                    updated = expected
-            # The state transaction has committed. Never repair a mismatch by
-            # replacing the anchor with whatever happens to be in the database.
-            if mutate and updated != expected:
-                anchor.execute(
-                    f"UPDATE {_ANCHORS} SET generation = %s, digest = %s, migration_state = %s WHERE thread_id = %s",
-                    (generation + 1, updated, 'imported' if importing else migration_state, thread),
+                    # Persist the proposed digest before the state commit.
+                    # This permits a narrowly proven offline completion, not
+                    # acceptance of an arbitrary post-crash snapshot.
+                    anchor.execute("BEGIN IMMEDIATE")
+                    anchor.execute("UPDATE anchors SET proposed_digest=? WHERE scope=? AND in_flight=1",
+                                   (updated, thread))
+                    anchor.commit()
+            if mutate:
+                # PostgreSQL has committed; only then advance the reference.
+                anchor.execute("BEGIN IMMEDIATE")
+                result = anchor.execute(
+                    """UPDATE anchors SET generation=?,digest=?,migration_state=?,in_flight=0,proposed_digest=NULL
+                       WHERE scope=? AND generation=? AND digest=? AND in_flight=1 AND proposed_digest=?""",
+                    (generation + 1, updated, "imported" if importing else migration_state,
+                     thread, generation, expected, updated),
                 )
+                if result.rowcount != 1:
+                    raise CheckpointIntegrityError("checkpoint_anchor_compare_and_swap_failed")
 
-    def _write(self, conn, thread: str, key: tuple, value: Any, *, overwrite: bool) -> None:
+    def _write(self, conn, thread: str, key: tuple, value: Any, *, overwrite: bool) -> tuple[str, bytes]:
         tag, blob = self.serde.seal(value, _binding(thread, key))
         if len(blob) > MAX_BYTES:
             raise CheckpointIntegrityError("checkpoint_record_too_large")
@@ -188,6 +190,7 @@ class SecurePostgresSaver(BaseCheckpointSaver[str]):
                 ON CONFLICT (thread_id,namespace,checkpoint_id,kind,task_id,idx) {conflict}""",
             (thread, *key, tag, blob),
         )
+        return tag, blob
 
     def _decode(self, thread: str, key: tuple, rows: dict) -> Any:
         return self.serde.open(rows[key], _binding(thread, key))
@@ -210,7 +213,7 @@ class SecurePostgresSaver(BaseCheckpointSaver[str]):
         )
 
     def get_tuple(self, config):
-        thread, ns, cid = _coordinates(config)
+        thread, ns, cid = _checkpoint_coordinates(config)
         with self._verified(thread) as (_, rows, _generation):
             ids = [key[1] for key in rows if key[0] == ns and key[2] == "checkpoint"]
             if cid is None:
@@ -220,10 +223,10 @@ class SecurePostgresSaver(BaseCheckpointSaver[str]):
     def list(self, config, *, filter=None, before=None, limit=None) -> Iterator[CheckpointTuple]:
         if config is None:
             raise CheckpointIntegrityError("checkpoint_scoped_list_required")
-        thread, ns, cid = _coordinates(config)
+        thread, ns, cid = _checkpoint_coordinates(config)
         before_id = None
         if before is not None:
-            before_thread, before_ns, before_id = _coordinates(before)
+            before_thread, before_ns, before_id = _checkpoint_coordinates(before)
             if (thread, ns) != (before_thread, before_ns):
                 raise CheckpointIntegrityError("checkpoint_history_scope_mismatch")
         if limit is not None and (type(limit) is not int or not 0 <= limit <= MAX_RECORDS):
@@ -242,7 +245,7 @@ class SecurePostgresSaver(BaseCheckpointSaver[str]):
         yield from results
 
     def put(self, config, checkpoint, metadata, new_versions):
-        thread, ns, parent = _coordinates(config)
+        thread, ns, parent = _checkpoint_coordinates(config)
         cid = checkpoint["id"]
         _coordinates(_config(thread, ns, cid))
         data = (checkpoint, get_checkpoint_metadata(config, metadata), parent)
@@ -251,7 +254,7 @@ class SecurePostgresSaver(BaseCheckpointSaver[str]):
         return _config(thread, ns, cid)
 
     def put_writes(self, config, writes: Sequence[tuple[str, Any]], task_id: str, task_path: str = ""):
-        thread, ns, cid = _coordinates(config)
+        thread, ns, cid = _checkpoint_coordinates(config)
         if cid is None or not task_id:
             raise CheckpointIntegrityError("checkpoint_write_coordinates_invalid")
         overwrite = all(channel in WRITES_IDX_MAP for channel, _ in writes)
@@ -290,27 +293,53 @@ class SecurePostgresSaver(BaseCheckpointSaver[str]):
     def delete_thread(self, thread_id):
         raise CheckpointIntegrityError("checkpoint_retention_requires_controlled_migration")
 
+    def reconcile_committed(self, scope: str) -> None:
+        """Offline only: finalize a *pre-recorded* proposed state, never rebaseline."""
+        _coordinates({"configurable": {"thread_id": scope}})
+        with self._anchor.locked() as anchor:
+            row = anchor.execute(
+                "SELECT generation,digest,migration_state,in_flight,proposed_digest "
+                "FROM anchors WHERE scope=?", (scope,),
+            ).fetchone()
+            if row is None:
+                raise CheckpointIntegrityError("checkpoint_recovery_anchor_missing")
+            generation, expected, migration, in_flight, proposed = row
+            if not in_flight or not proposed or proposed == expected:
+                raise CheckpointIntegrityError("checkpoint_recovery_not_provable")
+            with psycopg.connect(self._state_url, connect_timeout=5) as state:
+                state.execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE READ ONLY")
+                state.execute("SET LOCAL statement_timeout = '15s'")
+                if _manifest(self._read_rows(state, scope)) != proposed:
+                    raise CheckpointIntegrityError("checkpoint_recovery_proposed_digest_mismatch")
+            updated = anchor.execute(
+                """UPDATE anchors SET generation=?,digest=?,migration_state=?,in_flight=0,proposed_digest=NULL
+                   WHERE scope=? AND generation=? AND digest=? AND in_flight=1 AND proposed_digest=?""",
+                (generation + 1, proposed, "imported" if migration == "pending" else migration,
+                 scope, generation, expected, proposed),
+            )
+            if updated.rowcount != 1:
+                raise CheckpointIntegrityError("checkpoint_anchor_compare_and_swap_failed")
+
     def reserve_legacy_threads(self, threads: Sequence[str]) -> None:
         """Offline inventory fence; unimported threads cannot start a fresh graph."""
-        with psycopg.connect(self._anchor_url, connect_timeout=5) as anchor:
+        with self._anchor.locked() as anchor:
             for thread in sorted(set(threads)):
                 _coordinates({"configurable": {"thread_id": thread}})
                 anchor.execute(
-                    f"INSERT INTO {_ANCHORS} (thread_id, generation, digest, migration_state) "
-                    "VALUES (%s, 0, %s, 'pending') ON CONFLICT DO NOTHING",
+                    "INSERT INTO anchors(scope,generation,digest,migration_state) "
+                    "VALUES (?,0,?,'pending') ON CONFLICT DO NOTHING",
                     (thread, _EMPTY),
                 )
-                generation, digest, status = anchor.execute(
-                    f"SELECT generation, digest, migration_state FROM {_ANCHORS} WHERE thread_id = %s FOR UPDATE",
+                generation, digest, status, in_flight = anchor.execute(
+                    "SELECT generation,digest,migration_state,in_flight FROM anchors WHERE scope=?",
                     (thread,),
                 ).fetchone()
+                if in_flight:
+                    raise CheckpointIntegrityError("checkpoint_commit_reconciliation_required")
                 if status == "fresh":
                     if generation != 0 or digest != _EMPTY:
                         raise CheckpointIntegrityError("checkpoint_legacy_conflicts_with_fresh_history")
-                    anchor.execute(
-                        f"UPDATE {_ANCHORS} SET migration_state = 'pending' WHERE thread_id = %s",
-                        (thread,),
-                    )
+                    anchor.execute("UPDATE anchors SET migration_state='pending' WHERE scope=?", (thread,))
 
     def import_thread(self, thread: str, records: dict[tuple, Any]) -> None:
         """One offline atomic import; refuse existing data and previous anchors."""

@@ -33,6 +33,7 @@ from pydantic import BaseModel, ConfigDict, Field, create_model
 
 from .checkpoint_crypto import PACACheckpointSerializer, strict_serializer
 from .secure_checkpoint import SecurePostgresSaver
+from .secure_store import SecureFrameworkStore
 from .operation_ledger import OperationInProgress, OperationLedgerError
 from .paca_client import PACARequestError
 
@@ -528,11 +529,13 @@ def _human_input(value: Any, *, allow_resume: bool = True) -> Any:
 class IdentityScopedLangGraph(Runnable[Any, Any]):
     """Caller-facing facade; the compiled graph and persistence ports remain host-only."""
 
-    def __init__(self, graph: Any, resolver: Callable[[RunnableConfig], tuple[str, str, str]]):
+    def __init__(self, graph: Any, resolver: Callable[[RunnableConfig], tuple[str, str, str]],
+                 store_scope: tuple[str, str] | None = None):
         if not callable(resolver):
             raise TypeError("thread_identity_resolver_required")
         self._graph = graph
         self._resolver = resolver
+        self._store_scope = store_scope
 
     def _scoped_config(self, config: RunnableConfig | None) -> RunnableConfig:
         if not isinstance(config, dict):
@@ -553,6 +556,8 @@ class IdentityScopedLangGraph(Runnable[Any, Any]):
         for label, value in (("tenant", tenant_id), ("principal", principal_id), ("owned_thread", owned_thread_id)):
             if not isinstance(value, str) or not value.strip() or len(value) > 512 or "\\x00" in value:
                 raise PACAFrameworkError(f"langgraph_{label}_scope_invalid")
+        if self._store_scope is not None and (tenant_id, principal_id) != self._store_scope:
+            raise PACAFrameworkError("langgraph_framework_store_identity_mismatch")
         material = f"paca-langgraph-checkpoint-v1\\0{tenant_id}\\0{principal_id}\\0{owned_thread_id}"
         scoped_configurable = {
             "thread_id": "paca-lg-" + _digest_text(material),
@@ -669,6 +674,8 @@ def build_paca_langgraph_agent(
     # a generic saver whose SQLite/JSON metadata or primitives may be plaintext.
     existing = getattr(checkpointer, "serde", None)
     if type(checkpointer) is SecurePostgresSaver:
+        if type(store) is not SecureFrameworkStore or store.saver is not checkpointer:
+            raise ValueError("langgraph_encrypted_framework_store_required")
         if type(existing) is not PACACheckpointSerializer:
             raise ValueError("langgraph_encrypted_checkpoint_serializer_required")
         if checkpoint_serializer is not None and checkpoint_serializer is not existing:
@@ -736,4 +743,5 @@ def build_paca_langgraph_agent(
     builder.add_conditional_edges("agent", route_after_model, {"tools": "tools", END: END})
     builder.add_edge("tools", "agent")
     compiled = builder.compile(checkpointer=checkpointer, store=store)
-    return IdentityScopedLangGraph(compiled, thread_identity_resolver)
+    store_scope = store.scope if type(store) is SecureFrameworkStore else None
+    return IdentityScopedLangGraph(compiled, thread_identity_resolver, store_scope)

@@ -7,10 +7,14 @@ TMP_DIR="$(mktemp -d /tmp/paca-production-agent-demo.XXXXXX)"
 CERT_DIR="$TMP_DIR/certs"
 ENV_FILE="$TMP_DIR/demo.env"
 KEYRING_FILE="$TMP_DIR/checkpoint-keyring.json"
+ANCHOR_DIR="$TMP_DIR/independent-host-anchor"
 KEEP_STACK="${KEEP_PACA_DEMO_STACK:-0}"
 
-mkdir -p "$CERT_DIR"
+mkdir -p "$CERT_DIR" "$ANCHOR_DIR"
 chmod 700 "$TMP_DIR" "$CERT_DIR"
+# Ephemeral private parent; the non-root container UID creates the anchor file 0600.
+# Never expose this mount to database services or include it in their backups.
+chmod 0777 "$ANCHOR_DIR"
 
 
 compose() {
@@ -236,38 +240,52 @@ GRANT SELECT, INSERT, UPDATE ON TABLE paca_langgraph.execution_journal
   TO paca_agent_ledger_runtime;
 SQL
 
-# Initialize encrypted records, independent anchors and the non-confidential store using owner roles.
+# Initialize encrypted checkpoint and framework-store records using the schema owner.
 compose build agent-host
 compose run --rm --no-deps -T \
   -e "LANGGRAPH_DATABASE_URL=postgresql://paca_agent_state_owner:${STATE_OWNER_PASSWORD}@agent-state-db:5432/paca_langgraph_test" \
-  -e "LANGGRAPH_LEDGER_DATABASE_URL=postgresql://paca_agent_ledger_owner:${LEDGER_OWNER_PASSWORD}@agent-state-db:5432/paca_agent_ledger" \
   agent-host python - <<'PY'
 import meteorjson  # noqa: F401
 import os
-from langgraph.store.postgres import PostgresStore
 from agent.secure_checkpoint import SecurePostgresSaver
 
 url = os.environ["LANGGRAPH_DATABASE_URL"]
-SecurePostgresSaver.setup(url, os.environ["LANGGRAPH_LEDGER_DATABASE_URL"])
-with PostgresStore.from_conn_string(url) as store:
-    store.setup()
+SecurePostgresSaver.setup(url)
 PY
 compose exec -T agent-state-db psql -U postgres -d paca_langgraph_test -v ON_ERROR_STOP=1 <<'SQL'
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 GRANT USAGE ON SCHEMA public TO paca_agent_test;
-GRANT SELECT, INSERT, UPDATE ON TABLE public.paca_checkpoint_records, public.store
+GRANT SELECT, INSERT, UPDATE ON TABLE public.paca_checkpoint_records
   TO paca_agent_test;
 SQL
-compose exec -T agent-state-db psql -U postgres -d paca_agent_ledger -v ON_ERROR_STOP=1 <<'SQL'
-REVOKE CREATE ON SCHEMA public FROM PUBLIC;
-GRANT USAGE ON SCHEMA public TO paca_agent_ledger_runtime;
-GRANT SELECT, INSERT, UPDATE ON TABLE public.paca_checkpoint_anchors TO paca_agent_ledger_runtime;
-SQL
+# Bootstrap is explicit; the runtime will only open an existing anchor with
+# the exact pinned identity. The host mount is outside all PostgreSQL volumes.
+ANCHOR_ID="$(compose run --rm --no-deps -T \
+  -v "$ANCHOR_DIR:/run/paca-anchor:rw" \
+  agent-host python -m agent.host_anchor init /run/paca-anchor/freshness.sqlite \
+  --confirm-new-trust-domain)"
+[[ "$ANCHOR_ID" =~ ^[0-9a-f]{64}$ ]] || { echo "Invalid anchor bootstrap output" >&2; exit 1; }
 
+# Verify the independent anchor/keyring are not mounted into backend services.
+for service in database agent-state-db api opa keycloak paca-proxy; do
+  docker inspect "$(compose ps -q "$service")" --format '{{json .Mounts}}' | \
+    python -c '
+import json, os, sys
+protected = [os.path.realpath(path) for path in sys.argv[1:]]
+for mount in json.load(sys.stdin):
+    source = os.path.realpath(mount.get("Source", "/"))
+    for path in protected:
+        if os.path.commonpath((source, path)) in (source, path):
+            raise SystemExit("backend_mount_overlaps_host_security_state")
+' "$ANCHOR_DIR" "$KEYRING_FILE"
+done
 PACA_BYPASS_TARGETS_JSON="$(bypass_targets database opa api keycloak)"
 echo "Starting the isolated non-root LangGraph agent host..."
 if ! compose run --rm --no-deps \
   -v "$KEYRING_FILE:/run/paca-checkpoint-keyring.json:ro" \
+  -v "$ANCHOR_DIR:/run/paca-anchor:rw" \
+  -e PACA_CHECKPOINT_ANCHOR_FILE=/run/paca-anchor/freshness.sqlite \
+  -e "PACA_CHECKPOINT_ANCHOR_ID=$ANCHOR_ID" \
   -e PACA_CHECKPOINT_KEYRING_FILE=/run/paca-checkpoint-keyring.json \
   -e "PACA_BYPASS_TARGETS_JSON=$PACA_BYPASS_TARGETS_JSON" agent-host; then
   compose logs --no-color agent-host paca-proxy api keycloak agent-state-db >&2 || true

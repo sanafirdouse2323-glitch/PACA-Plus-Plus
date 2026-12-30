@@ -44,7 +44,11 @@ PY
 COPY __init__.py /opt/paca-host/agent/__init__.py
 COPY checkpoint_crypto.py /opt/paca-host/agent/checkpoint_crypto.py
 COPY secure_checkpoint.py /opt/paca-host/agent/secure_checkpoint.py
+COPY host_anchor.py /opt/paca-host/agent/host_anchor.py
+COPY secure_store.py /opt/paca-host/agent/secure_store.py
 COPY checkpoint_migrate.py /opt/paca-host/agent/checkpoint_migrate.py
+COPY store_migrate.py /opt/paca-host/agent/store_migrate.py
+COPY checkpoint_recover.py /opt/paca-host/agent/checkpoint_recover.py
 COPY langgraph_adapter.py /opt/paca-host/agent/langgraph_adapter.py
 COPY operation_ledger.py /opt/paca-host/agent/operation_ledger.py
 COPY paca_client.py /opt/paca-host/agent/paca_client.py
