@@ -1,0 +1,84 @@
+"""Static inspection regression cases; real kernel/network checks are separate."""
+from copy import deepcopy
+
+import pytest
+
+from agent.host_boundary import HostBoundaryError, verify_docker_boundary
+
+
+def _fixture():
+    container_id, peer_id, network_id = "a" * 64, "b" * 64, "c" * 64
+    image_id = "sha256:" + "d" * 64
+    policy = {"container_id": container_id, "image_id": image_id,
+              "command": ["python", "-m", "trusted_app"],
+              "networks": {"agent_gateway": [peer_id]}, "mounts": [], "environment": ["PATH"]}
+    container = {
+        "Id": container_id, "Image": image_id, "Mounts": [],
+        "Config": {"User": "10001:10001", "Env": ["PATH=/usr/bin"],
+                   "Entrypoint": ["python", "-m", "agent.host_boundary", "exec", "--"],
+                   "Cmd": ["python", "-m", "trusted_app"]},
+        "HostConfig": {
+            "ReadonlyRootfs": True, "CapDrop": ["ALL"], "CgroupnsMode": "private",
+            "SecurityOpt": ["no-new-privileges:true"], "PidsLimit": 64,
+            "Memory": 512 * 1024 * 1024, "NanoCpus": 1000000000,
+            "NetworkMode": "agent_gateway", "Tmpfs": {"/tmp": "rw,noexec,nosuid,nodev"},
+        },
+        "NetworkSettings": {"Networks": {"agent_gateway": {"NetworkID": network_id}}},
+    }
+    networks = {"agent_gateway": {
+        "Name": "agent_gateway", "Id": network_id, "Driver": "bridge", "Internal": True,
+        "EnableIPv6": True, "Options": {
+            "com.docker.network.bridge.gateway_mode_ipv4": "isolated",
+            "com.docker.network.bridge.gateway_mode_ipv6": "isolated",
+        }, "Containers": {container_id: {}, peer_id: {}},
+    }}
+    return container, networks, policy
+
+
+def test_boundary_accepts_exact_isolated_topology():
+    verify_docker_boundary(*_fixture())
+
+
+@pytest.mark.parametrize(("field", "value", "reason"), [
+    ("Privileged", True, "privilege_invalid"),
+    ("CapAdd", ["NET_ADMIN"], "capabilities_invalid"),
+    ("PidMode", "host", "shared_namespace"),
+    ("SecurityOpt", ["no-new-privileges:true", "seccomp=unconfined"], "profile_disabled"),
+    ("PortBindings", {"80/tcp": [{"HostPort": "8080"}]}, "portbindings"),
+    ("ExtraHosts", ["host:host-gateway"], "extrahosts"),
+    ("NanoCpus", 0, "resource_limits"),
+])
+def test_boundary_rejects_unsafe_host_config(field, value, reason):
+    container, networks, policy = _fixture()
+    container["HostConfig"][field] = value
+    with pytest.raises(HostBoundaryError, match=reason):
+        verify_docker_boundary(container, networks, policy)
+
+
+def test_boundary_rejects_peer_and_network_drift():
+    container, networks, policy = _fixture()
+    changed = deepcopy(networks)
+    changed["agent_gateway"]["Containers"]["e" * 64] = {}
+    with pytest.raises(HostBoundaryError, match="unapproved_network_peer"):
+        verify_docker_boundary(container, changed, policy)
+    changed = deepcopy(networks)
+    changed["agent_gateway"]["Options"]["com.docker.network.bridge.gateway_mode_ipv6"] = "nat"
+    with pytest.raises(HostBoundaryError, match="gateway_not_isolated"):
+        verify_docker_boundary(container, changed, policy)
+    container["Config"]["Env"].append("PACA_DATABASE_URL=do-not-print")
+    with pytest.raises(HostBoundaryError, match="unapproved_environment"):
+        verify_docker_boundary(container, networks, policy)
+    policy["environment"].append("PACA_DATABASE_URL")
+    with pytest.raises(HostBoundaryError, match="privileged_environment"):
+        verify_docker_boundary(container, networks, policy)
+
+
+def test_boundary_rejects_entrypoint_or_command_override():
+    container, networks, policy = _fixture()
+    container["Config"]["Entrypoint"] = ["sh"]
+    with pytest.raises(HostBoundaryError, match="startup_guard_missing"):
+        verify_docker_boundary(container, networks, policy)
+    container, networks, policy = _fixture()
+    container["Config"]["Cmd"] = ["sh"]
+    with pytest.raises(HostBoundaryError, match="application_command_mismatch"):
+        verify_docker_boundary(container, networks, policy)

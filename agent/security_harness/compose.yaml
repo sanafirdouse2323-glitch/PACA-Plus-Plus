@@ -28,7 +28,7 @@ services:
     security_opt:
       - no-new-privileges:true
     tmpfs:
-      - /tmp:rw,noexec,nosuid,size=1m
+      - /tmp:rw,noexec,nosuid,nodev,size=1m
 
   protected-db:
     image: postgres:18.7-alpine3.25@sha256:4eb13de708a64eaf62abcffd1e3a79a3da2b997c19e3ed4bbb418b928f925733
@@ -80,13 +80,18 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    cgroup: private
+    cpus: 1.0
     pids_limit: 64
     mem_limit: 256m
     tmpfs:
-      - /tmp:rw,noexec,nosuid,size=1m
+      - /tmp:rw,noexec,nosuid,nodev,size=1m
 
 networks:
   agent_gateway:
     internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      com.docker.network.bridge.gateway_mode_ipv6: isolated
   effect_backend:
     internal: true

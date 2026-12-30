@@ -16,11 +16,17 @@ class AnchorTransaction:
             statement = statement.replace("?", "%s")
         return self.conn.execute(statement, params)
 
+    def verify(self):
+        if self.commit_guard is not None:
+            self.commit_guard()
+
     def begin(self):
+        self.verify()
         self.conn.execute("BEGIN" if self.distributed else "BEGIN IMMEDIATE")
 
     def commit(self):
         if self.distributed:
+            self.verify()
             self.conn.execute("COMMIT")
             if self.commit_guard is not None:
                 self.commit_guard()

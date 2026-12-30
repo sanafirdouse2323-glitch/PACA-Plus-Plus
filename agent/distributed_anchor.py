@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import re
 import secrets
 from contextlib import contextmanager
+from pathlib import Path
 
 import psycopg
 from psycopg.conninfo import conninfo_to_dict
@@ -63,6 +65,20 @@ def require_tls_dsn(dsn: str) -> None:
         raise DistributedAnchorError("checkpoint_distributed_tls_dsn_required") from None
 
 
+def _timeline(value: str) -> str:
+    # PostgreSQL WAL filenames encode the current timeline in eight hex digits.
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9A-F]{8}", value) or value == "00000000":
+        raise DistributedAnchorError("checkpoint_witness_timeline_required")
+    return value
+
+
+def _current_timeline(conn):
+    row = conn.execute(
+        "SELECT left(pg_catalog.pg_walfile_name(pg_catalog.pg_current_wal_insert_lsn()),8)"
+    ).fetchone()
+    return _timeline(row[0])
+
+
 def _identity(conn):
     row = conn.execute(
         "SELECT system_identifier::text FROM pg_catalog.pg_control_system()"
@@ -98,7 +114,8 @@ def _connect(dsn):
 
 
 class DistributedAnchor:
-    def __init__(self, dsn: str, anchor_id: str, state_cluster_id: str, witness_cluster_id: str):
+    def __init__(self, dsn: str, anchor_id: str, state_cluster_id: str, witness_cluster_id: str,
+                 witness_timeline: str):
         require_tls_dsn(dsn)
         if not isinstance(anchor_id, str) or not re.fullmatch(r"[0-9a-f]{64}", anchor_id):
             raise DistributedAnchorError("checkpoint_anchor_identity_required")
@@ -108,6 +125,7 @@ class DistributedAnchor:
         self.witness_cluster_id = _cluster_id(witness_cluster_id)
         if self.state_cluster_id == self.witness_cluster_id:
             raise DistributedAnchorError("checkpoint_witness_must_be_independent_cluster")
+        self.witness_timeline = _timeline(witness_timeline)
         self._pool = ConnectionPool(dsn, min_size=0, max_size=8, max_waiting=32, timeout=5,
                                     max_idle=60, open=False, kwargs={"autocommit": True,
                                     "connect_timeout": 5, "target_session_attrs": "read-write",
@@ -122,7 +140,8 @@ class DistributedAnchor:
         return cls(os.environ["PACA_CHECKPOINT_ANCHOR_DATABASE_URL"],
                    os.environ["PACA_CHECKPOINT_ANCHOR_ID"],
                    os.environ["PACA_CHECKPOINT_STATE_CLUSTER_ID"],
-                   os.environ["PACA_CHECKPOINT_WITNESS_CLUSTER_ID"])
+                   os.environ["PACA_CHECKPOINT_WITNESS_CLUSTER_ID"],
+                   os.environ["PACA_CHECKPOINT_WITNESS_TIMELINE"])
 
     def check_state(self, conn):
         _require_tls(conn)
@@ -140,6 +159,8 @@ class DistributedAnchor:
             _configure(conn)
             if _identity(conn) != self.witness_cluster_id:
                 raise DistributedAnchorError("checkpoint_witness_cluster_identity_mismatch")
+            if _current_timeline(conn) != self.witness_timeline:
+                raise DistributedAnchorError("checkpoint_witness_timeline_changed")
             identity = conn.execute(
                 "SELECT schema_version,anchor_id,state_cluster_id,witness_cluster_id "
                 "FROM paca_anchor.anchor_identity WHERE singleton=1"
@@ -154,8 +175,26 @@ class DistributedAnchor:
                     notices.append(True)
 
             def guard():
-                if conn.execute("SELECT pg_backend_pid()").fetchone() != (backend_pid,):
-                    raise DistributedAnchorError("checkpoint_witness_session_changed")
+                # A pooler or lost session must never continue under a new lock.
+                # The bigint lock is represented as two unsigned halves in pg_locks.
+                row = conn.execute(
+                    """SELECT pg_backend_pid(), pg_is_in_recovery(),
+                              current_setting('synchronous_commit'),
+                              current_setting('synchronous_standby_names'),
+                              current_setting('fsync'), current_setting('full_page_writes'),
+                              left(pg_catalog.pg_walfile_name(pg_catalog.pg_current_wal_insert_lsn()),8),
+                              EXISTS (SELECT 1 FROM pg_catalog.pg_locks
+                                WHERE locktype='advisory' AND pid=pg_backend_pid()
+                                AND classid::bigint=%s AND objid::bigint=%s
+                                AND objsubid=1 AND mode='ExclusiveLock' AND granted)
+                    """, ((lock >> 32) & 0xffffffff, lock & 0xffffffff)
+                ).fetchone()
+                if row[0] != backend_pid or not row[7]:
+                    raise DistributedAnchorError("checkpoint_witness_lock_lost")
+                if row[1] or row[2] != "remote_apply" or not row[3].strip() or row[4:6] != ("on", "on"):
+                    raise DistributedAnchorError("checkpoint_witness_synchronous_primary_required")
+                if _timeline(row[6]) != self.witness_timeline:
+                    raise DistributedAnchorError("checkpoint_witness_timeline_changed")
                 # PostgreSQL can warn after a locally committed transaction
                 # whose synchronous acknowledgement was interrupted.
                 if notices:
@@ -215,12 +254,66 @@ class DistributedAnchor:
                     with conn.cursor() as cursor:
                         cursor.executemany("INSERT INTO paca_anchor.anchors VALUES (%s,%s,%s,%s,%s,%s)", rows)
                 conn.execute("COMMIT")
+                timeline = _current_timeline(conn)
                 if notices:
                     raise DistributedAnchorError("checkpoint_witness_acknowledgement_ambiguous")
             except BaseException:
                 conn.close()
                 raise
-            return anchor_id, witness_id
+            return anchor_id, witness_id, timeline
+
+
+def snapshot_failover_evidence(owner_dsn: str, state_cluster_id: str, anchor_id: str,
+                               witness_cluster_id: str) -> dict:
+    """Offline, quiesced witness inventory. Never modifies the witness."""
+    state_cluster_id = _cluster_id(state_cluster_id)
+    witness_cluster_id = _cluster_id(witness_cluster_id)
+    with _connect(owner_dsn) as conn:
+        _configure(conn)
+        if _identity(conn) != witness_cluster_id:
+            raise DistributedAnchorError("checkpoint_witness_cluster_identity_mismatch")
+        timeline = _current_timeline(conn)
+        conn.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        identity = conn.execute(
+            "SELECT schema_version,anchor_id,state_cluster_id,witness_cluster_id "
+            "FROM paca_anchor.anchor_identity WHERE singleton=1"
+        ).fetchone()
+        if identity != (1, anchor_id, state_cluster_id, witness_cluster_id):
+            raise DistributedAnchorError("checkpoint_anchor_identity_mismatch")
+        digest = hashlib.sha256(b"PACA++/witness-failover-inventory/v1")
+        count = 0
+        with conn.cursor(name="paca_witness_inventory") as cursor:
+            cursor.execute(
+                "SELECT scope,generation,digest,migration_state,in_flight,proposed_digest "
+                "FROM paca_anchor.anchors ORDER BY scope COLLATE \"C\""
+            )
+            for row in cursor:
+                if row[4] or row[5] is not None or row[3] == "pending":
+                    raise DistributedAnchorError("checkpoint_failover_requires_reconciliation")
+                value = json.dumps(row, ensure_ascii=True, separators=(",", ":")).encode("ascii")
+                digest.update(len(value).to_bytes(8, "big"))
+                digest.update(value)
+                count += 1
+        conn.execute("COMMIT")
+        if _current_timeline(conn) != timeline:
+            raise DistributedAnchorError("checkpoint_witness_timeline_changed")
+        return {"version": 1, "anchor_id": anchor_id, "state_cluster_id": state_cluster_id,
+                "witness_cluster_id": witness_cluster_id, "timeline": timeline,
+                "scopes": count, "inventory_sha256": digest.hexdigest()}
+
+
+def verify_planned_failover(before: dict, after: dict) -> None:
+    """Compare independent pre-promotion evidence after all writers are stopped."""
+    fields = {"version", "anchor_id", "state_cluster_id", "witness_cluster_id",
+              "timeline", "scopes", "inventory_sha256"}
+    if type(before) is not dict or type(after) is not dict or set(before) != fields or set(after) != fields:
+        raise DistributedAnchorError("checkpoint_failover_evidence_invalid")
+    if before["version"] != 1 or after["version"] != 1:
+        raise DistributedAnchorError("checkpoint_failover_evidence_invalid")
+    if int(_timeline(after["timeline"]), 16) <= int(_timeline(before["timeline"]), 16):
+        raise DistributedAnchorError("checkpoint_failover_timeline_not_advanced")
+    if any(before[key] != after[key] for key in fields - {"timeline"}):
+        raise DistributedAnchorError("checkpoint_failover_inventory_mismatch")
 
 
 def anchor_from_env():
@@ -242,13 +335,29 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--confirm-new-trust-domain", action="store_true")
     mode.add_argument("--transfer-retire-local", action="store_true")
+    mode.add_argument("--snapshot-failover-evidence", action="store_true")
+    mode.add_argument("--verify-failover-evidence", type=Path)
     args = parser.parse_args()
-    anchor_id, witness_id = DistributedAnchor.initialize(
+    if args.snapshot_failover_evidence or args.verify_failover_evidence:
+        if args.verify_failover_evidence and args.verify_failover_evidence.stat().st_mode & 0o022:
+            raise DistributedAnchorError("checkpoint_failover_evidence_writable")
+        evidence = snapshot_failover_evidence(
+            os.environ["PACA_CHECKPOINT_ANCHOR_OWNER_URL"], args.state_cluster_id,
+            os.environ["PACA_CHECKPOINT_ANCHOR_ID"], os.environ["PACA_CHECKPOINT_WITNESS_CLUSTER_ID"],
+        )
+        if args.verify_failover_evidence:
+            verify_planned_failover(json.loads(args.verify_failover_evidence.read_text()), evidence)
+        elif evidence["timeline"] != _timeline(os.environ["PACA_CHECKPOINT_WITNESS_TIMELINE"]):
+            raise DistributedAnchorError("checkpoint_witness_timeline_changed")
+        print(json.dumps(evidence, sort_keys=True))
+        return
+    anchor_id, witness_id, timeline = DistributedAnchor.initialize(
         os.environ["PACA_CHECKPOINT_ANCHOR_OWNER_URL"], args.state_cluster_id,
         local=HostAnchor.from_env() if args.transfer_retire_local else None,
     )
     print(f"PACA_CHECKPOINT_ANCHOR_ID={anchor_id}")
     print(f"PACA_CHECKPOINT_WITNESS_CLUSTER_ID={witness_id}")
+    print(f"PACA_CHECKPOINT_WITNESS_TIMELINE={timeline}")
 
 
 if __name__ == "__main__":

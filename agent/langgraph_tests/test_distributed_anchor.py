@@ -19,8 +19,10 @@ def test_distributed_tls_and_independent_cluster_are_required():
             require_tls_dsn(dsn)
     valid = "host=database sslmode=verify-full sslrootcert=/secure/ca.pem"
     require_tls_dsn(valid)
+    with pytest.raises(DistributedAnchorError, match="timeline_required"):
+        DistributedAnchor(valid, "a" * 64, "1234", "5678", "")
     with pytest.raises(DistributedAnchorError, match="independent_cluster"):
-        DistributedAnchor(valid, "a" * 64, "1234", "1234")
+        DistributedAnchor(valid, "a" * 64, "1234", "1234", "00000001")
 
 
 def test_local_anchor_transfer_is_irreversible_and_destination_bound(tmp_path):
@@ -60,3 +62,18 @@ def test_distributed_backend_session_contract_if_independent_fixture_provisioned
             assert tx.read(scope) == (1, "b" * 64, "fresh", 0, None)
     finally:
         anchor.close()
+
+
+def test_planned_failover_requires_new_timeline_and_identical_inventory():
+    from agent.distributed_anchor import verify_planned_failover
+    before = {"version": 1, "anchor_id": "a" * 64, "state_cluster_id": "1234",
+              "witness_cluster_id": "5678", "timeline": "00000001",
+              "scopes": 3, "inventory_sha256": "b" * 64}
+    after = {**before, "timeline": "00000002"}
+    verify_planned_failover(before, after)
+    with pytest.raises(DistributedAnchorError, match="timeline_not_advanced"):
+        verify_planned_failover(before, before)
+    with pytest.raises(DistributedAnchorError, match="inventory_mismatch"):
+        verify_planned_failover(before, {**after, "scopes": 2})
+    with pytest.raises(DistributedAnchorError, match="inventory_mismatch"):
+        verify_planned_failover(before, {**after, "inventory_sha256": "c" * 64})

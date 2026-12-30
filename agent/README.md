@@ -232,7 +232,12 @@ bash agent/security_harness/run.sh
 
 The harness creates two isolated internal Docker networks. The agent container is attached only to the gateway network; the mock PACA gateway is attached to both networks; and the protected PostgreSQL and downstream API services are attached only to the backend network. The protected test file is mounted into the gateway container, not the agent container. The agent runs as a non-root UID with a read-only root filesystem, dropped Linux capabilities, no-new-privileges, and no external network egress. The script creates a short-lived test-only TLS certificate so the agent uses the real `PACAClient` over verified HTTPS.
 
-The harness verifies non-root execution, dropped effective/permitted/bounding capabilities, no-new-privileges, active seccomp, no standard container-runtime socket, and blocked connections to every inspected backend container IP as well as DNS names. The production-gateway demonstration initializes checkpoint/store schema with an ephemeral owner role; the runtime role has only data-table DML, no database TEMP, schema CREATE or migration-table writes. The probe asserts that direct protected-file reads, root-filesystem writes, database connections, downstream API connections and arbitrary internet egress are blocked, while the PACA authorize/execute path remains reachable. The gateway, database and API in this harness are test services—not the production gateway or production host. This is evidence that the declared Docker topology enforces those specific boundaries; it does not certify a deployment, prove every host kernel/runtime configuration, or replace testing the actual host application's mounts, credentials, firewall and orchestration policies. Never reuse the harness certificate or token in a real deployment.
+The harness verifies non-root execution, dropped effective/permitted/bounding capabilities, no-new-privileges, active seccomp, no standard container-runtime socket, and blocked connections to every inspected backend container IP as well as DNS names. The production-gateway demonstration initializes checkpoint/store schema with an ephemeral owner role; the runtime role has only data-table DML, no database TEMP, schema CREATE or migration-table writes. The probe asserts that direct protected-file reads, root-filesystem writes, database connections, downstream API connections and arbitrary internet egress are blocked, while the PACA authorize/execute path remains reachable. Both Docker agent images use the shared kernel-boundary startup guard. The
+agent networks use isolated bridge gateway mode; the deployment operator can also
+verify a real container against an explicit peer, image, environment and mount
+policy using `python -m agent.host_boundary verify-docker POLICY.json`. See
+[deployment boundary](../production_service/docs/AGENT_NETWORK_ISOLATION.md).
+The gateway, database and API in this harness are test services—not the production gateway or production host. This is evidence that the declared Docker topology enforces those specific boundaries; it does not certify a deployment, prove every host kernel/runtime configuration, or replace testing the actual host application's mounts, credentials, firewall and orchestration policies. Never reuse the harness certificate or token in a real deployment.
 
 ## Containerized agent against the production gateway
 
@@ -398,18 +403,23 @@ application host holds separate credentials for each). Configure every host:
 - `PACA_CHECKPOINT_ANCHOR_ID` (same pinned identifier on all hosts)
 - `PACA_CHECKPOINT_STATE_CLUSTER_ID` (pinned state system identifier)
 - `PACA_CHECKPOINT_WITNESS_CLUSTER_ID` (pinned witness system identifier)
+- `PACA_CHECKPOINT_WITNESS_TIMELINE` (eight uppercase hexadecimal digits, emitted at bootstrap; never auto-discovered at runtime)
 
 Unset `PACA_CHECKPOINT_ANCHOR_FILE` on distributed hosts. Configuration must
 not select both profiles; there is no automatic downgrade to local storage.
 The witness verifies distinct cluster identities, TLS, writable primary,
-nonempty synchronous-standby configuration and uses `remote_apply` commit
+nonempty synchronous-standby configuration, pinned WAL timeline, and uses `remote_apply` commit
 acknowledgement. It serializes each scope through a dedicated session-level
 advisory lock across the intent/proposal/finalization protocol. An ambiguous
 acknowledgement or lost connection must fail closed; stale state cannot be
 silently accepted. Do not use transaction-mode connection poolers or
 read-replica endpoints for the witness. These runtime checks do not prove
 independent administration, correct synchronous-quorum configuration,
-or safe failover; those are deployment and assurance gates.
+or safe failover; those are deployment and assurance gates. Runtime checks
+also verify the actual advisory lock and primary timeline across write phases.
+See [the controlled witness failover runbook](../production_service/docs/WITNESS_FAILOVER.md).
+Existing distributed configurations must pin the previously approved timeline
+before running the upgraded code; do not infer it from an unverified primary.
 
 The distributed profile uses bounded application state/witness pools (8
 connections and 32 queued acquisitions per pool, five-second acquisition

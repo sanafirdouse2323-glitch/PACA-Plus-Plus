@@ -1,0 +1,201 @@
+"""Linux/Docker deployment guard for trusted PACA application hosts.
+
+The Docker daemon, operator policy, peer services and application host code
+are trusted. This is not a sandbox for arbitrary Python or a host firewall.
+It refuses weaker declared boundaries rather than repairing them silently.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import stat
+import subprocess
+from pathlib import Path
+
+
+class HostBoundaryError(RuntimeError):
+    """A required host isolation property is absent or cannot be established."""
+
+
+def _require(condition, reason):
+    if not condition:
+        raise HostBoundaryError(reason)
+
+
+def verify_linux_boundary():
+    """Check effective kernel controls before running the trusted host app."""
+    _require(os.geteuid() != 0 and os.getegid() != 0, "host_root_identity")
+    try:
+        status = dict(line.split(":", 1) for line in
+                      Path("/proc/self/status").read_text().splitlines() if ":" in line)
+        for key in ("CapEff", "CapPrm", "CapBnd", "CapInh", "CapAmb"):
+            _require(int(status[key].strip(), 16) == 0, "host_capabilities_present")
+        _require(status["NoNewPrivs"].strip() == "1", "host_no_new_privileges_missing")
+        _require(status["Seccomp"].strip() == "2", "host_seccomp_filter_missing")
+        root = [line.split()[5].split(",") for line in
+                Path("/proc/self/mountinfo").read_text().splitlines()
+                if line.split()[4] == "/"]
+        _require(len(root) == 1 and "ro" in root[0], "host_rootfs_not_read_only")
+    except (OSError, KeyError, ValueError, IndexError):
+        raise HostBoundaryError("host_kernel_controls_unverifiable") from None
+    for name in ("/var/run/docker.sock", "/run/docker.sock", "/run/containerd/containerd.sock",
+                 "/run/crio/crio.sock", "/var/run/crio/crio.sock"):
+        _require(not Path(name).exists(), "host_runtime_socket_present")
+
+
+def _docker(*args):
+    # Do not emit inspect JSON (which contains secrets), CLI stderr, or env values.
+    try:
+        result = subprocess.run(["docker", *args], check=True, capture_output=True,
+                                text=True, timeout=15)
+        value = json.loads(result.stdout)
+        _require(type(value) is list and len(value) == 1 and type(value[0]) is dict,
+                 "host_docker_inspection_invalid")
+        return value[0]
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise HostBoundaryError("host_docker_inspection_unavailable") from None
+
+
+def _id(value):
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
+def _mount_record(mount):
+    return (mount["Type"], mount.get("Name") if mount["Type"] == "volume" else mount["Source"],
+            mount["Destination"], mount["RW"])
+
+
+def verify_docker_boundary(container, networks, policy):
+    """Verify exact runtime and peer topology against owner-controlled policy.
+
+    Inspect records are supplied by the trusted local Docker daemon. Changing
+    Docker workloads or firewall policy afterwards requires re-verification.
+    No untrusted data is ever evaluated as a command or a policy.
+    """
+    _require(set(policy) == {"container_id", "image_id", "command", "networks", "mounts", "environment"},
+             "host_policy_fields_invalid")
+    container_id = policy["container_id"]
+    _require(_id(container_id) and container.get("Id") == container_id, "host_container_identity_mismatch")
+    _require(isinstance(policy["image_id"], str) and
+             re.fullmatch(r"sha256:[0-9a-f]{64}", policy["image_id"]) is not None and
+             container.get("Image") == policy["image_id"], "host_image_identity_mismatch")
+    h, cfg = container["HostConfig"], container["Config"]
+    _require(cfg.get("Entrypoint") == ["python", "-m", "agent.host_boundary", "exec", "--"],
+             "host_startup_guard_missing")
+    _require(type(policy["command"]) is list and bool(policy["command"]) and
+             all(type(item) is str and item for item in policy["command"]) and
+             cfg.get("Cmd") == policy["command"], "host_application_command_mismatch")
+    _require(re.fullmatch(r"[1-9][0-9]*:[1-9][0-9]*", cfg.get("User") or "") is not None,
+             "host_nonroot_numeric_user_required")
+    _require(h.get("ReadonlyRootfs") is True and not h.get("Privileged"), "host_rootfs_or_privilege_invalid")
+    _require("ALL" in (h.get("CapDrop") or []) and not h.get("CapAdd"), "host_capabilities_invalid")
+    options = h.get("SecurityOpt") or []
+    _require(any(item in ("no-new-privileges", "no-new-privileges:true", "no-new-privileges=true")
+                 for item in options), "host_no_new_privileges_missing")
+    _require(not any("unconfined" in item or item.startswith("label=disable") for item in options),
+             "host_security_profile_disabled")
+    for field in ("Devices", "DeviceRequests", "DeviceCgroupRules", "VolumesFrom", "Links",
+                  "ExtraHosts", "Dns", "DnsSearch", "DnsOptions", "Sysctls", "PortBindings"):
+        _require(not h.get(field), "host_forbidden_runtime_setting_" + field.lower())
+    _require(not h.get("PublishAllPorts"), "host_published_ports")
+    _require(all(h.get(field) in (None, "", "private") for field in
+                 ("PidMode", "IpcMode", "UTSMode", "UsernsMode", "CgroupnsMode")),
+             "host_shared_namespace")
+    _require(h.get("CgroupnsMode") == "private", "host_private_cgroup_required")
+    _require((h.get("PidsLimit") or 0) > 0 and (h.get("Memory") or 0) > 0 and
+             ((h.get("NanoCpus") or 0) > 0 or (h.get("CpuQuota") or 0) > 0),
+             "host_resource_limits_required")
+    allowed_env = policy["environment"]
+    _require(type(allowed_env) is list and all(type(name) is str and
+             re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) for name in allowed_env),
+             "host_environment_policy_invalid")
+    actual_env = [item.split("=", 1)[0] for item in (cfg.get("Env") or [])]
+    _require(set(actual_env) <= set(allowed_env) and len(actual_env) == len(set(actual_env)),
+             "host_unapproved_environment")
+    forbidden_env = {"DATABASE_URL", "PACA_DATABASE_URL", "PACA_RUNTIME_DATABASE_URL",
+                     "PACA_MIGRATOR_DATABASE_URL", "PACA_BACKUP_DATABASE_URL",
+                     "PACA_TEST_ADMIN_DATABASE_URL", "PACA_BACKUP_PROVISION_URL",
+                     "PACA_MIGRATOR_ONETIME_VERIFIER", "PACA_OPA_BEARER_TOKEN",
+                     "PACA_CHECKPOINT_ANCHOR_OWNER_URL"}
+    _require(not (set(actual_env) & forbidden_env), "host_privileged_environment")
+    approved = policy["mounts"]
+    _require(type(approved) is list, "host_mount_policy_invalid")
+    actual = [_mount_record(mount) for mount in container.get("Mounts", [])
+              if mount["Type"] != "tmpfs"]
+    expected = [_mount_record(mount) for mount in approved]
+    _require(sorted(actual) == sorted(expected), "host_unapproved_mount")
+    for kind, source, dest, writable in actual:
+        _require(kind in ("bind", "volume") and isinstance(dest, str) and
+                 dest.startswith("/run/paca-") and ".." not in Path(dest).parts,
+                 "host_mount_target_invalid")
+        if kind == "bind":
+            # Only individual read-only files; no directories, devices or sockets.
+            _require(not writable and os.path.isabs(source) and
+                     stat.S_ISREG(os.lstat(source).st_mode), "host_bind_mount_invalid")
+        else:
+            _require(dest == "/run/paca-anchor" and writable, "host_volume_mount_invalid")
+    tmpfs = h.get("Tmpfs") or {}
+    _require(set(tmpfs) <= {"/tmp"} and all(
+        {"noexec", "nosuid", "nodev"} <= set(value.split(",")) for value in tmpfs.values()
+    ), "host_tmpfs_invalid")
+    # Reject alternate structured tmpfs mounts; only the checked HostConfig
+    # Tmpfs entries are supported by this intentionally narrow profile.
+    _require(not any(item.get("Type") == "tmpfs" for item in h.get("Mounts") or []),
+             "host_unapproved_tmpfs_mount")
+
+    expected_networks = policy["networks"]
+    attached = container["NetworkSettings"]["Networks"]
+    _require(type(expected_networks) is dict and bool(expected_networks) and
+             set(expected_networks) == set(attached) == set(networks),
+             "host_network_attachment_mismatch")
+    _require(h.get("NetworkMode") in expected_networks, "host_network_mode_invalid")
+    for name, expected_peers in expected_networks.items():
+        _require(type(expected_peers) is list and bool(expected_peers) and
+                 all(_id(peer) and peer != container_id for peer in expected_peers) and
+                 len(set(expected_peers)) == len(expected_peers), "host_peer_policy_invalid")
+        n = networks[name]
+        _require(n.get("Name") == name and n.get("Id") == attached[name].get("NetworkID") and
+                 n.get("Driver") == "bridge" and n.get("Internal") is True,
+                 "host_network_not_internal_bridge")
+        opts = n.get("Options") or {}
+        _require(opts.get("com.docker.network.bridge.gateway_mode_ipv4") == "isolated" and
+                 (not n.get("EnableIPv6") or
+                  opts.get("com.docker.network.bridge.gateway_mode_ipv6") == "isolated"),
+                 "host_network_gateway_not_isolated")
+        actual_peers = set((n.get("Containers") or {}).keys()) - {container_id}
+        _require(actual_peers == set(expected_peers), "host_unapproved_network_peer")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    inspect = sub.add_parser("verify-docker")
+    inspect.add_argument("policy", type=Path)
+    launch = sub.add_parser("exec")
+    launch.add_argument("argv", nargs=argparse.REMAINDER)
+    args = parser.parse_args()
+    try:
+        if args.command == "exec":
+            command = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
+            _require(bool(command), "host_application_command_required")
+            verify_linux_boundary()
+            os.execvp(command[0], command)
+        else:
+            # Policy and Docker CLI must be controlled by the deployment owner,
+            # not mounted inside or writable by an agent container.
+            _require(args.policy.stat().st_mode & 0o022 == 0, "host_policy_is_writable_by_others")
+            policy = json.loads(args.policy.read_text())
+            _require(_id(policy["container_id"]), "host_container_identity_invalid")
+            container = _docker("container", "inspect", policy["container_id"])
+            networks = {name: _docker("network", "inspect", name) for name in policy["networks"]}
+            verify_docker_boundary(container, networks, policy)
+            print("PACA_HOST_BOUNDARY_VERIFIED")
+    except (HostBoundaryError, OSError, ValueError, KeyError, TypeError) as exc:
+        # Only fixed internal codes appear in errors, never DSNs or policy content.
+        raise SystemExit(str(exc) if isinstance(exc, HostBoundaryError) else "host_boundary_unverifiable") from None
+
+
+if __name__ == "__main__":
+    main()

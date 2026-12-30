@@ -5,19 +5,7 @@ import ipaddress
 import json
 import os
 from collections.abc import Callable
-from pathlib import Path
-
-
-def verify_linux_boundary() -> None:
-    status = dict(line.split(":", 1) for line in
-                  Path("/proc/self/status").read_text().splitlines() if ":" in line)
-    for key in ("CapEff", "CapPrm", "CapBnd"):
-        assert int(status[key].strip(), 16) == 0, f"unexpected_capabilities_{key}"
-    assert status["NoNewPrivs"].strip() == "1", "no_new_privileges_missing"
-    assert status["Seccomp"].strip() == "2", "seccomp_filter_missing"
-    for name in ("/var/run/docker.sock", "/run/docker.sock", "/run/containerd/containerd.sock"):
-        assert not Path(name).exists(), "container_runtime_socket_present"
-    print("PASS: capabilities dropped, no-new-privileges, seccomp, no standard runtime socket")
+from agent.host_boundary import verify_linux_boundary as verify_linux_boundary
 
 
 def verify_direct_targets(

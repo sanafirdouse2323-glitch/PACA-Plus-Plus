@@ -229,6 +229,8 @@ class SecurePostgresSaver(BaseCheckpointSaver[str]):
                     if not anchor.propose(thread, updated):
                         raise CheckpointIntegrityError("checkpoint_anchor_proposal_conflict")
                     anchor.commit()
+                    # Do not commit state if the witness session or primary changed.
+                    anchor.verify()
             if mutate:
                 # PostgreSQL has committed; only then advance the reference.
                 anchor.begin()
