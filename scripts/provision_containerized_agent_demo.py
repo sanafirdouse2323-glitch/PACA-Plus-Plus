@@ -309,7 +309,7 @@ def main() -> int:
     identity_env["PACA_DEMO_OWNER_CLIENT_ID"] = os.environ["PACA_DEMO_OWNER_CLIENT_ID"]
     identity_env["PACA_DEMO_OWNER_CLIENT_SECRET"] = os.environ["PACA_DEMO_OWNER_CLIENT_SECRET"]
     realm = json.loads(
-        (ROOT / "production_service/tests/identity/keycloak-realm.json").read_text(encoding="utf-8")
+        Path(os.environ["PACA_DEMO_REALM_FILE"]).read_text(encoding="utf-8")
     )
     fixture_ids = {
         "paca-other-e2e-client", "paca-registrar-e2e-client", "paca-reviewer-e2e-client",

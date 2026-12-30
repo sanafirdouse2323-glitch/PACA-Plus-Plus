@@ -67,7 +67,7 @@ def create_receiver() -> FastAPI:
     # This fixture deliberately uses the isolated local Compose database,
     # with a separate database identity; no production DSN can be substituted.
     if (
-        parts.scheme != "postgresql" or parts.hostname != "database"
+        parts.scheme != "postgresql" or parts.hostname != "effect-db"
         or parts.port != 5432 or parts.username != "paca_effect_receiver"
         or parts.path != "/paca_effects" or not parts.password
         or parts.query or parts.fragment
@@ -92,14 +92,20 @@ def create_receiver() -> FastAPI:
                               NOT has_table_privilege(current_user,'paca_effect_receiver.receipts','DELETE'),
                               NOT has_table_privilege(current_user,'paca_effect_receiver.receipts','TRUNCATE'),
                               NOT has_table_privilege(current_user,'paca_effect_receiver.documents','INSERT'),
-                              NOT has_table_privilege(current_user,'paca_effect_receiver.documents','DELETE')
+                              NOT has_table_privilege(current_user,'paca_effect_receiver.documents','DELETE'),
+                              NOT has_table_privilege(current_user,'paca_effect_receiver.documents','TRUNCATE'),
+                              NOT has_column_privilege(current_user,'paca_effect_receiver.documents','tenant_id','UPDATE'),
+                              NOT has_column_privilege(current_user,'paca_effect_receiver.documents','resource_id','UPDATE'),
+                              NOT has_database_privilege(current_user,current_database(),'TEMP'),
+                              NOT has_database_privilege(current_user,current_database(),'CREATE'),
+                              NOT pg_has_role(current_user,'paca_effect_owner','MEMBER')
                        FROM pg_roles WHERE rolname=current_user"""
                 ).fetchone()
                 row = conn.execute(
                     """SELECT state, revision FROM paca_effect_receiver.documents
                        WHERE tenant_id=%s AND resource_id=%s""", (TENANT, resource),
                 ).fetchone()
-                if security != (True,) * 8 or row not in (("pending", 0), ("reviewed", 1)):
+                if security != (True,) * 14 or row not in (("pending", 0), ("reviewed", 1)):
                     raise RuntimeError("demo_receiver_database_boundary_invalid")
             yield
         finally:

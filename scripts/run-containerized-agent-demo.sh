@@ -134,6 +134,7 @@ for value in (
     secrets.token_hex(32),  # envelope signing
     secrets.token_hex(32),  # receipt encryption
     "demo-document-" + uuid.uuid4().hex,
+    secrets.token_hex(24),  # upstream DB owner; distinct from every runtime
 ):
     print(value)
 PY
@@ -153,6 +154,7 @@ EFFECT_TOKEN="${RANDOM_VALUES[11]}"
 EFFECT_KEY="${RANDOM_VALUES[12]}"
 RECEIVER_ENCRYPTION_KEY="${RANDOM_VALUES[13]}"
 EFFECT_RESOURCE_ID="${RANDOM_VALUES[14]}"
+EFFECT_DB_OWNER_PASSWORD="${RANDOM_VALUES[15]}"
 POLICY_REVISION="$(python - "$ROOT/production_service/opa/data.json" <<'PY'
 import json, sys
 with open(sys.argv[1], encoding="utf-8") as stream:
@@ -160,9 +162,9 @@ with open(sys.argv[1], encoding="utf-8") as stream:
 PY
 )"
 
-# Add mutation scope to the disposable demo identity only, not the shared CI realm.
+# Render mutation scope and fresh credentials into the disposable demo realm only.
 python - "$ROOT/production_service/tests/identity/keycloak-realm.json" "$REALM_FILE" <<'PY'
-import json, os, sys
+import json, os, secrets, sys
 with open(sys.argv[1], encoding="utf-8") as source:
     realm = json.load(source)
 clients = [item for item in realm["clients"] if item["clientId"] == "paca-e2e-client"]
@@ -174,11 +176,27 @@ mapping = mappers[0]["config"]
 scopes = json.loads(mapping["claim.value"])
 assert "document:write" not in scopes
 mapping["claim.value"] = json.dumps(scopes + ["document:write"], separators=(",", ":"))
+# Preserve shared fixture IDs/claims but never reuse committed fixture secrets.
+for client in realm["clients"]:
+    if isinstance(client.get("secret"), str) and client["secret"]:
+        client["secret"] = secrets.token_hex(32)
 with open(sys.argv[2], "x", encoding="utf-8") as output:
     json.dump(realm, output)
 os.chmod(sys.argv[2], 0o444)
 PY
 
+mapfile -t DEMO_CLIENT_SECRETS < <(python - "$REALM_FILE" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as source:
+    clients = {client["clientId"]: client for client in json.load(source)["clients"]}
+for key in ("paca-e2e-client", "paca-other-e2e-client", "wrong-audience-client"):
+    value = clients[key]["secret"]
+    if len(value) != 64:
+        raise SystemExit("missing disposable client secret")
+    print(value)
+PY
+)
+KEYCLOAK_ADMIN_PASSWORD="$(python -c 'import secrets; print(secrets.token_hex(24))')"
 cat > "$ENV_FILE" <<EOF
 POSTGRES_PASSWORD=$POSTGRES_PASSWORD
 PACA_RUNTIME_PASSWORD=$RUNTIME_PASSWORD
@@ -196,6 +214,7 @@ PACA_API_TLS_CA_FILE=/run/paca-certs/server.crt
 PACA_API_BEARER_TOKEN=$EFFECT_TOKEN
 PACA_API_EFFECT_KEY_HEX=$EFFECT_KEY
 PACA_DEMO_RECEIVER_PASSWORD=$RECEIVER_PASSWORD
+PACA_DEMO_EFFECT_DB_OWNER_PASSWORD=$EFFECT_DB_OWNER_PASSWORD
 PACA_DEMO_RECEIVER_ENCRYPTION_KEY=$RECEIVER_ENCRYPTION_KEY
 PACA_EFFECT_RESOURCE_ID=$EFFECT_RESOURCE_ID
 PACA_DEMO_API_IMAGE=paca-local-demo-api:$PROJECT
@@ -208,42 +227,42 @@ PACA_DEMO_LEDGER_RUNTIME_PASSWORD=$LEDGER_RUNTIME_PASSWORD
 PACA_DEMO_RESOURCE_ID=$RESOURCE_ID
 PACA_DEMO_DENIED_RESOURCE_ID=$DENIED_RESOURCE_ID
 PACA_DEMO_OWNER_CLIENT_ID=paca-e2e-client
-PACA_DEMO_OWNER_CLIENT_SECRET=paca-e2e-only-client-secret
+PACA_DEMO_OWNER_CLIENT_SECRET=${DEMO_CLIENT_SECRETS[0]}
 PACA_DEMO_OTHER_CLIENT_ID=paca-other-e2e-client
-PACA_DEMO_OTHER_CLIENT_SECRET=paca-other-e2e-only-client-secret
+PACA_DEMO_OTHER_CLIENT_SECRET=${DEMO_CLIENT_SECRETS[1]}
 PACA_DEMO_WRONG_AUDIENCE_CLIENT_ID=wrong-audience-client
-PACA_DEMO_WRONG_AUDIENCE_CLIENT_SECRET=wrong-audience-only-client-secret
+PACA_DEMO_WRONG_AUDIENCE_CLIENT_SECRET=${DEMO_CLIENT_SECRETS[2]}
+PACA_DEMO_KEYCLOAK_ADMIN_PASSWORD=$KEYCLOAK_ADMIN_PASSWORD
 EOF
 chmod 600 "$ENV_FILE"
 
 source "$ENV_FILE"
 export PACA_DEMO_PROJECT="$PROJECT"
 export PACA_DEMO_ENV_FILE="$ENV_FILE"
+export PACA_DEMO_REALM_FILE="$REALM_FILE"
 export PACA_DEMO_OWNER_CLIENT_ID PACA_DEMO_OWNER_CLIENT_SECRET
 export PACA_DEMO_RESOURCE_ID PACA_DEMO_DENIED_RESOURCE_ID PACA_EFFECT_RESOURCE_ID
 export PYTHONPATH="$ROOT/production_service"
 
 compose config -q
 
-echo "[1/5] Starting the production gateway dependencies and isolated agent-state database..."
-if ! compose up -d --wait --wait-timeout 120 database opa keycloak agent-state-db; then
+echo "[1/5] Starting the gateway dependencies and isolated agent-state/upstream databases..."
+if ! compose up -d --wait --wait-timeout 120 database opa keycloak agent-state-db effect-db; then
   compose ps >&2 || true
-  compose logs --no-color database opa keycloak agent-state-db >&2 || true
+  compose logs --no-color database opa keycloak agent-state-db effect-db >&2 || true
   exit 1
 fi
 
 echo "[2/5] Provisioning a separate owner-controlled upstream database and protected file..."
-compose exec -T database psql -U paca -d paca -v ON_ERROR_STOP=1 <<SQL
+compose exec -T effect-db psql -U paca_effect_owner -d paca_effects -v ON_ERROR_STOP=1 <<SQL
 CREATE ROLE paca_effect_receiver LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS PASSWORD '$RECEIVER_PASSWORD';
-CREATE DATABASE paca_effects OWNER paca;
 REVOKE ALL ON DATABASE paca_effects FROM PUBLIC;
 GRANT CONNECT ON DATABASE paca_effects TO paca_effect_receiver;
-REVOKE CONNECT ON DATABASE postgres, template1, paca FROM PUBLIC;
-GRANT CONNECT ON DATABASE paca TO paca_runtime;
+REVOKE CONNECT ON DATABASE postgres, template1 FROM PUBLIC;
 SQL
-compose exec -T database psql -U paca -d paca_effects -v ON_ERROR_STOP=1 < "$ROOT/production_service/ops/effect_receiver_schema.sql"
-compose exec -T database psql -U paca -d paca_effects -v ON_ERROR_STOP=1 < "$ROOT/production_service/ops/demo_effect_documents.sql"
-compose exec -T database psql -U paca -d paca_effects -v ON_ERROR_STOP=1 <<SQL
+compose exec -T effect-db psql -U paca_effect_owner -d paca_effects -v ON_ERROR_STOP=1 < "$ROOT/production_service/ops/effect_receiver_schema.sql"
+compose exec -T effect-db psql -U paca_effect_owner -d paca_effects -v ON_ERROR_STOP=1 < "$ROOT/production_service/ops/demo_effect_documents.sql"
+compose exec -T effect-db psql -U paca_effect_owner -d paca_effects -v ON_ERROR_STOP=1 <<SQL
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 INSERT INTO paca_effect_receiver.documents VALUES ('tenant-e2e', '$EFFECT_RESOURCE_ID', 'pending', 0);
 SQL
@@ -256,7 +275,7 @@ echo "[3/5] Starting the real gateway, transactional upstream and restricted TLS
 compose build api
 if ! compose up -d --wait --wait-timeout 120 effect-receiver api paca-proxy; then
   compose ps >&2 || true
-  compose logs --no-color database opa keycloak api effect-receiver paca-proxy >&2 || true
+  compose logs --no-color database opa keycloak api effect-receiver effect-db paca-proxy >&2 || true
   exit 1
 fi
 PROXY_CONTAINER_ID="$(compose ps -q paca-proxy)"
@@ -325,7 +344,7 @@ ANCHOR_ID="$(compose run --rm --no-deps -T --entrypoint python \
 [[ "$ANCHOR_ID" =~ ^[0-9a-f]{64}$ ]] || { echo "Invalid anchor bootstrap output" >&2; exit 1; }
 
 # Verify no backend has the independent named volume or checkpoint keyring.
-for service in database agent-state-db api opa keycloak paca-proxy effect-receiver; do
+for service in database agent-state-db api opa keycloak paca-proxy effect-receiver effect-db; do
   docker inspect "$(compose ps -q "$service")" --format '{{json .Mounts}}' | \
     python -c '
 import json, os, sys
@@ -339,7 +358,7 @@ for mount in json.load(sys.stdin):
             raise SystemExit("backend_mount_overlaps_host_keyring")
 ' "$ANCHOR_VOLUME" "$KEYRING_FILE"
 done
-PACA_BYPASS_TARGETS_JSON="$(bypass_targets database opa api keycloak effect-receiver)"
+PACA_BYPASS_TARGETS_JSON="$(bypass_targets database opa api keycloak effect-receiver effect-db)"
 echo "Starting the owner-gated, isolated non-root LangGraph agent host..."
 source "$ROOT/agent/security_harness/launch_guarded_host.sh"
 PEERS="$(python - "$PROJECT" "$(docker inspect "$(compose ps -q paca-proxy)" --format '{{.Id}}')" "$(docker inspect "$(compose ps -q agent-state-db)" --format '{{.Id}}')" <<'PY'
@@ -368,24 +387,72 @@ if ! guarded_host_launch "$ROOT" "$TMP_DIR" "$PROJECT" /opt/paca-host/production
   -e "PACA_CHECKPOINT_ANCHOR_ID=$ANCHOR_ID" \
   -e PACA_CHECKPOINT_KEYRING_FILE=/run/paca-checkpoint-keyring.json \
   -e "PACA_BYPASS_TARGETS_JSON=$PACA_BYPASS_TARGETS_JSON"; then
-  compose logs --no-color paca-proxy api effect-receiver keycloak agent-state-db >&2 || true
+  compose logs --no-color paca-proxy api effect-receiver effect-db keycloak agent-state-db >&2 || true
   exit 1
 fi
 
-receipt_count="$(compose exec -T database psql -U paca -d paca_effects -Atq -v ON_ERROR_STOP=1 <<'SQL'
-SELECT count(*) FROM paca_effect_receiver.receipts
-WHERE status=200 AND key_id='demo-v1' AND octet_length(sealed_body)>28
-  AND position(convert_to('reviewed','UTF8') in sealed_body)=0;
+# Obtain execution identity from the authoritative gateway DB, not probe logs.
+gateway_execution_id="$(compose exec -T database psql -U paca -d paca -Atq -v ON_ERROR_STOP=1 <<'SQL'
+SELECT execution_id FROM public.authz_executions
+WHERE tenant_id='tenant-e2e' AND idempotency_key='demo-document-update-1'
+  AND status='succeeded';
 SQL
 )"
-document_state="$(compose exec -T database psql -U paca -d paca_effects -Atq -v ON_ERROR_STOP=1 <<SQL
+# Independently authenticate the sole upstream receipt against its row identity,
+# exact result and gateway execution. A substring check is not crypto evidence.
+compose exec -T effect-db psql -U paca_effect_owner -d paca_effects -Atq -v ON_ERROR_STOP=1 <<'SQL' | \
+  PACA_LOCAL_EXPECTED_EXECUTION="$gateway_execution_id" \
+  PACA_LOCAL_RECEIPT_KEY="$RECEIVER_ENCRYPTION_KEY" \
+  PACA_LOCAL_RECEIPT_SIGNING_KEY="$EFFECT_KEY" \
+  python -c '
+import json, os, sys, uuid
+from paca_service.effect_receiver import ReceiptCipher
+rows = json.load(sys.stdin)
+if not isinstance(rows, list) or len(rows) != 1:
+    raise SystemExit("upstream_receipt_count_mismatch")
+row = rows[0]
+expected = str(uuid.UUID(os.environ["PACA_LOCAL_EXPECTED_EXECUTION"]))
+if row["execution"] != expected or row["tenant"] != "tenant-e2e" or row["status"] != 200:
+    raise SystemExit("gateway_upstream_execution_mismatch")
+cipher = ReceiptCipher("demo-v1", {"demo-v1": bytes.fromhex(os.environ["PACA_LOCAL_RECEIPT_KEY"])},
+                       signing_key=bytes.fromhex(os.environ["PACA_LOCAL_RECEIPT_SIGNING_KEY"]))
+body = cipher.open({"execution": row["execution"], "tenant": row["tenant"]},
+                   row["digest"], row["status"], row["key_id"], bytes.fromhex(row["ciphertext"]))
+if json.loads(body) != {"state": "reviewed", "revision": 1}:
+    raise SystemExit("upstream_receipt_result_mismatch")
+print("PASS: gateway execution matches exactly one authenticated upstream receipt")
+'
+SELECT coalesce(json_agg(json_build_object(
+  'execution',execution_id, 'tenant',tenant_id, 'digest',request_digest,
+  'status',status, 'key_id',key_id, 'ciphertext',encode(sealed_body,'hex')
+)), '[]'::json) FROM paca_effect_receiver.receipts;
+SQL
+# As the restricted receiver identity, attempt to undo the committed synthetic
+# state. The owner-installed forward-only trigger must deny it.
+compose exec -T effect-db psql -U paca_effect_owner -d paca_effects -v ON_ERROR_STOP=1 <<'SQL'
+BEGIN;
+SET LOCAL ROLE paca_effect_receiver;
+DO $probe$
+BEGIN
+    BEGIN
+        UPDATE paca_effect_receiver.documents SET state='pending', revision=0
+        WHERE state='reviewed';
+        RAISE EXCEPTION 'receiver unexpectedly allowed reset';
+    EXCEPTION WHEN insufficient_privilege THEN
+        NULL;
+    END;
+END;
+$probe$;
+ROLLBACK;
+SQL
+document_state="$(compose exec -T effect-db psql -U paca_effect_owner -d paca_effects -Atq -v ON_ERROR_STOP=1 <<SQL
 SELECT state || ':' || revision FROM paca_effect_receiver.documents
 WHERE tenant_id='tenant-e2e' AND resource_id='$EFFECT_RESOURCE_ID';
 SQL
 )"
-[[ "$receipt_count" == 1 && "$document_state" == "reviewed:1" ]] || {
+[[ "$document_state" == "reviewed:1" ]] || {
   echo "Upstream durable effect/receipt evidence mismatch" >&2; exit 1;
 }
 echo "Containerized production-gateway/agent-host demonstration passed."
 echo "The agent used a deterministic model and synthetic Keycloak service identities."
-echo "The agent had no direct route to the gateway database, OPA, API or Keycloak."
+echo "The agent had no direct route to the gateway database, OPA, API, Keycloak, upstream receiver or upstream database."

@@ -7,9 +7,12 @@ It refuses weaker declared boundaries rather than repairing them silently.
 from __future__ import annotations
 
 import argparse
+import fcntl
+import hmac
 import json
 import os
 import re
+import secrets
 import stat
 import subprocess
 import time
@@ -44,6 +47,9 @@ _FORBIDDEN_ENV = frozenset({
     "PGPASSWORD", "POSTGRES_PASSWORD", "LD_PRELOAD", "LD_LIBRARY_PATH",
     "PYTHONSTARTUP", "PYTHONINSPECT", "PYTHONHOME", "PYTHONUSERBASE", "PYTHONOPTIMIZE",
     "PACA_DEMO_RECEIVER_PASSWORD", "PACA_DEMO_RECEIVER_ENCRYPTION_KEY",
+    "PACA_DEMO_EFFECT_DB_OWNER_PASSWORD", "PACA_DEMO_KEYCLOAK_ADMIN_PASSWORD",
+    "PACA_LOCAL_RECEIPT_KEY",
+    "PACA_LOCAL_RECEIPT_SIGNING_KEY",
 })
 
 
@@ -115,9 +121,46 @@ def verify_linux_boundary():
         _require(not Path(name).exists(), "host_runtime_socket_present")
 
 
-
 _GATE_PATH = "/run/paca-startup-gate"
 _GATE_NONCE = re.compile(r"[0-9a-f]{64}")
+_CHALLENGE_PATH = "/tmp/paca-startup-challenge"
+_GATE_BYTES = 129
+
+
+def _gate_record(nonce, challenge):
+    _require(all(isinstance(value, str) and _GATE_NONCE.fullmatch(value) is not None
+                 for value in (nonce, challenge)), "host_startup_challenge_invalid")
+    return (nonce + ":" + challenge).encode("ascii")
+
+
+def _new_startup_challenge():
+    """Fresh process-generated challenge; cannot be replayed on restart."""
+    _require(os.getpid() == 1, "host_startup_guard_must_be_pid_one")
+    challenge = secrets.token_hex(32)
+    fd = os.open(_CHALLENGE_PATH, os.O_WRONLY | os.O_CREAT | os.O_EXCL |
+                 os.O_NOFOLLOW | os.O_CLOEXEC, 0o400)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(challenge.encode("ascii"))
+    return challenge
+
+
+def _read_startup_challenge(container_id):
+    """Read only the challenge from the verified container via local Docker."""
+    _require(_id(container_id), "host_container_identity_invalid")
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        try:
+            result = subprocess.run(
+                ["docker", "exec", container_id, "cat", _CHALLENGE_PATH],
+                check=True, capture_output=True, text=True, timeout=3,
+            )
+            value = result.stdout
+            _require(_GATE_NONCE.fullmatch(value) is not None,
+                     "host_startup_challenge_invalid")
+            return value
+        except (OSError, subprocess.SubprocessError):
+            time.sleep(0.2)
+    raise HostBoundaryError("host_startup_challenge_unavailable")
 
 
 def wait_for_owner_gate(timeout_seconds=90):
@@ -134,29 +177,36 @@ def wait_for_owner_gate(timeout_seconds=90):
             info = os.fstat(handle.fileno())
             _require(stat.S_ISREG(info.st_mode) and info.st_mode & 0o022 == 0,
                      "host_startup_gate_not_owner_controlled")
+            # An already released gate cannot be used for any new process.
+            _require(info.st_size == 0, "host_startup_gate_not_fresh")
+            challenge = _new_startup_challenge()
+            expected = _gate_record(nonce, challenge)
             deadline = time.monotonic() + timeout_seconds
             while time.monotonic() < deadline:
                 handle.seek(0)
-                value = handle.read(65)
-                if value == nonce.encode("ascii"):
+                value = handle.read(_GATE_BYTES + 1)
+                if hmac.compare_digest(value, expected):
+                    os.unlink(_CHALLENGE_PATH)
                     return
-                _require(not value or nonce.encode("ascii").startswith(value),
-                         "host_startup_gate_nonce_mismatch")
+                _require(not value or expected.startswith(value),
+                         "host_startup_gate_challenge_mismatch")
                 time.sleep(0.1)
         raise HostBoundaryError("host_startup_gate_timeout")
     except (OSError, ValueError, IndexError):
         raise HostBoundaryError("host_startup_gate_unavailable") from None
 
 
-def release_owner_gate(container, policy, nonce):
+def release_owner_gate(container, policy, nonce, challenge):
     """Called only after verified Docker topology; release this exact bind inode."""
     _require(isinstance(nonce, str) and _GATE_NONCE.fullmatch(nonce) is not None,
              "host_startup_nonce_invalid")
-    _require(container.get("State", {}).get("Running") is True,
-             "host_startup_guard_not_running")
+    state = container.get("State", {})
+    _require(state.get("Running") is True and not state.get("Paused")
+             and not state.get("Restarting"), "host_startup_guard_not_running")
     _require(container.get("RestartCount") == 0 and
              container.get("HostConfig", {}).get("RestartPolicy", {}).get("Name") in ("", "no"),
              "host_startup_restart_not_allowed")
+    record = _gate_record(nonce, challenge)
     expected = "PACA_HOST_STARTUP_NONCE=" + nonce
     _require(expected in container["Config"].get("Env", []), "host_startup_nonce_mismatch")
     mounts = [record for record in policy["mounts"]
@@ -167,13 +217,14 @@ def release_owner_gate(container, policy, nonce):
     try:
         fd = os.open(source, os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
         try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             info = os.fstat(fd)
             _require(stat.S_ISREG(info.st_mode) and info.st_uid in (0, os.geteuid())
                      and info.st_nlink == 1 and info.st_mode & 0o022 == 0
                      and info.st_size == 0 and os.path.samestat(info, os.lstat(source)),
                      "host_startup_gate_not_fresh")
-            written = os.write(fd, nonce.encode("ascii"))
-            _require(written == 64, "host_startup_gate_write_failed")
+            written = os.write(fd, record)
+            _require(written == len(record), "host_startup_gate_write_failed")
             os.fsync(fd)
         finally:
             os.close(fd)
@@ -235,6 +286,9 @@ def verify_docker_boundary(container, networks, policy):
                   "ExtraHosts", "Dns", "DnsSearch", "DnsOptions", "Sysctls", "PortBindings"):
         _require(not h.get(field), "host_forbidden_runtime_setting_" + field.lower())
     _require(not h.get("PublishAllPorts"), "host_published_ports")
+    _require(not h.get("Init"), "host_startup_guard_must_be_pid_one")
+    _require((h.get("RestartPolicy") or {}).get("Name", "") in ("", "no"),
+             "host_startup_restart_not_allowed")
     _require(all(h.get(field) in (None, "", "private") for field in
                  ("PidMode", "IpcMode", "UTSMode", "UsernsMode", "CgroupnsMode")),
              "host_shared_namespace")
@@ -267,7 +321,7 @@ def verify_docker_boundary(container, networks, policy):
         else:
             _require(dest == "/run/paca-anchor" and writable, "host_volume_mount_invalid")
     tmpfs = h.get("Tmpfs") or {}
-    _require(set(tmpfs) <= {"/tmp"} and all(
+    _require(set(tmpfs) == {"/tmp"} and all(
         {"noexec", "nosuid", "nodev"} <= set(value.split(",")) for value in tmpfs.values()
     ), "host_tmpfs_invalid")
     # Reject alternate structured tmpfs mounts; only the checked HostConfig
@@ -294,8 +348,47 @@ def verify_docker_boundary(container, networks, policy):
                  (not n.get("EnableIPv6") or
                   opts.get("com.docker.network.bridge.gateway_mode_ipv6") == "isolated"),
                  "host_network_gateway_not_isolated")
-        actual_peers = set((n.get("Containers") or {}).keys()) - {container_id}
-        _require(actual_peers == set(expected_peers), "host_unapproved_network_peer")
+        members = set((n.get("Containers") or {}).keys())
+        _require(container_id in members and members - {container_id} == set(expected_peers),
+                 "host_unapproved_network_peer")
+
+
+def inspect_owner_boundary(policy):
+    _require(_id(policy["container_id"]), "host_container_identity_invalid")
+    container = _docker("container", "inspect", policy["container_id"])
+    networks = {name: _docker("network", "inspect", name) for name in policy["networks"]}
+    verify_docker_boundary(container, networks, policy)
+    return container
+
+
+def supervise_owner_boundary(policy, started_at, timeout_seconds=300):
+    """Bounded owner-side drift detection, not a packet firewall."""
+    deadline = time.monotonic() + timeout_seconds
+    while time.monotonic() < deadline:
+        container = _docker("container", "inspect", policy["container_id"])
+        state = container.get("State", {})
+        _require(state.get("StartedAt") == started_at and container.get("RestartCount") == 0,
+                 "host_container_restarted")
+        if state.get("Running") is False:
+            _require(state.get("Status") == "exited" and state.get("ExitCode") == 0
+                     and not state.get("OOMKilled"), "host_application_failed")
+            return
+        _require(state.get("Running") is True and not state.get("Paused")
+                 and not state.get("Restarting"), "host_application_state_invalid")
+        networks = {name: _docker("network", "inspect", name) for name in policy["networks"]}
+        current = _docker("container", "inspect", policy["container_id"])
+        state = current.get("State", {})
+        _require(state.get("StartedAt") == started_at and current.get("RestartCount") == 0,
+                 "host_container_restarted")
+        if state.get("Running") is False:
+            _require(state.get("Status") == "exited" and state.get("ExitCode") == 0
+                     and not state.get("OOMKilled"), "host_application_failed")
+            return
+        _require(state.get("Running") is True and not state.get("Paused")
+                 and not state.get("Restarting"), "host_application_state_invalid")
+        verify_docker_boundary(current, networks, policy)
+        time.sleep(2)
+    raise HostBoundaryError("host_supervision_timeout")
 
 
 def main():
@@ -304,6 +397,7 @@ def main():
     inspect = sub.add_parser("verify-docker")
     inspect.add_argument("policy", type=Path)
     inspect.add_argument("--release-nonce")
+    inspect.add_argument("--supervise", action="store_true")
     launch = sub.add_parser("exec")
     launch.add_argument("argv", nargs=argparse.REMAINDER)
     args = parser.parse_args()
@@ -320,13 +414,31 @@ def main():
             # Policy and Docker CLI must be controlled by the deployment owner,
             # not mounted inside or writable by an agent container.
             policy = _read_owner_policy(args.policy)
-            _require(_id(policy["container_id"]), "host_container_identity_invalid")
-            container = _docker("container", "inspect", policy["container_id"])
-            networks = {name: _docker("network", "inspect", name) for name in policy["networks"]}
-            verify_docker_boundary(container, networks, policy)
+            _require(not args.supervise or args.release_nonce is not None,
+                     "host_supervision_requires_release")
+            container = inspect_owner_boundary(policy)
             if args.release_nonce is not None:
-                release_owner_gate(container, policy, args.release_nonce)
-            print("PACA_HOST_BOUNDARY_VERIFIED")
+                started_at = container["State"]["StartedAt"]
+                _require(isinstance(started_at, str) and bool(started_at),
+                         "host_startup_identity_invalid")
+                challenge = _read_startup_challenge(policy["container_id"])
+                # Recheck after challenge collection; a stale inspect is not approval.
+                container = inspect_owner_boundary(policy)
+                _require(container["State"]["StartedAt"] == started_at,
+                         "host_container_restarted")
+                release_owner_gate(container, policy, args.release_nonce, challenge)
+            print("PACA_HOST_BOUNDARY_VERIFIED", flush=True)
+            if args.supervise:
+                try:
+                    supervise_owner_boundary(policy, started_at)
+                except (HostBoundaryError, OSError, ValueError, KeyError, TypeError):
+                    # The trusted owner must revoke the running workload on drift.
+                    try:
+                        subprocess.run(["docker", "kill", policy["container_id"]],
+                                       capture_output=True, timeout=10, check=True)
+                    except (OSError, subprocess.SubprocessError):
+                        raise HostBoundaryError("host_supervision_stop_unconfirmed") from None
+                    raise
     except (HostBoundaryError, OSError, ValueError, KeyError, TypeError) as exc:
         # Only fixed internal codes appear in errors, never DSNs or policy content.
         raise SystemExit(str(exc) if isinstance(exc, HostBoundaryError) else "host_boundary_unverifiable") from None

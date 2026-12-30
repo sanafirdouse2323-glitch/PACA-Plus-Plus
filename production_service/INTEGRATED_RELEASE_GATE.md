@@ -46,4 +46,4 @@ login. Review PUBLIC privileges and other databases separately. This role cannot
 schema changes. Keep the runtime audit and migration disablement in place. The backup
 credential cutover and an isolated restore are separate gates.
 
-The local production-gateway/agent-host acceptance harness includes an owner-released, single-launch host gate plus a database-backed synthetic HTTPS upstream mutation and durable encrypted receipt/replay check. These are candidate acceptance requirements, not evidence of an executed test or of customer host/upstream deployment.
+The local production-gateway/agent-host acceptance harness includes an owner-released, challenge-bound single-launch host gate with bounded owner-side drift supervision, plus a database-backed synthetic HTTPS upstream mutation on its own local PostgreSQL instance and a durable encrypted receipt/replay check correlated to the gateway execution UUID. These are candidate acceptance requirements, not evidence of an executed test or of customer host/upstream deployment.

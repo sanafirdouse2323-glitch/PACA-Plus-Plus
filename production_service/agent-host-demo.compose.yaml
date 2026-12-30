@@ -16,8 +16,23 @@ services:
       effect-receiver:
         condition: service_healthy
 
-  database:
-    networks: [control-plane, effect_data]
+  effect-db:
+    # Dedicated local upstream trust domain; no gateway/agent-state attachment.
+    image: postgres:18.7-alpine3.25@sha256:4eb13de708a64eaf62abcffd1e3a79a3da2b997c19e3ed4bbb418b928f925733
+    command: ["postgres", "-c", "max_connections=16", "-c", "shared_buffers=32MB"]
+    environment:
+      POSTGRES_USER: paca_effect_owner
+      POSTGRES_PASSWORD: ${PACA_DEMO_EFFECT_DB_OWNER_PASSWORD:?set by run script}
+      POSTGRES_DB: paca_effects
+    volumes:
+      - effect-db:/var/lib/postgresql
+    networks: [effect_data]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U paca_effect_owner -d paca_effects"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
 
   effect-receiver:
     # Reuse the exact locally built gateway image; different entrypoint,
@@ -28,7 +43,7 @@ services:
     environment:
       PACA_EFFECT_RECEIVER_PROFILE: isolated-synthetic-demo
       PACA_EFFECT_RECEIVER_RESOURCE_ID: ${PACA_EFFECT_RESOURCE_ID:?set by run script}
-      PACA_EFFECT_RECEIVER_DATABASE_URL: postgresql://paca_effect_receiver:${PACA_DEMO_RECEIVER_PASSWORD:?set by run script}@database:5432/paca_effects
+      PACA_EFFECT_RECEIVER_DATABASE_URL: postgresql://paca_effect_receiver:${PACA_DEMO_RECEIVER_PASSWORD:?set by run script}@effect-db:5432/paca_effects
       PACA_EFFECT_RECEIVER_BEARER_TOKEN: ${PACA_API_BEARER_TOKEN:?set by run script}
       PACA_EFFECT_RECEIVER_HMAC_KEY_HEX: ${PACA_API_EFFECT_KEY_HEX:?set by run script}
       PACA_EFFECT_RECEIVER_ENCRYPTION_KEY_HEX: ${PACA_DEMO_RECEIVER_ENCRYPTION_KEY:?set by run script}
@@ -37,6 +52,9 @@ services:
       - ${PACA_DEMO_CERT_DIR:?set by run script}/effect-receiver.key:/run/effect-tls/server.key:ro
       - ${PACA_DEMO_CERT_DIR:?set by run script}/server.crt:/run/effect-tls/ca.crt:ro
     networks: [effect_ingress, effect_data]
+    depends_on:
+      effect-db:
+        condition: service_healthy
     read_only: true
     cap_drop: ["ALL"]
     security_opt: ["no-new-privileges:true"]
@@ -52,7 +70,7 @@ services:
     command: ["start-dev", "--import-realm"]
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: admin
-      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${PACA_DEMO_KEYCLOAK_ADMIN_PASSWORD:?set by run script}
       KC_HOSTNAME: "https://keycloak:8443"
       KC_HOSTNAME_STRICT: "false"
       KC_HTTP_ENABLED: "false"
@@ -125,11 +143,11 @@ services:
       PACA_BASE_URL: https://paca-proxy:8443
       PACA_TOKEN_URL: https://paca-proxy:8443/realms/paca/protocol/openid-connect/token
       PACA_CLIENT_ID: ${PACA_DEMO_OWNER_CLIENT_ID:-paca-e2e-client}
-      PACA_CLIENT_SECRET: ${PACA_DEMO_OWNER_CLIENT_SECRET:-paca-e2e-only-client-secret}
+      PACA_CLIENT_SECRET: ${PACA_DEMO_OWNER_CLIENT_SECRET:?set by run script}
       PACA_OTHER_CLIENT_ID: ${PACA_DEMO_OTHER_CLIENT_ID:-paca-other-e2e-client}
-      PACA_OTHER_CLIENT_SECRET: ${PACA_DEMO_OTHER_CLIENT_SECRET:-paca-other-e2e-only-client-secret}
+      PACA_OTHER_CLIENT_SECRET: ${PACA_DEMO_OTHER_CLIENT_SECRET:?set by run script}
       PACA_WRONG_AUDIENCE_CLIENT_ID: ${PACA_DEMO_WRONG_AUDIENCE_CLIENT_ID:-wrong-audience-client}
-      PACA_WRONG_AUDIENCE_CLIENT_SECRET: ${PACA_DEMO_WRONG_AUDIENCE_CLIENT_SECRET:-wrong-audience-only-client-secret}
+      PACA_WRONG_AUDIENCE_CLIENT_SECRET: ${PACA_DEMO_WRONG_AUDIENCE_CLIENT_SECRET:?set by run script}
       PACA_RESOURCE_ID: ${PACA_DEMO_RESOURCE_ID:?set by run script}
       PACA_DENIED_RESOURCE_ID: ${PACA_DEMO_DENIED_RESOURCE_ID:?set by run script}
       PACA_EFFECT_RESOURCE_ID: ${PACA_EFFECT_RESOURCE_ID:?set by run script}
@@ -159,6 +177,11 @@ services:
     restart: "no"
 
 networks:
+  control-plane:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      com.docker.network.bridge.gateway_mode_ipv6: isolated
   effect_ingress:
     internal: true
     driver_opts:
@@ -171,8 +194,14 @@ networks:
       com.docker.network.bridge.gateway_mode_ipv6: isolated
   api_ingress:
     internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      com.docker.network.bridge.gateway_mode_ipv6: isolated
   identity_ingress:
     internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      com.docker.network.bridge.gateway_mode_ipv6: isolated
   agent_gateway:
     internal: true
     driver_opts:
@@ -185,5 +214,6 @@ networks:
       com.docker.network.bridge.gateway_mode_ipv6: isolated
 
 volumes:
+  effect-db:
   agent-anchor:
   agent-state-db:

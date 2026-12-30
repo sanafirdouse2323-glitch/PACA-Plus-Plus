@@ -3,7 +3,13 @@ from copy import deepcopy
 
 import pytest
 
-from agent.host_boundary import HostBoundaryError, release_owner_gate, verify_docker_boundary
+from agent.host_boundary import (
+    HostBoundaryError,
+    _gate_record,
+    release_owner_gate,
+    supervise_owner_boundary,
+    verify_docker_boundary,
+)
 
 
 def _fixture():
@@ -103,7 +109,7 @@ def test_owner_startup_gate_is_single_use(tmp_path):
     container, networks, policy = _fixture()
     gate = tmp_path / "gate"
     gate.touch(mode=0o600)
-    nonce = "e" * 64
+    nonce, challenge = "e" * 64, "1" * 64
     container["State"] = {"Running": True}
     container["RestartCount"] = 0
     container["HostConfig"]["RestartPolicy"] = {"Name": "no"}
@@ -115,12 +121,44 @@ def test_owner_startup_gate_is_single_use(tmp_path):
     container["Mounts"].append(mount.copy())
     verify_docker_boundary(container, networks, policy)
     with pytest.raises(HostBoundaryError, match="nonce_mismatch"):
-        release_owner_gate(container, policy, "f" * 64)
+        release_owner_gate(container, policy, "f" * 64, challenge)
     container["HostConfig"]["RestartPolicy"] = {"Name": "always"}
     with pytest.raises(HostBoundaryError, match="restart_not_allowed"):
-        release_owner_gate(container, policy, nonce)
+        release_owner_gate(container, policy, nonce, challenge)
     container["HostConfig"]["RestartPolicy"] = {"Name": "no"}
-    release_owner_gate(container, policy, nonce)
-    assert gate.read_text() == nonce
+    release_owner_gate(container, policy, nonce, challenge)
+    assert gate.read_bytes() == _gate_record(nonce, challenge)
+    assert gate.read_bytes() != _gate_record(nonce, "2" * 64)
     with pytest.raises(HostBoundaryError, match="not_fresh"):
-        release_owner_gate(container, policy, nonce)
+        release_owner_gate(container, policy, nonce, challenge)
+
+
+def test_supervision_refuses_container_restart(monkeypatch):
+    container, _, policy = _fixture()
+    container["State"] = {"Running": True, "StartedAt": "new-process"}
+    container["RestartCount"] = 0
+    monkeypatch.setattr("agent.host_boundary._docker", lambda *args: container)
+    with pytest.raises(HostBoundaryError, match="container_restarted"):
+        supervise_owner_boundary(policy, "old-process")
+
+
+def test_supervision_refuses_unapproved_live_peer(monkeypatch):
+    container, networks, policy = _fixture()
+    container["State"] = {"Running": True, "StartedAt": "same-process"}
+    container["RestartCount"] = 0
+    networks["agent_gateway"]["Containers"]["e" * 64] = {}
+    monkeypatch.setattr(
+        "agent.host_boundary._docker",
+        lambda *args: container if args[0] == "container" else networks[args[-1]],
+    )
+    with pytest.raises(HostBoundaryError, match="unapproved_network_peer"):
+        supervise_owner_boundary(policy, "same-process")
+
+
+def test_supervision_accepts_clean_exit_without_restart(monkeypatch):
+    container, _, policy = _fixture()
+    container["State"] = {"Running": False, "StartedAt": "same-process",
+                          "Status": "exited", "ExitCode": 0}
+    container["RestartCount"] = 0
+    monkeypatch.setattr("agent.host_boundary._docker", lambda *args: container)
+    supervise_owner_boundary(policy, "same-process")

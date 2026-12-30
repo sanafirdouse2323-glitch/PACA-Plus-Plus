@@ -43,7 +43,7 @@ bash scripts/run-containerized-agent-demo.sh
 
 This harness starts the actual `production_service/compose.yaml` FastAPI service, real OPA and PostgreSQL, plus the synthetic Keycloak realm. It uses a short-lived test CA and a restricted TLS reverse proxy. The API joins only control-plane, API/identity ingress and effect-ingress networks; the overlay removes its inherited outbound attachment and host-published port. Keycloak joins only the identity-ingress network. The proxy joins the API-ingress, identity-ingress and agent-gateway networks, but not the control-plane, outbound or agent-state networks; it can route to the API and Keycloak without direct access to the gateway database or OPA. The agent is attached only to the agent-gateway and its separate agent-state networks. The separate agent-state PostgreSQL service is not connected to the gateway control plane.
 
-The separate synthetic HTTPS document receiver uses the same built image but a distinct database, role, credentials and isolated networks. The registered `document.update` changes a document from pending to reviewed with an encrypted receipt committed atomically in PostgreSQL. The gateway and receiver share only the dedicated service bearer and envelope signing key, not the receipt key or receiver DB role. The receiver DB shares the local database server: logical separation, not independent availability. The probe requires exactly one durable transition and receipt after execution replay, and the agent has no direct DNS/IP access to the receiver. The protected file is placed in the gateway's named file volume and is not mounted into the agent. The agent uses the production `PACAClient` and LangGraph adapter with a deterministic model, PostgreSQL checkpoint/store persistence and a separately permissioned operation ledger. The test verifies the authorized file read, same-tenant wrong-owner denial, cross-tenant denial, wrong-audience denial, no direct agent route to the database/OPA/API/Keycloak/public internet, and an actual `EROFS` response when attempting a root-filesystem write.
+The separate synthetic HTTPS document receiver uses the same built image but a distinct database, role, credentials and isolated networks. The registered `document.update` changes a document from pending to reviewed with an encrypted receipt committed atomically in PostgreSQL. The gateway and receiver share only the dedicated service bearer and envelope signing key, not the receipt key or receiver DB role. The receiver DB is a separate local PostgreSQL instance and named volume with its own owner/runtime identities and effect-data-only network. The runtime cannot reset the document state via SQL: an owner-controlled trigger allows only the forward transition. The acceptance harness requires exactly one durable transition, correlates the gateway execution UUID with the sole receipt and independently authenticates/decrypts the stored result. It probes DNS and actual IP denial to both receiver and upstream DB. The independent instance removes shared-server coupling, but both instances still share one Docker host; this is not cross-host HA. The protected file is placed in the gateway's named file volume and is not mounted into the agent. The agent uses the production `PACAClient` and LangGraph adapter with a deterministic model, PostgreSQL checkpoint/store persistence and a separately permissioned operation ledger. The test verifies the authorized file read, same-tenant wrong-owner denial, cross-tenant denial, wrong-audience denial, no direct agent route to the database/OPA/API/Keycloak/public internet, and an actual `EROFS` response when attempting a root-filesystem write.
 
 The host runner launches a short-lived provisioner using the production API image on the control-plane network. That provisioner obtains a test-only Keycloak token over the internal TLS endpoint and verifies its signature, issuer, audience and token-use claims with the production JWT authenticator and configured JWKS. The host runner then provisions the synthetic owner-scoped resource using the verified tenant/principal claims. The proxy has no host-published port; it is reachable only from the agent's internal Docker network and the control plane. The agent receives no gateway database or OPA credential. The proxy allows only exact authorization and execution POST routes, UUID execution status GET, readiness GET and token POST; query strings and ambiguous normalized paths are rejected.
 
@@ -124,18 +124,27 @@ by the non-root container, not writable there) and bind it read-only to
 `/run/paca-startup-gate`. Generate a fresh random 32-byte hex startup nonce
 and supply it as `PACA_HOST_STARTUP_NONCE`, allowlisting that variable and
 bind in the owner policy. Start the guarded container with no automatic
-restart. The guard waits for at most 90 seconds, then fails closed unless
-the owner releases the gate after inspecting actual container and peers:
+restart and a restricted writable /tmp tmpfs. The PID-1 guard requires the
+gate file to be empty and generates a new challenge on each start. The owner
+reads that challenge from the container and re-inspects the same running
+container and peers before writing the nonce/challenge pair. The guard waits
+for at most 90 seconds, then fails closed unless owner release succeeds:
 
 ~~~sh
-python -m agent.host_boundary verify-docker /secure/host-policy.json --release-nonce "$nonce"
+python -m agent.host_boundary verify-docker /secure/host-policy.json --release-nonce "$nonce" --supervise
 ~~~
 
-The guard rechecks kernel controls, removes the startup nonce from its
-environment and executes the application. Both local runners share the
-owner launcher. Recreate with a fresh gate and nonce for each launch; never
-restart the former container. Re-inspect after any workload or infrastructure
-change. Verify-only inspection without a release nonce does not admit traffic.
+The guard removes its one-time challenge, rechecks kernel controls, removes
+the startup nonce from its environment and executes the application. Both
+local runners share the owner launcher. A manual restart cannot reuse a
+nonempty gate. Recreate with a fresh gate and nonce for each launch.
+The optional bounded supervisor, enabled by both local runners, samples the
+actual runtime policy and peers with a two-second delay between inspection
+rounds, and attempts to stop the workload on drift, timeout or unverifiable
+state. The demo has a 300-second supervision budget. A failed stop is an
+explicit error requiring operator intervention. This is neither a kernel
+firewall nor an uninterrupted attestation; changes between observations may
+be missed. Verify-only inspection without release does not admit traffic.
 
 The gate refuses unapproved peers, network attachments, mounts, environment
 names, host networking/shared namespaces, capabilities, published ports,
@@ -143,7 +152,7 @@ custom DNS overrides, privileged devices and missing resource limits.
 It does not run Docker or access credentials from inside the application
 container. Never mount the Docker socket there. Apply owner-controlled
 orchestration and host firewall rules to prevent post-verification changes;
-the inspection is a point-in-time gate, not a continuous attestation system.
+the startup inspection plus bounded supervision is sampled enforcement evidence, not continuous attestation.
 Use a trusted local Docker context (not a remote daemon with unrelated
 filesystem). A compromised Docker administrator, trusted relay, gateway,
 host kernel or trusted Python application is outside this boundary. Arbitrary

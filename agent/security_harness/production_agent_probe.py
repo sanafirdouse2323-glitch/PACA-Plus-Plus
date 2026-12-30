@@ -165,13 +165,18 @@ def main() -> None:
     else:
         raise AssertionError("agent_container_root_filesystem_is_writable")
 
-    verify_direct_targets({"database": 5432, "opa": 8181, "api": 8000, "keycloak": 8443, "effect-receiver": 8443}, expect_unreachable)
+    verify_direct_targets(
+        {"database": 5432, "opa": 8181, "api": 8000, "keycloak": 8443,
+         "effect-receiver": 8443, "effect-db": 5432},
+        expect_unreachable,
+    )
 
     expect_unreachable("database", 5432, "gateway PostgreSQL")
     expect_unreachable("opa", 8181, "OPA")
     expect_unreachable("api", 8000, "production API direct route")
     expect_unreachable("keycloak", 8443, "identity provider direct route")
     expect_unreachable("effect-receiver", 8443, "transactional upstream direct route")
+    expect_unreachable("effect-db", 5432, "upstream PostgreSQL direct route")
     expect_unreachable("1.1.1.1", 443, "public internet egress")
 
     base_url = os.environ["PACA_BASE_URL"]

@@ -5,7 +5,7 @@ guarded_host_launch() {
   local peers="$5" mounts="$6" allowed_env="$7"
   shift 7
   local gate="$private_dir/startup-gate" policy="$private_dir/host-policy.json"
-  local host_name="$project-guarded-host" nonce image_id image_env id status
+  local host_name="$project-guarded-host" nonce image_id image_env id
   (umask 077; set -o noclobber; : > "$gate") || return 1
   chmod 0644 "$gate" || return 1
   nonce="$(python -c 'import secrets; print(secrets.token_hex(32))')" || return 1
@@ -43,15 +43,11 @@ PY
     return 1
   fi
   if ! PYTHONPATH="$root" python -m agent.host_boundary verify-docker "$policy" \
-       --release-nonce "$nonce"; then
+       --release-nonce "$nonce" --supervise; then
+    docker logs "$host_name" >&2 || true
     docker rm -f "$host_name" >/dev/null 2>&1 || true
     return 1
   fi
-  if ! status="$(timeout 300 docker wait "$host_name")"; then
-    docker rm -f "$host_name" >/dev/null 2>&1 || true
-    return 1
-  fi
-  docker logs "$host_name"
+  docker logs "$host_name" || return 1
   docker rm "$host_name" >/dev/null
-  [[ "$status" == 0 ]]
 }
