@@ -82,7 +82,7 @@ agent/uv.lock
 
 **Required thread-ownership contract:** `build_paca_langgraph_agent` requires a `thread_identity_resolver`. The host must authenticate the request using a server-side session, look up the requested conversation, verify that the authenticated principal owns it, and return `(verified_tenant_id, verified_principal_id, server_controlled_thread_id)`. Do not derive these values from model arguments or trust caller-supplied tenant/principal fields in `RunnableConfig`. The adapter derives a tenant/principal/thread-scoped checkpoint key before reading history, constructs a fresh allowlisted runtime config (verified identity, scoped thread ID, optional bounded locale, fixed recursion budget), discarding all caller-supplied callbacks, metadata, checkpoint selectors and internal runtime ports, and rejects a PACA authorization response whose tenant/principal differs from the resolved owner. Only the trusted identity fields are reintroduced after filtering. Resolver failure is fail-closed.
 
-The built-in graph does not use the supplied `BaseStore`; custom host nodes must independently namespace all long-term-store access. Every caller-facing entry point must use the wrapped graph. External mutation and arbitrary execution options are forbidden; only bounded text-only HumanMessage inputs (with host-generated message IDs) or controlled resume are accepted. State/history outputs and streaming chunks are rechecked against the host identity resolver before return. Persistent savers require PACA's authenticated-encryption serializer; only the exact in-memory saver can use the strict unencrypted codec for tests. No pickle or plaintext fallback is allowed. Keep raw graph, callbacks, raw checkpointer and store objects inside the trusted host; this Python facade is not a process sandbox. Disable external model tracing for confidential workloads. Host-side integration still needs its own authorization and bypass tests.
+The built-in graph does not use the supplied `BaseStore`; custom host nodes must independently namespace all long-term-store access. Every caller-facing entry point must use the wrapped graph. External mutation and arbitrary execution options are forbidden; only bounded text-only HumanMessage inputs (with host-generated message IDs) or controlled resume are accepted. State/history outputs and streaming chunks are rechecked against the host identity resolver before return. Persistent graphs require PACA's SecurePostgresSaver with full-record encryption and a separately credentialed checkpoint anchor; only the exact in-memory saver can use the strict unencrypted codec for tests. No pickle or plaintext fallback is allowed. Keep raw graph, callbacks, raw checkpointer and store objects inside the trusted host; this Python facade is not a process sandbox. Disable external model tracing for confidential workloads. Host-side integration still needs its own authorization and bypass tests.
 
 This is a real LangGraph `StateGraph` integration, separate from the prototype's vendor-neutral
 `GuardedAgentRuntime`. The model is bound only to a host-configured allowlist of
@@ -115,7 +115,7 @@ Example wiring (the model object is supplied by the host's chosen provider packa
 import os
 
 from langchain_core.messages import HumanMessage
-from langgraph.checkpoint.postgres import PostgresSaver
+from agent.secure_checkpoint import SecurePostgresSaver
 from langgraph.store.postgres import PostgresStore
 
 from agent.langgraph_adapter import (
@@ -158,10 +158,12 @@ def resolve_owned_thread(config):
 
 
 database_url = os.environ["LANGGRAPH_DATABASE_URL"]
-operation_ledger = PostgresOperationLedger(database_url, claim_ttl_seconds=120)
+anchor_url = os.environ["LANGGRAPH_LEDGER_DATABASE_URL"]
+serializer = PACACheckpointSerializer.from_file(os.environ["PACA_CHECKPOINT_KEYRING_FILE"])
+operation_ledger = PostgresOperationLedger(anchor_url, claim_ttl_seconds=120)
 operation_ledger.open()
 try:
-    with PostgresSaver.from_conn_string(database_url) as checkpointer:
+    with SecurePostgresSaver(database_url, anchor_url, serializer) as checkpointer:
         # Run setup once with a separate schema owner before starting the runtime.
         with PostgresStore.from_conn_string(database_url) as store:
             # Store schema is also pre-provisioned by the owner.
@@ -170,9 +172,6 @@ try:
                 paca_client=paca,
                 operations=[operation],
                 checkpointer=checkpointer,
-                checkpoint_serializer=PACACheckpointSerializer.from_file(
-                    os.environ["PACA_CHECKPOINT_KEYRING_FILE"]
-                ),
                 store=store,
                 operation_ledger=operation_ledger,
                 thread_identity_resolver=resolve_owned_thread,
@@ -191,7 +190,7 @@ Important deployment constraints:
 - The v2 identity migration and dispatch-marker upgrade are fail-closed. Before upgrading, stop all old LangGraph workers. The v2 adapter detects pre-v2 unscoped rows and fails closed for the matching thread/tool-call pair with `paca_legacy_execution_journal_requires_reconciliation`. The dispatch-marker migration adds `dispatch_started = TRUE` to every preexisting journal row—including rows still marked `authorized`—because the old adapter cannot prove whether an execution request was sent; new rows default to `FALSE`. Reconcile all pre-upgrade `authorized` and `unknown` operations against the gateway and downstream system. Do not delete old rows merely to unblock replay: an old checkpoint could otherwise repeat an already completed effect. Use new host-generated thread IDs for new workflows; do not resume an old checkpoint with an unresolved effect until it has been reconciled.
 - Treat the tenant/principal values returned by the gateway's successful authorization response as authoritative. Do not derive them from model arguments, message content, user-editable graph state or caller-selected thread IDs. The gateway verifies the bearer token before returning those values.
 - Use a dedicated, access-controlled LangGraph persistence database and least-privilege database role. Do not reuse the PACA++ production-service database credentials or grant the LangGraph worker access to PACA's private signing-key schema.
-- Run Postgres saver/store schema setup through a reviewed migration role. Follow the installed package's security guidance for checkpoint deserialization; do not load untrusted checkpoint data with permissive deserialization.
+- Run SecurePostgresSaver.setup(state_owner_url, anchor_owner_url) and PostgresStore.setup() through reviewed schema-owner roles. Grant only SELECT/INSERT/UPDATE on the relevant secure record and anchor tables to their respective runtime roles. Revoke public database CONNECT/TEMP and schema CREATE; do not grant the state runtime role connectivity to the anchor database or vice versa. Follow the installed package's security guidance for checkpoint deserialization; do not load untrusted checkpoint data with permissive deserialization.
 - Use a durable Postgres-backed checkpointer and store in deployment. `InMemorySaver` and `InMemoryStore` are used only by tests and local experiments.
 - The PostgreSQL operation ledger grants one worker a short lease for an authorized operation and persists a `dispatch_started` marker immediately before the execution HTTP request. Set the lease longer than the PACA gateway request timeout and expected call duration. If a process stops before that marker, a resumed call may replace the stored permit with the newly authorized permit while preserving the operation fingerprint and idempotency key. Once the marker is set, the permit is never refreshed: a request may have reached the gateway, so retries retain the original permit and idempotency key. The gateway must enforce idempotency for this recovery to be safe.
 - If a dispatched request never reached the gateway and its permit expires, the adapter deliberately does not guess whether the effect happened or silently create a new logical operation. Reconcile gateway/downstream state before taking further action. This fail-closed ambiguity is intentional; never delete the journal row or change the idempotency key to bypass it.
@@ -257,44 +256,74 @@ The existing `PACAClient` accepts `proof_factory=ES256ProofFactory(public_jwk, s
 
 The LangGraph journal now retains receipts rather than protected output bodies for all new completions. On a repeated completed operation it uses the original permit and idempotency key, requires a current gateway result explicitly marked as an idempotent replay with the same execution ID, and never returns a cached journal body. Signed document and invoice disclosures still require a fresh operation and are never replayed. Previously stored journal bodies are ignored, not destructively removed. Framework checkpoint/message history may still contain already-disclosed tool output; the host must enforce retention, tenant ownership, deletion and session revocation separately. This adapter cannot revoke data that has already been released to a model or downstream system.
 
-### Encrypted checkpoint payloads and key lifecycle
+### Full-record encryption, migration and rollback fencing
 
 Use a host-owned read-only secret file with JSON fields `active` (key ID)
 and `keys` (map of key IDs to base64-encoded random 32-byte keys).
 The host must create the key independently of all database, gateway and OIDC
-credentials. Never commit it, put its value into Compose environment variables,
-or log it. Restrict the secret to the trusted agent process. The demo creates
-an ephemeral key in a private temporary directory and mounts it only for the
-runtime container, not the schema migration job or database.
+credentials. Never commit or log it. The demo creates an ephemeral key in a
+private temporary directory and mounts it only for the runtime container.
 
-New serialized messages, channel blobs and pending writes use AES-256-GCM with
-fresh random 96-bit nonces; the envelope version, key ID and serializer type
-are authenticated. Missing keys, tampered data, unsupported types and plaintext
-payloads fail closed. Rotation: provision a fresh independent key with a new ID,
-retain old keys for reading, switch the active ID, and restart all workers
-consistently. Retire old keys only after retention, backup and restore
-requirements are satisfied and older payloads have been retired or rewritten
-under a controlled migration. Limit per-key write volume and rotate well before
-the random-nonce invocation limit; no automated rotation or KMS is provided.
+SecurePostgresSaver encrypts entire checkpoint records, including message
+history, primitive channel values, metadata, parent linkage and pending-write
+content. AES-256-GCM authenticates each envelope's key ID, type and storage
+coordinates (scoped thread, namespace, checkpoint ID, record kind, task ID and
+write index). Routing/index columns, ciphertext sizes, key IDs and counts remain
+visible. The separate framework store is not used by the built-in graph and must
+not hold confidential data without its own protection.
 
-This encrypts the **serialized payloads**, not every database column. The
-pinned PostgreSQL saver keeps structural checkpoint JSON, routing metadata,
-identifiers and primitive channel values in plaintext. The built-in graph uses
-a list-valued message channel; do not add sensitive primitive state or sensitive
-checkpoint metadata. The separate framework store is not encrypted by this
-serializer and must not hold confidential data without separate protection.
-Existing plaintext checkpoint rows and backups remain unchanged; stop old
-workers, reconcile outstanding effects, and adopt new server-owned thread IDs
-or perform a separately reviewed offline migration. Do not erase evidence or
-resume a legacy plaintext thread by disabling encryption. Keep keys in
-separate protected recovery storage and include them in restore planning.
-Authenticated encryption detects payload tampering but does not prevent valid
-ciphertext substitution within the same key domain or database rollback.
-A compromised trusted agent process can access its own keys and plaintext;
-real deployments still need workload isolation, trusted session resolution,
-network policy and independent bypass testing.
+Each thread has a bounded, canonical digest of its complete ciphertext record
+set in a separately credentialed anchor database. Every read/write verifies the
+digest and serializes updates under the anchor's row lock. State commits before
+the anchor is advanced: a crash, timeout or ambiguous commit between them
+leaves the thread blocked, not silently rolled back. Restore the independently
+verified matching state/anchor pair or reconcile offline; never reset the anchor
+to the current state to unblock it. No automatic recovery or rebaselining is
+provided. The prototype deliberately caps a thread at 10,000 records and 32 MiB
+of ciphertext and scans its bounded manifest; this is not a high-scale
+incremental Merkle-tree implementation. Retention/compaction requires controlled
+migration, and automatic deletion is intentionally disabled.
+
+The demo uses the existing separate operation-ledger database and role for the
+anchor, with no new persistent service. This protects against rollback or
+substitution of the checkpoint database alone, assuming the anchor and trusted
+host remain uncompromised. It cannot detect coordinated rollback of the entire
+PostgreSQL cluster, backup pair, anchor itself, or compromised trusted host.
+For that threat model supply the anchor DSN in an independent trust/failure
+domain and protect its freshness and backups independently. Do not restore old
+anchors together with old state and call that rollback protection.
+
+**Offline plaintext cutover:** stop all writers, reconcile unresolved tool
+effects against the operation ledger, gateway and downstream system, and take
+a verified protected backup. Create the new tables with schema-owner credentials
+and restrict the runtime roles. Provide the existing source with a read-only
+role via `PACA_LEGACY_READONLY_DATABASE_URL`; set the target state and anchor
+DSNs and keyring path. In a trusted host environment run:
+
+```bash
+python -m agent.checkpoint_migrate --all --confirm-offline-reconciled
+```
+
+Or use repeated `--thread-id paca-lg-...` arguments instead of `--all`.
+The command inventories and reserves all scoped legacy threads before import;
+unimported ones are fenced. It copies complete checkpoints and pending writes
+with their task paths and indexes, re-encrypts every record, anchors the
+destination, and preserves the original plaintext source. An unscoped, mixed,
+pickle-based, pre-v4, inconsistent, already imported, or over-budget source fails closed.
+Only resume traffic after verifying the complete inventory, imported state,
+pending effects, backup recovery and role separation. An interrupted
+state/anchor commit requires offline reconciliation; do not rerun blindly.
+Restrict legacy data access and schedule secure retention/deletion of legacy
+copies and backups after evidence and recovery obligations are met. The command
+does not erase or remotely migrate any existing data automatically.
+
+For rotation, provision a new independent random key with a new ID, retain old
+keys for reading, designate the new active ID, and restart all workers
+consistently. Retire old keys only after retention and recovery obligations
+are satisfied. Rotate well before random-nonce invocation limits. Keep keys
+and anchors in protected recovery storage; no automated KMS integration is
+provided. The trusted host can still access its own plaintext and keys.
 
 The agent-facing demo proxy allows only authorization, execution, execution
-status, token issuance, and readiness routes, with method restrictions.
-Synthetic governance provisioning uses the private API ingress network instead
-of the agent proxy. The gateway must still enforce authorization on every call.
+status, token issuance and readiness routes; governance provisioning uses the
+private API ingress network. The gateway remains responsible for authorization.

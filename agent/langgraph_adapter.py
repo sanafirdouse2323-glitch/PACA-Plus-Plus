@@ -32,6 +32,7 @@ from langgraph.store.base import BaseStore
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
 from .checkpoint_crypto import PACACheckpointSerializer, strict_serializer
+from .secure_checkpoint import SecurePostgresSaver
 from .operation_ledger import OperationInProgress, OperationLedgerError
 from .paca_client import PACARequestError
 
@@ -664,19 +665,22 @@ def build_paca_langgraph_agent(
         raise TypeError("langgraph_thread_identity_resolver_required")
     if checkpointer is None:
         raise ValueError("langgraph_checkpointer_required")
-    # Encryption is mandatory for persistent savers. Only the exact in-memory
-    # implementation may use the strict plaintext codec for local experiments.
+    # Persistent graphs must use the full-record authenticated saver, not
+    # a generic saver whose SQLite/JSON metadata or primitives may be plaintext.
     existing = getattr(checkpointer, "serde", None)
-    if checkpoint_serializer is not None:
-        if type(checkpoint_serializer) is not PACACheckpointSerializer:
-            raise ValueError("langgraph_reviewed_checkpoint_serializer_required")
-        if type(existing) is PACACheckpointSerializer and existing is not checkpoint_serializer:
+    if type(checkpointer) is SecurePostgresSaver:
+        if type(existing) is not PACACheckpointSerializer:
+            raise ValueError("langgraph_encrypted_checkpoint_serializer_required")
+        if checkpoint_serializer is not None and checkpoint_serializer is not existing:
             raise ValueError("langgraph_checkpoint_serializer_replacement_forbidden")
-        checkpointer.serde = checkpoint_serializer
-    elif type(existing) is PACACheckpointSerializer:
-        pass
     elif type(checkpointer) is InMemorySaver:
-        checkpointer.serde = strict_serializer()
+        if checkpoint_serializer is None:
+            if type(existing) is not PACACheckpointSerializer:
+                checkpointer.serde = strict_serializer()
+        elif type(checkpoint_serializer) is PACACheckpointSerializer:
+            checkpointer.serde = checkpoint_serializer
+        else:
+            raise ValueError("langgraph_reviewed_checkpoint_serializer_required")
     else:
         raise ValueError("langgraph_encrypted_checkpoint_serializer_required")
     if store is None or not callable(getattr(store, "get", None)) or not callable(

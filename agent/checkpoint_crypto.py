@@ -1,7 +1,7 @@
 """Fail-closed authenticated encryption for serialized LangGraph payloads.
 
 Keys belong to the trusted host, never the gateway, database, or model.
-The upstream PostgreSQL saver retains structural JSON metadata in plaintext.
+The secure saver supplies row bindings and serializes the full record.
 """
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 # Install the existing JSON compatibility hook before importing LangGraph.
 importlib.import_module("meteorjson")
 
-from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
+from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer  # noqa: E402
 
 _KEY_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _PREFIX = "paca-aes256gcm-v1"
@@ -84,17 +84,24 @@ class PACACheckpointSerializer:
             raise CheckpointCryptoError("checkpoint_keyring_unavailable_or_invalid") from None
 
     def dumps_typed(self, obj: Any) -> tuple[str, bytes]:
+        return self.seal(obj, b"")
+
+    def seal(self, obj: Any, binding: bytes) -> tuple[str, bytes]:
+        """Authenticate caller-supplied immutable storage coordinates."""
         value_type, plaintext = self._serde.dumps_typed(obj)
         if value_type not in {"null", "bytes", "bytearray", "msgpack"}:
             raise CheckpointCryptoError("checkpoint_serializer_type_forbidden")
         tag = f"{_PREFIX}:{self._active}:{value_type}"
         nonce = os.urandom(12)
         ciphertext = self._keys[self._active].encrypt(
-            nonce, plaintext, _DOMAIN + tag.encode("ascii"),
+            nonce, plaintext, _DOMAIN + tag.encode("ascii") + (b"\x00" + binding if binding else b""),
         )
         return tag, nonce + ciphertext
 
     def loads_typed(self, data: tuple[str, bytes]) -> Any:
+        return self.open(data, b"")
+
+    def open(self, data: tuple[str, bytes], binding: bytes) -> Any:
         if type(data) is not tuple or len(data) != 2:
             raise CheckpointCryptoError("checkpoint_envelope_invalid")
         tag, blob = data
@@ -107,7 +114,7 @@ class PACACheckpointSerializer:
             raise CheckpointCryptoError("checkpoint_envelope_invalid")
         try:
             plain = self._keys[parts[1]].decrypt(
-                blob[:12], blob[12:], _DOMAIN + tag.encode("ascii"),
+                blob[:12], blob[12:], _DOMAIN + tag.encode("ascii") + (b"\x00" + binding if binding else b""),
             )
         except InvalidTag:
             raise CheckpointCryptoError("checkpoint_authentication_failed") from None

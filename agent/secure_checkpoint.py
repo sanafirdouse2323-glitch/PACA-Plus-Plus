@@ -1,0 +1,324 @@
+"""Bounded, encrypted LangGraph checkpoint storage with separately held anchors.
+
+The anchor database has separate credentials from checkpoint storage. This detects
+modification or rollback of the checkpoint database alone. Both databases remain
+within the same PostgreSQL deployment in the demo; cluster-wide rollback and a
+compromised trusted host require independent external assurance.
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import secrets
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from typing import Any
+
+import psycopg
+
+from .checkpoint_crypto import PACACheckpointSerializer
+
+from langgraph.checkpoint.base import (
+    WRITES_IDX_MAP,
+    BaseCheckpointSaver,
+    CheckpointTuple,
+    get_checkpoint_metadata,
+    writes_sort_key,
+)
+
+MAX_RECORDS = 10_000
+MAX_BYTES = 32 * 1024 * 1024
+_EMPTY = hashlib.sha256(b"PACA++/checkpoint-manifest/v1").hexdigest()
+_RECORDS = "public.paca_checkpoint_records"
+_ANCHORS = "public.paca_checkpoint_anchors"
+
+# These are deliberately separate owner-only setup steps, not runtime migrations.
+STATE_DDL = """
+CREATE TABLE IF NOT EXISTS public.paca_checkpoint_records (
+    thread_id text NOT NULL CHECK (char_length(thread_id) BETWEEN 1 AND 256),
+    namespace text NOT NULL CHECK (char_length(namespace) <= 512),
+    checkpoint_id text NOT NULL CHECK (char_length(checkpoint_id) BETWEEN 1 AND 256),
+    kind text NOT NULL CHECK (kind IN ('checkpoint', 'write')),
+    task_id text NOT NULL CHECK (char_length(task_id) <= 512),
+    idx integer NOT NULL,
+    envelope_type text NOT NULL CHECK (char_length(envelope_type) <= 128),
+    ciphertext bytea NOT NULL CHECK (octet_length(ciphertext) BETWEEN 28 AND 33554432),
+    PRIMARY KEY (thread_id, namespace, checkpoint_id, kind, task_id, idx),
+    CHECK (kind <> 'checkpoint' OR (task_id = '' AND idx = 0))
+)
+"""
+ANCHOR_DDL = """
+CREATE TABLE IF NOT EXISTS public.paca_checkpoint_anchors (
+    thread_id text PRIMARY KEY CHECK (char_length(thread_id) BETWEEN 1 AND 256),
+    generation bigint NOT NULL CHECK (generation >= 0),
+    digest text NOT NULL CHECK (digest ~ '^[0-9a-f]{64}$'),
+    migration_state text NOT NULL DEFAULT 'fresh' CHECK (migration_state IN ('fresh', 'pending', 'imported'))
+)
+"""
+
+
+class CheckpointIntegrityError(RuntimeError):
+    """Storage, anchor or migration state could not be authenticated."""
+
+
+def _encode(value: Any) -> bytes:
+    return json.dumps(value, ensure_ascii=True, separators=(",", ":")).encode("ascii")
+
+
+def _binding(thread: str, key: tuple) -> bytes:
+    return _encode(["paca-checkpoint-row-v1", thread, *key])
+
+
+def _manifest(rows: dict[tuple, tuple[str, bytes]]) -> str:
+    digest = hashlib.sha256(b"PACA++/checkpoint-manifest/v1")
+    for key, (tag, blob) in sorted(rows.items()):
+        header = _encode([*key, tag, len(blob)])
+        digest.update(len(header).to_bytes(8, "big"))
+        digest.update(header)
+        digest.update(hashlib.sha256(blob).digest())
+    return digest.hexdigest()
+
+
+def _coordinates(config: dict) -> tuple[str, str, str | None]:
+    cfg = config["configurable"]
+    thread, ns, cid = cfg["thread_id"], cfg.get("checkpoint_ns", ""), cfg.get("checkpoint_id")
+    if (type(thread) is not str or not thread or len(thread) > 256
+            or type(ns) is not str or len(ns) > 512
+            or (cid is not None and (type(cid) is not str or not cid or len(cid) > 256))):
+        raise CheckpointIntegrityError("checkpoint_coordinates_invalid")
+    return thread, ns, cid
+
+
+def _config(thread: str, ns: str, cid: str) -> dict:
+    return {"configurable": {"thread_id": thread, "checkpoint_ns": ns, "checkpoint_id": cid}}
+
+
+class SecurePostgresSaver(BaseCheckpointSaver[str]):
+    """Public saver contract for the PACA graph; full records encrypted per row.
+
+    A bounded manifest is verified under a separate anchor row lock on every
+    operation. State commits before the anchor; an interruption in that gap
+    intentionally leaves a mismatch, never an automatic rebaseline.
+    """
+
+    def __init__(self, state_url: str, anchor_url: str, serializer: PACACheckpointSerializer):
+        if not state_url or not anchor_url or state_url == anchor_url:
+            raise ValueError("checkpoint_separate_anchor_connection_required")
+        if type(serializer) is not PACACheckpointSerializer:
+            raise ValueError("checkpoint_encrypted_serializer_required")
+        super().__init__(serde=serializer)
+        self._state_url = state_url
+        self._anchor_url = anchor_url
+
+    @staticmethod
+    def setup(state_owner_url: str, anchor_owner_url: str) -> None:
+        """Invoke only using separately provisioned schema-owner credentials."""
+        if state_owner_url == anchor_owner_url:
+            raise ValueError("checkpoint_separate_anchor_connection_required")
+        with psycopg.connect(state_owner_url) as conn:
+            conn.execute(STATE_DDL)
+        with psycopg.connect(anchor_owner_url) as conn:
+            conn.execute(ANCHOR_DDL)
+
+    @staticmethod
+    def _read_rows(conn, thread: str) -> dict[tuple, tuple[str, bytes]]:
+        count, size = conn.execute(
+            f"SELECT count(*), coalesce(sum(octet_length(ciphertext)), 0) FROM {_RECORDS} WHERE thread_id = %s",
+            (thread,),
+        ).fetchone()
+        if count > MAX_RECORDS or size > MAX_BYTES:
+            raise CheckpointIntegrityError("checkpoint_retention_budget_exceeded")
+        rows = conn.execute(
+            f"""SELECT namespace, checkpoint_id, kind, task_id, idx, envelope_type, ciphertext
+                FROM {_RECORDS} WHERE thread_id = %s""", (thread,),
+        ).fetchall()
+        return {tuple(row[:5]): (row[5], bytes(row[6])) for row in rows}
+
+    @contextmanager
+    def _verified(self, thread: str, *, mutate: bool = False, importing: bool = False):
+        with psycopg.connect(self._anchor_url, connect_timeout=5) as anchor:
+            anchor.execute("SET LOCAL lock_timeout = '5s'")
+            anchor.execute("SET LOCAL statement_timeout = '15s'")
+            anchor_identity = anchor.execute("SELECT current_database(), current_user").fetchone()
+            anchor.execute(
+                f"INSERT INTO {_ANCHORS} (thread_id, generation, digest) VALUES (%s, 0, %s) ON CONFLICT DO NOTHING",
+                (thread, _EMPTY),
+            )
+            generation, expected, migration_state = anchor.execute(
+                f"SELECT generation, digest, migration_state FROM {_ANCHORS} WHERE thread_id = %s FOR UPDATE",
+                (thread,),
+            ).fetchone()
+            if migration_state == "pending" and not importing:
+                raise CheckpointIntegrityError("checkpoint_legacy_migration_required")
+            if importing and migration_state != "pending":
+                raise CheckpointIntegrityError("checkpoint_import_not_reserved")
+            with psycopg.connect(self._state_url, connect_timeout=5) as state:
+                state.execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+                state.execute("SET LOCAL statement_timeout = '15s'")
+                state_identity = state.execute("SELECT current_database(), current_user").fetchone()
+                if state_identity[0] == anchor_identity[0] or state_identity[1] == anchor_identity[1]:
+                    raise CheckpointIntegrityError("checkpoint_anchor_database_or_role_not_isolated")
+                previous = self._read_rows(state, thread)
+                if _manifest(previous) != expected:
+                    raise CheckpointIntegrityError("checkpoint_anchor_mismatch")
+                yield state, previous, generation
+                if mutate:
+                    updated = _manifest(self._read_rows(state, thread))
+                else:
+                    updated = expected
+            # The state transaction has committed. Never repair a mismatch by
+            # replacing the anchor with whatever happens to be in the database.
+            if mutate and updated != expected:
+                anchor.execute(
+                    f"UPDATE {_ANCHORS} SET generation = %s, digest = %s, migration_state = %s WHERE thread_id = %s",
+                    (generation + 1, updated, 'imported' if importing else migration_state, thread),
+                )
+
+    def _write(self, conn, thread: str, key: tuple, value: Any, *, overwrite: bool) -> None:
+        tag, blob = self.serde.seal(value, _binding(thread, key))
+        if len(blob) > MAX_BYTES:
+            raise CheckpointIntegrityError("checkpoint_record_too_large")
+        conflict = ("DO UPDATE SET envelope_type = EXCLUDED.envelope_type, "
+                    "ciphertext = EXCLUDED.ciphertext") if overwrite else "DO NOTHING"
+        conn.execute(
+            f"""INSERT INTO {_RECORDS}
+                (thread_id, namespace, checkpoint_id, kind, task_id, idx, envelope_type, ciphertext)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
+                ON CONFLICT (thread_id,namespace,checkpoint_id,kind,task_id,idx) {conflict}""",
+            (thread, *key, tag, blob),
+        )
+
+    def _decode(self, thread: str, key: tuple, rows: dict) -> Any:
+        return self.serde.open(rows[key], _binding(thread, key))
+
+    def _tuple(self, thread: str, ns: str, cid: str, rows: dict) -> CheckpointTuple:
+        key = (ns, cid, "checkpoint", "", 0)
+        checkpoint, metadata, parent = self._decode(thread, key, rows)
+        if checkpoint["id"] != cid:
+            raise CheckpointIntegrityError("checkpoint_row_identity_mismatch")
+        pending = []
+        for wk in rows:
+            if wk[:3] == (ns, cid, "write"):
+                channel, value, path = self._decode(thread, wk, rows)
+                pending.append((wk[3], channel, value, path, wk[4]))
+        pending.sort(key=lambda row: writes_sort_key(row[3], row[0], row[4]))
+        return CheckpointTuple(
+            _config(thread, ns, cid), checkpoint, metadata,
+            _config(thread, ns, parent) if parent is not None else None,
+            [(row[0], row[1], row[2]) for row in pending],
+        )
+
+    def get_tuple(self, config):
+        thread, ns, cid = _coordinates(config)
+        with self._verified(thread) as (_, rows, _generation):
+            ids = [key[1] for key in rows if key[0] == ns and key[2] == "checkpoint"]
+            if cid is None:
+                cid = max(ids, default=None)
+            return self._tuple(thread, ns, cid, rows) if cid in ids else None
+
+    def list(self, config, *, filter=None, before=None, limit=None) -> Iterator[CheckpointTuple]:
+        if config is None:
+            raise CheckpointIntegrityError("checkpoint_scoped_list_required")
+        thread, ns, cid = _coordinates(config)
+        before_id = None
+        if before is not None:
+            before_thread, before_ns, before_id = _coordinates(before)
+            if (thread, ns) != (before_thread, before_ns):
+                raise CheckpointIntegrityError("checkpoint_history_scope_mismatch")
+        if limit is not None and (type(limit) is not int or not 0 <= limit <= MAX_RECORDS):
+            raise ValueError("checkpoint_history_limit_invalid")
+        results = []
+        with self._verified(thread) as (_, rows, _generation):
+            ids = sorted((k[1] for k in rows if k[0] == ns and k[2] == "checkpoint"
+                          and (cid is None or k[1] == cid)
+                          and (before_id is None or k[1] < before_id)), reverse=True)
+            for checkpoint_id in ids:
+                if limit is not None and len(results) >= limit:
+                    break
+                item = self._tuple(thread, ns, checkpoint_id, rows)
+                if not filter or all(item.metadata.get(k) == v for k, v in filter.items()):
+                    results.append(item)
+        yield from results
+
+    def put(self, config, checkpoint, metadata, new_versions):
+        thread, ns, parent = _coordinates(config)
+        cid = checkpoint["id"]
+        _coordinates(_config(thread, ns, cid))
+        data = (checkpoint, get_checkpoint_metadata(config, metadata), parent)
+        with self._verified(thread, mutate=True) as (conn, _, _generation):
+            self._write(conn, thread, (ns, cid, "checkpoint", "", 0), data, overwrite=True)
+        return _config(thread, ns, cid)
+
+    def put_writes(self, config, writes: Sequence[tuple[str, Any]], task_id: str, task_path: str = ""):
+        thread, ns, cid = _coordinates(config)
+        if cid is None or not task_id:
+            raise CheckpointIntegrityError("checkpoint_write_coordinates_invalid")
+        overwrite = all(channel in WRITES_IDX_MAP for channel, _ in writes)
+        with self._verified(thread, mutate=True) as (conn, _, _generation):
+            for index, (channel, value) in enumerate(writes):
+                key = (ns, cid, "write", task_id, WRITES_IDX_MAP.get(channel, index))
+                self._write(conn, thread, key, (channel, value, task_path), overwrite=overwrite)
+
+    def get_next_version(self, current, channel):
+        # Compatible with prior PostgreSQL string channel versions.
+        current_v = int(str(current).split(".")[0]) if current is not None else 0
+        return f"{current_v + 1:032}.{secrets.token_hex(8)}"
+
+    async def aget_tuple(self, config):
+        return await asyncio.to_thread(self.get_tuple, config)
+
+    async def alist(self, config, *, filter=None, before=None, limit=None):
+        items = await asyncio.to_thread(
+            lambda: list(self.list(config, filter=filter, before=before, limit=limit))
+        )
+        for item in items:
+            yield item
+
+    async def aput(self, config, checkpoint, metadata, new_versions):
+        return await asyncio.to_thread(self.put, config, checkpoint, metadata, new_versions)
+
+    async def aput_writes(self, config, writes, task_id, task_path=""):
+        await asyncio.to_thread(self.put_writes, config, writes, task_id, task_path)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+    def delete_thread(self, thread_id):
+        raise CheckpointIntegrityError("checkpoint_retention_requires_controlled_migration")
+
+    def reserve_legacy_threads(self, threads: Sequence[str]) -> None:
+        """Offline inventory fence; unimported threads cannot start a fresh graph."""
+        with psycopg.connect(self._anchor_url, connect_timeout=5) as anchor:
+            for thread in sorted(set(threads)):
+                _coordinates({"configurable": {"thread_id": thread}})
+                anchor.execute(
+                    f"INSERT INTO {_ANCHORS} (thread_id, generation, digest, migration_state) "
+                    "VALUES (%s, 0, %s, 'pending') ON CONFLICT DO NOTHING",
+                    (thread, _EMPTY),
+                )
+                generation, digest, status = anchor.execute(
+                    f"SELECT generation, digest, migration_state FROM {_ANCHORS} WHERE thread_id = %s FOR UPDATE",
+                    (thread,),
+                ).fetchone()
+                if status == "fresh":
+                    if generation != 0 or digest != _EMPTY:
+                        raise CheckpointIntegrityError("checkpoint_legacy_conflicts_with_fresh_history")
+                    anchor.execute(
+                        f"UPDATE {_ANCHORS} SET migration_state = 'pending' WHERE thread_id = %s",
+                        (thread,),
+                    )
+
+    def import_thread(self, thread: str, records: dict[tuple, Any]) -> None:
+        """One offline atomic import; refuse existing data and previous anchors."""
+        _coordinates({"configurable": {"thread_id": thread}})
+        if not records or len(records) > MAX_RECORDS:
+            raise CheckpointIntegrityError("checkpoint_import_records_invalid")
+        with self._verified(thread, mutate=True, importing=True) as (conn, previous, generation):
+            if previous or generation != 0:
+                raise CheckpointIntegrityError("checkpoint_import_target_not_empty")
+            for key, value in sorted(records.items()):
+                self._write(conn, thread, key, value, overwrite=False)

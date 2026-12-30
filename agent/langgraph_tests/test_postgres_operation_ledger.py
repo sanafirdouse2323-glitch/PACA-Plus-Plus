@@ -201,7 +201,7 @@ def test_postgres_checkpointer_and_operation_ledger_survive_process_reconstructi
 
     # LangGraph checkpoint payloads must use the strict serializer in deployment.
     os.environ["LANGGRAPH_STRICT_MSGPACK"] = "true"
-    from langgraph.checkpoint.postgres import PostgresSaver
+    from agent.secure_checkpoint import SecurePostgresSaver
 
     thread_id = f"restart-{uuid4()}"
     call_id = f"call-{uuid4()}"
@@ -246,8 +246,7 @@ def test_postgres_checkpointer_and_operation_ledger_survive_process_reconstructi
     first_ledger = PostgresOperationLedger(LEDGER_DATABASE_URL, claim_ttl_seconds=60)
     first_ledger.open()
     try:
-        with PostgresSaver.from_conn_string(DATABASE_URL) as checkpointer:
-            checkpointer.setup()
+        with SecurePostgresSaver(DATABASE_URL, LEDGER_DATABASE_URL, PACACheckpointSerializer("test-v1", {"test-v1": b"c" * 32})) as checkpointer:
             with PostgresStore.from_conn_string(DATABASE_URL) as store:
                 store.setup()
                 graph = build_paca_langgraph_agent(
@@ -255,7 +254,6 @@ def test_postgres_checkpointer_and_operation_ledger_survive_process_reconstructi
                     paca_client=FirstProcessClient(),
                     operations=[operation()],
                     checkpointer=checkpointer,
-                    checkpoint_serializer=PACACheckpointSerializer("test-v1", {"test-v1": b"c" * 32}),
                     store=store,
                     operation_ledger=first_ledger,
                     thread_identity_resolver=lambda _config: (
@@ -277,7 +275,7 @@ def test_postgres_checkpointer_and_operation_ledger_survive_process_reconstructi
     restarted_ledger.open()
     try:
         with (
-            PostgresSaver.from_conn_string(DATABASE_URL) as checkpointer,
+            SecurePostgresSaver(DATABASE_URL, LEDGER_DATABASE_URL, PACACheckpointSerializer("test-v1", {"test-v1": b"c" * 32})) as checkpointer,
             PostgresStore.from_conn_string(DATABASE_URL) as store,
         ):
             graph = build_paca_langgraph_agent(
@@ -285,7 +283,6 @@ def test_postgres_checkpointer_and_operation_ledger_survive_process_reconstructi
                 paca_client=RestartedProcessClient(),
                 operations=[operation()],
                 checkpointer=checkpointer,
-                checkpoint_serializer=PACACheckpointSerializer("test-v1", {"test-v1": b"c" * 32}),
                 store=store,
                 operation_ledger=restarted_ledger,
                 thread_identity_resolver=lambda _config: (

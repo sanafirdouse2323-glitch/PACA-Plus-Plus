@@ -202,7 +202,7 @@ def main() -> None:
     principal_id = identity_permit["principal_id"]
 
     os.environ["LANGGRAPH_STRICT_MSGPACK"] = "true"
-    from langgraph.checkpoint.postgres import PostgresSaver
+    from agent.secure_checkpoint import SecurePostgresSaver
     from langgraph.store.postgres import PostgresStore
 
     import psycopg
@@ -210,7 +210,7 @@ def main() -> None:
         privileges = connection.execute(
             """SELECT has_schema_privilege(current_user, 'public', 'CREATE'),
                       has_database_privilege(current_user, current_database(), 'TEMP'),
-                      has_table_privilege(current_user, 'public.checkpoint_migrations', 'UPDATE'),
+                      has_table_privilege(current_user, 'public.paca_checkpoint_records', 'TRUNCATE'),
                       has_table_privilege(current_user, 'public.store_migrations', 'UPDATE')"""
         ).fetchone()
         assert privileges == (False, False, False, False), "state_runtime_has_ddl_privileges"
@@ -227,8 +227,9 @@ def main() -> None:
             }
         }
         tool_call_id = "containerized-agent-host-read-1"
-        with PostgresSaver.from_conn_string(
-            os.environ["LANGGRAPH_DATABASE_URL"]
+        with SecurePostgresSaver(
+            os.environ["LANGGRAPH_DATABASE_URL"],
+            os.environ["LANGGRAPH_LEDGER_DATABASE_URL"], serializer,
         ) as checkpointer:
             with PostgresStore.from_conn_string(
                 os.environ["LANGGRAPH_DATABASE_URL"]
@@ -280,29 +281,24 @@ def main() -> None:
                                      "thread_id": checkpoint_thread_id}
                 }
                 assert checkpointer.get_tuple(scoped_graph_config) is not None
-                # Verify real persisted payloads, not merely a roundtrip in memory.
+                # Full records include encrypted metadata and pending writes.
                 with psycopg.connect(os.environ["LANGGRAPH_DATABASE_URL"]) as conn:
                     rows = conn.execute(
-                        """SELECT type, blob FROM checkpoint_blobs WHERE thread_id = %s
-                           UNION ALL SELECT type, blob FROM checkpoint_writes
-                           WHERE thread_id = %s""",
-                        (checkpoint_thread_id, checkpoint_thread_id),
+                        """SELECT envelope_type, ciphertext FROM public.paca_checkpoint_records
+                           WHERE thread_id = %s""", (checkpoint_thread_id,),
                     ).fetchall()
-                    plaintext = conn.execute(
-                        "SELECT checkpoint::text, metadata::text FROM checkpoints WHERE thread_id = %s",
-                        (checkpoint_thread_id,),
-                    ).fetchall()
-                    assert plaintext and all(
-                        "Read the configured owner file." not in field
-                        for row in plaintext for field in row
-                    ), "checkpoint_message_in_plaintext_metadata"
-                    payloads = [(tag, blob) for tag, blob in rows if tag != "empty"]
-                    assert payloads and all(
-                        tag.startswith("paca-aes256gcm-v1:") and blob is not None
-                        and b"Read the configured owner file." not in blob
-                        for tag, blob in payloads
+                    assert rows and all(
+                        tag.startswith("paca-aes256gcm-v1:") and
+                        b"Read the configured owner file." not in blob
+                        for tag, blob in rows
                     ), "checkpoint_payload_not_encrypted"
-                print("PASS: persisted checkpoint payloads and writes are encrypted")
+                with psycopg.connect(os.environ["LANGGRAPH_LEDGER_DATABASE_URL"]) as conn:
+                    anchor = conn.execute(
+                        "SELECT generation, digest FROM public.paca_checkpoint_anchors WHERE thread_id = %s",
+                        (checkpoint_thread_id,),
+                    ).fetchone()
+                    assert anchor and anchor[0] > 0 and len(anchor[1]) == 64
+                print("PASS: encrypted full checkpoint records and separate anchor persisted")
                 record = operation_ledger.get(
                     tenant_id,
                     principal_id,

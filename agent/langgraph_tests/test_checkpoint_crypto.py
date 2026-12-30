@@ -64,3 +64,13 @@ def test_persistent_adapter_refuses_unencrypted_serializer():
             store=None, operation_ledger=None,
             thread_identity_resolver=lambda _config: ("tenant", "principal", "thread"),
         )
+
+
+def test_coordinate_binding_rejects_valid_ciphertext_substitution():
+    codec = PACACheckpointSerializer("v1", {"v1": b"k" * 32})
+    original = codec.seal({"metadata": "private"}, b"thread-a/checkpoint-a")
+    assert codec.open(original, b"thread-a/checkpoint-a") == {"metadata": "private"}
+    with pytest.raises(CheckpointCryptoError):
+        codec.open(original, b"thread-b/checkpoint-a")
+    with pytest.raises(CheckpointCryptoError):
+        codec.open(original, b"thread-a/checkpoint-b")

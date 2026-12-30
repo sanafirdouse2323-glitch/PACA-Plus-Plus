@@ -236,28 +236,32 @@ GRANT SELECT, INSERT, UPDATE ON TABLE paca_langgraph.execution_journal
   TO paca_agent_ledger_runtime;
 SQL
 
-# Run upstream schema migrations once, with a separate owner credential.
+# Initialize encrypted records, independent anchors and the non-confidential store using owner roles.
 compose build agent-host
 compose run --rm --no-deps -T \
   -e "LANGGRAPH_DATABASE_URL=postgresql://paca_agent_state_owner:${STATE_OWNER_PASSWORD}@agent-state-db:5432/paca_langgraph_test" \
+  -e "LANGGRAPH_LEDGER_DATABASE_URL=postgresql://paca_agent_ledger_owner:${LEDGER_OWNER_PASSWORD}@agent-state-db:5432/paca_agent_ledger" \
   agent-host python - <<'PY'
 import meteorjson  # noqa: F401
 import os
-from langgraph.checkpoint.postgres import PostgresSaver
 from langgraph.store.postgres import PostgresStore
+from agent.secure_checkpoint import SecurePostgresSaver
 
 url = os.environ["LANGGRAPH_DATABASE_URL"]
-with PostgresSaver.from_conn_string(url) as saver:
-    saver.setup()
+SecurePostgresSaver.setup(url, os.environ["LANGGRAPH_LEDGER_DATABASE_URL"])
 with PostgresStore.from_conn_string(url) as store:
     store.setup()
 PY
 compose exec -T agent-state-db psql -U postgres -d paca_langgraph_test -v ON_ERROR_STOP=1 <<'SQL'
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 GRANT USAGE ON SCHEMA public TO paca_agent_test;
-GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
-  public.checkpoints, public.checkpoint_blobs, public.checkpoint_writes, public.store
+GRANT SELECT, INSERT, UPDATE ON TABLE public.paca_checkpoint_records, public.store
   TO paca_agent_test;
+SQL
+compose exec -T agent-state-db psql -U postgres -d paca_agent_ledger -v ON_ERROR_STOP=1 <<'SQL'
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+GRANT USAGE ON SCHEMA public TO paca_agent_ledger_runtime;
+GRANT SELECT, INSERT, UPDATE ON TABLE public.paca_checkpoint_anchors TO paca_agent_ledger_runtime;
 SQL
 
 PACA_BYPASS_TARGETS_JSON="$(bypass_targets database opa api keycloak)"
