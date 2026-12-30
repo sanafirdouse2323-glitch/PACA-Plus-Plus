@@ -143,7 +143,7 @@ def onboard(prefix, principal, tenant):
 
     definition = {
         "schema_version": 1,
-        "allowed_actions": ["file.read"],
+        "allowed_actions": ["file.read", "document.update"] if tenant == "tenant-e2e" else ["file.read"],
         "data_protection": [
             {"detector": "email", "input_action": "redact", "output_action": "redact"},
             {"detector": "phone", "input_action": "redact", "output_action": "redact"},
@@ -239,6 +239,9 @@ def onboard(prefix, principal, tenant):
             "expected_outcome": "block",
         },
     ]
+    if tenant == "tenant-e2e":
+        policy_test_cases.append({"action": "document.update", "channel": "input",
+                                  "payload": {"state": "reviewed"}, "expected_outcome": "allow"})
     policy_tests = enterprise_client.post(
         f"/v1/policies/{policy_id}/versions/1/test",
         headers=registrar_headers,
@@ -276,7 +279,7 @@ def onboard(prefix, principal, tenant):
 
 
 with httpx.Client(base_url="http://api:8000", trust_env=False,
-                  follow_redirects=False, timeout=10) as enterprise_client:
+                  follow_redirects=False, timeout=10, verify=context) as enterprise_client:
     other, _ = fixture_identity("paca-other-e2e-client")
     onboard("paca-", principal, "tenant-e2e")
     onboard("paca-other-", other, "tenant-other")
@@ -337,8 +340,17 @@ def main() -> int:
     except (IndexError, KeyError, TypeError, ValueError) as exc:
         raise RuntimeError("test_identity_verification_output_invalid") from exc
 
+    if tenant_id != "tenant-e2e":
+        raise RuntimeError("synthetic_effect_tenant_mismatch")
     manifest = validate_manifest({
         "resources": [
+            {
+                "tenant_id": tenant_id,
+                "resource_id": os.environ["PACA_EFFECT_RESOURCE_ID"],
+                "owner_id": subject,
+                "kind": "document",
+                "attributes": {"department_id": "support", "data_scopes": ["support-records"]},
+            },
             {
                 "tenant_id": tenant_id,
                 "resource_id": os.environ["PACA_DEMO_RESOURCE_ID"],
@@ -368,7 +380,7 @@ def main() -> int:
     if result.returncode:
         raise RuntimeError("trusted_demo_resource_provisioning_failed")
     print(
-        "Provisioned two synthetic file resources from a JWT-verified "
+        "Provisioned synthetic file and document resources from a JWT-verified "
         f"owner identity in tenant {tenant_id!r}."
     )
     return 0

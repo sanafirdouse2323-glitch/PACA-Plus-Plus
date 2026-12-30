@@ -12,6 +12,7 @@ import os
 import re
 import stat
 import subprocess
+import time
 from pathlib import Path
 
 
@@ -41,12 +42,16 @@ _FORBIDDEN_ENV = frozenset({
     "PACA_GATEWAY_HA_CONFIG_FILE", "PACA_GATEWAY_HA_CLUSTER_ID", "PACA_GATEWAY_HA_TIMELINE",
     "PACA_GATEWAY_HA_ENABLED", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
     "PGPASSWORD", "POSTGRES_PASSWORD", "LD_PRELOAD", "LD_LIBRARY_PATH",
-    "PYTHONSTARTUP", "PYTHONINSPECT", "PYTHONHOME", "PYTHONUSERBASE",
+    "PYTHONSTARTUP", "PYTHONINSPECT", "PYTHONHOME", "PYTHONUSERBASE", "PYTHONOPTIMIZE",
+    "PACA_DEMO_RECEIVER_PASSWORD", "PACA_DEMO_RECEIVER_ENCRYPTION_KEY",
 })
 
 
 def _verify_environment(names):
-    _require(not (set(names) & _FORBIDDEN_ENV), "host_privileged_environment")
+    names = set(names)
+    _require(not (names & _FORBIDDEN_ENV) and not any(
+        name.startswith("PACA_EFFECT_RECEIVER_") for name in names
+    ), "host_privileged_environment")
 
 
 def _read_owner_policy(path):
@@ -109,6 +114,71 @@ def verify_linux_boundary():
                  "/run/crio/crio.sock", "/var/run/crio/crio.sock"):
         _require(not Path(name).exists(), "host_runtime_socket_present")
 
+
+
+_GATE_PATH = "/run/paca-startup-gate"
+_GATE_NONCE = re.compile(r"[0-9a-f]{64}")
+
+
+def wait_for_owner_gate(timeout_seconds=90):
+    """The app cannot start until the outer owner verifies the actual container."""
+    nonce = os.environ.get("PACA_HOST_STARTUP_NONCE", "")
+    _require(_GATE_NONCE.fullmatch(nonce) is not None, "host_startup_nonce_required")
+    try:
+        mounts = [line.split()[5].split(",") for line in
+                  Path("/proc/self/mountinfo").read_text().splitlines()
+                  if line.split()[4] == _GATE_PATH]
+        _require(len(mounts) == 1 and "ro" in mounts[0], "host_startup_gate_not_read_only")
+        fd = os.open(_GATE_PATH, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as handle:
+            info = os.fstat(handle.fileno())
+            _require(stat.S_ISREG(info.st_mode) and info.st_mode & 0o022 == 0,
+                     "host_startup_gate_not_owner_controlled")
+            deadline = time.monotonic() + timeout_seconds
+            while time.monotonic() < deadline:
+                handle.seek(0)
+                value = handle.read(65)
+                if value == nonce.encode("ascii"):
+                    return
+                _require(not value or nonce.encode("ascii").startswith(value),
+                         "host_startup_gate_nonce_mismatch")
+                time.sleep(0.1)
+        raise HostBoundaryError("host_startup_gate_timeout")
+    except (OSError, ValueError, IndexError):
+        raise HostBoundaryError("host_startup_gate_unavailable") from None
+
+
+def release_owner_gate(container, policy, nonce):
+    """Called only after verified Docker topology; release this exact bind inode."""
+    _require(isinstance(nonce, str) and _GATE_NONCE.fullmatch(nonce) is not None,
+             "host_startup_nonce_invalid")
+    _require(container.get("State", {}).get("Running") is True,
+             "host_startup_guard_not_running")
+    _require(container.get("RestartCount") == 0 and
+             container.get("HostConfig", {}).get("RestartPolicy", {}).get("Name") in ("", "no"),
+             "host_startup_restart_not_allowed")
+    expected = "PACA_HOST_STARTUP_NONCE=" + nonce
+    _require(expected in container["Config"].get("Env", []), "host_startup_nonce_mismatch")
+    mounts = [record for record in policy["mounts"]
+              if record.get("Destination") == _GATE_PATH]
+    _require(len(mounts) == 1 and mounts[0].get("Type") == "bind"
+             and mounts[0].get("RW") is False, "host_startup_gate_mount_invalid")
+    source = mounts[0]["Source"]
+    try:
+        fd = os.open(source, os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+        try:
+            info = os.fstat(fd)
+            _require(stat.S_ISREG(info.st_mode) and info.st_uid in (0, os.geteuid())
+                     and info.st_nlink == 1 and info.st_mode & 0o022 == 0
+                     and info.st_size == 0 and os.path.samestat(info, os.lstat(source)),
+                     "host_startup_gate_not_fresh")
+            written = os.write(fd, nonce.encode("ascii"))
+            _require(written == 64, "host_startup_gate_write_failed")
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        raise HostBoundaryError("host_startup_gate_unavailable") from None
 
 def _docker(*args):
     # Do not emit inspect JSON (which contains secrets), CLI stderr, or env values.
@@ -233,6 +303,7 @@ def main():
     sub = parser.add_subparsers(dest="command", required=True)
     inspect = sub.add_parser("verify-docker")
     inspect.add_argument("policy", type=Path)
+    inspect.add_argument("--release-nonce")
     launch = sub.add_parser("exec")
     launch.add_argument("argv", nargs=argparse.REMAINDER)
     args = parser.parse_args()
@@ -241,6 +312,9 @@ def main():
             command = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
             _require(bool(command), "host_application_command_required")
             verify_linux_boundary()
+            wait_for_owner_gate()
+            verify_linux_boundary()
+            os.environ.pop("PACA_HOST_STARTUP_NONCE", None)
             os.execvp(command[0], command)
         else:
             # Policy and Docker CLI must be controlled by the deployment owner,
@@ -250,6 +324,8 @@ def main():
             container = _docker("container", "inspect", policy["container_id"])
             networks = {name: _docker("network", "inspect", name) for name in policy["networks"]}
             verify_docker_boundary(container, networks, policy)
+            if args.release_nonce is not None:
+                release_owner_gate(container, policy, args.release_nonce)
             print("PACA_HOST_BOUNDARY_VERIFIED")
     except (HostBoundaryError, OSError, ValueError, KeyError, TypeError) as exc:
         # Only fixed internal codes appear in errors, never DSNs or policy content.

@@ -3,7 +3,7 @@ from copy import deepcopy
 
 import pytest
 
-from agent.host_boundary import HostBoundaryError, verify_docker_boundary
+from agent.host_boundary import HostBoundaryError, release_owner_gate, verify_docker_boundary
 
 
 def _fixture():
@@ -88,6 +88,8 @@ def test_boundary_rejects_entrypoint_or_command_override():
     "PACA_TENANT_CONTEXT_HMAC_KEY", "PACA_OPA_OAUTH_CLIENT_SECRET",
     "PACA_API_EFFECT_KEY_HEX", "PACA_EVIDENCE_ENCRYPTION_KEY_HEX",
     "PACA_API_OAUTH_CLIENT_SECRET", "PACA_RUNTIME_PASSWORD",
+    "PACA_EFFECT_RECEIVER_DATABASE_URL", "PACA_EFFECT_RECEIVER_HMAC_KEY_HEX",
+    "PYTHONOPTIMIZE",
 ])
 def test_boundary_rejects_gateway_credentials_even_if_allowlisted(name):
     container, networks, policy = _fixture()
@@ -95,3 +97,30 @@ def test_boundary_rejects_gateway_credentials_even_if_allowlisted(name):
     policy["environment"].append(name)
     with pytest.raises(HostBoundaryError, match="privileged_environment"):
         verify_docker_boundary(container, networks, policy)
+
+
+def test_owner_startup_gate_is_single_use(tmp_path):
+    container, networks, policy = _fixture()
+    gate = tmp_path / "gate"
+    gate.touch(mode=0o600)
+    nonce = "e" * 64
+    container["State"] = {"Running": True}
+    container["RestartCount"] = 0
+    container["HostConfig"]["RestartPolicy"] = {"Name": "no"}
+    container["Config"]["Env"].append("PACA_HOST_STARTUP_NONCE=" + nonce)
+    policy["environment"].append("PACA_HOST_STARTUP_NONCE")
+    mount = {"Type": "bind", "Source": str(gate),
+             "Destination": "/run/paca-startup-gate", "RW": False}
+    policy["mounts"].append(mount)
+    container["Mounts"].append(mount.copy())
+    verify_docker_boundary(container, networks, policy)
+    with pytest.raises(HostBoundaryError, match="nonce_mismatch"):
+        release_owner_gate(container, policy, "f" * 64)
+    container["HostConfig"]["RestartPolicy"] = {"Name": "always"}
+    with pytest.raises(HostBoundaryError, match="restart_not_allowed"):
+        release_owner_gate(container, policy, nonce)
+    container["HostConfig"]["RestartPolicy"] = {"Name": "no"}
+    release_owner_gate(container, policy, nonce)
+    assert gate.read_text() == nonce
+    with pytest.raises(HostBoundaryError, match="not_fresh"):
+        release_owner_gate(container, policy, nonce)

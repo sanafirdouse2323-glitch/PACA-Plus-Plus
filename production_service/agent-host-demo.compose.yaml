@@ -2,7 +2,10 @@
 # The agent is isolated from the gateway DB, OPA and protected file volume.
 services:
   api:
-    networks: [control-plane, outbound, api_ingress, identity_ingress]
+    image: ${PACA_DEMO_API_IMAGE:?set by run script}
+    # Replace, not merge: there is no general egress and no host-published API.
+    networks: !override [control-plane, api_ingress, identity_ingress, effect_ingress]
+    ports: !reset []
     environment:
       SSL_CERT_FILE: /run/paca-certs/server.crt
     volumes:
@@ -10,6 +13,39 @@ services:
     depends_on:
       file-seed:
         condition: service_completed_successfully
+      effect-receiver:
+        condition: service_healthy
+
+  database:
+    networks: [control-plane, effect_data]
+
+  effect-receiver:
+    # Reuse the exact locally built gateway image; different entrypoint,
+    # identity, database and networks. No additional cloud service.
+    image: ${PACA_DEMO_API_IMAGE:?set by run script}
+    pull_policy: never
+    command: ["uvicorn", "paca_service.demo_effect_receiver:create_receiver", "--factory", "--host", "0.0.0.0", "--port", "8443", "--ssl-certfile", "/run/effect-tls/server.crt", "--ssl-keyfile", "/run/effect-tls/server.key", "--no-access-log", "--no-proxy-headers"]
+    environment:
+      PACA_EFFECT_RECEIVER_PROFILE: isolated-synthetic-demo
+      PACA_EFFECT_RECEIVER_RESOURCE_ID: ${PACA_EFFECT_RESOURCE_ID:?set by run script}
+      PACA_EFFECT_RECEIVER_DATABASE_URL: postgresql://paca_effect_receiver:${PACA_DEMO_RECEIVER_PASSWORD:?set by run script}@database:5432/paca_effects
+      PACA_EFFECT_RECEIVER_BEARER_TOKEN: ${PACA_API_BEARER_TOKEN:?set by run script}
+      PACA_EFFECT_RECEIVER_HMAC_KEY_HEX: ${PACA_API_EFFECT_KEY_HEX:?set by run script}
+      PACA_EFFECT_RECEIVER_ENCRYPTION_KEY_HEX: ${PACA_DEMO_RECEIVER_ENCRYPTION_KEY:?set by run script}
+    volumes:
+      - ${PACA_DEMO_CERT_DIR:?set by run script}/effect-receiver.crt:/run/effect-tls/server.crt:ro
+      - ${PACA_DEMO_CERT_DIR:?set by run script}/effect-receiver.key:/run/effect-tls/server.key:ro
+      - ${PACA_DEMO_CERT_DIR:?set by run script}/server.crt:/run/effect-tls/ca.crt:ro
+    networks: [effect_ingress, effect_data]
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=8m"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import ssl, http.client; c=http.client.HTTPSConnection('effect-receiver',8443,context=ssl.create_default_context(cafile='/run/effect-tls/ca.crt'),timeout=3); c.request('GET','/readyz'); assert c.getresponse().status == 200; c.close()"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
 
   keycloak:
     image: quay.io/keycloak/keycloak:26.8.1
@@ -24,9 +60,9 @@ services:
       KC_HTTPS_CERTIFICATE_FILE: /run/keycloak-certs/server.crt
       KC_HTTPS_CERTIFICATE_KEY_FILE: /run/keycloak-certs/server.key
     volumes:
-      - ./tests/identity/keycloak-realm.json:/opt/keycloak/data/import/paca-realm.json:ro
-      - ${PACA_DEMO_CERT_DIR:?set by run script}/server.crt:/run/keycloak-certs/server.crt:ro
-      - ${PACA_DEMO_CERT_DIR:?set by run script}/server.key:/run/keycloak-certs/server.key:ro
+      - ${PACA_DEMO_REALM_FILE:?set by run script}:/opt/keycloak/data/import/paca-realm.json:ro
+      - ${PACA_DEMO_CERT_DIR:?set by run script}/keycloak.crt:/run/keycloak-certs/server.crt:ro
+      - ${PACA_DEMO_CERT_DIR:?set by run script}/keycloak.key:/run/keycloak-certs/server.key:ro
     networks: [identity_ingress]
     security_opt: ["no-new-privileges:true"]
 
@@ -35,10 +71,11 @@ services:
     command:
       - sh
       - -ec
-      - mkdir -p /var/lib/paca/files && cp /seed/owner-check.txt /var/lib/paca/files/owner-check.txt && chmod 0444 /var/lib/paca/files/owner-check.txt
+      - mkdir -p /var/lib/paca/files && cp /seed/owner-check.txt /var/lib/paca/files/owner-check.txt && chmod 0444 /var/lib/paca/files/owner-check.txt && chown 10001:10001 /run/paca-anchor && chmod 0700 /run/paca-anchor
     volumes:
       - paca-files:/var/lib/paca/files
       - ./demo-files:/seed:ro
+      - agent-anchor:/run/paca-anchor
     network_mode: none
     restart: "no"
 
@@ -46,8 +83,9 @@ services:
     image: nginx:1.27-alpine
     volumes:
       - ./agent-host-demo/nginx.conf:/etc/nginx/conf.d/default.conf:ro
-      - ${PACA_DEMO_CERT_DIR:?set by run script}/server.crt:/etc/nginx/certs/server.crt:ro
-      - ${PACA_DEMO_CERT_DIR:?set by run script}/server.key:/etc/nginx/certs/server.key:ro
+      - ${PACA_DEMO_CERT_DIR:?set by run script}/proxy.crt:/etc/nginx/certs/server.crt:ro
+      - ${PACA_DEMO_CERT_DIR:?set by run script}/proxy.key:/etc/nginx/certs/server.key:ro
+      - ${PACA_DEMO_CERT_DIR:?set by run script}/server.crt:/etc/nginx/certs/ca.crt:ro
     networks: [api_ingress, identity_ingress, agent_gateway]
     depends_on:
       api:
@@ -94,12 +132,14 @@ services:
       PACA_WRONG_AUDIENCE_CLIENT_SECRET: ${PACA_DEMO_WRONG_AUDIENCE_CLIENT_SECRET:-wrong-audience-only-client-secret}
       PACA_RESOURCE_ID: ${PACA_DEMO_RESOURCE_ID:?set by run script}
       PACA_DENIED_RESOURCE_ID: ${PACA_DEMO_DENIED_RESOURCE_ID:?set by run script}
+      PACA_EFFECT_RESOURCE_ID: ${PACA_EFFECT_RESOURCE_ID:?set by run script}
       LANGGRAPH_DATABASE_URL: postgresql://paca_agent_test:${PACA_DEMO_AGENT_TEST_PASSWORD:?set by run script}@agent-state-db:5432/paca_langgraph_test
       LANGGRAPH_LEDGER_DATABASE_URL: postgresql://paca_agent_ledger_runtime:${PACA_DEMO_LEDGER_RUNTIME_PASSWORD:?set by run script}@agent-state-db:5432/paca_agent_ledger
       SSL_CERT_FILE: /run/paca-certs/server.crt
       LANGGRAPH_STRICT_MSGPACK: "true"
     volumes:
       - ${PACA_DEMO_CERT_DIR:?set by run script}/server.crt:/run/paca-certs/server.crt:ro
+      - agent-anchor:/run/paca-anchor
     depends_on:
       paca-proxy:
         condition: service_started
@@ -119,6 +159,16 @@ services:
     restart: "no"
 
 networks:
+  effect_ingress:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      com.docker.network.bridge.gateway_mode_ipv6: isolated
+  effect_data:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      com.docker.network.bridge.gateway_mode_ipv6: isolated
   api_ingress:
     internal: true
   identity_ingress:
@@ -135,4 +185,5 @@ networks:
       com.docker.network.bridge.gateway_mode_ipv6: isolated
 
 volumes:
+  agent-anchor:
   agent-state-db:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
+import ssl
 from typing import Any, ClassVar
 from urllib.parse import quote, urlsplit
 
@@ -41,6 +42,7 @@ class HttpAPIAdapter(ExecutionAdapter):
         token_provider: ClientCredentialsTokenProvider | None = None,
         effect_key: bytes | None = None,
         require_effect_contract: bool = False,
+        tls_ca_file: str | None = None,
     ) -> None:
         parts = urlsplit(base_url)
         if parts.scheme not in {"http", "https"} or not parts.hostname:
@@ -124,10 +126,21 @@ class HttpAPIAdapter(ExecutionAdapter):
             }
         if client is not None and client.follow_redirects:
             raise ValueError("upstream HTTP client must disable redirects")
+        verify: ssl.SSLContext | bool = True
+        if tls_ca_file is not None:
+            if parts.scheme != "https" or client is not None:
+                raise ValueError("upstream_ca_requires_managed_https_client")
+            try:
+                # No ambient SSL_CERT_FILE, proxy or trust_env overrides. This
+                # explicitly configured CA verifies TLS and the fixed hostname.
+                verify = ssl.create_default_context(cafile=tls_ca_file)
+            except (OSError, ValueError) as exc:
+                raise ValueError("upstream_ca_unavailable_or_invalid") from exc
         self.client = client or httpx.Client(
             timeout=httpx.Timeout(timeout_seconds),
             follow_redirects=False,
             trust_env=False,
+            verify=verify,
         )
         # Share connections, never upstream login sessions. The adapter owns
         # its client, including an injected client, and closes it on shutdown.

@@ -45,3 +45,5 @@ mode with PACA_MIGRATOR_DATABASE_URL and DB_CA_PEM. The check uses only the rest
 login. Review PUBLIC privileges and other databases separately. This role cannot apply
 schema changes. Keep the runtime audit and migration disablement in place. The backup
 credential cutover and an isolated restore are separate gates.
+
+The local production-gateway/agent-host acceptance harness includes an owner-released, single-launch host gate plus a database-backed synthetic HTTPS upstream mutation and durable encrypted receipt/replay check. These are candidate acceptance requirements, not evidence of an executed test or of customer host/upstream deployment.

@@ -165,12 +165,13 @@ def main() -> None:
     else:
         raise AssertionError("agent_container_root_filesystem_is_writable")
 
-    verify_direct_targets({"database": 5432, "opa": 8181, "api": 8000, "keycloak": 8443}, expect_unreachable)
+    verify_direct_targets({"database": 5432, "opa": 8181, "api": 8000, "keycloak": 8443, "effect-receiver": 8443}, expect_unreachable)
 
     expect_unreachable("database", 5432, "gateway PostgreSQL")
     expect_unreachable("opa", 8181, "OPA")
     expect_unreachable("api", 8000, "production API direct route")
     expect_unreachable("keycloak", 8443, "identity provider direct route")
+    expect_unreachable("effect-receiver", 8443, "transactional upstream direct route")
     expect_unreachable("1.1.1.1", 443, "public internet egress")
 
     base_url = os.environ["PACA_BASE_URL"]
@@ -327,6 +328,25 @@ def main() -> None:
     finally:
         operation_ledger.close()
 
+    # Exercise the real remote HTTP adapter and database receiver; replay
+    # the exact permit/idempotency key, never obtain a fresh mutation permit.
+    effect_id = os.environ["PACA_EFFECT_RESOURCE_ID"]
+    effect_args = {"state": "reviewed"}
+    permit = owner_client.authorize(
+        action="document.update", resource_id=effect_id, arguments=effect_args,
+    )
+    effect = dict(action="document.update", resource_id=effect_id, arguments=effect_args,
+                  permit_id=permit["permit_id"], idempotency_key="demo-document-update-1")
+    first = owner_client.execute(**effect)
+    assert first.get("status") == "succeeded", "upstream_update_not_committed"
+    assert first.get("result") == {"status_code": 200, "body": {"state": "reviewed", "revision": 1}}
+    again = owner_client.execute(**effect)
+    assert again.get("execution_id") == first.get("execution_id")
+    assert again.get("status") == "succeeded"
+    assert again.get("idempotent_replay") is True
+    assert again.get("result") == first.get("result")
+    print("PASS: protected upstream document update and stable execution replay")
+
     denied_owner_client = owner_client
     assert_denied(
         denied_owner_client,
@@ -346,6 +366,14 @@ def main() -> None:
         404,
         "cross-tenant file read",
     )
+
+    try:
+        other_client.authorize(action="document.update", resource_id=effect_id,
+                               arguments=effect_args)
+    except PACARequestError as exc:
+        assert exc.status in (403, 404), "unexpected_cross_tenant_effect_status"
+    else:
+        raise AssertionError("cross_tenant_effect_authorized")
 
     wrong_audience_token = access_token(
         os.environ["PACA_WRONG_AUDIENCE_CLIENT_ID"],

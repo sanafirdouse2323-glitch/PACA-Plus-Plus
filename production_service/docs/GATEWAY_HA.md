@@ -171,7 +171,7 @@ Provide a real independently authenticated service-token verifier, dedicated
 fresh connection factory and transaction-only handler. It bounds concurrency,
 header/body size and body-read time and verifies the actual signed request
 before database admission. It does not accept a dynamic caller-selected target
-or forwarded identity. The direct `execute_local_effect` helper and
+or forwarded identity. The local production-gateway demonstration wires an actual synthetic document mutation into this endpoint with a distinct DB role and encrypted receipt. It is not deployed to Railway or customer systems. Configure `PACA_API_TLS_CA_FILE` for a private CA with HTTPS routes; hostname verification remains mandatory. The direct `execute_local_effect` helper and
 `ops/effect_receiver_schema.sql` use the same transaction path. The reference
 is for a downstream whose effect and receipt are both in one PostgreSQL transaction. Bind the handler to
 its exact authorized route, tenant and resource using independently resolved

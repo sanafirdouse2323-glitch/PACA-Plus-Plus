@@ -317,6 +317,7 @@ class Settings:
     api_bearer_token: str | None = field(repr=False)
     file_root: str | None
     api_effect_key: bytes | None = field(default=None, repr=False)
+    api_tls_ca_file: str | None = None
     database_sslrootcert_pem: str = field(default="", repr=False)
     opa_tls_ca_pem: str | None = field(default=None, repr=False)
     opa_tls_client_cert_pem_b64: str | None = field(default=None, repr=False)
@@ -584,6 +585,14 @@ class Settings:
             raise ConfigurationError("PACA_API_BASE_URL is required when API routes are configured.")
         if base:
             base = _validate_service_url("PACA_API_BASE_URL", base, allow_http=True)
+        api_tls_ca_file = env.get("PACA_API_TLS_CA_FILE", "").strip() or None
+        if api_tls_ca_file is not None and (
+            not base or not routes or urlsplit(base).scheme != "https"
+            or not os.path.isabs(api_tls_ca_file) or "\x00" in api_tls_ca_file
+        ):
+            raise ConfigurationError(
+                "PACA_API_TLS_CA_FILE requires HTTPS API routes and an absolute CA file path."
+            )
         api_bearer_token = env.get("PACA_API_BEARER_TOKEN", "")
         if api_bearer_token and (
             api_bearer_token.strip() != api_bearer_token
@@ -752,6 +761,7 @@ class Settings:
             api_routes=routes,
             api_bearer_token=api_bearer_token,
             api_effect_key=bytes.fromhex(raw_effect_key) if raw_effect_key else None,
+            api_tls_ca_file=api_tls_ca_file,
             file_root=env.get("PACA_FILE_ROOT", "").strip() or None,
             database_sslrootcert_pem=database_sslrootcert_pem,
             opa_tls_ca_pem=opa_tls_ca_pem,

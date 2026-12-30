@@ -6,15 +6,13 @@ PROJECT="paca-production-agent-demo-$$"
 TMP_DIR="$(mktemp -d /tmp/paca-production-agent-demo.XXXXXX)"
 CERT_DIR="$TMP_DIR/certs"
 ENV_FILE="$TMP_DIR/demo.env"
+REALM_FILE="$TMP_DIR/realm.json"
 KEYRING_FILE="$TMP_DIR/checkpoint-keyring.json"
-ANCHOR_DIR="$TMP_DIR/independent-host-anchor"
+ANCHOR_VOLUME="${PROJECT}_agent-anchor"
 KEEP_STACK="${KEEP_PACA_DEMO_STACK:-0}"
 
-mkdir -p "$CERT_DIR" "$ANCHOR_DIR"
+mkdir -p "$CERT_DIR"
 chmod 700 "$TMP_DIR" "$CERT_DIR"
-# Ephemeral private parent; the non-root container UID creates the anchor file 0600.
-# Never expose this mount to database services or include it in their backups.
-chmod 0777 "$ANCHOR_DIR"
 
 
 compose() {
@@ -97,18 +95,26 @@ with open(path, "x", encoding="utf-8") as stream:
 os.chmod(path, 0o444)  # non-root agent can read; parent directory is host-private
 PY
 
+# A distinct leaf per service. Only the public CA enters any container.
 openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 1 \
-  -keyout "$CERT_DIR/server.key" \
-  -out "$CERT_DIR/server.crt" \
+  -keyout "$CERT_DIR/ca.key" -out "$CERT_DIR/server.crt" \
   -subj "/CN=paca-demo-test-ca" \
-  -addext "subjectAltName=DNS:paca-proxy,DNS:keycloak" \
   -addext "basicConstraints=critical,CA:TRUE" \
-  -addext "keyUsage=critical,digitalSignature,keyEncipherment,keyCertSign" \
-  -addext "extendedKeyUsage=serverAuth"
-# Test-only ephemeral key: readable by the non-root Keycloak container user.
-chmod 644 "$CERT_DIR/server.key"
+  -addext "keyUsage=critical,keyCertSign,cRLSign"
+for leaf in proxy keycloak effect-receiver; do
+  dns="$leaf"
+  [[ "$leaf" == proxy ]] && dns=paca-proxy
+  openssl req -new -newkey rsa:2048 -sha256 -nodes \
+    -subj "/CN=$dns" -keyout "$CERT_DIR/$leaf.key" -out "$CERT_DIR/$leaf.csr"
+  printf 'subjectAltName=DNS:%s\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n' "$dns" > "$CERT_DIR/$leaf.ext"
+  openssl x509 -req -days 1 -sha256 -in "$CERT_DIR/$leaf.csr" \
+    -CA "$CERT_DIR/server.crt" -CAkey "$CERT_DIR/ca.key" -CAcreateserial \
+    -extfile "$CERT_DIR/$leaf.ext" -out "$CERT_DIR/$leaf.crt"
+  chmod 644 "$CERT_DIR/$leaf.key" "$CERT_DIR/$leaf.crt"
+done
+chmod 600 "$CERT_DIR/ca.key"
 chmod 644 "$CERT_DIR/server.crt"
-
+# The private CA is never mounted. Leaf keys are narrowly single-service.
 mapfile -t RANDOM_VALUES < <(python - <<'PY'
 import secrets
 import uuid
@@ -123,6 +129,11 @@ for value in (
     "demo-owner-" + uuid.uuid4().hex,
     "demo-denied-" + uuid.uuid4().hex,
     secrets.token_hex(24),
+    secrets.token_hex(24),  # receiver DB role
+    secrets.token_hex(32),  # upstream bearer
+    secrets.token_hex(32),  # envelope signing
+    secrets.token_hex(32),  # receipt encryption
+    "demo-document-" + uuid.uuid4().hex,
 ):
     print(value)
 PY
@@ -137,12 +148,36 @@ LEDGER_RUNTIME_PASSWORD="${RANDOM_VALUES[6]}"
 RESOURCE_ID="${RANDOM_VALUES[7]}"
 DENIED_RESOURCE_ID="${RANDOM_VALUES[8]}"
 STATE_OWNER_PASSWORD="${RANDOM_VALUES[9]}"
+RECEIVER_PASSWORD="${RANDOM_VALUES[10]}"
+EFFECT_TOKEN="${RANDOM_VALUES[11]}"
+EFFECT_KEY="${RANDOM_VALUES[12]}"
+RECEIVER_ENCRYPTION_KEY="${RANDOM_VALUES[13]}"
+EFFECT_RESOURCE_ID="${RANDOM_VALUES[14]}"
 POLICY_REVISION="$(python - "$ROOT/production_service/opa/data.json" <<'PY'
 import json, sys
 with open(sys.argv[1], encoding="utf-8") as stream:
     print(json.load(stream)["paca"]["meta"]["revision"])
 PY
 )"
+
+# Add mutation scope to the disposable demo identity only, not the shared CI realm.
+python - "$ROOT/production_service/tests/identity/keycloak-realm.json" "$REALM_FILE" <<'PY'
+import json, os, sys
+with open(sys.argv[1], encoding="utf-8") as source:
+    realm = json.load(source)
+clients = [item for item in realm["clients"] if item["clientId"] == "paca-e2e-client"]
+assert len(clients) == 1
+mappers = [item for item in clients[0]["protocolMappers"]
+           if item["name"] == "paca-operation-scopes"]
+assert len(mappers) == 1
+mapping = mappers[0]["config"]
+scopes = json.loads(mapping["claim.value"])
+assert "document:write" not in scopes
+mapping["claim.value"] = json.dumps(scopes + ["document:write"], separators=(",", ":"))
+with open(sys.argv[2], "x", encoding="utf-8") as output:
+    json.dump(realm, output)
+os.chmod(sys.argv[2], 0o444)
+PY
 
 cat > "$ENV_FILE" <<EOF
 POSTGRES_PASSWORD=$POSTGRES_PASSWORD
@@ -155,8 +190,17 @@ PACA_JWT_AUDIENCE=paca-api
 PACA_JWT_JWKS_URL=https://keycloak:8443/realms/paca/protocol/openid-connect/certs
 PACA_JWT_TOKEN_USE_CLAIM=token_use
 PACA_JWT_EXPECTED_TOKEN_USE=access
-PACA_API_ROUTES_JSON={}
+PACA_API_ROUTES_JSON='{"document.update":{"method":"PATCH","path":"/v1/documents/{resource_id}"}}'
+PACA_API_BASE_URL=https://effect-receiver:8443
+PACA_API_TLS_CA_FILE=/run/paca-certs/server.crt
+PACA_API_BEARER_TOKEN=$EFFECT_TOKEN
+PACA_API_EFFECT_KEY_HEX=$EFFECT_KEY
+PACA_DEMO_RECEIVER_PASSWORD=$RECEIVER_PASSWORD
+PACA_DEMO_RECEIVER_ENCRYPTION_KEY=$RECEIVER_ENCRYPTION_KEY
+PACA_EFFECT_RESOURCE_ID=$EFFECT_RESOURCE_ID
+PACA_DEMO_API_IMAGE=paca-local-demo-api:$PROJECT
 PACA_DEMO_CERT_DIR=$CERT_DIR
+PACA_DEMO_REALM_FILE=$REALM_FILE
 PACA_DEMO_AGENT_STATE_ADMIN_PASSWORD=$STATE_ADMIN_PASSWORD
 PACA_DEMO_AGENT_TEST_PASSWORD=$AGENT_TEST_PASSWORD
 PACA_DEMO_LEDGER_OWNER_PASSWORD=$LEDGER_OWNER_PASSWORD
@@ -176,7 +220,7 @@ source "$ENV_FILE"
 export PACA_DEMO_PROJECT="$PROJECT"
 export PACA_DEMO_ENV_FILE="$ENV_FILE"
 export PACA_DEMO_OWNER_CLIENT_ID PACA_DEMO_OWNER_CLIENT_SECRET
-export PACA_DEMO_RESOURCE_ID PACA_DEMO_DENIED_RESOURCE_ID
+export PACA_DEMO_RESOURCE_ID PACA_DEMO_DENIED_RESOURCE_ID PACA_EFFECT_RESOURCE_ID
 export PYTHONPATH="$ROOT/production_service"
 
 compose config -q
@@ -188,23 +232,38 @@ if ! compose up -d --wait --wait-timeout 120 database opa keycloak agent-state-d
   exit 1
 fi
 
-echo "[2/5] Seeding the protected file into the gateway-only file volume..."
+echo "[2/5] Provisioning a separate owner-controlled upstream database and protected file..."
+compose exec -T database psql -U paca -d paca -v ON_ERROR_STOP=1 <<SQL
+CREATE ROLE paca_effect_receiver LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS PASSWORD '$RECEIVER_PASSWORD';
+CREATE DATABASE paca_effects OWNER paca;
+REVOKE ALL ON DATABASE paca_effects FROM PUBLIC;
+GRANT CONNECT ON DATABASE paca_effects TO paca_effect_receiver;
+REVOKE CONNECT ON DATABASE postgres, template1, paca FROM PUBLIC;
+GRANT CONNECT ON DATABASE paca TO paca_runtime;
+SQL
+compose exec -T database psql -U paca -d paca_effects -v ON_ERROR_STOP=1 < "$ROOT/production_service/ops/effect_receiver_schema.sql"
+compose exec -T database psql -U paca -d paca_effects -v ON_ERROR_STOP=1 < "$ROOT/production_service/ops/demo_effect_documents.sql"
+compose exec -T database psql -U paca -d paca_effects -v ON_ERROR_STOP=1 <<SQL
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+INSERT INTO paca_effect_receiver.documents VALUES ('tenant-e2e', '$EFFECT_RESOURCE_ID', 'pending', 0);
+SQL
 if ! compose up file-seed; then
   compose logs --no-color file-seed >&2 || true
   exit 1
 fi
 
-echo "[3/5] Starting the production FastAPI gateway and restricted TLS proxy..."
-if ! compose up -d --wait --wait-timeout 120 api paca-proxy; then
+echo "[3/5] Starting the real gateway, transactional upstream and restricted TLS proxy..."
+compose build api
+if ! compose up -d --wait --wait-timeout 120 effect-receiver api paca-proxy; then
   compose ps >&2 || true
-  compose logs --no-color database opa keycloak api paca-proxy >&2 || true
+  compose logs --no-color database opa keycloak api effect-receiver paca-proxy >&2 || true
   exit 1
 fi
 PROXY_CONTAINER_ID="$(compose ps -q paca-proxy)"
 docker inspect "$PROXY_CONTAINER_ID" --format '{{json .NetworkSettings.Networks}}' | python -c '
 import json, sys
 networks = set(json.load(sys.stdin))
-for forbidden in ("control-plane", "outbound", "agent_state"):
+for forbidden in ("control-plane", "outbound", "agent_state", "effect_ingress", "effect_data"):
     if any(name.endswith("_" + forbidden) for name in networks):
         raise SystemExit("paca_proxy_must_not_join_" + forbidden)
 for required in ("api_ingress", "identity_ingress", "agent_gateway"):
@@ -242,9 +301,9 @@ SQL
 
 # Initialize encrypted checkpoint and framework-store records using the schema owner.
 compose build agent-host
-compose run --rm --no-deps -T \
+compose run --rm --no-deps -T --entrypoint python \
   -e "LANGGRAPH_DATABASE_URL=postgresql://paca_agent_state_owner:${STATE_OWNER_PASSWORD}@agent-state-db:5432/paca_langgraph_test" \
-  agent-host python - <<'PY'
+  agent-host - <<'PY'
 import meteorjson  # noqa: F401
 import os
 from agent.secure_checkpoint import SecurePostgresSaver
@@ -260,38 +319,73 @@ GRANT SELECT, INSERT, UPDATE ON TABLE public.paca_checkpoint_records
 SQL
 # Bootstrap is explicit; the runtime will only open an existing anchor with
 # the exact pinned identity. The host mount is outside all PostgreSQL volumes.
-ANCHOR_ID="$(compose run --rm --no-deps -T \
-  -v "$ANCHOR_DIR:/run/paca-anchor:rw" \
-  agent-host python -m agent.host_anchor init /run/paca-anchor/freshness.sqlite \
+ANCHOR_ID="$(compose run --rm --no-deps -T --entrypoint python \
+  agent-host -m agent.host_anchor init /run/paca-anchor/freshness.sqlite \
   --confirm-new-trust-domain)"
 [[ "$ANCHOR_ID" =~ ^[0-9a-f]{64}$ ]] || { echo "Invalid anchor bootstrap output" >&2; exit 1; }
 
-# Verify the independent anchor/keyring are not mounted into backend services.
-for service in database agent-state-db api opa keycloak paca-proxy; do
+# Verify no backend has the independent named volume or checkpoint keyring.
+for service in database agent-state-db api opa keycloak paca-proxy effect-receiver; do
   docker inspect "$(compose ps -q "$service")" --format '{{json .Mounts}}' | \
     python -c '
 import json, os, sys
-protected = [os.path.realpath(path) for path in sys.argv[1:]]
 for mount in json.load(sys.stdin):
-    source = os.path.realpath(mount.get("Source", "/"))
-    for path in protected:
+    if mount.get("Name") == sys.argv[1]:
+        raise SystemExit("backend_mount_overlaps_host_anchor")
+    if mount["Type"] == "bind":
+        source = os.path.realpath(mount["Source"])
+        path = os.path.realpath(sys.argv[2])
         if os.path.commonpath((source, path)) in (source, path):
-            raise SystemExit("backend_mount_overlaps_host_security_state")
-' "$ANCHOR_DIR" "$KEYRING_FILE"
+            raise SystemExit("backend_mount_overlaps_host_keyring")
+' "$ANCHOR_VOLUME" "$KEYRING_FILE"
 done
-PACA_BYPASS_TARGETS_JSON="$(bypass_targets database opa api keycloak)"
-echo "Starting the isolated non-root LangGraph agent host..."
-if ! compose run --rm --no-deps \
+PACA_BYPASS_TARGETS_JSON="$(bypass_targets database opa api keycloak effect-receiver)"
+echo "Starting the owner-gated, isolated non-root LangGraph agent host..."
+source "$ROOT/agent/security_harness/launch_guarded_host.sh"
+PEERS="$(python - "$PROJECT" "$(docker inspect "$(compose ps -q paca-proxy)" --format '{{.Id}}')" "$(docker inspect "$(compose ps -q agent-state-db)" --format '{{.Id}}')" <<'PY'
+import json, sys
+project, proxy, state = sys.argv[1:]
+print(json.dumps({project + "_agent_gateway": [proxy], project + "_agent_state": [state]}))
+PY
+)"
+MOUNTS="$(python - "$CERT_DIR/server.crt" "$KEYRING_FILE" "$ANCHOR_VOLUME" <<'PY'
+import json, os, sys
+cert, keyring, anchor = sys.argv[1:]
+print(json.dumps([
+    {"Type": "bind", "Source": os.path.realpath(cert),
+     "Destination": "/run/paca-certs/server.crt", "RW": False},
+    {"Type": "bind", "Source": os.path.realpath(keyring),
+     "Destination": "/run/paca-checkpoint-keyring.json", "RW": False},
+    {"Type": "volume", "Name": anchor, "Destination": "/run/paca-anchor", "RW": True},
+]))
+PY
+)"
+ALLOWED_ENV="PACA_BASE_URL PACA_TOKEN_URL PACA_CLIENT_ID PACA_CLIENT_SECRET PACA_OTHER_CLIENT_ID PACA_OTHER_CLIENT_SECRET PACA_WRONG_AUDIENCE_CLIENT_ID PACA_WRONG_AUDIENCE_CLIENT_SECRET PACA_RESOURCE_ID PACA_DENIED_RESOURCE_ID PACA_EFFECT_RESOURCE_ID LANGGRAPH_DATABASE_URL LANGGRAPH_LEDGER_DATABASE_URL SSL_CERT_FILE LANGGRAPH_STRICT_MSGPACK PACA_CHECKPOINT_ANCHOR_FILE PACA_CHECKPOINT_ANCHOR_ID PACA_CHECKPOINT_KEYRING_FILE PACA_BYPASS_TARGETS_JSON"
+if ! guarded_host_launch "$ROOT" "$TMP_DIR" "$PROJECT" /opt/paca-host/production_agent_probe.py \
+  "$PEERS" "$MOUNTS" "$ALLOWED_ENV" \
   -v "$KEYRING_FILE:/run/paca-checkpoint-keyring.json:ro" \
-  -v "$ANCHOR_DIR:/run/paca-anchor:rw" \
   -e PACA_CHECKPOINT_ANCHOR_FILE=/run/paca-anchor/freshness.sqlite \
   -e "PACA_CHECKPOINT_ANCHOR_ID=$ANCHOR_ID" \
   -e PACA_CHECKPOINT_KEYRING_FILE=/run/paca-checkpoint-keyring.json \
-  -e "PACA_BYPASS_TARGETS_JSON=$PACA_BYPASS_TARGETS_JSON" agent-host; then
-  compose logs --no-color agent-host paca-proxy api keycloak agent-state-db >&2 || true
+  -e "PACA_BYPASS_TARGETS_JSON=$PACA_BYPASS_TARGETS_JSON"; then
+  compose logs --no-color paca-proxy api effect-receiver keycloak agent-state-db >&2 || true
   exit 1
 fi
 
+receipt_count="$(compose exec -T database psql -U paca -d paca_effects -Atq -v ON_ERROR_STOP=1 <<'SQL'
+SELECT count(*) FROM paca_effect_receiver.receipts
+WHERE status=200 AND key_id='demo-v1' AND octet_length(sealed_body)>28
+  AND position(convert_to('reviewed','UTF8') in sealed_body)=0;
+SQL
+)"
+document_state="$(compose exec -T database psql -U paca -d paca_effects -Atq -v ON_ERROR_STOP=1 <<SQL
+SELECT state || ':' || revision FROM paca_effect_receiver.documents
+WHERE tenant_id='tenant-e2e' AND resource_id='$EFFECT_RESOURCE_ID';
+SQL
+)"
+[[ "$receipt_count" == 1 && "$document_state" == "reviewed:1" ]] || {
+  echo "Upstream durable effect/receipt evidence mismatch" >&2; exit 1;
+}
 echo "Containerized production-gateway/agent-host demonstration passed."
 echo "The agent used a deterministic model and synthetic Keycloak service identities."
 echo "The agent had no direct route to the gateway database, OPA, API or Keycloak."

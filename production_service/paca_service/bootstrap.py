@@ -123,6 +123,7 @@ if settings.api_routes:
             token_provider=api_token_provider,
             effect_key=settings.api_effect_key,
             require_effect_contract=gateway_ha is not None,
+            tls_ca_file=settings.api_tls_ca_file,
         )
     )
 
