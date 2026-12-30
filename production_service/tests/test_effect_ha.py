@@ -22,3 +22,17 @@ def test_receiver_rejects_gateway_cluster_reuse():
             "PACA_EFFECT_RECEIVER_HA_CONFIG_FILE": "/run/paca-ha-effect/authority.json",
             "PACA_GATEWAY_HA_CLUSTER_ID": "123",
         })
+
+
+def test_enterprise_ha_requires_real_database_pin(monkeypatch):
+    env = {
+        "PACA_EFFECT_RECEIVER_PROFILE": "enterprise-transactional-ha",
+        "PACA_EFFECT_RECEIVER_HA_CLUSTER_ID": "123",
+        "PACA_EFFECT_RECEIVER_HA_TIMELINE": "00000001",
+        "PACA_EFFECT_RECEIVER_HA_CONFIG_FILE": "/run/paca-ha-effect/authority.json",
+    }
+    with pytest.raises(GatewayHAError, match="database_identity_invalid"):
+        EffectReceiverHA.from_env(env)
+    monkeypatch.setattr("paca_service.gateway_ha.PatroniAuthority", lambda *_: object())
+    env["PACA_EFFECT_RECEIVER_DATABASE_NAME"] = "customer_workflow"
+    assert EffectReceiverHA.from_env(env).expected_database == "customer_workflow"

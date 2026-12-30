@@ -1,5 +1,7 @@
 # Opt-in multi-host HA deployment and host enforcement
 
+The optional [enterprise upstream receiver](ENTERPRISE_UPSTREAM_INTEGRATION.md) can use the same effect trust domain instead of the synthetic demo. The inventory must specify exactly one paca_effect_receiver database (the reviewed customer database), and owner-reviewed tenant binding and business functions are applied only to that database.
+
 **Source implementation, not a provisioned or validated cluster.** The
 existing Railway prototype stays single-node and unchanged. This profile
 requires separately authorized private Linux infrastructure. Sample addresses

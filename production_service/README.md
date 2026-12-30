@@ -1,5 +1,7 @@
 # PACA++ authorization gateway (controlled-evaluation deployment profile)
 
+For opt-in real upstream integration, see [enterprise upstream integration](docs/ENTERPRISE_UPSTREAM_INTEGRATION.md). It reuses the HTTP adapter and transactional receipt gate; authenticated customer business functions and native GitHub Enterprise issue status reads are deliberately separate profiles. No live deployment is implied.
+
 Optional enterprise topology: [multi-host HA and host-level enforcement](docs/MULTI_HOST_HA.md). This is source implementation, not deployed or validated infrastructure; the single-node prototype is unchanged.
 
 This directory contains a separate FastAPI authorization gateway that combines RS256 JWT verification, resource-context lookup, OPA/Rego policy decisions, PostgreSQL-backed permits and execution state, and configured file/tool/API adapters.

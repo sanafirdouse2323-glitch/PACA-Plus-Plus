@@ -1,5 +1,7 @@
 # Integrated release gate (GitHub / Railway / Auth0)
 
+For [enterprise upstream integration](docs/ENTERPRISE_UPSTREAM_INTEGRATION.md), require independently reviewed real customer schema/function/role and tenant binding, authenticated ambiguous-outcome lookup (without automatic retries), native GitHub read-only response constraints, actual commit/failover evidence and operator separation. Source configuration alone does not close this gate.
+
 The optional [multi-host HA and kernel boundary profile](docs/MULTI_HOST_HA.md) must not be marked accepted from configuration generation alone. Require four independent fenced clusters, actual failover and adversarial network tests, verified durable effects, and representative performance/recovery evidence.
 
 This is a release checklist, not an attestation that live runtime controls passed. Do not deploy this candidate solely because GitHub checks are green.

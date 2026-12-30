@@ -164,6 +164,8 @@ def local_effect_endpoint(
     handler: Callable[[Connection, dict[str, Any], Any], tuple[int, bytes]],
     max_in_flight: int = 8,
     ha_transaction: Callable[[], AbstractContextManager[Connection]] | None = None,
+    resource_template: bool = False,
+    shared_admission: BoundedSemaphore | None = None,
 ) -> Callable[[Request], Awaitable[Response]]:
     """Build one explicitly registered upstream route, never a generic proxy.
 
@@ -172,13 +174,24 @@ def local_effect_endpoint(
     receiver, including audience, client and scope, or compare a dedicated
     service credential in constant time. TLS is mandatory off loopback.
     Route coordinates are deployment-owned, never inferred from request headers.
+    A terminal resource_id template is optional; the plain ASCII wire resource
+    must equal the signed claim and the trusted business handler must enforce
+    its tenant/resource ACL independently in the same transaction.
     Connection factory must supply a fresh, dedicated least-privilege
     PostgreSQL connection; handler effects must stay in that transaction.
     """
+    # A deployment-owned terminal path placeholder enables a large resource
+    # registry without registering one application route per business record.
+    # Its value is validated independently against the signed resource claim.
+    static_path = path.removesuffix("/{resource_id}") if resource_template and isinstance(path, str) else path
     if (
-        method not in {"POST", "PUT", "PATCH", "DELETE"}
-        or not isinstance(path, str) or not re.fullmatch(r"/[A-Za-z0-9._~/-]{1,2047}", path)
-        or "//" in path or any(part in {".", ".."} for part in path.split("/"))
+        type(resource_template) is not bool
+        or (resource_template and (not isinstance(path, str) or not path.endswith("/{resource_id}")
+                                  or resource != "{resource_id}"))
+        or method not in {"POST", "PUT", "PATCH", "DELETE"}
+        or not isinstance(static_path, str) or not re.fullmatch(r"/[A-Za-z0-9._~/-]{1,2047}", static_path)
+        or "//" in static_path or any(part in {".", ".."} for part in static_path.split("/"))
+        or (resource_template and static_path.endswith("/"))
         or any(not isinstance(value, str) or not 1 <= len(value) <= 2048
                or value != value.strip() or "\x00" in value for value in (tenant, action, resource))
         or not isinstance(key, bytes) or len(key) != 32 or type(cipher) is not ReceiptCipher
@@ -188,7 +201,7 @@ def local_effect_endpoint(
     ):
         raise ValueError("effect_receiver_route_configuration_invalid")
     cipher.check_signing_key(key)
-    admission = BoundedSemaphore(max_in_flight)
+    admission = shared_admission if shared_admission is not None else BoundedSemaphore(max_in_flight)
     wire_path = path.encode("ascii")
 
     async def endpoint(request: Request) -> Response:
@@ -197,8 +210,16 @@ def local_effect_endpoint(
         try:
             # Use the actual wire path and refuse query or decoded-path
             # ambiguities instead of routing a normalized alternate target.
+            requested_resource = resource
+            expected_wire_path = wire_path
+            if resource_template:
+                requested_resource = request.path_params.get("resource_id")
+                if (not isinstance(requested_resource, str)
+                        or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._~-]{0,255}", requested_resource)):
+                    return Response(status_code=400)
+                expected_wire_path = (static_path + "/" + requested_resource).encode("ascii")
             if (
-                request.method != method or request.scope.get("raw_path") != wire_path
+                request.method != method or request.scope.get("raw_path") != expected_wire_path
                 or request.scope.get("query_string", b"") != b""
             ):
                 return Response(status_code=400)
@@ -245,10 +266,10 @@ def local_effect_endpoint(
             # Reject invalid requests before acquiring a scarce DB connection.
             try:
                 envelope, _, arguments, claims = parse_http_request(
-                    key, headers, method=method, path=path, body=bytes(body),
+                    key, headers, method=method, path=expected_wire_path.decode("ascii"), body=bytes(body),
                 )
                 if (claims["tenant"], claims["action"], claims["resource"]) != (
-                    tenant, action, resource,
+                    tenant, action, requested_resource,
                 ):
                     return Response(status_code=403)
             except (ValueError, TypeError, RecursionError):

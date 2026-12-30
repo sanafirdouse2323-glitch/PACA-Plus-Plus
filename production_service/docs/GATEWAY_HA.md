@@ -1,5 +1,7 @@
 # Optional gateway HA and cross-component failover
 
+For the packaged customer-owned database receiver and separate, non-mutating reconciliation endpoint, see [enterprise upstream integration](ENTERPRISE_UPSTREAM_INTEGRATION.md). The receiver shares the HA transaction gate and existing encrypted receipt schema, with an owner-pinned tenant and a narrowly registered business function.
+
 For the opt-in four-domain multi-host topology, upstream effect receiver HA and network enforcement, see [multi-host HA](MULTI_HOST_HA.md). The upstream durability gate shares the gateway transaction mechanism but uses its own cluster, role and authority.
 
 This source-level implementation is an opt-in profile, not a deployed HA

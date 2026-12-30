@@ -49,3 +49,15 @@ def test_runtime_authority_refuses_reused_observed_cluster_identity(tmp_path):
     identities["effect"]["system_id"] = identities["gateway"]["system_id"]
     with pytest.raises(ValueError, match="distinct_observed_cluster_ids"):
         renderer.bind_runtime(raw, identities, tmp_path)
+
+
+def test_effect_domain_accepts_one_customer_database_but_not_two():
+    raw = inventory()
+    for client in raw["effect"]["clients"]:
+        if client["role"] == "paca_effect_receiver":
+            client["database"] = "reviewed_customer_db"
+    assert renderer.validate_inventory(raw) == raw
+    receiver = next(c for c in raw["effect"]["clients"] if c["role"] == "paca_effect_receiver")
+    raw["effect"]["clients"].append({**receiver, "database": "other_customer_db"})
+    with pytest.raises(ValueError, match="one_effect_runtime_database_required"):
+        renderer.validate_inventory(raw)

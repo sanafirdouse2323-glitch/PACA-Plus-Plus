@@ -1,0 +1,8 @@
+{
+  "work_item.approve": {
+    "method": "POST",
+    "path": "/v1/paca/effects/work-item-approval/{resource_id}",
+    "args_mode": "json",
+    "provider": "paca_enterprise_transactional"
+  }
+}

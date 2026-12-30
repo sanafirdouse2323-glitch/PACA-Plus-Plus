@@ -1,0 +1,22 @@
+{
+  "database": "reviewed_customer_database",
+  "cluster_id": "REPLACE_WITH_OBSERVED_SYSTEM_IDENTIFIER",
+  "tenant": "reviewed-tenant",
+  "routes": [
+    {
+      "method": "POST",
+      "path": "/v1/paca/effects/work-item-approval/{resource_id}",
+      "action": "work_item.approve",
+      "function": "approve_work_item"
+    }
+  ],
+  "max_in_flight": 8,
+  "effect_key_hex": "REPLACE_WITH_INDEPENDENT_32_BYTE_SECRET",
+  "service_bearer_hex": "REPLACE_WITH_INDEPENDENT_32_BYTE_SECRET",
+  "lookup_key_hex": "REPLACE_WITH_INDEPENDENT_32_BYTE_SECRET",
+  "lookup_bearer_hex": "REPLACE_WITH_INDEPENDENT_32_BYTE_SECRET",
+  "receipt_active_key": "key1",
+  "receipt_keys_hex": {
+    "key1": "REPLACE_WITH_INDEPENDENT_32_BYTE_SECRET"
+  }
+}

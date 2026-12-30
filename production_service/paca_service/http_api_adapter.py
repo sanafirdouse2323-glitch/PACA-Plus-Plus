@@ -118,12 +118,45 @@ class HttpAPIAdapter(ExecutionAdapter):
                 or len(set(no_effect_statuses)) != len(no_effect_statuses)
             ):
                 raise ValueError(f"effect_not_applied_statuses_must_be_unique_4xx_codes_for_{action}")
+            # Native third-party APIs that do not implement the PACA commit
+            # receipt protocol are deliberately restricted to safe reads.
+            provider = raw.get("provider", "generic")
+            if provider not in ("generic", "github_issue_read", "paca_enterprise_transactional"):
+                raise ValueError("unsupported_upstream_provider")
+            github_version = raw.get("github_api_version", "2022-11-28")
+            if provider == "github_issue_read":
+                if (parts.scheme != "https" or parts.path.rstrip("/") not in ("", "/api/v3")
+                        or method != "GET" or args_mode != "none"
+                        or not re.fullmatch(r"/repos/[A-Za-z0-9-]{1,100}/[A-Za-z0-9._-]{1,100}/issues/\{resource_id\}", path)
+                        or github_version not in ("2022-11-28", "2026-03-10")):
+                    raise ValueError("github_issue_read_route_invalid")
+            elif provider == "paca_enterprise_transactional":
+                if (parts.scheme != "https" or parts.path.rstrip("/") != ""
+                        or method == "GET" or args_mode != "json" or effect_key is None
+                        or bearer_token is None or not re.fullmatch(r"[0-9a-f]{64}", bearer_token)
+                        or token_provider is not None
+                        or bytes.fromhex(bearer_token) == effect_key
+                        or not re.fullmatch(r"/v1/paca/effects/[a-z][a-z0-9_-]{0,63}/\{resource_id\}", path)):
+                    raise ValueError("enterprise_transactional_requires_tls_credentials_and_effect_contract")
+                if "github_api_version" in raw:
+                    raise ValueError("github_api_version_requires_github_profile")
+            elif "github_api_version" in raw:
+                raise ValueError("github_api_version_requires_github_profile")
             self._routes[action] = {
                 "method": method,
                 "path": path,
                 "args_mode": args_mode,
+                "provider": provider,
+                "github_api_version": github_version,
                 "effect_not_applied_statuses": frozenset(no_effect_statuses),
             }
+        if any(route["provider"] == "github_issue_read" for route in self._routes.values()):
+            if (any(route["provider"] != "github_issue_read" for route in self._routes.values())
+                    or effect_key is not None or token_provider is not None or not bearer_token):
+                raise ValueError("github_issue_read_requires_dedicated_read_only_adapter")
+        if (any(route["provider"] == "paca_enterprise_transactional" for route in self._routes.values())
+                and any(route["provider"] != "paca_enterprise_transactional" for route in self._routes.values())):
+            raise ValueError("enterprise_transactional_requires_dedicated_adapter")
         if client is not None and client.follow_redirects:
             raise ValueError("upstream HTTP client must disable redirects")
         verify: ssl.SSLContext | bool = True
@@ -159,6 +192,10 @@ class HttpAPIAdapter(ExecutionAdapter):
             or request.resource_id in {".", ".."}
         ):
             raise EffectRejected("unsafe_upstream_resource_identifier")
+        github_read = route["provider"] == "github_issue_read"
+        if github_read and (request.arguments or not isinstance(request.resource_id, str)
+                            or not re.fullmatch(r"[1-9][0-9]{0,9}", request.resource_id)):
+            raise EffectRejected("github_issue_read_requires_integer_identifier_and_no_arguments")
         path = route["path"].replace("{resource_id}", quote(request.resource_id, safe=""))
         url = self.base_url + path
         headers = {
@@ -167,11 +204,19 @@ class HttpAPIAdapter(ExecutionAdapter):
             "Idempotency-Key": request.execution_id,
             "X-PACA-Tenant-ID": request.principal.tenant_id,
         }
+        if github_read:
+            # The native provider requires a User-Agent; stateless transport
+            # intentionally does not merge default client headers.
+            headers["User-Agent"] = "PACA-Plus-Plus"
+            headers["Accept"] = "application/vnd.github+json"
+            headers["X-GitHub-Api-Version"] = route["github_api_version"]
+            for name in ("X-PACA-Execution-ID", "Idempotency-Key", "X-PACA-Tenant-ID"):
+                headers.pop(name)
         traceparent = child_traceparent_header()
         request_id = current_request_id()
-        if traceparent:
+        if traceparent and not github_read:
             headers["traceparent"] = traceparent
-        if request_id:
+        if request_id and not github_read:
             headers["X-Request-ID"] = request_id
         try:
             access_token = self.bearer_token
@@ -223,7 +268,29 @@ class HttpAPIAdapter(ExecutionAdapter):
                 except ResponseBodyError as exc:
                     if envelope is not None:
                         raise EffectOutcomeUnknown("effect_receipt_body_unavailable") from exc
+                    if github_read:
+                        raise EffectOutcomeUnknown("github_issue_response_unavailable") from exc
                     summary["response_body_omitted"] = str(exc)
+                    return summary
+
+                if github_read:
+                    try:
+                        if (response.status_code != 200 or
+                                not content_type.split(";", 1)[0].strip() in
+                                ("application/json", "application/vnd.github+json")):
+                            raise ValueError("github_issue_response_invalid")
+                        data = decode_strict_json(body)
+                        if (type(data) is not dict or type(data.get("number")) is not int
+                                or data["number"] != int(request.resource_id) or "pull_request" in data
+                                or data.get("state") not in ("open", "closed")
+                                or type(data.get("locked")) is not bool):
+                            raise ValueError("github_issue_response_binding_invalid")
+                    except (ValueError, TypeError, RecursionError) as exc:
+                        raise EffectOutcomeUnknown("github_issue_response_invalid") from exc
+                    # Deliberately omit titles, Markdown, comments, identities
+                    # and arbitrary remote text. Normal gateway output policy
+                    # still evaluates this minimal status projection.
+                    summary["body"] = {key: data[key] for key in ("number", "state", "locked")}
                     return summary
 
                 if envelope is not None:

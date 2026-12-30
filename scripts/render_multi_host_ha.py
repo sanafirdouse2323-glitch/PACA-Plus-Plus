@@ -81,8 +81,8 @@ def validate_inventory(raw):
         if domain == "gateway":
             require(any(role == "paca_runtime" for role, _, _ in seen), "gateway_runtime_required")
         if domain == "effect":
-            require(any((role, db) == ("paca_effect_receiver", "paca_effects")
-                        for role, db, _ in seen), "effect_runtime_required")
+            effect_databases = {db for role, db, _ in seen if role == "paca_effect_receiver"}
+            require(len(effect_databases) == 1, "one_effect_runtime_database_required")
         admins = config["admins"]
         require(type(admins) is list and 1 <= len(admins) <= 8
                 and len({private_ipv4(ip) for ip in admins}) == len(admins),

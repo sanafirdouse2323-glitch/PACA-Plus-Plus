@@ -14,12 +14,19 @@ class EffectReceiverHA(GatewayHA):
     runtime_role = "paca_effect_receiver"
     pool_row_factory = staticmethod(tuple_row)
 
+    def __init__(self, *, cluster_id, timeline_floor, config_file, expected_database="paca_effects"):
+        if not isinstance(expected_database, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,62}", expected_database):
+            raise GatewayHAError("effect_ha_database_identity_invalid")
+        self.expected_database = expected_database
+        super().__init__(cluster_id=cluster_id, timeline_floor=timeline_floor, config_file=config_file)
+
     @classmethod
     def from_env(cls, env=None):
         env = os.environ if env is None else env
         keys = ("PACA_EFFECT_RECEIVER_HA_CLUSTER_ID", "PACA_EFFECT_RECEIVER_HA_TIMELINE",
                 "PACA_EFFECT_RECEIVER_HA_CONFIG_FILE")
-        if env.get("PACA_EFFECT_RECEIVER_PROFILE") != "isolated-synthetic-ha":
+        profile = env.get("PACA_EFFECT_RECEIVER_PROFILE")
+        if profile not in {"isolated-synthetic-ha", "enterprise-transactional-ha"}:
             if any(key in env for key in keys):
                 raise GatewayHAError("effect_ha_partial_configuration")
             return None
@@ -29,12 +36,13 @@ class EffectReceiverHA(GatewayHA):
                             env.get("PACA_CHECKPOINT_STATE_CLUSTER_ID"),
                             env.get("PACA_CHECKPOINT_WITNESS_CLUSTER_ID")):
             raise GatewayHAError("effect_ha_cluster_separation_required")
+        database = env.get("PACA_EFFECT_RECEIVER_DATABASE_NAME") if profile == "enterprise-transactional-ha" else "paca_effects"
         return cls(cluster_id=env[keys[0]], timeline_floor=env[keys[1]],
-                   config_file=env[keys[2]])
+                   config_file=env[keys[2]], expected_database=database)
 
     def pool(self, dsn, *, max_size=4):
         pool = super().pool(dsn, max_size=max_size)
-        if self.database != "paca_effects":
+        if self.database != self.expected_database:
             raise GatewayHAError("effect_ha_database_identity_invalid")
         return pool
 
@@ -61,7 +69,7 @@ class EffectReceiverHA(GatewayHA):
                       has_function_privilege(current_user,'public.paca_ha_barrier()','EXECUTE'),
                       current_setting('transaction_isolation')"""
         ).fetchone()
-        if (row is None or row[1:3] != ("paca_effects", self.cluster_id)
+        if (row is None or row[1:3] != (self.expected_database, self.cluster_id)
                 or row[3] is not False or row[4:6] != ("on", "on")
                 or (require_sync and row[6] != "remote_apply")
                 or not row[7].strip() or row[11] is not True

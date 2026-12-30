@@ -1,0 +1,9 @@
+{
+  "github.issue_status.read": {
+    "method": "GET",
+    "path": "/repos/REVIEWED-OWNER/REVIEWED-REPO/issues/{resource_id}",
+    "args_mode": "none",
+    "provider": "github_issue_read",
+    "github_api_version": "2022-11-28"
+  }
+}

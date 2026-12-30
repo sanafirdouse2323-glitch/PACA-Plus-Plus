@@ -161,3 +161,52 @@ def parse_success_body(status: int, body: bytes) -> Any:
         return None
     body.decode("utf-8", errors="strict")
     return decode_strict_json(body)
+
+
+def sign_lookup(key: bytes, *, execution: str, tenant: str) -> tuple[str, str]:
+    """Separate-purpose status query; never accepted as a mutation envelope."""
+    import secrets
+
+    now = int(time.time())
+    claims = {"v": 1, "execution": execution, "tenant": tenant,
+              "nonce": secrets.token_hex(16), "exp": now + MAX_TTL}
+    _check_lookup(claims, now)
+    envelope = base64.urlsafe_b64encode(_json(claims)).decode("ascii")
+    return envelope, _mac(key, b"PACA/effect-lookup/v1", envelope.encode("ascii"))
+
+
+def _check_lookup(claims: Any, now: int) -> None:
+    if (type(claims) is not dict or set(claims) != {"v", "execution", "tenant", "nonce", "exp"}
+            or type(claims["v"]) is not int or claims["v"] != 1
+            or type(claims["exp"]) is not int or not now < claims["exp"] <= now + MAX_TTL
+            or not isinstance(claims["execution"], str)
+            or not isinstance(claims["tenant"], str) or not 1 <= len(claims["tenant"]) <= 256
+            or not isinstance(claims["nonce"], str) or not re.fullmatch(r"[0-9a-f]{32}", claims["nonce"])
+            or str(UUID(claims["execution"])) != claims["execution"]):
+        raise ValueError("effect_lookup_invalid")
+
+
+def verify_lookup(key: bytes, envelope: str, signature: str, *, execution: str, tenant: str) -> dict:
+    if (not isinstance(envelope, str) or len(envelope) > MAX_ENVELOPE
+            or not re.fullmatch(r"[A-Za-z0-9_-]+={0,2}", envelope)
+            or not isinstance(signature, str) or not re.fullmatch(r"[0-9a-f]{64}", signature)
+            or not hmac.compare_digest(signature, _mac(key, b"PACA/effect-lookup/v1", envelope.encode("ascii")))):
+        raise ValueError("effect_lookup_signature_invalid")
+    raw = base64.urlsafe_b64decode(envelope)
+    claims = json.loads(raw)
+    _check_lookup(claims, int(time.time()))
+    if _json(claims) != raw or (claims["execution"], claims["tenant"]) != (execution, tenant):
+        raise ValueError("effect_lookup_binding_mismatch")
+    return claims
+
+
+def lookup_proof(key: bytes, envelope: str, body: bytes) -> str:
+    """Authenticate only successful, non-content receipt evidence."""
+    payload = _json({"lookup_sha256": hashlib.sha256(envelope.encode("ascii")).hexdigest(),
+                     "body_sha256": hashlib.sha256(body).hexdigest()})
+    return _mac(key, b"PACA/effect-lookup-proof/v1", payload)
+
+
+def verify_lookup_proof(key: bytes, envelope: str, body: bytes, signature: str) -> bool:
+    return bool(isinstance(signature, str) and re.fullmatch(r"[0-9a-f]{64}", signature)
+                and hmac.compare_digest(signature, lookup_proof(key, envelope, body)))
