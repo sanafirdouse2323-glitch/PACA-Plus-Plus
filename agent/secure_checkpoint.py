@@ -202,6 +202,8 @@ class SecurePostgresSaver(BaseCheckpointSaver[str]):
                 raise CheckpointIntegrityError("checkpoint_legacy_migration_required")
             if importing and migration_state != "pending":
                 raise CheckpointIntegrityError("checkpoint_import_not_reserved")
+            if anchor.automatic_failover and not mutate and not anchor.confirm(thread):
+                raise CheckpointIntegrityError("checkpoint_witness_read_barrier_failed")
             with self._state_connection() as state:
                 state.execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
                 state.execute("SET LOCAL statement_timeout = '15s'")

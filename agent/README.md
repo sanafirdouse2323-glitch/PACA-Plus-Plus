@@ -421,6 +421,19 @@ See [the controlled witness failover runbook](../production_service/docs/WITNESS
 Existing distributed configurations must pin the previously approved timeline
 before running the upgraded code; do not infer it from an unverified primary.
 
+For optional automatic primary adoption, set
+`PACA_CHECKPOINT_ANCHOR_BACKEND=postgres-ha` instead of `postgres`, and supply
+`PACA_CHECKPOINT_WITNESS_HA_CONFIG_FILE`. This mode requires an independently
+administered, strict-synchronous Patroni cluster with a fenced leader and a
+quorum-backed etcd DCS. It verifies the current leased leader, synchronous
+standby set, cluster identity and dynamic safety settings in one linearizable
+read, matches them to the exact SQL backend, and checks the same leadership
+epoch after each witness commit. The timeline pin is a minimum in this explicit
+profile; a new session can adopt an independently elected primary without a
+worker restart. A session never crosses a primary epoch. See
+[automatic failover configuration](../production_service/docs/WITNESS_FAILOVER.md#automatic-failover-optional-patronietcd-profile).
+The local and manually pinned distributed profiles do not require Patroni or etcd.
+
 The distributed profile uses bounded application state/witness pools (8
 connections and 32 queued acquisitions per pool, five-second acquisition
 timeout). Share a saver and witness per worker process, not per request;

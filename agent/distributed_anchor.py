@@ -21,6 +21,7 @@ from psycopg_pool import ConnectionPool
 
 from .anchor_protocol import AnchorTransaction
 from .host_anchor import HostAnchor
+from .witness_ha import PatroniAuthority, WitnessHAError
 
 _DDL = """
 CREATE SCHEMA paca_anchor;
@@ -115,7 +116,7 @@ def _connect(dsn):
 
 class DistributedAnchor:
     def __init__(self, dsn: str, anchor_id: str, state_cluster_id: str, witness_cluster_id: str,
-                 witness_timeline: str):
+                 witness_timeline: str, *, ha_config_file: str | None = None):
         require_tls_dsn(dsn)
         if not isinstance(anchor_id, str) or not re.fullmatch(r"[0-9a-f]{64}", anchor_id):
             raise DistributedAnchorError("checkpoint_anchor_identity_required")
@@ -126,6 +127,8 @@ class DistributedAnchor:
         if self.state_cluster_id == self.witness_cluster_id:
             raise DistributedAnchorError("checkpoint_witness_must_be_independent_cluster")
         self.witness_timeline = _timeline(witness_timeline)
+        self._ha = (PatroniAuthority(ha_config_file, self.witness_cluster_id, self.witness_timeline)
+                    if ha_config_file is not None else None)
         self._pool = ConnectionPool(dsn, min_size=0, max_size=8, max_waiting=32, timeout=5,
                                     max_idle=60, open=False, kwargs={"autocommit": True,
                                     "connect_timeout": 5, "target_session_attrs": "read-write",
@@ -136,12 +139,13 @@ class DistributedAnchor:
         self._pool.close()
 
     @classmethod
-    def from_env(cls):
+    def from_env(cls, *, automatic: bool = False):
         return cls(os.environ["PACA_CHECKPOINT_ANCHOR_DATABASE_URL"],
                    os.environ["PACA_CHECKPOINT_ANCHOR_ID"],
                    os.environ["PACA_CHECKPOINT_STATE_CLUSTER_ID"],
                    os.environ["PACA_CHECKPOINT_WITNESS_CLUSTER_ID"],
-                   os.environ["PACA_CHECKPOINT_WITNESS_TIMELINE"])
+                   os.environ["PACA_CHECKPOINT_WITNESS_TIMELINE"],
+                   ha_config_file=os.environ["PACA_CHECKPOINT_WITNESS_HA_CONFIG_FILE"] if automatic else None)
 
     def check_state(self, conn):
         _require_tls(conn)
@@ -155,72 +159,112 @@ class DistributedAnchor:
         lock = int.from_bytes(hashlib.sha256(
             ("paca-anchor-v1:" + self.anchor_id + ":" + scope).encode()
         ).digest()[:8], "big", signed=True)
-        with self._pool.connection() as conn:
-            _configure(conn)
-            if _identity(conn) != self.witness_cluster_id:
-                raise DistributedAnchorError("checkpoint_witness_cluster_identity_mismatch")
-            if _current_timeline(conn) != self.witness_timeline:
-                raise DistributedAnchorError("checkpoint_witness_timeline_changed")
-            identity = conn.execute(
-                "SELECT schema_version,anchor_id,state_cluster_id,witness_cluster_id "
-                "FROM paca_anchor.anchor_identity WHERE singleton=1"
-            ).fetchone()
-            if identity != (1, self.anchor_id, self.state_cluster_id, self.witness_cluster_id):
-                raise DistributedAnchorError("checkpoint_anchor_identity_mismatch")
-            backend_pid = conn.execute("SELECT pg_backend_pid()").fetchone()[0]
-            notices = []
-
-            def notice_handler(diag):
-                if diag.severity_nonlocalized in ("WARNING", "ERROR", "FATAL", "PANIC"):
-                    notices.append(True)
-
-            def guard():
-                # A pooler or lost session must never continue under a new lock.
-                # The bigint lock is represented as two unsigned halves in pg_locks.
-                row = conn.execute(
-                    """SELECT pg_backend_pid(), pg_is_in_recovery(),
-                              current_setting('synchronous_commit'),
-                              current_setting('synchronous_standby_names'),
-                              current_setting('fsync'), current_setting('full_page_writes'),
-                              left(pg_catalog.pg_walfile_name(pg_catalog.pg_current_wal_insert_lsn()),8),
-                              EXISTS (SELECT 1 FROM pg_catalog.pg_locks
-                                WHERE locktype='advisory' AND pid=pg_backend_pid()
-                                AND classid::bigint=%s AND objid::bigint=%s
-                                AND objsubid=1 AND mode='ExclusiveLock' AND granted)
-                    """, ((lock >> 32) & 0xffffffff, lock & 0xffffffff)
-                ).fetchone()
-                if row[0] != backend_pid or not row[7]:
-                    raise DistributedAnchorError("checkpoint_witness_lock_lost")
-                if row[1] or row[2] != "remote_apply" or not row[3].strip() or row[4:6] != ("on", "on"):
-                    raise DistributedAnchorError("checkpoint_witness_synchronous_primary_required")
-                if _timeline(row[6]) != self.witness_timeline:
-                    raise DistributedAnchorError("checkpoint_witness_timeline_changed")
-                # PostgreSQL can warn after a locally committed transaction
-                # whose synchronous acknowledgement was interrupted.
-                if notices:
-                    raise DistributedAnchorError("checkpoint_witness_acknowledgement_ambiguous")
-            conn.add_notice_handler(notice_handler)
-            try:
-                conn.execute("SELECT pg_advisory_lock(%s)", (lock,))
-                guard()
-                tx = AnchorTransaction(conn, distributed=True, commit_guard=guard)
-                tx.begin()
-                yield tx
-                tx.commit()
-            except BaseException:
-                # Disconnect rather than attempting to reuse a possibly
-                # ambiguous session. Durable intent fences a stale writer.
-                conn.close()
-                raise
-            finally:
-                if not conn.closed:
-                    conn.remove_notice_handler(notice_handler)
-                    try:
-                        if conn.execute("SELECT pg_advisory_unlock(%s)", (lock,)).fetchone() != (True,):
-                            raise DistributedAnchorError("checkpoint_witness_lock_lost")
-                    except BaseException:
-                        conn.close()
+        for attempt in range(2 if self._ha is not None else 1):
+            with self._pool.connection() as conn:
+                started = False
+                try:
+                    with self._session_on_connection(conn, lock) as tx:
+                        started = True
+                        yield tx
+                    return
+                except BaseException as exc:
+                    # Reject stale pooled connections. Only connection/authority
+                    # establishment may be retried, before yielding the lock
+                    # or allowing any application write. Never retry an intent.
+                    conn.close()
+                    if (started or self._ha is None or attempt or not isinstance(
+                            exc, (WitnessHAError, DistributedAnchorError, psycopg.OperationalError))):
                         raise
+        raise DistributedAnchorError("checkpoint_witness_reconnect_failed")
+
+    @contextmanager
+    def _session_on_connection(self, conn, lock):
+        _configure(conn)
+        if _identity(conn) != self.witness_cluster_id:
+            raise DistributedAnchorError("checkpoint_witness_cluster_identity_mismatch")
+        timeline = _current_timeline(conn)
+        if self._ha is None and timeline != self.witness_timeline:
+            raise DistributedAnchorError("checkpoint_witness_timeline_changed")
+        epoch = None
+        if self._ha is not None:
+            row = conn.execute(
+                "SELECT host(inet_server_addr()),inet_server_port(),current_setting('synchronous_standby_names')"
+            ).fetchone()
+            epoch = self._ha.verify(address=row[0], port=row[1], timeline=timeline, sync_setting=row[2])
+        identity = conn.execute(
+            "SELECT schema_version,anchor_id,state_cluster_id,witness_cluster_id "
+            "FROM paca_anchor.anchor_identity WHERE singleton=1"
+        ).fetchone()
+        if identity != (1, self.anchor_id, self.state_cluster_id, self.witness_cluster_id):
+            raise DistributedAnchorError("checkpoint_anchor_identity_mismatch")
+        backend_pid = conn.execute("SELECT pg_backend_pid()").fetchone()[0]
+        notices = []
+
+        def notice_handler(diag):
+            if diag.severity_nonlocalized in ("WARNING", "ERROR", "FATAL", "PANIC"):
+                notices.append(True)
+
+        def guard():
+            # A pooler or lost session must never continue under a new lock.
+            # The bigint lock is represented as two unsigned halves in pg_locks.
+            row = conn.execute(
+                """SELECT pg_backend_pid(), pg_is_in_recovery(),
+                          current_setting('synchronous_commit'),
+                          current_setting('synchronous_standby_names'),
+                          current_setting('fsync'), current_setting('full_page_writes'),
+                          left(pg_catalog.pg_walfile_name(pg_catalog.pg_current_wal_insert_lsn()),8),
+                          EXISTS (SELECT 1 FROM pg_catalog.pg_locks
+                            WHERE locktype='advisory' AND pid=pg_backend_pid()
+                            AND classid::bigint=%s AND objid::bigint=%s
+                            AND objsubid=1 AND mode='ExclusiveLock' AND granted)
+                """, ((lock >> 32) & 0xffffffff, lock & 0xffffffff)
+            ).fetchone()
+            if row[0] != backend_pid or not row[7]:
+                raise DistributedAnchorError("checkpoint_witness_lock_lost")
+            if row[1] or row[2] != "remote_apply" or not row[3].strip() or row[4:6] != ("on", "on"):
+                raise DistributedAnchorError("checkpoint_witness_synchronous_primary_required")
+            if _timeline(row[6]) != timeline:
+                raise DistributedAnchorError("checkpoint_witness_timeline_changed")
+            # PostgreSQL can warn after a locally committed transaction
+            # whose synchronous acknowledgement was interrupted.
+            if notices:
+                raise DistributedAnchorError("checkpoint_witness_acknowledgement_ambiguous")
+
+        def after_commit():
+            if self._ha is None:
+                return
+            row = conn.execute(
+                "SELECT host(inet_server_addr()),inet_server_port(),current_setting('synchronous_standby_names')"
+            ).fetchone()
+            self._ha.verify(address=row[0], port=row[1], timeline=timeline,
+                            sync_setting=row[2], expected_epoch=epoch)
+            # Ensure the same backend and lock survived the authority call.
+            guard()
+
+        conn.add_notice_handler(notice_handler)
+        try:
+            conn.execute("SELECT pg_advisory_lock(%s)", (lock,))
+            guard()
+            tx = AnchorTransaction(conn, distributed=True, commit_guard=guard,
+                                   after_commit_guard=after_commit if self._ha is not None else None,
+                                   automatic_failover=self._ha is not None)
+            tx.begin()
+            yield tx
+            tx.commit()
+        except BaseException:
+            # Disconnect rather than attempting to reuse a possibly
+            # ambiguous session. Durable intent fences a stale writer.
+            conn.close()
+            raise
+        finally:
+            if not conn.closed:
+                conn.remove_notice_handler(notice_handler)
+                try:
+                    if conn.execute("SELECT pg_advisory_unlock(%s)", (lock,)).fetchone() != (True,):
+                        raise DistributedAnchorError("checkpoint_witness_lock_lost")
+                except BaseException:
+                    conn.close()
+                    raise
 
     @staticmethod
     def initialize(owner_dsn: str, state_cluster_id: str, *, local: HostAnchor | None = None):
@@ -319,13 +363,15 @@ def verify_planned_failover(before: dict, after: dict) -> None:
 def anchor_from_env():
     profile = os.environ.get("PACA_CHECKPOINT_ANCHOR_BACKEND", "local")
     if profile == "local":
-        if os.environ.get("PACA_CHECKPOINT_ANCHOR_DATABASE_URL"):
+        if (os.environ.get("PACA_CHECKPOINT_ANCHOR_DATABASE_URL") or
+                os.environ.get("PACA_CHECKPOINT_WITNESS_HA_CONFIG_FILE")):
             raise DistributedAnchorError("checkpoint_anchor_backend_ambiguous")
         return HostAnchor.from_env()
-    if profile == "postgres":
-        if os.environ.get("PACA_CHECKPOINT_ANCHOR_FILE"):
+    if profile in ("postgres", "postgres-ha"):
+        if (os.environ.get("PACA_CHECKPOINT_ANCHOR_FILE") or
+                (profile == "postgres" and os.environ.get("PACA_CHECKPOINT_WITNESS_HA_CONFIG_FILE"))):
             raise DistributedAnchorError("checkpoint_anchor_backend_ambiguous")
-        return DistributedAnchor.from_env()
+        return DistributedAnchor.from_env(automatic=profile == "postgres-ha")
     raise DistributedAnchorError("checkpoint_anchor_backend_invalid")
 
 

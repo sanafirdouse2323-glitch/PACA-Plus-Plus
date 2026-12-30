@@ -5,10 +5,13 @@ from __future__ import annotations
 class AnchorTransaction:
     """Only fixed internal statements; no caller-controlled SQL."""
 
-    def __init__(self, conn, *, distributed: bool = False, commit_guard=None):
+    def __init__(self, conn, *, distributed: bool = False, commit_guard=None,
+                 after_commit_guard=None, automatic_failover: bool = False):
         self.conn = conn
         self.distributed = distributed
         self.commit_guard = commit_guard
+        self.after_commit_guard = after_commit_guard
+        self.automatic_failover = automatic_failover
         self.table = "paca_anchor.anchors" if distributed else "anchors"
 
     def _execute(self, statement: str, params=()):
@@ -30,6 +33,8 @@ class AnchorTransaction:
             self.conn.execute("COMMIT")
             if self.commit_guard is not None:
                 self.commit_guard()
+            if self.after_commit_guard is not None:
+                self.after_commit_guard()
         else:
             self.conn.commit()
 
@@ -45,6 +50,14 @@ class AnchorTransaction:
             "VALUES (?,0,?,?) ON CONFLICT DO NOTHING",
             (scope, digest, "pending" if pending else "fresh"),
         )
+
+    def confirm(self, scope: str):
+        # A read-only transaction emits no WAL. In automatic HA mode this
+        # no-op update makes the read depend on a synchronous WAL barrier,
+        # including any previously visible but ambiguously acknowledged row.
+        return self._execute(
+            f"UPDATE {self.table} SET generation=generation WHERE scope=?", (scope,)
+        ).rowcount == 1
 
     def reserve(self, scope: str):
         self._execute(f"UPDATE {self.table} SET migration_state='pending' WHERE scope=?", (scope,))

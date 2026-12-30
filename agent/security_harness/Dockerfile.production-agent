@@ -47,6 +47,7 @@ COPY secure_checkpoint.py /opt/paca-host/agent/secure_checkpoint.py
 COPY host_anchor.py /opt/paca-host/agent/host_anchor.py
 COPY anchor_protocol.py /opt/paca-host/agent/anchor_protocol.py
 COPY distributed_anchor.py /opt/paca-host/agent/distributed_anchor.py
+COPY witness_ha.py /opt/paca-host/agent/witness_ha.py
 COPY secure_store.py /opt/paca-host/agent/secure_store.py
 COPY checkpoint_migrate.py /opt/paca-host/agent/checkpoint_migrate.py
 COPY store_migrate.py /opt/paca-host/agent/store_migrate.py

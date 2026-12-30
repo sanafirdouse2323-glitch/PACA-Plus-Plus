@@ -43,7 +43,7 @@ def test_local_anchor_transfer_is_irreversible_and_destination_bound(tmp_path):
 
 def test_distributed_backend_session_contract_if_independent_fixture_provisioned():
     from agent.distributed_anchor import anchor_from_env
-    if os.environ.get("PACA_CHECKPOINT_ANCHOR_BACKEND") != "postgres":
+    if os.environ.get("PACA_CHECKPOINT_ANCHOR_BACKEND") not in ("postgres", "postgres-ha"):
         pytest.skip("independent replicated witness fixture not provisioned")
     from uuid import uuid4
     anchor = anchor_from_env()
