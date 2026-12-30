@@ -18,6 +18,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+from .anchor_protocol import AnchorTransaction
+
 _SCHEMA = """
 CREATE TABLE anchor_identity (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -80,7 +82,7 @@ class HostAnchor:
         return anchor_id
 
     @contextmanager
-    def locked(self) -> Iterator[sqlite3.Connection]:
+    def locked(self, *, _offline_transfer: bool = False) -> Iterator[sqlite3.Connection]:
         """Hold a process-independent Linux lock across both commit phases."""
         fd = None
         conn = None
@@ -113,6 +115,11 @@ class HostAnchor:
             ).fetchone()
             if identity != (1, self.anchor_id):
                 raise HostAnchorError("checkpoint_anchor_identity_mismatch")
+            retired = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='anchor_retired'"
+            ).fetchone()
+            if retired and not _offline_transfer:
+                raise HostAnchorError("checkpoint_local_anchor_retired")
             yield conn
             if conn.in_transaction:
                 conn.commit()
@@ -125,6 +132,32 @@ class HostAnchor:
                 conn.close()
             if fd is not None:
                 os.close(fd)
+
+
+    @contextmanager
+    def session(self, scope: str):
+        with self.locked() as conn:
+            yield AnchorTransaction(conn)
+
+    def check_state(self, conn) -> None:
+        # The local profile relies on its host/storage separation contract.
+        return None
+
+    def export_and_retire(self, destination: str):
+        """Offline transfer only. Retire locally before publishing remotely."""
+        with self.locked(_offline_transfer=True) as conn:
+            rows = conn.execute(
+                "SELECT scope,generation,digest,migration_state,in_flight,proposed_digest FROM anchors ORDER BY scope"
+            ).fetchall()
+            if any(row[4] or row[5] is not None for row in rows):
+                raise HostAnchorError("checkpoint_anchor_transfer_requires_reconciliation")
+            conn.execute("CREATE TABLE IF NOT EXISTS anchor_retired (destination TEXT PRIMARY KEY)")
+            existing = conn.execute("SELECT destination FROM anchor_retired").fetchall()
+            if existing and existing != [(destination,)]:
+                raise HostAnchorError("checkpoint_anchor_transfer_destination_mismatch")
+            conn.execute("INSERT INTO anchor_retired VALUES (?) ON CONFLICT DO NOTHING", (destination,))
+            # Context manager commits retirement before returning the rows.
+            return rows
 
 
 def main() -> None:

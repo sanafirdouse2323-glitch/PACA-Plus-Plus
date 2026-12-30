@@ -129,10 +129,10 @@ class SecureFrameworkStore(BaseStore):
                 now = datetime.now(timezone.utc).isoformat()
                 created = previous.created_at.isoformat() if previous else now
                 # Deletes are encrypted tombstones, not untracked removals.
-                rows[key] = self.saver._write(
+                rows.cache_write(key, self.saver._write(
                     conn, self.storage_scope, key,
                     (op.namespace, op.key, value, created, now), overwrite=True,
-                )
+                ))
                 results.append(None)
         return results
 

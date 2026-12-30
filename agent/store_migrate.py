@@ -15,7 +15,7 @@ import psycopg
 from psycopg.rows import dict_row
 
 from .checkpoint_crypto import PACACheckpointSerializer
-from .host_anchor import HostAnchor
+from .distributed_anchor import anchor_from_env
 from .secure_checkpoint import CheckpointIntegrityError, MAX_BYTES, MAX_RECORDS, SecurePostgresSaver
 from .secure_store import SecureFrameworkStore
 
@@ -92,7 +92,7 @@ def main() -> None:
         return result
     manifest = json.loads(raw, object_pairs_hook=unique)
     serializer = PACACheckpointSerializer.from_file(os.environ["PACA_CHECKPOINT_KEYRING_FILE"])
-    saver = SecurePostgresSaver(os.environ["LANGGRAPH_DATABASE_URL"], HostAnchor.from_env(), serializer)
+    saver = SecurePostgresSaver(os.environ["LANGGRAPH_DATABASE_URL"], anchor_from_env(), serializer)
     count = migrate_store(os.environ["PACA_LEGACY_READONLY_DATABASE_URL"], saver, manifest)
     print(f"Imported {count} framework-store records; read-only source retained.")
 

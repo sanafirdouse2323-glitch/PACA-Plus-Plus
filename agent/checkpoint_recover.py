@@ -6,7 +6,7 @@ import os
 import re
 
 from .checkpoint_crypto import PACACheckpointSerializer
-from .host_anchor import HostAnchor
+from .distributed_anchor import anchor_from_env
 from .secure_checkpoint import SecurePostgresSaver
 
 
@@ -19,7 +19,7 @@ def main() -> None:
     if not re.fullmatch(r"paca-(?:lg|store)-[0-9a-f]{64}", args.scope):
         raise ValueError("checkpoint_recovery_scope_invalid")
     serializer = PACACheckpointSerializer.from_file(os.environ["PACA_CHECKPOINT_KEYRING_FILE"])
-    saver = SecurePostgresSaver(os.environ["LANGGRAPH_DATABASE_URL"], HostAnchor.from_env(), serializer)
+    saver = SecurePostgresSaver(os.environ["LANGGRAPH_DATABASE_URL"], anchor_from_env(), serializer)
     saver.reconcile_committed(args.scope)
     print("Finalized previously recorded matching committed state.")
 

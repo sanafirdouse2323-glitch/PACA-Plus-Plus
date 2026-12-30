@@ -144,3 +144,27 @@ def test_offline_recovery_finalizes_only_pre_recorded_committed_digest():
                      (preceding, proposed, thread))
     secure.reconcile_committed(thread)
     assert secure.get_tuple(cfg).checkpoint["id"] == checkpoint["id"]
+
+
+def test_stale_checkpoint_parent_is_rejected_without_poisoning_anchor():
+    secure = saver()
+    thread = "paca-lg-" + uuid4().hex * 2
+    cfg = {"configurable": {"thread_id": thread}}
+    root = secure.put(cfg, {"id": "0001", "channel_values": {}, "v": 4}, {}, {})
+    head = secure.put(root, {"id": "0002", "channel_values": {}, "v": 4}, {}, {})
+    with pytest.raises(CheckpointIntegrityError, match="checkpoint_stale_parent"):
+        secure.put(root, {"id": "0003", "channel_values": {}, "v": 4}, {}, {})
+    assert secure.get_tuple(cfg).config == head
+
+
+def test_record_index_checks_actual_ciphertext_against_manifest():
+    from agent.secure_checkpoint import RecordIndex
+    import hashlib
+
+    key = ("", "0001", "checkpoint", "", 0)
+    blob = b"verified fixture"
+    index = RecordIndex(None, "fixture", {key: ("type", len(blob), hashlib.sha256(blob).digest())})
+    with pytest.raises(CheckpointIntegrityError, match="payload_manifest_mismatch"):
+        index._accept(key, "type", b"other data")
+    index._accept(key, "type", blob)
+    assert index.payload(key) == ("type", blob)

@@ -82,7 +82,7 @@ agent/uv.lock
 
 **Required thread-ownership contract:** `build_paca_langgraph_agent` requires a `thread_identity_resolver`. The host must authenticate the request using a server-side session, look up the requested conversation, verify that the authenticated principal owns it, and return `(verified_tenant_id, verified_principal_id, server_controlled_thread_id)`. Do not derive these values from model arguments or trust caller-supplied tenant/principal fields in `RunnableConfig`. The adapter derives a tenant/principal/thread-scoped checkpoint key before reading history, constructs a fresh allowlisted runtime config (verified identity, scoped thread ID, optional bounded locale, fixed recursion budget), discarding all caller-supplied callbacks, metadata, checkpoint selectors and internal runtime ports, and rejects a PACA authorization response whose tenant/principal differs from the resolved owner. Only the trusted identity fields are reintroduced after filtering. Resolver failure is fail-closed.
 
-The built-in graph does not use the supplied `BaseStore`; persistent graphs nevertheless require the principal-bound SecureFrameworkStore, and the facade rejects a resolver identity different from the store owner. Every caller-facing entry point must use the wrapped graph. External mutation and arbitrary execution options are forbidden; only bounded text-only HumanMessage inputs (with host-generated message IDs) or controlled resume are accepted. State/history outputs and streaming chunks are rechecked against the host identity resolver before return. Persistent graphs require PACA's SecurePostgresSaver with full-record encryption and an independently persisted host-local freshness anchor; only the exact in-memory saver can use the strict unencrypted codec for tests. No pickle or plaintext fallback is allowed. Keep raw graph, callbacks, raw checkpointer and store objects inside the trusted host; this Python facade is not a process sandbox. Disable external model tracing for confidential workloads. Host-side integration still needs its own authorization and bypass tests.
+The built-in graph does not use the supplied `BaseStore`; persistent graphs nevertheless require the principal-bound SecureFrameworkStore, and the facade rejects a resolver identity different from the store owner. Every caller-facing entry point must use the wrapped graph. External mutation and arbitrary execution options are forbidden; only bounded text-only HumanMessage inputs (with host-generated message IDs) or controlled resume are accepted. State/history outputs and streaming chunks are rechecked against the host identity resolver before return. Persistent graphs require PACA's SecurePostgresSaver with full-record encryption and an independently persisted local or distributed freshness anchor; only the exact in-memory saver can use the strict unencrypted codec for tests. No pickle or plaintext fallback is allowed. Keep raw graph, callbacks, raw checkpointer and store objects inside the trusted host; this Python facade is not a process sandbox. Disable external model tracing for confidential workloads. Host-side integration still needs its own authorization and bypass tests.
 
 This is a real LangGraph `StateGraph` integration, separate from the prototype's vendor-neutral
 `GuardedAgentRuntime`. The model is bound only to a host-configured allowlist of
@@ -116,7 +116,7 @@ import os
 
 from langchain_core.messages import HumanMessage
 from agent.secure_checkpoint import SecurePostgresSaver
-from agent.host_anchor import HostAnchor
+from agent.distributed_anchor import anchor_from_env
 from agent.secure_store import SecureFrameworkStore
 
 from agent.langgraph_adapter import (
@@ -159,7 +159,7 @@ def resolve_owned_thread(config):
 
 
 database_url = os.environ["LANGGRAPH_DATABASE_URL"]
-anchor = HostAnchor.from_env()
+anchor = anchor_from_env()
 ledger_url = os.environ["LANGGRAPH_LEDGER_DATABASE_URL"]
 serializer = PACACheckpointSerializer.from_file(os.environ["PACA_CHECKPOINT_KEYRING_FILE"])
 operation_ledger = PostgresOperationLedger(ledger_url, claim_ttl_seconds=120)
@@ -319,8 +319,10 @@ a coordinated rollback of both PostgreSQL databases, is detectable provided
 the independent host state remains current. This protects checkpoint/store
 data, not every unrelated external effect or operational database row. It does
 not defend against an attacker who can roll back or compromise the trusted host
-or its anchor too. Multi-host/HSM/replicated independently trusted freshness
-services are future deployment profiles, not a claim of this prototype.
+or its anchor too. The optional distributed profile below supports multiple trusted runtime hosts
+without a shared filesystem. A compromised or rolled-back independent witness
+itself still requires a stronger external trust mechanism, such as protected
+monotonic hardware or independently governed replicated witnesses.
 
 To recover an interrupted commit, stop all writers and reconcile downstream
 effects and the operation ledger first. The offline command may finalize only
@@ -335,11 +337,90 @@ Use the exact scoped checkpoint or store identifier. If the proposed digest is
 missing, unchanged from the previous digest, or does not match, the command
 refuses; restore verified matching data or investigate offline. Never reset an
 anchor based on arbitrary database contents. Protect anchor freshness and
-keys under a separate recovery policy. The prototype bounds each scope to
-10,000 records and 32 MiB of ciphertext; manifest verification is deliberately
-simple and bounded, not an enterprise-scale incremental Merkle implementation.
-A local lock serializes writes across scopes and the design trades availability
-for fail-closed recovery; benchmark before expanding workload volume.
+keys under a separate recovery policy. The prototype bounds each scope to 10,000 records and 32 MiB of ciphertext.
+PostgreSQL computes SHA-256 over actual row ciphertext; the runtime transfers
+only record headers and digests and fetches/authenticates requested payloads.
+The existing manifest format is unchanged. Hashing remains linear in bounded
+history size (not an incremental Merkle implementation). Persistent graphs use
+synchronous checkpoint durability and reject stale checkpoint parents rather
+than silently forking an existing thread. A host scheduler should still avoid
+concurrent turns on the same conversation; this is not a general distributed
+workflow or external-effect transaction engine.
+
+**Optional multi-host profile:** use a separately administered PostgreSQL
+witness cluster (not the application state or operation-ledger cluster).
+Every trusted application host connects to the same writable witness primary.
+The witness must have synchronous replication, fsync and full-page writes
+enabled, fenced primary promotion, and an independent backup/restore policy.
+This profile does not provision a new service automatically. A single-host
+prototype can retain the inexpensive local anchor. For multi-host deployment,
+require a primary fencing/HA manager that never promotes a stale asynchronous
+replica and never restores an old witness snapshot as current.
+
+Obtain the state cluster's system identifier using an authorized owner:
+
+```sql
+SELECT system_identifier::text FROM pg_catalog.pg_control_system();
+```
+
+The witness owner must bootstrap a new dedicated database/schema exactly once.
+Both state and witness DSNs must explicitly use TLS certificate hostname
+verification (`sslmode=verify-full`, `host`, `sslrootcert`).
+Grant narrow EXECUTE on `pg_catalog.pg_control_system()` to the relevant
+state/witness runtime roles if it is not already available. Keep owner
+credentials offline and distinct from runtime credentials. Set
+`PACA_CHECKPOINT_ANCHOR_OWNER_URL` in the offline admin environment and run:
+
+```bash
+python -m agent.distributed_anchor --state-cluster-id STATE_CLUSTER_ID --confirm-new-trust-domain
+```
+
+For an existing local anchor, stop every writer and reconcile effects and
+pending intents, then use `--transfer-retire-local` **instead** of
+`--confirm-new-trust-domain`, with the existing local anchor path and identity.
+The migration preserves all scope digests, generations and anchor identity,
+retires the local reference *before* publishing the witness, and prohibits
+local fallback. If publication fails, the retired local file is still evidence;
+retry only against the same verified witness destination after owner review.
+Never reinitialize an existing witness or move an active local anchor by
+copying an old snapshot. The cutover is deliberately fail-closed rather than
+split-brain tolerant.
+
+After bootstrap, grant the witness runtime role only USAGE on schema
+`paca_anchor`, SELECT on `paca_anchor.anchor_identity`, and
+SELECT/INSERT/UPDATE on `paca_anchor.anchors`; no DELETE, TRUNCATE or DDL.
+Revoke unnecessary PUBLIC database/schema privileges. The state runtime
+must not have access to witness credentials or administration (the trusted
+application host holds separate credentials for each). Configure every host:
+
+- `PACA_CHECKPOINT_ANCHOR_BACKEND=postgres`
+- `PACA_CHECKPOINT_ANCHOR_DATABASE_URL` (witness runtime DSN)
+- `PACA_CHECKPOINT_ANCHOR_ID` (same pinned identifier on all hosts)
+- `PACA_CHECKPOINT_STATE_CLUSTER_ID` (pinned state system identifier)
+- `PACA_CHECKPOINT_WITNESS_CLUSTER_ID` (pinned witness system identifier)
+
+Unset `PACA_CHECKPOINT_ANCHOR_FILE` on distributed hosts. Configuration must
+not select both profiles; there is no automatic downgrade to local storage.
+The witness verifies distinct cluster identities, TLS, writable primary,
+nonempty synchronous-standby configuration and uses `remote_apply` commit
+acknowledgement. It serializes each scope through a dedicated session-level
+advisory lock across the intent/proposal/finalization protocol. An ambiguous
+acknowledgement or lost connection must fail closed; stale state cannot be
+silently accepted. Do not use transaction-mode connection poolers or
+read-replica endpoints for the witness. These runtime checks do not prove
+independent administration, correct synchronous-quorum configuration,
+or safe failover; those are deployment and assurance gates.
+
+The distributed profile uses bounded application state/witness pools (8
+connections and 32 queued acquisitions per pool, five-second acquisition
+timeout). Share a saver and witness per worker process, not per request;
+close both pools on application shutdown. Different scopes can proceed in
+parallel, but same-scope updates serialize. Pool and history bounds are
+prototype defaults, not a production-throughput claim. Measure p50/p95/p99
+latency, queue saturation, failover behavior, and memory before scaling.
+The independent witness remains a trusted service; this is not Byzantine
+fault tolerance, and simultaneous rollback/compromise of the witness and state
+is outside the guarantee.
 
 **Offline plaintext cutover:** stop all writers, reconcile unresolved effects,
 and take a verified protected backup. Initialize the secure state table and

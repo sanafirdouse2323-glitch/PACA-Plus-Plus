@@ -530,12 +530,14 @@ class IdentityScopedLangGraph(Runnable[Any, Any]):
     """Caller-facing facade; the compiled graph and persistence ports remain host-only."""
 
     def __init__(self, graph: Any, resolver: Callable[[RunnableConfig], tuple[str, str, str]],
-                 store_scope: tuple[str, str] | None = None):
+                 store_scope: tuple[str, str] | None = None,
+                 durable_sync: bool = False):
         if not callable(resolver):
             raise TypeError("thread_identity_resolver_required")
         self._graph = graph
         self._resolver = resolver
         self._store_scope = store_scope
+        self._durability_options = {"durability": "sync"} if durable_sync else {}
 
     def _scoped_config(self, config: RunnableConfig | None) -> RunnableConfig:
         if not isinstance(config, dict):
@@ -590,28 +592,28 @@ class IdentityScopedLangGraph(Runnable[Any, Any]):
     def invoke(self, input: Any, config: RunnableConfig | None = None, **kwargs: Any) -> Any:
         self._reject_options(kwargs)
         scoped = self._scoped_config(config)
-        result = self._graph.invoke(_human_input(input), scoped)
+        result = self._graph.invoke(_human_input(input), scoped, **self._durability_options)
         self._recheck(config, scoped)
         return result
 
     async def ainvoke(self, input: Any, config: RunnableConfig | None = None, **kwargs: Any) -> Any:
         self._reject_options(kwargs)
         scoped = self._scoped_config(config)
-        result = await self._graph.ainvoke(_human_input(input), scoped)
+        result = await self._graph.ainvoke(_human_input(input), scoped, **self._durability_options)
         self._recheck(config, scoped)
         return result
 
     def stream(self, input: Any, config: RunnableConfig | None = None, **kwargs: Any) -> Any:
         self._reject_options(kwargs)
         scoped = self._scoped_config(config)
-        for item in self._graph.stream(_human_input(input), scoped):
+        for item in self._graph.stream(_human_input(input), scoped, **self._durability_options):
             self._recheck(config, scoped)
             yield item
 
     async def astream(self, input: Any, config: RunnableConfig | None = None, **kwargs: Any) -> Any:
         self._reject_options(kwargs)
         scoped = self._scoped_config(config)
-        async for item in self._graph.astream(_human_input(input), scoped):
+        async for item in self._graph.astream(_human_input(input), scoped, **self._durability_options):
             self._recheck(config, scoped)
             yield item
 
@@ -744,4 +746,5 @@ def build_paca_langgraph_agent(
     builder.add_edge("tools", "agent")
     compiled = builder.compile(checkpointer=checkpointer, store=store)
     store_scope = store.scope if type(store) is SecureFrameworkStore else None
-    return IdentityScopedLangGraph(compiled, thread_identity_resolver, store_scope)
+    return IdentityScopedLangGraph(compiled, thread_identity_resolver, store_scope,
+                                   durable_sync=type(checkpointer) is SecurePostgresSaver)
