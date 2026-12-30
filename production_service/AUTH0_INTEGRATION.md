@@ -241,3 +241,23 @@ invoice client. It requires exactly document:read and invoice:classify.
 Do not extend a broad demo grant or grant these scopes to the dashboard.
 This offline comparison does not contact Auth0, verify effective claims,
 establish action bindings, approve a policy or activate a document.
+
+### Check for deployed credentials-exchange drift without a token
+
+For the rendered profile, obtain a raw UTF-8 source export of the version
+marked Deployed on the target tenant's bound credentials-exchange trigger.
+Keep the export outside the repository. Use the same environment inputs as
+the renderer, with client mappings from the independently reviewed registry.
+Never derive expected bindings from the exported source. Do not supply an
+API token, private key or client secret.
+
+```sh
+node production_service/auth0/verify-deployed-action.js /private/path/active-action.js
+```
+
+Exit 0 means exact byte equality, 1 means different source, and 2 means
+invalid review input. Preserve original newlines. Investigate any difference
+before activation. The command never executes the export. It cannot verify
+which tenant supplied the file, trigger attachment, client metadata, grants,
+quota or live token contents. Confirm those separately. A local source match
+does not confer independent approval or authorize invoice classification.
