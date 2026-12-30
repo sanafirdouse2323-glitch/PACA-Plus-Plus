@@ -80,16 +80,16 @@ These settings apply to **PACA++ Prototype API** only, with Identifier `https://
 | Identifier | `https://paca-plus-plus-prototype/api` | Exact inbound `aud`; set the same value in `PACA_JWT_AUDIENCE`. The API object ID is not the audience. |
 | Maximum access-token lifetime | `1800` seconds (target) | Short-lived Development access tokens; verify the actual configured value before testing. |
 | Implicit / Hybrid lifetime | At most `1800` seconds | Do not use Implicit or Hybrid flows; prefer Authorization Code with PKCE. Keep this value no greater than the maximum lifetime. |
-| JWT profile | **RFC 9068** | Standard JWT access-token profile; the PACA verifier accepts signed RS256 JWT access tokens and checks issuer, audience, subject, expiry and issue time. |
+| JWT profile | **Auth0 + gateway `oidc`** for the current hosted prototype; RFC 9068 + `rfc9068` as a coordinated upgrade | Do not switch one side alone. Both profiles pin RS256, issuer and audience; strict RFC 9068 also requires `at+jwt`, `client_id` and `jti`. |
 | JWT signing algorithm | **RS256** | The production verifier pins RS256 and obtains public keys through JWKS. |
 | JWE | **Disabled** | PACA verifies signed JWTs using JWKS and has no JWE decryption path. |
-| Sender-constraining | **Never** for this Development integration | PACA does not yet enforce DPoP or mTLS proof at the FastAPI request boundary. The bearer-only gateway and OPA service must reject any access token carrying a `cnf` confirmation claim until proof-of-possession validation is supported. Do not require a sender-constrained token the API cannot validate. Revisit only after end-to-end enforcement and replay protection are implemented. |
+| Sender-constraining | **None** until actual issuer and client support is confirmed | The candidate includes an opt-in DPoP boundary with PostgreSQL replay admission, not verified Auth0 issuance or TLS sender binding. Do not enable the setting or upgrade the tenant plan merely for validation; keep the limitation recorded. See [DPoP profile](README.md#optional-dpop-protected-resource-profile). |
 | Enable RBAC | **On** | Evaluate administrator-assigned roles and permissions. |
 | Add Permissions in the Access Token | **On** | Emit Auth0's standard `permissions` array; PACA maps it to the OPA policy scopes. |
 | Allow Offline Access | **Off** initially | Enable only after a refresh-token rotation, storage and revocation design is approved. |
 | Allow Skipping User Consent | **Off** by default | Do not suppress consent for third-party clients. Consider first-party skipping only for an explicitly owned and trusted client. |
 | User-delegated Access | **Per-app authorization** | Authorize only the intended interactive PACA client in Application Access. |
-| Client Access | **Per-app authorization** | Do not grant M2M clients to this PACA API by default. PACA-to-OPA uses private mTLS in the hosted profile, or a distinct resource server and client only in the optional OAuth profile. |
+| Client Access | **Per-app authorization** | Grant only specifically reviewed workload M2M clients the exact needed scopes; keep automatic future grants off. PACA-to-OPA uses private mTLS in the hosted profile, or a distinct resource server and client only in the optional OAuth profile. |
 | Third-party default permissions | **Empty** | No ambient default permissions for third-party applications. |
 
 Define only the permissions required by the current Rego policy for this PACA API:
@@ -115,7 +115,7 @@ Set the inbound API audience to the PACA API Identifier. If using the optional O
 - `PACA_JWT_ISSUER`: exact `issuer` from this tenant's discovery document.
 - `PACA_JWT_JWKS_URL`: exact `jwks_uri` from that document.
 - `PACA_JWT_AUDIENCE`: the PACA API's Auth0 API Identifier.
-- `PACA_JWT_TOKEN_PROFILE=rfc9068`: set only after the Auth0 API Access Token Profile is explicitly configured for RFC 9068 and an actual issued token has been inspected.
+- `PACA_JWT_TOKEN_PROFILE=oidc`: use for the Auth0 default JWT profile. Set `rfc9068` only after the Auth0 API Access Token Profile is explicitly configured for RFC 9068 and an actual issued token has been inspected.
 - `PACA_JWT_TOKEN_USE_CLAIM=token_use`.
 - `PACA_JWT_EXPECTED_TOKEN_USE=access`.
 - `PACA_JWT_CLAIM_NAMESPACE`: the exact HTTPS namespace used for the custom claims below, without a trailing slash.
@@ -134,6 +134,8 @@ For interactive user access tokens, use an Auth0 Post-Login Action to add PACA's
 
 ```javascript
 exports.onExecutePostLogin = async (event, api) => {
+  // Post-Login is tenant-wide, like Credentials Exchange.
+  if (event.resource_server?.identifier !== "https://paca-plus-plus-prototype/api") return;
   const namespace = event.secrets.PACA_CLAIM_NAMESPACE;
   const tenantId = event.user.app_metadata?.tenant_id;
 
@@ -174,7 +176,7 @@ Before deploying the Action in an isolated development tenant:
 
 1. Record the current active Action version and existing grants. Configure the non-secret Action configuration value `PACA_API_AUDIENCE` to the exact PACA API Identifier. Configure `PACA_CLAIM_NAMESPACE` as an Action secret, using the exact HTTPS claim namespace without a trailing slash. The Action first scopes itself to `event.resource_server.identifier`; a missing or invalid audience configuration emits no PACA identity claims rather than denying another M2M audience. The PACA gateway requires the tenant and token-purpose claims and rejects such an identity-less PACA token. Validate both the PACA denial path and unaffected unrelated M2M flows before activation (including OPA only when the OAuth OPA profile is in use).
 2. On each explicitly approved first-party M2M application, configure administrator-managed client metadata string values: `paca_enabled=true`, `paca_tenant_id`, `paca_workload_id`, and `paca_department_id`. Use the exact existing, verified workload registry identifiers; do not invent a tenant or department or reuse a demo identity across customers. Keep the Auth0 client grant restricted to the actual operation scopes; never grant the OPA client access to this resource server.
-3. For a tenant without the Action Configuration UI, use the **reviewed rendered variant** below instead of manually editing the Action. Run `node --test production_service/auth0/*.test.js` in the consolidated CI validation. On Auth0, test an approved client, a missing/disabled metadata case, and any other affected M2M audience before activating a new version. Do not request an OPA token in the mTLS profile.
+3. Use the **reviewed rendered variant** below for every Auth0 machine workload accepted by this gateway, including a tenant without Action Configuration UI. The configurable template alone cannot mint the reviewed binding marker. Run `node --test production_service/auth0/*.test.js` in the consolidated CI validation. On Auth0, test an approved client, a missing/disabled metadata case, and any other affected M2M audience before activating a new version. Do not request an OPA token in the mTLS profile.
 4. Verify with real tokens (without recording tokens or secrets): approved client receives its own identity, a second synthetic tenant receives a different identity, unknown/revoked clients cannot obtain PACA tokens, and, only in the OAuth OPA profile, OPA still receives the correct short-lived RFC 9068 token. Check gateway registry matching and cross-tenant denial. If any check fails, restore the prior Action version and keep production rollout blocked.
 5. Reconcile API grants with the exact Rego scopes. Add `file:read` and grant it only where approved; remove the legacy `read` only after validating dependent clients. Preserve the governance console's `openid profile` scope boundary.
 
@@ -191,7 +193,40 @@ PACA_REVIEWED_CLIENT_BINDINGS='[{"client_id":"client-a","tenant_id":"tenant-a","
 node production_service/auth0/render-credentials-exchange.js > /tmp/paca-credentials-exchange.js
 ```
 
-Use the actual reviewed Auth0 grant and active PostgreSQL registry to establish each tuple before rendering. Do not infer registration from existing token claims or demonstration examples. Save the generated standalone Action as a draft, preserve the deployed version, confirm metadata and exact source, and activate only through the consolidated acceptance gate above. The rendered profile ignores conflicting runtime Action configuration and does not need Action secrets. If Auth0 M2M quota is exhausted, defer real-token acceptance and activation; do not issue extra tokens or upgrade solely to run this check. Re-render and re-review when client bindings change. The configurable variant remains available for other deployments.
+Use the actual reviewed Auth0 grant and active PostgreSQL registry to establish each tuple before rendering. Do not infer registration from existing token claims or demonstration examples. Save the generated standalone Action as a draft, preserve the deployed version, confirm metadata and exact source, and activate only through the consolidated acceptance gate above. The rendered profile ignores conflicting runtime Action configuration and does not need Action secrets. If Auth0 M2M quota is exhausted, defer real-token acceptance and activation; do not issue extra tokens or upgrade solely to run this check. Re-render and re-review when client bindings change. The configurable template
+is retained for synthetic or other provider integration development, but its
+metadata-only claim set is deliberately insufficient for this gateway's Auth0
+machine admission path.
+
+### Independently reviewed gateway binding
+
+The candidate gateway reserves `<client-id>@clients` subjects, Auth0's signed
+`gty=client-credentials` and the namespaced `workload_binding` marker for
+reviewed machine identities. The marker is emitted only by the pinned renderer.
+The gateway compares the signed `sub`, `azp` or `client_id`, namespaced
+tenant/workload/department claims, and marker to a separately provisioned
+`PACA_REVIEWED_CLIENT_BINDINGS` JSON value. Use the same reviewed tuple format
+as the renderer, sourced from the authorized client and registry, not from the
+token or the active Action. The value is identity configuration, not a secret;
+keep the deployment-specific mappings outside source control and logs.
+An empty list (the default) denies Auth0 machine identities. Nonempty bindings
+require the claim namespace and **both** the workload registry and enterprise
+policy enforcement. The active registry department must also match.
+
+Legacy fixed-identity tokens, mismatched clients/tenants/workloads/departments,
+unreviewed machines and machine tokens with human roles or custom scopes fail
+closed. Human delegated login and ordinary non-Auth0 OIDC tokens do not require
+this marker. This adds defense against stale or mistaken Action configuration;
+it cannot authenticate a compromised identity signing authority.
+
+Before the single coordinated release, independently confirm every existing
+client grant and registry tuple; prepare the rendered draft and matching gateway
+setting; run candidate CI once; verify the exact active Action/trigger and the
+reviewed gateway settings. Do not deploy either an unmatched gateway/Action pair
+or a token profile change alone. Activating the hardened gateway with no reviewed
+binding intentionally disables legacy Auth0 M2M callers. Keep the hosted
+prototype classified as synthetic-data only until actual provider validation,
+MFA recovery and sender-constrained acceptance are proven.
 
 The Action is a candidate implementation until deployed and verified. It is not evidence that the live Auth0 configuration or workload registry has changed. For production, use a separate tenant with verified configuration, privileged MFA, and a tested token lifetime (target 15–30 minutes for the inbound API; keep the OPA token at most 600 seconds).
 
@@ -259,5 +294,5 @@ Exit 0 means exact byte equality, 1 means different source, and 2 means
 invalid review input. Preserve original newlines. Investigate any difference
 before activation. The command never executes the export. It cannot verify
 which tenant supplied the file, trigger attachment, client metadata, grants,
-quota or live token contents. Confirm those separately. A local source match
+quota, gateway binding configuration or live token contents. Confirm those separately. A local source match
 does not confer independent approval or authorize invoice classification.

@@ -54,6 +54,12 @@ exports.onExecuteCredentialsExchange = async (event, api) => {
     deny();
     return;
   }
+  // Only the pinned, reviewed deployment may attest that the client-to-
+  // workload binding was checked. The gateway rejects legacy Auth0 machine
+  // tokens without this signed marker, including fixed demo-identity Actions.
+  if (reviewedDeployment !== null) {
+    api.accessToken.setCustomClaim(namespace + "/workload_binding", client.client_id);
+  }
   api.accessToken.setCustomClaim(namespace + "/tenant_id", metadata.paca_tenant_id);
   api.accessToken.setCustomClaim(namespace + "/workload_id", metadata.paca_workload_id);
   api.accessToken.setCustomClaim(namespace + "/department_id", metadata.paca_department_id);

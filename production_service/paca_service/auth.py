@@ -7,7 +7,7 @@ from typing import Any
 import jwt
 from jwt.exceptions import InvalidTokenError, PyJWKClientConnectionError, PyJWKClientError
 
-from paca_service.config import parse_subject_cutoffs_json
+from paca_service.config import parse_reviewed_client_bindings, parse_subject_cutoffs_json
 
 
 class AuthenticationError(ValueError):
@@ -55,6 +55,7 @@ class JWTAuthenticator:
         claim_namespace: str | None = None,
         subject_cutoffs_json: str = "[]",
         token_profile: str = "oidc",
+        reviewed_client_bindings: str = "[]",
     ) -> None:
         if token_profile not in {"oidc", "rfc9068"}:
             raise ValueError("invalid_access_token_profile_configuration")
@@ -70,6 +71,7 @@ class JWTAuthenticator:
         # suspends the subject. Use the standard-library parser shared with the
         # offline deployment helper so both paths enforce the same contract.
         self._cutoffs = parse_subject_cutoffs_json(subject_cutoffs_json)
+        self._reviewed_clients = parse_reviewed_client_bindings(reviewed_client_bindings)
         self.issuer = issuer
         self.audience = audience
         self.token_use_claim = token_use_claim
@@ -194,6 +196,38 @@ class JWTAuthenticator:
             or "\x00" in raw_workload_id
         ):
             raise AuthenticationError("invalid_workload_id_claim")
+        # Auth0 uses <client-id>@clients as the machine subject. Its default
+        # JWT profile also supplies gty=client-credentials; the RFC 9068
+        # profile need not. Reserve the marker for machine identities only.
+        # Legacy fixed-identity or metadata-only Actions cannot attest that
+        # the reviewed client-to-workload tuple was actually checked.
+        binding_name = (
+            f"{self.claim_namespace}/workload_binding" if self.claim_namespace else None
+        )
+        if (
+            subject.endswith("@clients")
+            or claims.get("gty") == "client-credentials"
+            or "workload_binding" in claims
+            or (binding_name is not None and binding_name in claims)
+        ):
+            if (
+                not self.claim_namespace or not client_id
+                or subject != f"{client_id}@clients"
+                or "workload_binding" in claims
+                or claims.get(binding_name) != client_id
+                or self._reviewed_clients.get(client_id) != (
+                    tenant_id, raw_workload_id, raw_department_id,
+                )
+                or roles != ("user",) or tools
+                or any(f"{self.claim_namespace}/{name}" not in claims for name in (
+                    "tenant_id", "workload_id", "department_id",
+                    self.token_use_claim, "roles", "tools",
+                ))
+                or "scopes" in claims
+                or f"{self.claim_namespace}/scopes" in claims
+                or not isinstance(claims.get("scope", ""), str)
+            ):
+                raise AuthenticationError("reviewed_machine_workload_binding_required")
         # This gateway implements direct bearer-token authorization, not
         # OAuth token-exchange delegation. Merely parsing an actor claim
         # does not bind actor permissions, revocation or permit identity.

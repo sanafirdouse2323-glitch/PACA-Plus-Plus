@@ -1,24 +1,33 @@
 """Reference receiver for effects entirely contained in one PostgreSQL transaction.
 
-Not an installed endpoint. Bind the helper to the actual authenticated upstream
-route and use a dedicated durable database, owner-separated role and handler.
+Includes an explicit route factory for an authenticated upstream. Mount it on
+that upstream only, with an owner-separated durable database and trusted handler.
+No downstream receiver is automatically installed in the PACA gateway.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
 import re
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable
+from contextlib import AbstractContextManager
+from threading import BoundedSemaphore
 from typing import Any
+
+from fastapi import Request, Response
+from starlette.concurrency import run_in_threadpool
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from psycopg import Connection
 from psycopg.pq import TransactionStatus
 
-from .effect_contract import MAX_EFFECT_BODY, parse_http_request, parse_success_body, receipt
+from .effect_contract import (
+    MAX_EFFECT_BODY, _security_headers, parse_http_request, parse_success_body, receipt,
+)
 
 
 class ReceiptCipher:
@@ -75,8 +84,6 @@ def execute_local_effect(
     Handler is trusted code: use only this transaction, never commit or perform
     external I/O. A lost response does not authorize a fresh execution UUID.
     """
-    if conn.info.transaction_status != TransactionStatus.IDLE:
-        raise ValueError("effect_receiver_requires_fresh_transaction")
     if type(cipher) is not ReceiptCipher:
         raise ValueError("effect_receiver_encryption_required")
     cipher.check_signing_key(key)
@@ -87,6 +94,17 @@ def execute_local_effect(
         expected_action, expected_tenant, expected_resource,
     ):
         raise ValueError("effect_receiver_route_mismatch")
+    return _commit_verified_effect(conn, key, cipher, envelope, arguments, claims, handler)
+
+
+def _commit_verified_effect(
+    conn: Connection, key: bytes, cipher: ReceiptCipher, envelope: str,
+    arguments: Any, claims: dict[str, Any],
+    handler: Callable[[Connection, dict[str, Any], Any], tuple[int, bytes]],
+) -> tuple[int, bytes, str]:
+    """Private transaction path; callers must already verify the signed envelope."""
+    if conn.info.transaction_status != TransactionStatus.IDLE:
+        raise ValueError("effect_receiver_requires_fresh_transaction")
     digest = hashlib.sha256(envelope.encode("ascii")).hexdigest()
     with conn.transaction():
         conn.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
@@ -128,3 +146,122 @@ def execute_local_effect(
                 raise ValueError("effect_receiver_receipt_transition_failed")
     # Never produce a receipt until the transaction context has committed.
     return status, result, receipt(key, envelope, status, result)
+
+
+def local_effect_endpoint(
+    *, method: str, path: str, tenant: str, action: str, resource: str,
+    key: bytes, cipher: ReceiptCipher,
+    authenticate_service: Callable[[str], bool],
+    connection: Callable[[], AbstractContextManager[Connection]],
+    handler: Callable[[Connection, dict[str, Any], Any], tuple[int, bytes]],
+    max_in_flight: int = 8,
+) -> Callable[[Request], Awaitable[Response]]:
+    """Build one explicitly registered upstream route, never a generic proxy.
+
+    Register the returned callable on the exact FastAPI path and HTTP method.
+    The service verifier MUST verify the full Bearer access token for this
+    receiver, including audience, client and scope, or compare a dedicated
+    service credential in constant time. TLS is mandatory off loopback.
+    Route coordinates are deployment-owned, never inferred from request headers.
+    Connection factory must supply a fresh, dedicated least-privilege
+    PostgreSQL connection; handler effects must stay in that transaction.
+    """
+    if (
+        method not in {"POST", "PUT", "PATCH", "DELETE"}
+        or not isinstance(path, str) or not re.fullmatch(r"/[A-Za-z0-9._~/-]{1,2047}", path)
+        or "//" in path or any(part in {".", ".."} for part in path.split("/"))
+        or any(not isinstance(value, str) or not 1 <= len(value) <= 2048
+               or value != value.strip() or "\x00" in value for value in (tenant, action, resource))
+        or not isinstance(key, bytes) or len(key) != 32 or type(cipher) is not ReceiptCipher
+        or type(max_in_flight) is not int or not 1 <= max_in_flight <= 128
+        or not all(callable(item) for item in (authenticate_service, connection, handler))
+    ):
+        raise ValueError("effect_receiver_route_configuration_invalid")
+    cipher.check_signing_key(key)
+    admission = BoundedSemaphore(max_in_flight)
+    wire_path = path.encode("ascii")
+
+    async def endpoint(request: Request) -> Response:
+        if not admission.acquire(blocking=False):
+            return Response(status_code=503)
+        try:
+            # Use the actual wire path and refuse query or decoded-path
+            # ambiguities instead of routing a normalized alternate target.
+            if (
+                request.method != method or request.scope.get("raw_path") != wire_path
+                or request.scope.get("query_string", b"") != b""
+            ):
+                return Response(status_code=400)
+            headers = tuple(request.scope["headers"])
+            try:
+                fields = _security_headers(headers)
+            except (TypeError, ValueError):
+                return Response(status_code=400)
+            credential = fields.get("authorization", "")
+            if (
+                not credential.startswith("Bearer ") or len(credential) <= 7
+                or any(char.isspace() for char in credential[7:])
+            ):
+                return Response(status_code=401)
+            try:
+                authorized = await run_in_threadpool(authenticate_service, credential[7:])
+            except Exception:
+                return Response(status_code=503)
+            if authorized is not True:
+                return Response(status_code=401)
+
+            length = fields.get("content-length")
+            if "transfer-encoding" in fields:
+                return Response(status_code=400)
+            if length is not None and (
+                not re.fullmatch(r"0|[1-9][0-9]{0,7}", length)
+                or int(length) > MAX_EFFECT_BODY
+            ):
+                return Response(status_code=413)
+            body = bytearray()
+            try:
+                async with asyncio.timeout(10):
+                    async for chunk in request.stream():
+                        if len(body) + len(chunk) > MAX_EFFECT_BODY:
+                            return Response(status_code=413)
+                        body.extend(chunk)
+            except TimeoutError:
+                return Response(status_code=408)
+            except Exception:
+                return Response(status_code=400)
+            if length is not None and int(length) != len(body):
+                return Response(status_code=400)
+
+            # Reject invalid requests before acquiring a scarce DB connection.
+            try:
+                envelope, _, arguments, claims = parse_http_request(
+                    key, headers, method=method, path=path, body=bytes(body),
+                )
+                if (claims["tenant"], claims["action"], claims["resource"]) != (
+                    tenant, action, resource,
+                ):
+                    return Response(status_code=403)
+            except (ValueError, TypeError, RecursionError):
+                return Response(status_code=400)
+
+            def execute() -> tuple[int, bytes, str]:
+                with connection() as conn:
+                    return _commit_verified_effect(
+                        conn, key, cipher, envelope, arguments, claims, handler,
+                    )
+
+            try:
+                status, result, signature = await run_in_threadpool(execute)
+            except Exception:
+                # An error is not evidence of no effect. Never emit a receipt
+                # or leak database/authentication diagnostics on this path.
+                return Response(status_code=503)
+            return Response(
+                content=result, status_code=status,
+                media_type="application/json" if result else None,
+                headers={"X-PACA-Effect-Receipt": signature, "Cache-Control": "no-store"},
+            )
+        finally:
+            admission.release()
+
+    return endpoint

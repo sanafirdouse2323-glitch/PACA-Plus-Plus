@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -903,3 +904,33 @@ def test_dpop_configuration_is_opt_in_and_requires_a_trusted_origin():
                                            PACA_DPOP_REQUIRED_FOR_EFFECTS="true"))
     assert settings.dpop_public_origin == "https://gateway.example.test"
     assert settings.dpop_required_for_effects is True
+
+
+def test_reviewed_client_bindings_require_registry_and_policy():
+    reviewed = json.dumps([{
+        "client_id": "client-a", "tenant_id": "tenant-a",
+        "workload_id": "workload-a", "department_id": "department-a",
+    }])
+    assert Settings.from_env(base_env()).reviewed_client_bindings == "[]"
+    with pytest.raises(ConfigurationError, match="PACA_REVIEWED_CLIENT_BINDINGS"):
+        Settings.from_env(base_env(PACA_REVIEWED_CLIENT_BINDINGS=reviewed))
+    settings = Settings.from_env(base_env(
+        PACA_REVIEWED_CLIENT_BINDINGS=reviewed,
+        PACA_JWT_CLAIM_NAMESPACE="https://claims.example",
+        PACA_ENFORCE_AI_APPLICATION_REGISTRY="true",
+        PACA_ENFORCE_ENTERPRISE_POLICY="true",
+    ))
+    assert settings.reviewed_client_bindings == reviewed
+
+
+@pytest.mark.parametrize("raw", [
+    "null", "{}", '[{"client_id":"one","client_id":"two"}]',
+    '[{"client_id":"a","tenant_id":"t","workload_id":"w","department_id":"d","secret":"x"}]',
+    '[{"client_id":"a","tenant_id":"t","workload_id":"w","department_id":"d"},'
+    '{"client_id":"b","tenant_id":"t","workload_id":"w","department_id":"d"}]',
+    '[{"client_id":"a","tenant_id":"t","workload_id":"w","department_id":"d"},'
+    '{"client_id":"a","tenant_id":"t","workload_id":"x","department_id":"d"}]',
+])
+def test_invalid_reviewed_client_binding_configuration_is_rejected(raw):
+    with pytest.raises(ConfigurationError, match="PACA_REVIEWED_CLIENT_BINDINGS"):
+        Settings.from_env(base_env(PACA_REVIEWED_CLIENT_BINDINGS=raw))

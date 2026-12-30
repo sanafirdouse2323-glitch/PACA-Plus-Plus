@@ -126,6 +126,27 @@ Supply the following fields; omit unknown evidence rather than inventing it:
   (never values). Inspect staged changes separately. Storage credentials
   outside the backup runner are flagged for human separation review; distinct
   approved audit-export storage must not be removed blindly.
+  For the hosted private-mTLS profile, an API `PACA_OPA_OAUTH_*` or
+  `PACA_OPA_BEARER_TOKEN` assignment and OPA `PACA_OPA_AUTH_CONFIG_JSON`
+  are flagged even if a startup wrapper unsets them. Review retirement as a
+  coordinated configuration change; never delete active inbound Auth0 settings.
+- `auth0_review`: redacted observations dated by `observed_at` (no older
+  than 24 hours), exact canonical issuer and audience, `api_token_profile`
+  ("auth0" or "rfc9068"), corresponding `gateway_token_profile` ("oidc" or
+  "rfc9068"), `signing_algorithm` ("RS256"), access_token_lifetime_seconds
+  (1–1800); rbac_enabled, permissions_in_access_token, offline_access_enabled,
+  client_access_per_app, user_access_per_app, third_party_default_permissions_empty
+  and client_grants_least_privilege_reviewed. Supply hashes (not Action source
+  or registry tuples) in active_action_source_sha256 and
+  reviewed_action_source_sha256, with credentials_exchange_trigger_bound,
+  reviewed_bindings_match_registry and gateway_bindings_match_review true
+  only after independently checking each source. m2m_issuance_status must be
+  "available"; record "quota_denied" or unknown honestly without retrying.
+  Enter workload_token_acceptance_verified, dashboard_login_verified,
+  privileged_mfa_recovery_verified, sender_constrained_effect_verified and
+  token_revocation_verified as true only when actually exercised. Unavailable
+  plan features remain outstanding, not passed. No secrets, tokens, user IDs
+  or binding tuples belong in an operator snapshot.
 - `backup_identity_audit`: complete structured restricted-role audit event
   with both postgres and railway databases and the reported privilege
   conclusions; `backup_identity_observed_at`: its actual observation time.

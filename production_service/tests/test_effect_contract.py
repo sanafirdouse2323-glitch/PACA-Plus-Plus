@@ -1,12 +1,16 @@
 """Deferred validation for the authenticated downstream effect contract."""
 import time
+from contextlib import contextmanager
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 from paca_service.effect_contract import (
     parse_http_request, parse_success_body, receipt, sign_request, verify_receipt, verify_request,
 )
-from paca_service.effect_receiver import ReceiptCipher
+from paca_service import effect_receiver
+from paca_service.effect_receiver import ReceiptCipher, local_effect_endpoint
 from paca_service.http_api_adapter import HttpAPIAdapter
 
 KEY = b"k" * 32
@@ -106,3 +110,75 @@ def test_receipt_response_interpretation_is_fixed_and_strict():
         parse_success_body(204, b'{}')
     with pytest.raises(ValueError):
         parse_success_body(200, b'{"ok":false,"ok":true}')
+
+
+def test_reference_http_route_rejects_unauthenticated_and_ambiguous_requests(monkeypatch):
+    app = FastAPI()
+    calls = []
+
+    @contextmanager
+    def connection():
+        calls.append("connection")
+        yield object()
+
+    def commit(conn, key, cipher, envelope, arguments, claims, handler):
+        calls.append("commit")
+        result = b'{"ok":true}'
+        return 200, result, receipt(key, envelope, 200, result)
+
+    monkeypatch.setattr(effect_receiver, "_commit_verified_effect", commit)
+    app.add_api_route("/records/record-a", local_effect_endpoint(
+        method="POST", path="/records/record-a", tenant="tenant-a",
+        action="records.write", resource="record-a",
+        key=KEY, cipher=ReceiptCipher("v1", {"v1": b"e" * 32}, signing_key=KEY),
+        authenticate_service=lambda token: token == "synthetic-service-token",
+        connection=connection, handler=lambda *_: (200, b'{"ok":true}'),
+    ), methods=["POST"])
+    client = TestClient(app)
+    url = "/records/record-a"
+    body = b'{"value":7}'
+    headers = raw_headers()
+    auth = (b"authorization", b"Bearer synthetic-service-token")
+    assert client.post(url, content=body, headers=headers).status_code == 401
+    assert client.post(url, content=body, headers=headers + [
+        (b"authorization", b"Bearer another-token"),
+    ]).status_code == 401
+    assert client.post(url, content=body, headers=headers + [auth, auth]).status_code == 400
+    assert client.post(url + "?extra=1", content=body, headers=headers + [auth]).status_code == 400
+    assert client.post(url, content=body, headers=headers + [auth, (
+        b"x-paca-tenant-id", b"tenant-b",
+    )]).status_code == 400
+    assert client.post(url, content=b'{"value":8}', headers=headers + [auth]).status_code == 400
+    assert client.post(url, content=b"x" * 1_000_001,
+                       headers=headers + [auth]).status_code == 413
+    assert calls == []
+    response = client.post(url, content=body, headers=headers + [auth])
+    envelope = dict(headers)[b"x-paca-effect-envelope"].decode("ascii")
+    assert response.status_code == 200
+    assert verify_receipt(KEY, envelope, response.status_code, response.content,
+                          response.headers["X-PACA-Effect-Receipt"])
+    assert calls == ["connection", "commit"]
+
+
+def test_reference_http_route_does_not_issue_receipt_on_uncertain_database_result():
+    app = FastAPI()
+
+    @contextmanager
+    def connection():
+        raise RuntimeError("synthetic database failure must not be disclosed")
+        yield
+
+    app.add_api_route("/records/record-a", local_effect_endpoint(
+        method="POST", path="/records/record-a", tenant="tenant-a",
+        action="records.write", resource="record-a",
+        key=KEY, cipher=ReceiptCipher("v1", {"v1": b"e" * 32}, signing_key=KEY),
+        authenticate_service=lambda _: True, connection=connection,
+        handler=lambda *_: (200, b'{"ok":true}'),
+    ), methods=["POST"])
+    response = TestClient(app).post(
+        "/records/record-a", content=b'{"value":7}',
+        headers=raw_headers() + [(b"authorization", b"Bearer synthetic-service-token")],
+    )
+    assert response.status_code == 503
+    assert "X-PACA-Effect-Receipt" not in response.headers
+    assert response.content == b""

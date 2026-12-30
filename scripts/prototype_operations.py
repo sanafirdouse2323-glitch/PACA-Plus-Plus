@@ -107,6 +107,15 @@ def credential_status(snapshot, now):
             # API audit-export storage may intentionally be independently
             # credentialed. Flag it for separation review, never delete it.
             issues.append("storage_or_backup_configuration_requires_review:" + service)
+        # The hosted target uses private mTLS. A variable stripped by a
+        # startup wrapper still exists in configuration and is not retired.
+        if service == "paca-api" and (
+            any(name.startswith("PACA_OPA_OAUTH_") for name in inventory)
+            or "PACA_OPA_BEARER_TOKEN" in inventory
+        ):
+            issues.append("hosted_mtls_api_has_legacy_opa_credentials")
+        if service == "paca-opa" and "PACA_OPA_AUTH_CONFIG_JSON" in inventory:
+            issues.append("hosted_mtls_opa_has_legacy_token_configuration")
         if service == "paca-migration-runner":
             if "PACA_MIGRATOR_DATABASE_URL" not in inventory:
                 issues.append("migrator_dedicated_configuration_missing")
@@ -161,6 +170,56 @@ def credential_status(snapshot, now):
         issues.append("migrator_identity_evidence_missing")
     return issues
 
+
+
+def auth0_status(snapshot, now):
+    """Review redacted observations of the hosted tenant, not issued credentials."""
+    observed = mapping(snapshot.get("auth0_review"))
+    if not fresh(observed.get("observed_at"), now, timedelta(hours=24)):
+        return ["auth0_review_missing_or_stale"]
+    issues = []
+    if (
+        observed.get("issuer") != "https://paca-prototype-ai-enterprise.uk.auth0.com/"
+        or observed.get("audience") != "https://paca-plus-plus-prototype/api"
+        or observed.get("gateway_token_profile") != {
+            "auth0": "oidc", "rfc9068": "rfc9068",
+        }.get(observed.get("api_token_profile") if isinstance(
+            observed.get("api_token_profile"), str) else "")
+        or observed.get("gateway_token_profile") not in ("oidc", "rfc9068")
+        or observed.get("signing_algorithm") != "RS256"
+    ):
+        issues.append("auth0_gateway_identity_contract_mismatch")
+    lifetime = observed.get("access_token_lifetime_seconds")
+    if (
+        type(lifetime) is not int or not 1 <= lifetime <= 1800
+        or observed.get("rbac_enabled") is not True
+        or observed.get("permissions_in_access_token") is not True
+        or observed.get("offline_access_enabled") is not False
+        or observed.get("client_access_per_app") is not True
+        or observed.get("user_access_per_app") is not True
+        or observed.get("third_party_default_permissions_empty") is not True
+        or observed.get("client_grants_least_privilege_reviewed") is not True
+    ):
+        issues.append("auth0_api_settings_or_grants_not_verified")
+    active_digest = observed.get("active_action_source_sha256")
+    if (
+        not matches(HEX, active_digest)
+        or active_digest != observed.get("reviewed_action_source_sha256")
+        or observed.get("credentials_exchange_trigger_bound") is not True
+        or observed.get("reviewed_bindings_match_registry") is not True
+        or observed.get("gateway_bindings_match_review") is not True
+    ):
+        issues.append("auth0_deployed_workload_binding_not_verified")
+    if observed.get("m2m_issuance_status") != "available":
+        issues.append("auth0_m2m_issuance_not_available_or_unknown")
+    # Quota and plan availability are not proofs of end-to-end acceptance.
+    # Do not turn a configuration review or a paid feature's absence into pass.
+    for field in ("workload_token_acceptance_verified", "dashboard_login_verified",
+                  "privileged_mfa_recovery_verified", "sender_constrained_effect_verified",
+                  "token_revocation_verified"):
+        if observed.get(field) is not True:
+            issues.append("auth0_" + field + "_missing")
+    return issues
 
 def governance_status(snapshot):
     ruleset = mapping(snapshot.get("main_ruleset"))
@@ -420,7 +479,7 @@ def evaluate(snapshot, now):
     # Reject stale inventory for a release decision; do not turn unknown into pass.
     observations_current = fresh(snapshot.get("observed_at"), now, timedelta(hours=24))
     priorities = {
-        "1_credential_isolation": credential_status(snapshot, now),
+        "1_credential_isolation": credential_status(snapshot, now) + auth0_status(snapshot, now),
         "2_review_governance": governance_status(snapshot),
         "3_recovery_assurance": recovery_status(snapshot, now),
         "4_operational_detection": operational_status(snapshot, now),

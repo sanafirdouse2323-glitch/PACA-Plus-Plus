@@ -61,6 +61,50 @@ def parse_subject_cutoffs_json(subject_cutoffs_json: str) -> dict[tuple[str, str
 
 
 
+def parse_reviewed_client_bindings(raw: str) -> dict[str, tuple[str, str, str]]:
+    """One non-secret deployment contract shared with the Auth0 Action renderer."""
+    def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        value: dict[str, Any] = {}
+        for key, item in pairs:
+            if key in value:
+                raise ValueError("duplicate_binding_field")
+            value[key] = item
+        return value
+
+    def valid_id(value: Any, maximum: int) -> bool:
+        return (
+            isinstance(value, str) and 1 <= len(value) <= maximum
+            and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]*", value) is not None
+        )
+
+    try:
+        if not isinstance(raw, str) or len(raw) > 100_000:
+            raise ValueError
+        entries = json.loads(raw, object_pairs_hook=unique_object)
+        if not isinstance(entries, list) or len(entries) > 100:
+            raise ValueError
+        result: dict[str, tuple[str, str, str]] = {}
+        workloads: set[tuple[str, str]] = set()
+        limits = {"client_id": 256, "tenant_id": 64, "workload_id": 256, "department_id": 128}
+        for entry in entries:
+            if (
+                not isinstance(entry, dict) or set(entry) != set(limits)
+                or any(not valid_id(entry[name], limit) for name, limit in limits.items())
+            ):
+                raise ValueError
+            client = entry["client_id"]
+            tenant, workload, department = (
+                entry["tenant_id"], entry["workload_id"], entry["department_id"],
+            )
+            if client in result or (tenant, workload) in workloads:
+                raise ValueError
+            result[client] = (tenant, workload, department)
+            workloads.add((tenant, workload))
+        return result
+    except (TypeError, ValueError, RecursionError):
+        raise ValueError("invalid_reviewed_client_bindings") from None
+
+
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 # Railway private OPA is reachable only inside this project environment over WireGuard.
@@ -281,6 +325,7 @@ class Settings:
     jwt_token_use_claim: str = "token_use"
     jwt_expected_token_use: str = "access"
     jwt_claim_namespace: str | None = None
+    reviewed_client_bindings: str = field(default="[]", repr=False)
     opa_bearer_token: str | None = field(default=None, repr=False)
     opa_oauth_token_url: str | None = None
     opa_oauth_client_id: str | None = None
@@ -509,6 +554,19 @@ class Settings:
                 raise ConfigurationError(
                     "PACA_JWT_CLAIM_NAMESPACE must be an absolute HTTPS URL without credentials/query/fragment."
                 )
+        reviewed_client_bindings = env.get("PACA_REVIEWED_CLIENT_BINDINGS", "[]")
+        try:
+            bindings = parse_reviewed_client_bindings(reviewed_client_bindings)
+        except ValueError:
+            raise ConfigurationError("PACA_REVIEWED_CLIENT_BINDINGS is invalid.") from None
+        if bindings and (
+            not claim_namespace or not enforce_ai_application_registry
+            or not enforce_enterprise_policy
+        ):
+            raise ConfigurationError(
+                "PACA_REVIEWED_CLIENT_BINDINGS requires a claim namespace and enforced "
+                "workload registry and enterprise policy."
+            )
         expected_revision = _required(env, "PACA_EXPECTED_POLICY_REVISION")
 
         try:
@@ -703,6 +761,7 @@ class Settings:
             jwt_token_use_claim=token_use_claim,
             jwt_expected_token_use=expected_token_use,
             jwt_claim_namespace=claim_namespace,
+            reviewed_client_bindings=reviewed_client_bindings,
             opa_bearer_token=opa_bearer_token,
             opa_oauth_token_url=opa_oauth_token_url,
             opa_oauth_client_id=opa_oauth_client_id,

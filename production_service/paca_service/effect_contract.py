@@ -102,6 +102,7 @@ def verify_receipt(key: bytes, envelope: str, status: int, body: bytes, signatur
 def _security_headers(headers: Iterable[tuple[bytes, bytes]]) -> dict[str, str]:
     """Use raw framework header pairs: never a lossy joined mapping."""
     relevant = {"authorization", "content-type", "content-encoding",
+                "content-length", "transfer-encoding",
                 "x-paca-execution-id", "idempotency-key", "x-paca-tenant-id",
                 "x-paca-effect-envelope", "x-paca-effect-signature"}
     result = {}

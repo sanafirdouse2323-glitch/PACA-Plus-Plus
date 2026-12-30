@@ -806,3 +806,112 @@ def test_dpop_confirmation_is_available_only_to_explicit_proof_path(rsa_keys):
     for cnf in (None, {}, {"jkt": "short"}, {"jkt": jkt, "x5t#S256": jkt}):
         with pytest.raises(AuthenticationError, match="invalid_dpop_token_binding"):
             auth.authenticate(signed_token(private, cnf=cnf), allow_dpop=True)
+
+
+MACHINE_NS = "https://claims.example"
+MACHINE_BINDINGS = json.dumps([{
+    "client_id": "paca-test-client", "tenant_id": "tenant-1",
+    "workload_id": "workload-a", "department_id": "department-a",
+}])
+
+
+def reviewed_machine_claims():
+    return {
+        "sub": "paca-test-client@clients",
+        "roles": ["user"], "tools": [],
+        f"{MACHINE_NS}/tenant_id": "tenant-1",
+        f"{MACHINE_NS}/token_use": "access",
+        f"{MACHINE_NS}/roles": ["user"], f"{MACHINE_NS}/tools": [],
+        f"{MACHINE_NS}/workload_id": "workload-a",
+        f"{MACHINE_NS}/department_id": "department-a",
+        f"{MACHINE_NS}/workload_binding": "paca-test-client",
+    }
+
+
+@pytest.mark.parametrize("profile", ["oidc", "rfc9068"])
+def test_reviewed_machine_identity_is_bound_to_signed_client(rsa_keys, profile):
+    private, public = rsa_keys
+    verifier = JWTAuthenticator(
+        ISSUER, AUDIENCE, "https://identity.example.org/jwks",
+        jwks_client=FakeJWKS(public), claim_namespace=MACHINE_NS, token_profile=profile,
+        reviewed_client_bindings=MACHINE_BINDINGS,
+    )
+    claims = reviewed_machine_claims()
+    if profile == "oidc":
+        claims.update(azp="paca-test-client", gty="client-credentials")
+    token = signed_token(private, token_type="at+jwt" if profile == "rfc9068" else "JWT",
+                         omit_claim="client_id" if profile == "oidc" else None, **claims)
+    principal = verifier.authenticate(token)
+    assert principal.client_id == "paca-test-client"
+    assert principal.workload_id == "workload-a"
+    assert principal.tenant_id == "tenant-1"
+    assert principal.roles == ("user",)
+    assert principal.tools == ()
+
+
+@pytest.mark.parametrize("mutation", [
+    {"omit_claim": f"{MACHINE_NS}/workload_binding"},
+    {f"{MACHINE_NS}/workload_binding": "another-client"},
+    {"workload_binding": "paca-test-client"},
+    {"sub": "different-client@clients"},
+    {"sub": "human", "gty": "client-credentials"},
+    {"client_id": "other-client"},
+    {"omit_claim": f"{MACHINE_NS}/workload_id"},
+    {"omit_claim": f"{MACHINE_NS}/tenant_id"},
+    {"omit_claim": f"{MACHINE_NS}/department_id"},
+    {f"{MACHINE_NS}/department_id": "invalid department"},
+    {f"{MACHINE_NS}/department_id": "department-b"},
+    {f"{MACHINE_NS}/workload_id": "workload-b"},
+    {"tenant_id": "tenant-2", f"{MACHINE_NS}/tenant_id": "tenant-2"},
+    {"roles": ["admin"], f"{MACHINE_NS}/roles": ["admin"]},
+    {"tools": ["tool"], f"{MACHINE_NS}/tools": ["tool"]},
+    {f"{MACHINE_NS}/scopes": ["admin"]},
+    {"scope": ["file:read"]},
+])
+def test_legacy_and_conflicting_machine_bindings_fail_closed(rsa_keys, mutation):
+    private, public = rsa_keys
+    verifier = JWTAuthenticator(
+        ISSUER, AUDIENCE, "https://identity.example.org/jwks",
+        jwks_client=FakeJWKS(public), claim_namespace=MACHINE_NS,
+        reviewed_client_bindings=MACHINE_BINDINGS,
+    )
+    claims = reviewed_machine_claims()
+    claims.update(mutation)
+    with pytest.raises(AuthenticationError, match="reviewed_machine_workload_binding_required"):
+        verifier.authenticate(signed_token(private, **claims))
+    # Existing interactive and non-Auth0 OIDC identities remain supported.
+    assert verifier.authenticate(signed_token(private)).subject == "alice"
+
+
+def test_reviewed_machine_without_local_binding_is_rejected(rsa_keys):
+    private, public = rsa_keys
+    verifier = JWTAuthenticator(
+        ISSUER, AUDIENCE, "https://identity.example.org/jwks",
+        jwks_client=FakeJWKS(public), claim_namespace=MACHINE_NS,
+    )
+    with pytest.raises(AuthenticationError, match="reviewed_machine_workload_binding_required"):
+        verifier.authenticate(signed_token(private, **reviewed_machine_claims()))
+
+
+def test_machine_workload_department_drift_is_denied_before_resource_lookup(rsa_keys):
+    from paca_service.context import AuthorizationContextProvider, WorkloadNotApproved
+
+    private, public = rsa_keys
+    verifier = JWTAuthenticator(
+        ISSUER, AUDIENCE, "https://identity.example.org/jwks",
+        jwks_client=FakeJWKS(public), claim_namespace=MACHINE_NS,
+        reviewed_client_bindings=MACHINE_BINDINGS,
+    )
+    principal = verifier.authenticate(signed_token(private, **reviewed_machine_claims()))
+
+    class Store:
+        def fetch_ai_application_for_workload(self, tenant, subject, workload):
+            return {"tenant_id": tenant, "workload_subject": workload,
+                    "department_id": "changed-department", "status": "approved"}
+
+        def fetch_resource(self, *_):
+            pytest.fail("department drift must be rejected before disclosure")
+
+    provider = AuthorizationContextProvider(Store(), enforce_ai_application_registry=True)
+    with pytest.raises(WorkloadNotApproved, match="workload_department_binding_mismatch"):
+        provider.build(principal, "file.read", "resource-a", {})

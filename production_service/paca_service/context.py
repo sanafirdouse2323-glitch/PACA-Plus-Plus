@@ -85,6 +85,14 @@ class AuthorizationContextProvider:
                 or application.get("workload_subject") != workload_subject
             ):
                 raise WorkloadNotApproved("workload_unregistered")
+            # An Auth0 machine tuple was independently pinned by the JWT
+            # verifier. Registry changes must not silently move that identity
+            # to a different department while its old token remains valid.
+            if principal.subject.endswith("@clients") and (
+                not principal.department_id
+                or application.get("department_id") != principal.department_id
+            ):
+                raise WorkloadNotApproved("workload_department_binding_mismatch")
             status = application.get("status")
             if status != "approved":
                 reason = {

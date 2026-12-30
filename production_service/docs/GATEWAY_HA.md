@@ -164,9 +164,16 @@ mode are unknown outcomes, not automatic retry signals. GET must remain
 semantically read-only. Keep normal service authentication and TLS; the HMAC
 complements, not replaces, them. Do not expose the key to an agent host.
 
-`paca_service.effect_receiver.execute_local_effect` and
-`ops/effect_receiver_schema.sql` are the reference for a downstream whose
-effect and receipt are both in one PostgreSQL transaction. Bind the handler to
+`paca_service.effect_receiver.local_effect_endpoint` builds a concrete
+FastAPI endpoint on an explicitly registered, fixed method/path and trusted
+tenant/action/resource tuple. Mount it in the upstream, not in the gateway.
+Provide a real independently authenticated service-token verifier, dedicated
+fresh connection factory and transaction-only handler. It bounds concurrency,
+header/body size and body-read time and verifies the actual signed request
+before database admission. It does not accept a dynamic caller-selected target
+or forwarded identity. The direct `execute_local_effect` helper and
+`ops/effect_receiver_schema.sql` use the same transaction path. The reference
+is for a downstream whose effect and receipt are both in one PostgreSQL transaction. Bind the handler to
 its exact authorized route, tenant and resource using independently resolved
 upstream identity and resource mapping. Enforce tenant isolation and use a
 dedicated owner-separated receiver role. Never call a network service, commit,

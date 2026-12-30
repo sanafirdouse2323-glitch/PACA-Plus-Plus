@@ -87,6 +87,7 @@ authenticator = JWTAuthenticator(
     claim_namespace=settings.jwt_claim_namespace,
     subject_cutoffs_json=os.environ.get("PACA_SUBJECT_CUTOFFS_JSON", "[]"),
     token_profile=settings.jwt_token_profile,
+    reviewed_client_bindings=settings.reviewed_client_bindings,
 )
 
 # Only emit validated choices and flags. Never serialize Settings or token data.

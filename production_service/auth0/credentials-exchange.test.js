@@ -38,6 +38,7 @@ test("approved clients have distinct tenant and workload claims", async () => {
   assert.equal(b.claims[ns + "/workload_id"], "workload-b");
   assert.equal(a.claims[ns + "/department_id"], "department-a");
   assert.equal(a.claims[ns + "/token_use"], "access");
+  assert.equal(Object.hasOwn(a.claims, ns + "/workload_binding"), false);
   assert.deepEqual(a.claims[ns + "/roles"], ["user"]);
   assert.deepEqual(a.claims[ns + "/tools"], []);
 });
@@ -139,6 +140,7 @@ test("rendered Action works without tenant Configuration UI or Action secrets", 
   assert.equal(r.claims[ns + "/tenant_id"], binding.tenant_id);
   assert.equal(r.claims[ns + "/workload_id"], binding.workload_id);
   assert.equal(r.claims[ns + "/department_id"], binding.department_id);
+  assert.equal(r.claims[ns + "/workload_binding"], binding.client_id);
 });
 
 test("rendered Action pins audience and namespace despite conflicting runtime configuration", async () => {
@@ -176,6 +178,7 @@ test("rendered Action isolates two independently reviewed workload bindings", as
   const r = await run(event("client-b", "tenant-b", "workload-b"), action);
   assert.deepEqual(r.denials, []);
   assert.equal(r.claims[ns + "/tenant_id"], "tenant-b");
+  assert.equal(r.claims[ns + "/workload_binding"], "client-b");
   assert.equal((await run(event("client-b", "tenant-a", "workload-a"), action)).denials.length, 1);
 });
 

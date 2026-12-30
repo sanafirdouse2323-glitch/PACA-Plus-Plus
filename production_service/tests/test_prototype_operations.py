@@ -325,3 +325,44 @@ def test_recovery_rehearsal_must_be_current_even_for_unchanged_revision():
         "declared_at": (NOW - timedelta(hours=1)).isoformat(), "enforcement_ready_at": NOW.isoformat(),
     })
     assert "recovery_time_evidence_stale" not in ops.recovery_status(snapshot, NOW)
+
+
+def test_hosted_credential_review_flags_stored_legacy_opa_configuration():
+    snapshot = migration_identity_snapshot()
+    snapshot["variable_names"]["paca-api"] = ["PACA_OPA_OAUTH_CLIENT_SECRET"]
+    snapshot["variable_names"]["paca-opa"] = ["PACA_OPA_AUTH_CONFIG_JSON"]
+    issues = ops.credential_status(snapshot, NOW)
+    assert "hosted_mtls_api_has_legacy_opa_credentials" in issues
+    assert "hosted_mtls_opa_has_legacy_token_configuration" in issues
+
+
+def test_auth0_review_requires_live_binding_and_available_issuance():
+    observed = {
+        "observed_at": NOW.isoformat(),
+        "issuer": "https://paca-prototype-ai-enterprise.uk.auth0.com/",
+        "audience": "https://paca-plus-plus-prototype/api",
+        "api_token_profile": "auth0", "gateway_token_profile": "oidc",
+        "signing_algorithm": "RS256", "access_token_lifetime_seconds": 1800,
+        "rbac_enabled": True, "permissions_in_access_token": True,
+        "offline_access_enabled": False, "client_access_per_app": True,
+        "user_access_per_app": True, "third_party_default_permissions_empty": True,
+        "client_grants_least_privilege_reviewed": True,
+        "active_action_source_sha256": "a" * 64,
+        "reviewed_action_source_sha256": "a" * 64,
+        "credentials_exchange_trigger_bound": True, "reviewed_bindings_match_registry": True,
+        "gateway_bindings_match_review": True, "m2m_issuance_status": "available",
+        "workload_token_acceptance_verified": True, "dashboard_login_verified": True,
+        "privileged_mfa_recovery_verified": True, "sender_constrained_effect_verified": True,
+        "token_revocation_verified": True,
+    }
+    snapshot = {"auth0_review": observed}
+    assert ops.auth0_status(snapshot, NOW) == []
+    observed.update(active_action_source_sha256="b" * 64, m2m_issuance_status="quota_denied")
+    assert set(ops.auth0_status(snapshot, NOW)) == {
+        "auth0_deployed_workload_binding_not_verified",
+        "auth0_m2m_issuance_not_available_or_unknown",
+    }
+    observed.update(api_token_profile="rfc9068", gateway_token_profile="oidc")
+    assert "auth0_gateway_identity_contract_mismatch" in ops.auth0_status(snapshot, NOW)
+    observed.update(gateway_token_profile=[], api_token_profile={})
+    assert "auth0_gateway_identity_contract_mismatch" in ops.auth0_status(snapshot, NOW)

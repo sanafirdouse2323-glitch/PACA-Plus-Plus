@@ -30,7 +30,12 @@ not proof that live settings, permissions, or tests passed.
 - Auth0 is the inbound identity provider for the synthetic-data prototype;
   validate the configured issuer, JWKS, audience, claim profile and exact
   dashboard callback. Do not confuse the Railway environment label with
-  production certification.
+  production certification. For Auth0 machine workloads, independently review
+  the rendered Credentials Exchange Action, exact client grants, registry and
+  gateway `PACA_REVIEWED_CLIENT_BINDINGS` before the coordinated release.
+  The hardened candidate rejects legacy fixed-identity tokens and unreviewed
+  clients; a missing binding disables that machine path. Do not switch the
+  Auth0 token profile or activate the Action in isolation.
 - API-to-OPA is private mutual TLS: the API requires `PACA_OPA_URL`,
   `PACA_OPA_TLS_CA_PEM`, `PACA_OPA_TLS_CLIENT_CERT_PEM_B64`,
   `PACA_OPA_TLS_CLIENT_KEY_PEM_B64` and the matching policy revision.
@@ -240,7 +245,8 @@ The API caller identity settings are:
 - `PACA_JWT_JWKS_URL`
 - `PACA_JWT_TOKEN_USE_CLAIM` (default `token_use`)
 - `PACA_JWT_EXPECTED_TOKEN_USE` (default `access`)
-- `PACA_JWT_CLAIM_NAMESPACE` (optional).
+- `PACA_JWT_CLAIM_NAMESPACE` (required for reviewed Auth0 machine identity).
+- `PACA_REVIEWED_CLIENT_BINDINGS` (reviewed deployment JSON; default empty denies Auth0 machines).
 
 The verifier pins RS256 and validates signature, issuer, audience, expiry,
 issue time, subject, trusted `tenant_id` and the configured access-token
