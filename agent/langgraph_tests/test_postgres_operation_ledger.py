@@ -11,6 +11,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.store.postgres import PostgresStore
 from pydantic import Field
 
+from agent.checkpoint_crypto import PACACheckpointSerializer
 from agent.langgraph_adapter import (
     PACAArgsModel,
     PACAOperation,
@@ -254,6 +255,7 @@ def test_postgres_checkpointer_and_operation_ledger_survive_process_reconstructi
                     paca_client=FirstProcessClient(),
                     operations=[operation()],
                     checkpointer=checkpointer,
+                    checkpoint_serializer=PACACheckpointSerializer("test-v1", {"test-v1": b"c" * 32}),
                     store=store,
                     operation_ledger=first_ledger,
                     thread_identity_resolver=lambda _config: (
@@ -283,6 +285,7 @@ def test_postgres_checkpointer_and_operation_ledger_survive_process_reconstructi
                 paca_client=RestartedProcessClient(),
                 operations=[operation()],
                 checkpointer=checkpointer,
+                checkpoint_serializer=PACACheckpointSerializer("test-v1", {"test-v1": b"c" * 32}),
                 store=store,
                 operation_ledger=restarted_ledger,
                 thread_identity_resolver=lambda _config: (

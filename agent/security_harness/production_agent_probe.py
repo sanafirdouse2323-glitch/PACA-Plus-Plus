@@ -13,6 +13,7 @@ from pathlib import Path
 from agent.security_harness.isolation import verify_direct_targets, verify_linux_boundary
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
+from urllib.error import HTTPError
 
 # Install the temporary orjson compatibility hook before LangChain imports.
 # Keep this import before LangChain even though isort would alphabetize it later.
@@ -28,6 +29,7 @@ from agent.langgraph_adapter import (
     PACAOperation,
     build_paca_langgraph_agent,
 )
+from agent.checkpoint_crypto import PACACheckpointSerializer
 from agent.operation_ledger import PostgresOperationLedger
 from agent.paca_client import PACAClient, PACARequestError
 
@@ -172,6 +174,18 @@ def main() -> None:
     expect_unreachable("1.1.1.1", 443, "public internet egress")
 
     base_url = os.environ["PACA_BASE_URL"]
+    # The agent-facing proxy must not expose governance or arbitrary IdP routes.
+    context = ssl.create_default_context(cafile=os.environ["SSL_CERT_FILE"])
+    for path in ("/v1/applications", "/v1/policies", "/realms/paca/account"):
+        try:
+            with urlopen(base_url + path, context=context, timeout=5):
+                raise AssertionError("agent_proxy_forbidden_route_reachable")
+        except HTTPError as exc:
+            assert exc.code == 404, "agent_proxy_forbidden_route_not_rejected"
+    print("PASS: agent proxy blocks governance and non-token identity routes")
+    serializer = PACACheckpointSerializer.from_file(
+        os.environ["PACA_CHECKPOINT_KEYRING_FILE"]
+    )
     owner_token = access_token(
         os.environ["PACA_CLIENT_ID"], os.environ["PACA_CLIENT_SECRET"]
     )
@@ -241,6 +255,7 @@ def main() -> None:
                     checkpointer=checkpointer,
                     store=store,
                     operation_ledger=operation_ledger,
+                    checkpoint_serializer=serializer,
                     thread_identity_resolver=lambda _config: (
                         tenant_id, principal_id, graph_config["configurable"]["thread_id"]
                     ),
@@ -265,6 +280,29 @@ def main() -> None:
                                      "thread_id": checkpoint_thread_id}
                 }
                 assert checkpointer.get_tuple(scoped_graph_config) is not None
+                # Verify real persisted payloads, not merely a roundtrip in memory.
+                with psycopg.connect(os.environ["LANGGRAPH_DATABASE_URL"]) as conn:
+                    rows = conn.execute(
+                        """SELECT type, blob FROM checkpoint_blobs WHERE thread_id = %s
+                           UNION ALL SELECT type, blob FROM checkpoint_writes
+                           WHERE thread_id = %s""",
+                        (checkpoint_thread_id, checkpoint_thread_id),
+                    ).fetchall()
+                    plaintext = conn.execute(
+                        "SELECT checkpoint::text, metadata::text FROM checkpoints WHERE thread_id = %s",
+                        (checkpoint_thread_id,),
+                    ).fetchall()
+                    assert plaintext and all(
+                        "Read the configured owner file." not in field
+                        for row in plaintext for field in row
+                    ), "checkpoint_message_in_plaintext_metadata"
+                    payloads = [(tag, blob) for tag, blob in rows if tag != "empty"]
+                    assert payloads and all(
+                        tag.startswith("paca-aes256gcm-v1:") and blob is not None
+                        and b"Read the configured owner file." not in blob
+                        for tag, blob in payloads
+                    ), "checkpoint_payload_not_encrypted"
+                print("PASS: persisted checkpoint payloads and writes are encrypted")
                 record = operation_ledger.get(
                     tenant_id,
                     principal_id,

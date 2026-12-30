@@ -82,7 +82,7 @@ agent/uv.lock
 
 **Required thread-ownership contract:** `build_paca_langgraph_agent` requires a `thread_identity_resolver`. The host must authenticate the request using a server-side session, look up the requested conversation, verify that the authenticated principal owns it, and return `(verified_tenant_id, verified_principal_id, server_controlled_thread_id)`. Do not derive these values from model arguments or trust caller-supplied tenant/principal fields in `RunnableConfig`. The adapter derives a tenant/principal/thread-scoped checkpoint key before reading history, constructs a fresh allowlisted runtime config (verified identity, scoped thread ID, optional bounded locale, fixed recursion budget), discarding all caller-supplied callbacks, metadata, checkpoint selectors and internal runtime ports, and rejects a PACA authorization response whose tenant/principal differs from the resolved owner. Only the trusted identity fields are reintroduced after filtering. Resolver failure is fail-closed.
 
-The built-in graph does not use the supplied `BaseStore`; custom host nodes must independently namespace all long-term-store access. Every caller-facing entry point must use the wrapped graph. External mutation and arbitrary execution options are forbidden; only bounded text-only HumanMessage inputs (with host-generated message IDs) or controlled resume are accepted. State/history outputs and streaming chunks are rechecked against the host identity resolver before return. The built-in serializer is explicitly pinned to strict safe-type decoding without pickle fallback; custom/encrypted serializers require a separately reviewed integration. Keep raw graph, callbacks, raw checkpointer and store objects inside the trusted host; this Python facade is not a process sandbox. Disable external model tracing for confidential workloads. Host-side integration still needs its own authorization and bypass tests.
+The built-in graph does not use the supplied `BaseStore`; custom host nodes must independently namespace all long-term-store access. Every caller-facing entry point must use the wrapped graph. External mutation and arbitrary execution options are forbidden; only bounded text-only HumanMessage inputs (with host-generated message IDs) or controlled resume are accepted. State/history outputs and streaming chunks are rechecked against the host identity resolver before return. Persistent savers require PACA's authenticated-encryption serializer; only the exact in-memory saver can use the strict unencrypted codec for tests. No pickle or plaintext fallback is allowed. Keep raw graph, callbacks, raw checkpointer and store objects inside the trusted host; this Python facade is not a process sandbox. Disable external model tracing for confidential workloads. Host-side integration still needs its own authorization and bypass tests.
 
 This is a real LangGraph `StateGraph` integration, separate from the prototype's vendor-neutral
 `GuardedAgentRuntime`. The model is bound only to a host-configured allowlist of
@@ -127,7 +127,9 @@ from agent.operation_ledger import PostgresOperationLedger
 from agent.paca_client import PACAClient
 from pydantic import Field
 
-# Enable the strict checkpoint deserializer before constructing PostgresSaver.
+from agent.checkpoint_crypto import PACACheckpointSerializer
+
+# A separate host-owned secret provides the active and retained keys.
 os.environ["LANGGRAPH_STRICT_MSGPACK"] = "true"
 
 class ReadFileArgs(PACAArgsModel):
@@ -168,6 +170,9 @@ try:
                 paca_client=paca,
                 operations=[operation],
                 checkpointer=checkpointer,
+                checkpoint_serializer=PACACheckpointSerializer.from_file(
+                    os.environ["PACA_CHECKPOINT_KEYRING_FILE"]
+                ),
                 store=store,
                 operation_ledger=operation_ledger,
                 thread_identity_resolver=resolve_owned_thread,
@@ -251,3 +256,45 @@ This is still a controlled test topology with a deterministic model and syntheti
 The existing `PACAClient` accepts `proof_factory=ES256ProofFactory(public_jwk, sign)`. Supply a host-owned P-256 key and a signing callback returning the raw 64-byte ES256 signature (not DER). Obtain the access token with the same key at the trusted issuer; `factory.jkt` is the public key thumbprint and `factory("POST", token_endpoint, nonce=...)` constructs a token-endpoint proof without `ath`. The client automatically generates a fresh proof for every authorize, execute and status request and never falls back to bearer on signing or HTTP failure. The signer is injected at host construction, never exposed to model arguments. Existing bearer integrations are unchanged; no new dependency or key storage service is required. A host-provided signer and compatible issuer are required for the opt-in mode; the standalone environment-token MCP CLI and the existing synthetic host harness remain bearer compatibility paths. A host embedding `Session` may supply a configured sender-constrained `PACAClient`.
 
 The LangGraph journal now retains receipts rather than protected output bodies for all new completions. On a repeated completed operation it uses the original permit and idempotency key, requires a current gateway result explicitly marked as an idempotent replay with the same execution ID, and never returns a cached journal body. Signed document and invoice disclosures still require a fresh operation and are never replayed. Previously stored journal bodies are ignored, not destructively removed. Framework checkpoint/message history may still contain already-disclosed tool output; the host must enforce retention, tenant ownership, deletion and session revocation separately. This adapter cannot revoke data that has already been released to a model or downstream system.
+
+### Encrypted checkpoint payloads and key lifecycle
+
+Use a host-owned read-only secret file with JSON fields `active` (key ID)
+and `keys` (map of key IDs to base64-encoded random 32-byte keys).
+The host must create the key independently of all database, gateway and OIDC
+credentials. Never commit it, put its value into Compose environment variables,
+or log it. Restrict the secret to the trusted agent process. The demo creates
+an ephemeral key in a private temporary directory and mounts it only for the
+runtime container, not the schema migration job or database.
+
+New serialized messages, channel blobs and pending writes use AES-256-GCM with
+fresh random 96-bit nonces; the envelope version, key ID and serializer type
+are authenticated. Missing keys, tampered data, unsupported types and plaintext
+payloads fail closed. Rotation: provision a fresh independent key with a new ID,
+retain old keys for reading, switch the active ID, and restart all workers
+consistently. Retire old keys only after retention, backup and restore
+requirements are satisfied and older payloads have been retired or rewritten
+under a controlled migration. Limit per-key write volume and rotate well before
+the random-nonce invocation limit; no automated rotation or KMS is provided.
+
+This encrypts the **serialized payloads**, not every database column. The
+pinned PostgreSQL saver keeps structural checkpoint JSON, routing metadata,
+identifiers and primitive channel values in plaintext. The built-in graph uses
+a list-valued message channel; do not add sensitive primitive state or sensitive
+checkpoint metadata. The separate framework store is not encrypted by this
+serializer and must not hold confidential data without separate protection.
+Existing plaintext checkpoint rows and backups remain unchanged; stop old
+workers, reconcile outstanding effects, and adopt new server-owned thread IDs
+or perform a separately reviewed offline migration. Do not erase evidence or
+resume a legacy plaintext thread by disabling encryption. Keep keys in
+separate protected recovery storage and include them in restore planning.
+Authenticated encryption detects payload tampering but does not prevent valid
+ciphertext substitution within the same key domain or database rollback.
+A compromised trusted agent process can access its own keys and plaintext;
+real deployments still need workload isolation, trusted session resolution,
+network policy and independent bypass testing.
+
+The agent-facing demo proxy allows only authorization, execution, execution
+status, token issuance, and readiness routes, with method restrictions.
+Synthetic governance provisioning uses the private API ingress network instead
+of the agent proxy. The gateway must still enforce authorization on every call.

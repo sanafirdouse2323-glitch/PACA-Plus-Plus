@@ -275,7 +275,7 @@ def onboard(prefix, principal, tenant):
         raise RuntimeError("unexpected synthetic enrollment status")
 
 
-with httpx.Client(base_url="https://paca-proxy:8443", verify=context, trust_env=False,
+with httpx.Client(base_url="http://api:8000", trust_env=False,
                   follow_redirects=False, timeout=10) as enterprise_client:
     other, _ = fixture_identity("paca-other-e2e-client")
     onboard("paca-", principal, "tenant-e2e")
@@ -300,7 +300,8 @@ def main() -> int:
 
     # Run the identity check as a one-off container using the production API
     # image and its control-plane network. No host-published Keycloak/proxy
-    # port is required; the agent still reaches the API only through Nginx.
+    # port is required. Governance calls use the private API ingress network;
+    # the agent-facing Nginx proxy exposes execution routes only.
     identity_env = os.environ.copy()
     identity_env["PACA_DEMO_OWNER_CLIENT_ID"] = os.environ["PACA_DEMO_OWNER_CLIENT_ID"]
     identity_env["PACA_DEMO_OWNER_CLIENT_SECRET"] = os.environ["PACA_DEMO_OWNER_CLIENT_SECRET"]

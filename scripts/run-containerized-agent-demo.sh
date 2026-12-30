@@ -6,10 +6,12 @@ PROJECT="paca-production-agent-demo-$$"
 TMP_DIR="$(mktemp -d /tmp/paca-production-agent-demo.XXXXXX)"
 CERT_DIR="$TMP_DIR/certs"
 ENV_FILE="$TMP_DIR/demo.env"
+KEYRING_FILE="$TMP_DIR/checkpoint-keyring.json"
 KEEP_STACK="${KEEP_PACA_DEMO_STACK:-0}"
 
 mkdir -p "$CERT_DIR"
 chmod 700 "$TMP_DIR" "$CERT_DIR"
+
 
 compose() {
   docker compose --project-name "$PROJECT" --env-file "$ENV_FILE" \
@@ -78,6 +80,17 @@ except ImportError as exc:
         "production_service/requirements-test.lock', then install the "
         "local package with '--no-build-isolation --no-deps -e production_service'."
     ) from exc
+PY
+
+# Only the runtime agent receives the key, via a read-only bind mount.
+python - "$KEYRING_FILE" <<'PY'
+import base64, json, os, secrets, sys
+path = sys.argv[1]
+os.umask(0o077)
+with open(path, "x", encoding="utf-8") as stream:
+    key = base64.b64encode(secrets.token_bytes(32)).decode("ascii")
+    json.dump({"active": "demo-v1", "keys": {"demo-v1": key}}, stream)
+os.chmod(path, 0o444)  # non-root agent can read; parent directory is host-private
 PY
 
 openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 1 \
@@ -249,7 +262,10 @@ SQL
 
 PACA_BYPASS_TARGETS_JSON="$(bypass_targets database opa api keycloak)"
 echo "Starting the isolated non-root LangGraph agent host..."
-if ! compose run --rm --no-deps -e "PACA_BYPASS_TARGETS_JSON=$PACA_BYPASS_TARGETS_JSON" agent-host; then
+if ! compose run --rm --no-deps \
+  -v "$KEYRING_FILE:/run/paca-checkpoint-keyring.json:ro" \
+  -e PACA_CHECKPOINT_KEYRING_FILE=/run/paca-checkpoint-keyring.json \
+  -e "PACA_BYPASS_TARGETS_JSON=$PACA_BYPASS_TARGETS_JSON" agent-host; then
   compose logs --no-color agent-host paca-proxy api keycloak agent-state-db >&2 || true
   exit 1
 fi

@@ -42,6 +42,7 @@ else:
 PY
 
 COPY __init__.py /opt/paca-host/agent/__init__.py
+COPY checkpoint_crypto.py /opt/paca-host/agent/checkpoint_crypto.py
 COPY langgraph_adapter.py /opt/paca-host/agent/langgraph_adapter.py
 COPY operation_ledger.py /opt/paca-host/agent/operation_ledger.py
 COPY paca_client.py /opt/paca-host/agent/paca_client.py
