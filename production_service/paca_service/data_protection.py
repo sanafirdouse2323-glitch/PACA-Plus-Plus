@@ -357,10 +357,6 @@ def _matches(text: str) -> list[_Match]:
 
     iban_candidates = list(_IBAN.finditer(detection_text))
 
-    def overlaps_iban_candidate(start: int, end: int) -> bool:
-        return any(start < candidate.end() and candidate.start() < end
-                   for candidate in iban_candidates)
-
     for match in _CARD.finditer(detection_text):
         # An IBAN-shaped span (valid or not) cannot exempt an independently
         # checksum-valid card candidate from its configured policy. Evaluate
@@ -397,7 +393,10 @@ def _matches(text: str) -> list[_Match]:
 
     for match in _PHONE.finditer(detection_text):
         digits = sum(character.isdigit() for character in match.group(0))
-        if 8 <= digits <= 15 and not overlaps_iban_candidate(match.start(), match.end()):
+        # A shaped or checksum-valid IBAN must not suppress an independent
+        # phone rule. This intentionally prefers conservative classification
+        # for ambiguous financial/telephone strings.
+        if 8 <= digits <= 15:
             span_start, span_end = original_span(match.start(), match.end())
             found.append(_Match(span_start, span_end, "phone", span_start, span_end))
 

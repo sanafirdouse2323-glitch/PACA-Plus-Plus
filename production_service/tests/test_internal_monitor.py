@@ -11,7 +11,7 @@ def test_off_and_invalid(monkeypatch):
     monkeypatch.delenv("PACA_INTERNAL_MONITOR_TENANT", raising=False)
     with internal_monitor(store):
         pass
-    store.evaluate_security_alerts.assert_not_called()
+    store.evaluate_internal_security_alerts.assert_not_called()
     monkeypatch.setenv("PACA_INTERNAL_MONITOR_TENANT", "tenant-a,tenant-b")
     with pytest.raises(ValueError), internal_monitor(store):
         pass
@@ -21,11 +21,11 @@ def test_internal_only(monkeypatch):
     pytest.importorskip("fcntl")
     store = Mock()
     called = Event()
-    store.evaluate_security_alerts.side_effect = lambda **kw: called.set() or 0
+    store.evaluate_internal_security_alerts.side_effect = lambda **kw: called.set() or 0
     monkeypatch.setenv("PACA_INTERNAL_MONITOR_TENANT", "tenant-a")
     with internal_monitor(store):
         assert called.wait(3)
-    args = store.evaluate_security_alerts.call_args.kwargs
+    args = store.evaluate_internal_security_alerts.call_args.kwargs
     assert args["tenant_id"] == "tenant-a"
     assert args["actor_subject"] == "service:internal-alert-monitor"
     assert (args["threshold"], args["window_seconds"]) == (5, 300)
@@ -34,7 +34,7 @@ def test_internal_only(monkeypatch):
 
 def test_recovery_without_exception_payload(caplog):
     store = Mock()
-    store.evaluate_security_alerts.side_effect = [RuntimeError("private payload"), 0]
+    store.evaluate_internal_security_alerts.side_effect = [RuntimeError("private payload"), 0]
     assert not evaluate(store, "tenant-a")
     assert "private payload" not in caplog.text
     assert evaluate(store, "tenant-a")
@@ -47,7 +47,7 @@ def test_worker_lock(monkeypatch):
     monkeypatch.setenv("PACA_INTERNAL_MONITOR_TENANT", "tenant-a")
     ready = Event()
     store = Mock()
-    store.evaluate_security_alerts.side_effect = lambda **kw: ready.set() or 0
+    store.evaluate_internal_security_alerts.side_effect = lambda **kw: ready.set() or 0
     with internal_monitor(store):
         assert ready.wait(3)
         with open(monitor.__file__, "rb") as other, pytest.raises(BlockingIOError):
@@ -60,7 +60,7 @@ def test_unexpected_cycle_error_is_sanitized_and_retriable(caplog):
     from paca_service.monitor import supervised_cycle
 
     store = Mock()
-    store.evaluate_security_alerts.side_effect = [KeyError("private-data"), 0]
+    store.evaluate_internal_security_alerts.side_effect = [KeyError("private-data"), 0]
     assert not supervised_cycle(store, "tenant-a")
     assert "internal_monitor_unexpected_failure" in caplog.text
     assert "private-data" not in caplog.text
@@ -86,7 +86,7 @@ def test_tenant_failure_recovery_and_stop(monkeypatch, caplog):
     failures = dict.fromkeys(monitor_tenants(), 0)
     stop = Event()
     store = Mock()
-    evaluate_alerts = store.evaluate_security_alerts
+    evaluate_alerts = store.evaluate_internal_security_alerts
     evaluate_alerts.side_effect = [RuntimeError("payload"), 0] * 3 + [0, 0]
     caplog.set_level("INFO", logger="paca_service")
     for _ in range(3):
@@ -103,3 +103,15 @@ def test_tenant_failure_recovery_and_stop(monkeypatch, caplog):
     evaluate_alerts.side_effect = lambda **kw: stop.set() or 0
     monitor_round(store, failures, stop)
     assert evaluate_alerts.call_count == 9
+
+def test_peer_contention_does_not_clear_or_increment_failure_count(caplog):
+    from paca_service.monitor import monitor_round
+
+    store = Mock()
+    store.evaluate_internal_security_alerts.return_value = None
+    failures = {"tenant-a": 2}
+    caplog.set_level("INFO", logger="paca_service")
+    monitor_round(store, failures, Event())
+    assert failures == {"tenant-a": 2}
+    assert "internal_monitor_busy" in caplog.text
+    assert "internal_monitor_ok" not in caplog.text

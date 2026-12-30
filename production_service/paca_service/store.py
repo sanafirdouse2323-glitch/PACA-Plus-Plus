@@ -1318,12 +1318,42 @@ class PostgresStore:
     ) -> int:
         with self.pool.connection() as conn, conn.transaction():
             self._set_tenant_context(conn, tenant_id, actor_subject)
-            row = conn.execute(
-                """
-                SELECT public.paca_evaluate_security_alerts(%s, %s, %s, %s, %s) AS changed_count
-                """,
-                (tenant_id, actor_subject, request_id, threshold, window_seconds),
+            return self._evaluate_alerts(
+                conn, tenant_id, actor_subject, request_id, threshold, window_seconds
+            )
+
+    def evaluate_internal_security_alerts(
+        self, *, tenant_id: str, actor_subject: str, request_id: str | None,
+        threshold: int = 5, window_seconds: int = 300,
+    ) -> int | None:
+        """Try one bounded monitor cycle across all replicas sharing this database."""
+        with self.pool.connection() as conn, conn.transaction():
+            # Bound each statement and lock wait; transaction-scoped advisory
+            # locks release on commit/rollback or connection loss, not a timer.
+            conn.execute("SET LOCAL statement_timeout = '20s'")
+            conn.execute("SET LOCAL lock_timeout = '3s'")
+            lock = conn.execute(
+                "SELECT pg_try_advisory_xact_lock(hashtextextended(%s, 0)) AS acquired",
+                ("paca:internal-monitor:" + tenant_id,),
             ).fetchone()
+            if not lock["acquired"]:
+                return None
+            self._set_tenant_context(conn, tenant_id, actor_subject)
+            return self._evaluate_alerts(
+                conn, tenant_id, actor_subject, request_id, threshold, window_seconds
+            )
+
+    @staticmethod
+    def _evaluate_alerts(
+        conn: Any, tenant_id: str, actor_subject: str, request_id: str | None,
+        threshold: int, window_seconds: int,
+    ) -> int:
+        row = conn.execute(
+            """
+            SELECT public.paca_evaluate_security_alerts(%s, %s, %s, %s, %s) AS changed_count
+            """,
+            (tenant_id, actor_subject, request_id, threshold, window_seconds),
+        ).fetchone()
         return int(row["changed_count"])
 
     def list_security_alerts(
@@ -2065,7 +2095,7 @@ class PostgresStore:
         self, *, permit_id: UUID | str, tenant_id: str, principal_id: str,
         action: str, resource_id: str, arguments_digest: str, context_digest: str,
         policy_revision: str, idempotency_key: str, context: dict[str, Any],
-        request_id: str | None,
+        request_id: str | None, replay_execution_id: UUID | None = None,
     ) -> ClaimResult:
         if not _IDEMPOTENCY_KEY.fullmatch(idempotency_key):
             return ClaimResult("rejected", reason="invalid_idempotency_key")
@@ -2137,6 +2167,25 @@ class PostgresStore:
                     """,
                     (tenant_id, principal_id, idempotency_key),
                 ).fetchone()
+                # A host that has already recorded success may only recover
+                # the exact prior execution. In particular, a restored or
+                # incomplete gateway database must never cause a new effect.
+                if replay_execution_id is not None:
+                    reason = workload_mismatch
+                    if reason is None and (
+                        existing is None or existing["execution_id"] != replay_execution_id
+                    ):
+                        reason = "prior_execution_not_found"
+                    if reason is not None:
+                        self._audit(
+                            conn, request_id=request_id, tenant_id=tenant_id,
+                            principal_id=principal_id, event_type="execution_rejected",
+                            reason_code=reason, action=action, resource_id=resource_id,
+                            permit_id=permit_uuid,
+                        )
+                        return ClaimResult("rejected", reason=reason)
+                    assert existing is not None
+                    return self._existing_claim(existing, request_digest)
                 if existing and not workload_mismatch:
                     return self._existing_claim(existing, request_digest)
 

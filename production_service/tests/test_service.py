@@ -1761,6 +1761,9 @@ class FakeStore:
                 })
                 return ClaimResult("rejected", reason=reason)
         previous_id = self.idempotency.get(key)
+        replay_execution_id = kwargs.get("replay_execution_id")
+        if replay_execution_id is not None and str(replay_execution_id) != previous_id:
+            return ClaimResult("rejected", reason="prior_execution_not_found")
         if previous_id:
             previous = self.executions[previous_id]
             if previous["request"] != req_hash:
@@ -2040,6 +2043,34 @@ def test_successful_operation_replays_result_without_calling_adapter_twice():
         assert second.json()["idempotent_replay"] is True
     assert len(adapter.requests) == 1
     assert len(opa.inputs) == 5
+
+
+def test_replay_only_never_creates_an_effect_and_requires_original_execution_id():
+    app, store, _opa, adapter = make_client()
+    with TestClient(app) as client:
+        permit = authorize(client)
+        body = {
+            "permit_id": permit["permit_id"], "action": "file.read",
+            "resource_id": "file-1", "arguments": {},
+            "replay_execution_id": str(uuid4()),
+        }
+        headers = {**auth_headers(), "Idempotency-Key": "request-1"}
+        missing = client.post("/v1/executions", headers=headers, json=body)
+        assert missing.status_code == 409
+        assert missing.json()["detail"]["code"] == "prior_execution_not_found"
+        assert not store.executions
+        assert not adapter.requests
+
+        first = execute(client, permit["permit_id"])
+        assert first.status_code == 200
+        wrong = client.post("/v1/executions", headers=headers, json=body)
+        assert wrong.status_code == 409
+        body["replay_execution_id"] = first.json()["execution_id"]
+        replay = client.post("/v1/executions", headers=headers, json=body)
+        assert replay.status_code == 200
+        assert replay.json()["idempotent_replay"] is True
+        assert replay.json()["execution_id"] == body["replay_execution_id"]
+        assert len(adapter.requests) == 1
 
 
 @pytest.mark.parametrize("change", ["owner", "deleted", "attributes", "denied", "revision", "unavailable"])

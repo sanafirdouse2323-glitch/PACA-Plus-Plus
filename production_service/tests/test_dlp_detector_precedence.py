@@ -5,10 +5,10 @@ from unittest import TestCase
 from paca_service.data_protection import inspect_and_transform
 
 
-def _policy(card_action: str, *, include_iban: bool) -> dict:
+def _policy(card_action: str, *, include_iban: bool, phone_action: str = "allow") -> dict:
     actions = {
         "email": "allow",
-        "phone": "allow",
+        "phone": phone_action,
         "payment_card": card_action,
         "credential": "block",
         "pan": "block",
@@ -110,3 +110,24 @@ class TestFinancialDetectorPrecedence(TestCase):
                     self.assertNotIn(
                         "payment_card", {item["detector"] for item in result.findings}
                     )
+
+    def test_iban_shape_cannot_mask_a_configured_phone_rule(self):
+        for channel in ("input", "output"):
+            for include_iban in (False, True):
+                for phone_action in ("block", "redact"):
+                    for candidate in (
+                        "XX00 TEST 202 555 0123", "GB82 WEST 1234 5698 7654 32"
+                    ):
+                        with self.subTest(
+                            channel=channel, include_iban=include_iban, action=phone_action
+                        ):
+                            result = inspect_and_transform(
+                                _policy("block", include_iban=include_iban,
+                                        phone_action=phone_action),
+                                {"body": candidate}, channel=channel, action="file.read",
+                            )
+                            self.assertEqual(result.outcome, phone_action)
+                            self.assertTrue(any(
+                                item["detector"] == "phone" and item["action"] == phone_action
+                                for item in result.findings
+                            ))

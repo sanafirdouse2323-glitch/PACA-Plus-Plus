@@ -242,3 +242,21 @@ def test_client_rejects_authorization_response_without_verified_identity():
         server.shutdown()
         thread.join()
         server.server_close()
+
+def test_terminal_replay_sends_exact_execution_id_and_original_permit(monkeypatch):
+    permit = "00000000-0000-0000-0000-000000000123"
+    execution = "00000000-0000-0000-0000-000000000456"
+    client = PACAClient("https://gateway.example.test", "test-token")
+    observed = []
+
+    def request(method, path, payload, idempotency_key):
+        observed.append((method, path, payload, idempotency_key))
+        return {"status": "succeeded", "execution_id": execution, "idempotent_replay": True}
+
+    monkeypatch.setattr(client, "_request", request)
+    client.execute(action="file.read", resource_id="r", arguments={}, permit_id=permit,
+                   idempotency_key="stable-key", replay_execution_id=execution)
+    assert observed == [("POST", "/v1/executions", {
+        "action": "file.read", "resource_id": "r", "arguments": {},
+        "permit_id": permit, "replay_execution_id": execution,
+    }, "stable-key")]

@@ -89,7 +89,7 @@ class TestPostgresStoreIntegration:
     def teardown_method(self):
         self.store.close()
 
-    def claim(self, key: str):
+    def claim(self, key: str, *, replay_execution_id: UUID | None = None):
         return self.store.claim_execution(
             permit_id=self.permit.permit_id,
             tenant_id=self.tenant_id,
@@ -102,6 +102,7 @@ class TestPostgresStoreIntegration:
             idempotency_key=key,
             context=self.context,
             request_id="test-request",
+            replay_execution_id=replay_execution_id,
         )
 
     def test_database_connection_uses_least_privilege_runtime_role(self):
@@ -447,6 +448,28 @@ class TestPostgresStoreIntegration:
         )
         assert completed_permit is not None
         assert completed_permit.status == "succeeded"
+
+    def test_replay_only_claim_never_creates_a_new_execution(self):
+        missing = self.claim("receipt-key", replay_execution_id=uuid4())
+        assert missing.disposition == "rejected"
+        assert missing.reason == "prior_execution_not_found"
+        permit = self.store.get_permit(
+            self.permit.permit_id, self.tenant_id, self.principal_id
+        )
+        assert permit is not None and permit.status == "issued"
+        claim = self.claim("receipt-key")
+        assert claim.disposition == "claimed"
+        self.store.finish_execution(
+            execution_id=claim.execution_id, tenant_id=self.tenant_id,
+            principal_id=self.principal_id, outcome="succeeded", result={"ok": True},
+            error_code=None, request_id="test-request",
+        )
+        wrong = self.claim("receipt-key", replay_execution_id=uuid4())
+        assert wrong.reason == "prior_execution_not_found"
+        assert claim.execution_id is not None
+        replay = self.claim("receipt-key", replay_execution_id=UUID(claim.execution_id))
+        assert replay.disposition == "replayed_success"
+        assert replay.result == {"ok": True}
 
     def test_runtime_cannot_directly_mutate_permit_or_execution_state(self):
         claim = self.claim("direct-update-guard-" + uuid4().hex)
@@ -3282,6 +3305,22 @@ class TestPostgresStoreIntegration:
                 ciphertext=encrypted.ciphertext,
             )
         assert duplicate.value.sqlstate == "23505"
+
+    def test_internal_monitor_lock_is_shared_and_released_by_transaction(self):
+        key = "paca:internal-monitor:" + self.tenant_id
+        args = {
+            "tenant_id": self.tenant_id,
+            "actor_subject": "service:internal-alert-monitor",
+            "request_id": "test-monitor",
+        }
+        # A different connection represents another worker/replica.
+        with self.store.pool.connection() as conn, conn.transaction():
+            conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (key,))
+            assert self.store.evaluate_internal_security_alerts(**args) is None
+            assert self.store.evaluate_internal_security_alerts(
+                **{**args, "tenant_id": self.tenant_id + "-other"}
+            ) == 0
+        assert self.store.evaluate_internal_security_alerts(**args) == 0
 
     def test_security_monitoring_detects_repeated_denials_and_tracks_alert_lifecycle(self):
         request_ids = ["monitor-denial-" + uuid4().hex for _ in range(3)]

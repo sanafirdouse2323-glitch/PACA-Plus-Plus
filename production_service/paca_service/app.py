@@ -2240,11 +2240,23 @@ def create_app(
                 arguments_digest=argument_hash, context_digest=context_hash,
                 policy_revision=decision.policy_revision, idempotency_key=idempotency_key,
                 context=context, request_id=rid,
+                replay_execution_id=operation.replay_execution_id,
             )
         except Exception as exc:
             logger.exception("atomic execution claim failed")
             raise HTTPException(status_code=503, detail={"code": "execution_store_unavailable"}) from exc
 
+        if operation.replay_execution_id is not None and (
+            claim.disposition == "claimed"
+            or (
+                claim.disposition in {"replayed_success", "in_progress", "failed", "outcome_unknown"}
+                and str(operation.replay_execution_id) != str(claim.execution_id)
+            )
+        ):
+            # Defense in depth: even a misbehaving store cannot cause the
+            # adapter to dispatch a replay-only request or release another result.
+            logger.error("replay_only_claim_contract_violation")
+            raise HTTPException(status_code=503, detail={"code": "replay_only_claim_invalid"})
         if claim.disposition == "replayed_success":
             if isinstance(adapter, RegistryRetrievalAdapter):
                 raise HTTPException(status_code=409, detail={"code": "fresh_document_read_required"})

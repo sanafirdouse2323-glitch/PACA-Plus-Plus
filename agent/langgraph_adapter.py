@@ -345,12 +345,34 @@ def build_paca_tools(
                     expected_tenant_id=expected_tenant_id,
                     expected_principal_id=expected_principal_id,
                 )
-                if record.status == "succeeded":
-                    if record.result is None:
-                        raise PACAFrameworkError("paca_execution_journal_success_result_missing")
-                    return json.dumps(
-                        record.result, allow_nan=False, sort_keys=True, separators=(",", ":")
+
+                def recover_success(success_record: Any) -> str:
+                    # Do not trust a local journal as a disclosure authority.
+                    # The gateway must re-check the original permit, effect,
+                    # idempotency key and current output policy without executing.
+                    if not success_record.execution_id:
+                        raise PACAFrameworkError("paca_execution_journal_success_id_missing")
+                    replay = paca_client.execute(
+                        action=configured_operation.action,
+                        resource_id=resource_id,
+                        arguments=payload,
+                        permit_id=success_record.permit_id,
+                        idempotency_key=success_record.idempotency_key,
+                        replay_execution_id=success_record.execution_id,
                     )
+                    if (
+                        not isinstance(replay, dict)
+                        or replay.get("status") != "succeeded"
+                        or replay.get("idempotent_replay") is not True
+                        or replay.get("execution_id") != success_record.execution_id
+                    ):
+                        raise PACAFrameworkError("paca_replay_response_invalid")
+                    return json.dumps(
+                        replay, allow_nan=False, sort_keys=True, separators=(",", ":")
+                    )
+
+                if record.status == "succeeded":
+                    return recover_success(record)
                 if record.status == "unknown":
                     raise PACAExecutionOutcomeUnknown(record.execution_id)
                 if record.status == "failed":
@@ -367,10 +389,8 @@ def build_paca_tools(
                     idempotency_key=record.idempotency_key,
                 )
                 if claim.token is None:
-                    if claim.record.status == "succeeded" and claim.record.result is not None:
-                        return json.dumps(
-                            claim.record.result, allow_nan=False, sort_keys=True, separators=(",", ":")
-                        )
+                    if claim.record.status == "succeeded":
+                        return recover_success(claim.record)
                     if claim.record.status == "unknown":
                         raise PACAExecutionOutcomeUnknown(claim.record.execution_id)
                     if claim.record.status == "failed":
@@ -398,6 +418,20 @@ def build_paca_tools(
                     if status not in {"succeeded", "failed", "unknown"}:
                         raise PACAFrameworkError("paca_execution_status_not_terminal")
                     execution_id = result.get("execution_id")
+                    if status == "succeeded" and (
+                        not isinstance(execution_id, str) or not execution_id
+                    ):
+                        raise PACAFrameworkError("paca_execution_response_missing_id")
+                    # Validate the returned payload before committing the receipt,
+                    # but do not duplicate protected content in the host journal.
+                    try:
+                        serialized_result = json.dumps(
+                            result, allow_nan=False, sort_keys=True, separators=(",", ":")
+                        )
+                    except (TypeError, ValueError) as exc:
+                        raise PACAFrameworkError(
+                            "paca_execution_result_not_finite_json"
+                        ) from exc
                     completed = operation_ledger.complete_execution(
                         tenant_id=tenant_id,
                         principal_id=principal_id,
@@ -405,7 +439,10 @@ def build_paca_tools(
                         tool_call_id=tool_call_id,
                         claim_token=claim.token,
                         status=status,
-                        result=result,
+                        result={
+                            "status": status,
+                            "execution_id": execution_id if isinstance(execution_id, str) else None,
+                        },
                         execution_id=execution_id if isinstance(execution_id, str) else None,
                     )
                 except PACARequestError as exc:
@@ -441,16 +478,7 @@ def build_paca_tools(
                     raise PACAExecutionOutcomeUnknown(completed.execution_id)
                 if completed.status == "failed":
                     raise PACAExecutionFailed("paca_execution_failed")
-                if completed.result is None:
-                    raise PACAFrameworkError("paca_execution_journal_success_result_missing")
-                try:
-                    return json.dumps(
-                        completed.result, allow_nan=False, sort_keys=True, separators=(",", ":")
-                    )
-                except (TypeError, ValueError) as exc:
-                    raise PACAFrameworkError(
-                        "paca_execution_result_not_finite_json"
-                    ) from exc
+                return serialized_result
 
             invoke.__name__ = f"paca_{configured_operation.name}"
             invoke.__doc__ = configured_operation.description

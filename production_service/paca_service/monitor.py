@@ -1,4 +1,4 @@
-"""Internal bounded tenant monitoring for a single Linux container."""
+"""Bounded tenant monitoring with local worker and database transaction coordination."""
 from __future__ import annotations
 
 import logging
@@ -18,13 +18,16 @@ logger = logging.getLogger("paca_service")
 def evaluate(store, tenant):
     correlation = uuid4().hex
     try:
-        changed = store.evaluate_security_alerts(
+        changed = store.evaluate_internal_security_alerts(
             tenant_id=tenant, actor_subject="service:internal-alert-monitor",
             request_id=correlation, threshold=5, window_seconds=300,
         )
     except (psycopg.Error, TenantContextError, OSError, ValueError, RuntimeError):
         logger.error("internal_monitor_failed request_id=%s", correlation)
         return False
+    if changed is None:
+        logger.info("internal_monitor_busy request_id=%s", correlation)
+        return None
     logger.info("internal_monitor_ok changed=%d request_id=%s", changed, correlation)
     return True
 
@@ -66,7 +69,10 @@ def monitor_round(store, failures, stop):
     for slot, tenant in enumerate(failures):
         if stop.is_set():
             break
-        if supervised_cycle(store, tenant):
+        outcome = supervised_cycle(store, tenant)
+        if outcome is None:
+            continue  # Peer is evaluating; neither success nor failure.
+        if outcome:
             if failures[tenant]:
                 logger.info("internal_monitor_recovered failures=%d slot=%d", failures[tenant], slot)
             failures[tenant] = 0

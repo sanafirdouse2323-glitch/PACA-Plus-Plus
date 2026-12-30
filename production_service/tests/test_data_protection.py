@@ -250,8 +250,10 @@ def test_valid_iban_is_detected_but_invalid_checksum_is_not():
     )
     assert valid.outcome == "block"
     assert any(item["detector"] == "iban" for item in valid.findings)
-    assert invalid.outcome == "allow"
+    # An invalid IBAN checksum is not a reason to bypass a baseline phone rule.
+    assert invalid.outcome == "redact"
     assert not any(item["detector"] == "iban" for item in invalid.findings)
+    assert any(item["detector"] == "phone" for item in invalid.findings)
 
 
 def test_ssn_and_cloud_access_key_patterns_are_detected_without_logging_values():
@@ -290,7 +292,10 @@ def test_optional_dlp_detectors_are_opt_in_per_policy():
         definition, {"body": "IBAN GB82 WEST 1234 5698 7654 32"},
         channel="input", action="file.read"
     )
-    assert result.outcome == "allow"
+    # The optional IBAN rule is inactive, but the independent phone rule applies.
+    assert result.outcome == "redact"
+    assert not any(item["detector"] == "iban" for item in result.findings)
+    assert any(item["detector"] == "phone" for item in result.findings)
 
 
 def test_unicode_and_invisible_format_characters_do_not_bypass_email_detection():
