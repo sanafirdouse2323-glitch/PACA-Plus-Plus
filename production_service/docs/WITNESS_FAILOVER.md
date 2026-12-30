@@ -193,10 +193,105 @@ not from an eventually consistent cache or replica. No DCS write is performed.
   loss of quorum, losing a primary during each commit phase, stale replica
   rejection, concurrent hosts and recovery before authorizing use.
 
-This profile only automates clean witness-primary adoption. Application-state
-and operation-ledger HA, identity-provider availability, disaster recovery,
-in-flight reconciliation, and traffic admission retain their own controls.
-No zero-downtime or throughput claim is made without measured evidence.
+## Application-state and operation-ledger HA
+
+The automatic profile now requires a second, separate HA **data** PostgreSQL
+cluster for application state and operation journal. Reuse that cluster for both
+databases, with distinct runtime roles and no cross-database CONNECT grants.
+Keep the already required independent witness cluster separate. Reuse the
+existing Patroni/etcd authority implementation, not a second election protocol.
+Use independently controlled DCS scopes/credentials; where the threat model
+requires separate DCS failure domains, use separately administered quorums.
+One shared data authority instance per process handles both connection pools.
+
+Configure the data cluster using the same strict-synchronous, watchdog-fenced
+requirements used by the witness. In addition to the witness profile variables,
+set:
+
+- `PACA_DATA_HA_CONFIG_FILE`: a protected configuration file with the data
+  cluster's exact DCS prefix, cluster ID, TLS CA, read-only DCS account and
+  stable SQL member address mapping; the DCS initialize key must match
+  `PACA_CHECKPOINT_STATE_CLUSTER_ID`, never the witness system ID.
+- `PACA_DATA_HA_TIMELINE`: independently approved minimum data WAL timeline.
+- `PACA_DATA_STATE_DATABASE` and `PACA_DATA_LEDGER_DATABASE`: distinct
+  database names on the data cluster.
+- `PACA_DATA_STATE_ROLE` and `PACA_DATA_LEDGER_ROLE`: distinct restricted,
+  non-owner runtime login roles matching the respective DSNs. Both DSNs
+  must explicitly name their database and user and use authenticated TLS.
+  Revoke default PUBLIC CONNECT and TEMP and grant only intended CONNECT.
+  Neither role can have superuser, create-role/database, replication,
+  BYPASSRLS, role memberships or cross-database CONNECT privileges. Use
+  separate offline owner/migration credentials.
+
+~~~python
+from agent.distributed_anchor import anchor_from_env
+from agent.data_ha import DataPlaneHA
+from agent.secure_checkpoint import SecurePostgresSaver
+from agent.operation_ledger import PostgresOperationLedger
+
+anchor = anchor_from_env()
+data_ha = DataPlaneHA.for_anchor(anchor)
+# state_url, ledger_url, serializer are trusted host configuration.
+ledger = PostgresOperationLedger(ledger_url, data_ha=data_ha)
+ledger.open()
+try:
+    ledger.ping()
+    with SecurePostgresSaver(state_url, anchor, serializer, data_ha=data_ha) as saver:
+        # Build the graph with this saver, its SecureFrameworkStore and ledger.
+        # Admit traffic only after all configured acceptance gates.
+        pass
+finally:
+    ledger.close()
+    if hasattr(anchor, "close"):
+        anchor.close()
+~~~
+
+The graph builder refuses mixing an automatic HA saver with a non-HA or
+differently configured ledger. The data transaction gate verifies the exact
+database, SQL login, cluster system ID, TLS, writable timeline, committed
+synchronous settings and leased leader before/after transactions. It rejects
+ambiguous commit warnings and changed backends; only establishment may be
+retried once. A state write must receive remote-apply acknowledgement and
+post-commit authority evidence before the independent witness advances. If
+that evidence is lost, the scope remains fenced for offline reconciliation.
+
+The operation journal combines authorization preparation and permit refresh
+in one guarded upsert, and combines lease claim with the irreversible dispatch
+marker in one guarded update. A fresh protected operation uses three journal
+transactions (prepare, claim/mark, receipt), instead of five (get,
+save/refresh, claim, mark, receipt). Existing rows returned unchanged pass
+a synchronous WAL barrier; no-op updates do not change logical journal
+status or the permit of a dispatched operation. Lease checks use the current
+database clock, and the host refuses late HA dispatch acknowledgement. Keep
+clocks synchronized across data nodes and enforce bounded execution leases.
+Use the gateway's original stable idempotency key and existing authorization
+and replay checks; do not automatically replay a possibly committed
+transaction or external effect.
+
+The ledger has strict HA durability, not an independent per-row
+cryptographic rollback anchor. Administrative restoration of the ledger to
+an old backup is therefore outside this automatic failover guarantee; gateway
+idempotency is the independent effect deduplication boundary and must not
+be rolled back. Reconcile uncertain operations with the gateway before
+reopening traffic after any administrative database restore. State/store
+retain the independent freshness witness. The gateway's own database,
+identity-provider availability, disaster recovery, in-flight reconciliation,
+and traffic admission retain separate controls.
+
+### Performance and deferred validation
+
+A normal protected operation saves two journal commit boundaries; this is a
+40% reduction in journal transaction count, not an end-to-end speed
+measurement. HA has synchronous replay and DCS verification overhead. Pool
+sizes default to eight connections each for witness/state/ledger and
+bounded waiting; tune the combined per-process and database connection
+budget empirically. Measure p50/p95/p99 authorization, execute, journal,
+checkpoint and end-to-end latency; throughput at increasing concurrency;
+CPU, memory, WAL, DCS and pool saturation; failover recovery time and
+rejection after quorum loss. Rehearse failures before/after the state
+commit, dispatch marker and terminal receipt, with concurrent workers and
+a gateway idempotency assertion. Do not infer an RPO, RTO or zero-downtime
+guarantee without the actual deployed infrastructure and acceptance evidence.
 
 ## Unplanned loss
 

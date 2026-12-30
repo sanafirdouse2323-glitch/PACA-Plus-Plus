@@ -14,6 +14,7 @@ from psycopg.rows import dict_row
 
 from .checkpoint_crypto import PACACheckpointSerializer, strict_serializer
 from .distributed_anchor import anchor_from_env
+from .data_ha import DataPlaneHA
 from .secure_checkpoint import CheckpointIntegrityError, MAX_BYTES, MAX_RECORDS, SecurePostgresSaver
 
 from langgraph.checkpoint.postgres import PostgresSaver
@@ -85,8 +86,9 @@ def main() -> None:
     parser.add_argument("--confirm-offline-reconciled", action="store_true", required=True)
     args = parser.parse_args()
     serializer = PACACheckpointSerializer.from_file(os.environ["PACA_CHECKPOINT_KEYRING_FILE"])
-    target = SecurePostgresSaver(os.environ["LANGGRAPH_DATABASE_URL"],
-                                 anchor_from_env(), serializer)
+    anchor = anchor_from_env()
+    target = SecurePostgresSaver(os.environ["LANGGRAPH_DATABASE_URL"], anchor, serializer,
+                                 data_ha=DataPlaneHA.for_anchor(anchor))
     source_url = os.environ["PACA_LEGACY_READONLY_DATABASE_URL"]
     with psycopg.connect(source_url) as source:
         source.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")

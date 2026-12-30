@@ -34,7 +34,7 @@ from pydantic import BaseModel, ConfigDict, Field, create_model
 from .checkpoint_crypto import PACACheckpointSerializer, strict_serializer
 from .secure_checkpoint import SecurePostgresSaver
 from .secure_store import SecureFrameworkStore
-from .operation_ledger import OperationInProgress, OperationLedgerError
+from .operation_ledger import OperationInProgress, OperationLedgerError, PostgresOperationLedger
 from .paca_client import PACARequestError
 
 _TOOL_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
@@ -225,6 +225,14 @@ def _load_or_create_permit(
         )
     )
 
+    if type(operation_ledger) is PostgresOperationLedger and operation_ledger.data_ha is not None:
+        record = operation_ledger.prepare_authorization(
+            tenant_id=tenant_id, principal_id=principal_id, thread_id=thread_id, tool_call_id=tool_call_id,
+            tool_name=operation.name, action=operation.action, request_fingerprint=request_fingerprint,
+            permit_id=permit_id, idempotency_key=idempotency_key,
+        )
+        return record, tenant_id, principal_id
+
     existing = operation_ledger.get(
         tenant_id, principal_id, thread_id, tool_call_id
     )
@@ -378,6 +386,8 @@ def build_paca_tools(
                 if record.status == "failed":
                     raise PACAExecutionFailed("paca_execution_failed")
 
+                atomic_dispatch = (type(operation_ledger) is PostgresOperationLedger and
+                                   operation_ledger.data_ha is not None)
                 claim = operation_ledger.claim_execution(
                     tenant_id=tenant_id,
                     principal_id=principal_id,
@@ -387,6 +397,7 @@ def build_paca_tools(
                     action=configured_operation.action,
                     request_fingerprint=record.request_fingerprint,
                     idempotency_key=record.idempotency_key,
+                    **({"mark_dispatch": True} if atomic_dispatch else {}),
                 )
                 if claim.token is None:
                     if claim.record.status == "succeeded":
@@ -400,13 +411,15 @@ def build_paca_tools(
                     raise OperationInProgress("paca_operation_in_progress")
 
                 try:
-                    dispatch_record = operation_ledger.mark_dispatch_started(
+                    dispatch_record = claim.record if atomic_dispatch else operation_ledger.mark_dispatch_started(
                         tenant_id=tenant_id,
                         principal_id=principal_id,
                         thread_id=thread_id,
                         tool_call_id=tool_call_id,
                         claim_token=claim.token,
                     )
+                    if not dispatch_record.dispatch_started:
+                        raise PACAFrameworkError("paca_dispatch_marker_missing")
                     result = paca_client.execute(
                         action=configured_operation.action,
                         resource_id=resource_id,
@@ -676,6 +689,9 @@ def build_paca_langgraph_agent(
     # a generic saver whose SQLite/JSON metadata or primitives may be plaintext.
     existing = getattr(checkpointer, "serde", None)
     if type(checkpointer) is SecurePostgresSaver:
+        ledger_ha = operation_ledger.data_ha if type(operation_ledger) is PostgresOperationLedger else None
+        if ledger_ha is not checkpointer._data_ha:
+            raise ValueError("langgraph_state_ledger_ha_profile_mismatch")
         if type(store) is not SecureFrameworkStore or store.saver is not checkpointer:
             raise ValueError("langgraph_encrypted_framework_store_required")
         if type(existing) is not PACACheckpointSerializer:

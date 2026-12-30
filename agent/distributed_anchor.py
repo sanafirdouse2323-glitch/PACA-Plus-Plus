@@ -135,6 +135,10 @@ class DistributedAnchor:
                                     "gssencmode": "disable"})
         self._pool.open()
 
+    @property
+    def automatic_failover(self):
+        return self._ha is not None
+
     def close(self):
         self._pool.close()
 

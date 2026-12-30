@@ -20,6 +20,7 @@ from psycopg_pool import ConnectionPool
 from .checkpoint_crypto import PACACheckpointSerializer
 from .host_anchor import HostAnchor
 from .distributed_anchor import DistributedAnchor, require_tls_dsn
+from .data_ha import DataPlaneHA
 
 from langgraph.checkpoint.base import (
     WRITES_IDX_MAP,
@@ -144,7 +145,8 @@ class SecurePostgresSaver(BaseCheckpointSaver[str]):
     A durable intent precedes state writes; any ambiguous outcome is fenced.
     """
 
-    def __init__(self, state_url: str, anchor: HostAnchor | DistributedAnchor, serializer: PACACheckpointSerializer):
+    def __init__(self, state_url: str, anchor: HostAnchor | DistributedAnchor, serializer: PACACheckpointSerializer,
+                 *, data_ha: DataPlaneHA | None = None):
         if not state_url or type(anchor) not in (HostAnchor, DistributedAnchor):
             raise ValueError("checkpoint_independent_host_anchor_required")
         if type(serializer) is not PACACheckpointSerializer:
@@ -152,8 +154,17 @@ class SecurePostgresSaver(BaseCheckpointSaver[str]):
         super().__init__(serde=serializer)
         self._state_url = state_url
         self._anchor = anchor
+        self._data_ha = data_ha
         self._pool = None
-        if type(anchor) is DistributedAnchor:
+        automatic = type(anchor) is DistributedAnchor and anchor.automatic_failover
+        if (data_ha is not None and type(data_ha) is not DataPlaneHA) or automatic != (data_ha is not None):
+            raise ValueError("checkpoint_data_ha_profile_mismatch")
+        if data_ha is not None:
+            if data_ha.cluster_id != anchor.state_cluster_id:
+                raise ValueError("checkpoint_data_ha_cluster_mismatch")
+            self._pool = data_ha.pool(state_url, "state")
+            self._pool.open()
+        elif type(anchor) is DistributedAnchor:
             require_tls_dsn(state_url)
             self._pool = ConnectionPool(state_url, min_size=0, max_size=8, max_waiting=32,
                                         timeout=5, max_idle=60, open=False,
@@ -162,8 +173,11 @@ class SecurePostgresSaver(BaseCheckpointSaver[str]):
             self._pool.open()
 
     @contextmanager
-    def _state_connection(self):
-        if self._pool is not None:
+    def _state_connection(self, *, readonly: bool = False):
+        if self._data_ha is not None:
+            with self._data_ha.transaction(self._pool, "state", serializable=True, readonly=readonly) as state:
+                yield state
+        elif self._pool is not None:
             with self._pool.connection() as state:
                 yield state
         else:
@@ -205,16 +219,18 @@ class SecurePostgresSaver(BaseCheckpointSaver[str]):
             if anchor.automatic_failover and not mutate and not anchor.confirm(thread):
                 raise CheckpointIntegrityError("checkpoint_witness_read_barrier_failed")
             with self._state_connection() as state:
-                state.execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
-                state.execute("SET LOCAL statement_timeout = '15s'")
-                self._anchor.check_state(state)
+                if self._data_ha is None:
+                    state.execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+                    state.execute("SET LOCAL statement_timeout = '15s'")
+                    self._anchor.check_state(state)
                 previous = self._read_rows(state, thread)
                 if _manifest(previous) != expected:
                     raise CheckpointIntegrityError("checkpoint_anchor_mismatch")
                 if precondition is not None:
                     precondition(previous)
                 if mutate:
-                    state.execute("SET LOCAL synchronous_commit = 'on'")
+                    if self._data_ha is None:
+                        state.execute("SET LOCAL synchronous_commit = 'on'")
                     # Durably fence before touching PostgreSQL. A crash or
                     # ambiguous outcome leaves the intent even if PostgreSQL
                     # itself is rolled back to the previous state.
@@ -383,10 +399,11 @@ class SecurePostgresSaver(BaseCheckpointSaver[str]):
             generation, expected, migration, in_flight, proposed = row
             if not in_flight or not proposed or proposed == expected:
                 raise CheckpointIntegrityError("checkpoint_recovery_not_provable")
-            with self._state_connection() as state:
-                state.execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE READ ONLY")
-                state.execute("SET LOCAL statement_timeout = '15s'")
-                self._anchor.check_state(state)
+            with self._state_connection(readonly=True) as state:
+                if self._data_ha is None:
+                    state.execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE READ ONLY")
+                    state.execute("SET LOCAL statement_timeout = '15s'")
+                    self._anchor.check_state(state)
                 if _manifest(self._read_rows(state, scope)) != proposed:
                     raise CheckpointIntegrityError("checkpoint_recovery_proposed_digest_mismatch")
             if not anchor.finalize(scope, generation, expected, proposed,

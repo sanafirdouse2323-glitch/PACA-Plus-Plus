@@ -117,6 +117,7 @@ import os
 from langchain_core.messages import HumanMessage
 from agent.secure_checkpoint import SecurePostgresSaver
 from agent.distributed_anchor import anchor_from_env
+from agent.data_ha import DataPlaneHA
 from agent.secure_store import SecureFrameworkStore
 
 from agent.langgraph_adapter import (
@@ -160,12 +161,13 @@ def resolve_owned_thread(config):
 
 database_url = os.environ["LANGGRAPH_DATABASE_URL"]
 anchor = anchor_from_env()
+data_ha = DataPlaneHA.for_anchor(anchor)  # None for local/manual profiles
 ledger_url = os.environ["LANGGRAPH_LEDGER_DATABASE_URL"]
 serializer = PACACheckpointSerializer.from_file(os.environ["PACA_CHECKPOINT_KEYRING_FILE"])
-operation_ledger = PostgresOperationLedger(ledger_url, claim_ttl_seconds=120)
+operation_ledger = PostgresOperationLedger(ledger_url, claim_ttl_seconds=120, data_ha=data_ha)
 operation_ledger.open()
 try:
-    with SecurePostgresSaver(database_url, anchor, serializer) as checkpointer:
+    with SecurePostgresSaver(database_url, anchor, serializer, data_ha=data_ha) as checkpointer:
         # tenant_id and principal_id must be obtained from the verified host session.
         with SecureFrameworkStore(checkpointer, tenant_id, principal_id) as store:
             graph = build_paca_langgraph_agent(
@@ -433,6 +435,9 @@ profile; a new session can adopt an independently elected primary without a
 worker restart. A session never crosses a primary epoch. See
 [automatic failover configuration](../production_service/docs/WITNESS_FAILOVER.md#automatic-failover-optional-patronietcd-profile).
 The local and manually pinned distributed profiles do not require Patroni or etcd.
+The automatic profile also requires a shared DataPlaneHA instance for the state
+and ledger databases. See [data-plane HA configuration](../production_service/docs/WITNESS_FAILOVER.md#application-state-and-operation-ledger-ha).
+Do not allow a weaker ledger profile while the checkpoint saver uses HA.
 
 The distributed profile uses bounded application state/witness pools (8
 connections and 32 queued acquisitions per pool, five-second acquisition

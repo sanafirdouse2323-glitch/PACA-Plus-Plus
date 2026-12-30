@@ -446,3 +446,23 @@ def test_dispatch_marker_migration_preserves_ambiguity_for_existing_rows():
         in sql
     )
     assert "ALTER COLUMN dispatch_started SET DEFAULT FALSE" in sql
+
+
+def test_atomic_prepare_and_dispatch_preserve_original_dispatched_permit(postgres_ledgers):
+    first, second = postgres_ledgers
+    identity = dict(tenant_id="tenant-ha-contract", principal_id="principal-ha-contract",
+                    thread_id=f"thread-{uuid4()}", tool_call_id=f"call-{uuid4()}")
+    request = dict(tool_name="read_document", action="file.read", request_fingerprint="a" * 64,
+                   idempotency_key="lg-" + "b" * 64)
+    permit_a, permit_b, permit_c = (str(uuid4()) for _ in range(3))
+    first.prepare_authorization(**identity, **request, permit_id=permit_a)
+    prepared = second.prepare_authorization(**identity, **request, permit_id=permit_b)
+    assert prepared.permit_id == permit_b and not prepared.dispatch_started
+    claim = first.claim_execution(**identity, **request, mark_dispatch=True)
+    assert claim.token and claim.record.dispatch_started and claim.record.permit_id == permit_b
+    first.release_execution(**identity, claim_token=claim.token)
+    repeated = second.prepare_authorization(**identity, **request, permit_id=permit_c)
+    assert repeated.permit_id == permit_b and repeated.dispatch_started
+    next_claim = second.claim_execution(**identity, **request, mark_dispatch=True)
+    assert next_claim.record.permit_id == permit_b and next_claim.record.idempotency_key == request["idempotency_key"]
+    second.release_execution(**identity, claim_token=next_claim.token)
