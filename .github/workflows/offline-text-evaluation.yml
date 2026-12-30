@@ -1,0 +1,49 @@
+name: PACA++ synthetic text evaluation
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/offline-text-evaluation.yml"
+      - "scripts/ai_release_probe.py"
+      - "scripts/run_text_evaluation.py"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  synthetic-text:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Inventory the full checkout and parse tracked Python sources
+        run: |
+          git ls-files | cut -d/ -f1 | sort | uniq -c
+          python3 - <<'PY'
+          import ast, pathlib, subprocess
+          paths = subprocess.check_output(["git", "ls-files", "-z"]).decode().split("\0")[:-1]
+          sources = [p for p in paths if p.endswith(".py")]
+          for path in sources:
+              ast.parse(pathlib.Path(path).read_bytes(), filename=path)
+          print("PACA_SOURCE_COUNTS", len(paths), len(sources))
+          PY
+      - name: Build the CPU inference example
+        env:
+          REV: 3e9bf4a132b462e7400ad94fc9e012d27633d1df
+        run: |
+          set -euo pipefail
+          git init -q "$RUNNER_TEMP/engine"
+          git -C "$RUNNER_TEMP/engine" fetch --depth=1 https://github.com/ggml-org/llama.cpp.git "$REV"
+          git -C "$RUNNER_TEMP/engine" checkout --detach "$REV"
+          test "$(git -C "$RUNNER_TEMP/engine" rev-parse HEAD)" = "$REV"
+          cmake -S "$RUNNER_TEMP/engine" -B "$RUNNER_TEMP/build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_TOOLS=OFF \
+            -DLLAMA_BUILD_SERVER=OFF -DLLAMA_OPENSSL=OFF -DGGML_NATIVE=OFF
+          cmake --build "$RUNNER_TEMP/build" --target llama-simple --parallel 3
+      - name: Verify public weights and run isolated synthetic cases
+        run: |
+          set -euo pipefail
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 --max-time 180 \
+            https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf \
+            -o "$RUNNER_TEMP/model.gguf"
+          python3 -B scripts/run_text_evaluation.py "$RUNNER_TEMP/build/bin/llama-simple" "$RUNNER_TEMP/model.gguf"

@@ -12,11 +12,15 @@ import hmac
 import json
 import re
 import time
+from collections.abc import Iterable
 from typing import Any
 from uuid import UUID
 
+from .http_transport import decode_strict_json
+
 MAX_ENVELOPE = 8192
 MAX_TTL = 30
+MAX_EFFECT_BODY = 1_000_000
 
 
 def _json(value: Any) -> bytes:
@@ -93,3 +97,66 @@ def receipt(key: bytes, envelope: str, status: int, body: bytes) -> str:
 def verify_receipt(key: bytes, envelope: str, status: int, body: bytes, signature: str) -> bool:
     return bool(isinstance(signature, str) and re.fullmatch(r"[0-9a-f]{64}", signature)
                 and hmac.compare_digest(signature, receipt(key, envelope, status, body)))
+
+
+def _security_headers(headers: Iterable[tuple[bytes, bytes]]) -> dict[str, str]:
+    """Use raw framework header pairs: never a lossy joined mapping."""
+    relevant = {"authorization", "content-type", "content-encoding",
+                "x-paca-execution-id", "idempotency-key", "x-paca-tenant-id",
+                "x-paca-effect-envelope", "x-paca-effect-signature"}
+    result = {}
+    for index, (name, value) in enumerate(headers):
+        if index >= 128:
+            raise ValueError("effect_request_too_many_headers")
+        name = name.decode("ascii").lower()
+        if name not in relevant:
+            continue
+        if name in result or len(value) > MAX_ENVELOPE:
+            raise ValueError("effect_request_ambiguous_header")
+        result[name] = value.decode("ascii")
+    return result
+
+
+def _json_content_type(value: str) -> bool:
+    return value.strip().lower() in {"application/json", "application/json; charset=utf-8"}
+
+
+def parse_http_request(key: bytes, headers: Iterable[tuple[bytes, bytes]], *,
+                       method: str, path: str, body: bytes) -> tuple[str, str, Any, dict[str, Any]]:
+    """Bind the exact incoming HTTP fields after transport/service authentication."""
+    if not isinstance(body, bytes) or len(body) > MAX_EFFECT_BODY:
+        raise ValueError("effect_request_body_too_large")
+    fields = _security_headers(headers)
+    if fields.get("content-encoding", "identity").strip().lower() != "identity":
+        raise ValueError("effect_request_encoding_unsupported")
+    if body:
+        if not _json_content_type(fields.get("content-type", "")):
+            raise ValueError("effect_request_json_required")
+        body.decode("utf-8", errors="strict")
+        arguments = decode_strict_json(body)
+        if type(arguments) is not dict:
+            raise ValueError("effect_request_object_required")
+    else:
+        if fields.get("content-type"):
+            raise ValueError("effect_request_empty_body_ambiguous")
+        arguments = None
+    envelope = fields.get("x-paca-effect-envelope", "")
+    signature = fields.get("x-paca-effect-signature", "")
+    claims = verify_request(key, envelope, signature, method=method, path=path, arguments=arguments)
+    if (fields.get("x-paca-execution-id") != claims["execution"]
+            or fields.get("idempotency-key") != claims["execution"]
+            or fields.get("x-paca-tenant-id") != claims["tenant"]):
+        raise ValueError("effect_request_header_binding_mismatch")
+    return envelope, signature, arguments, claims
+
+
+def parse_success_body(status: int, body: bytes) -> Any:
+    """Define receipt interpretation independent of untrusted HTTP headers."""
+    if type(status) is not int or not 200 <= status < 300 or len(body) > MAX_EFFECT_BODY:
+        raise ValueError("invalid_effect_success_response")
+    if status in (204, 205):
+        if body:
+            raise ValueError("unexpected_effect_success_body")
+        return None
+    body.decode("utf-8", errors="strict")
+    return decode_strict_json(body)

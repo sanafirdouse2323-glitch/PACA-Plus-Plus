@@ -24,9 +24,56 @@ def _require(condition, reason):
         raise HostBoundaryError(reason)
 
 
+# These belong to the gateway, database owner, OPA, backup or effect receiver,
+# never the constrained application host. Check both inspected and actual env.
+_FORBIDDEN_ENV = frozenset({
+    "DATABASE_URL", "PACA_DATABASE_URL", "PACA_RUNTIME_DATABASE_URL",
+    "PACA_MIGRATOR_DATABASE_URL", "PACA_BACKUP_DATABASE_URL", "PACA_RUNTIME_PASSWORD",
+    "PACA_TEST_ADMIN_DATABASE_URL", "PACA_BACKUP_PROVISION_URL",
+    "PACA_MIGRATOR_ONETIME_VERIFIER", "PACA_OPA_BEARER_TOKEN",
+    "PACA_OPA_OAUTH_CLIENT_SECRET", "PACA_OPA_TLS_CLIENT_KEY_PEM_B64",
+    "PACA_OPA_AUTH_CONFIG_JSON", "PACA_OPA_TLS_KEY_PEM_B64",
+    "PACA_TENANT_CONTEXT_HMAC_KEY", "PACA_API_BEARER_TOKEN",
+    "PACA_API_OAUTH_CLIENT_SECRET", "PACA_API_EFFECT_KEY_HEX",
+    "PACA_EVIDENCE_ENCRYPTION_KEY_HEX", "PACA_SECURITY_ANALYST_API_KEY",
+    "PACA_METRICS_BEARER_TOKEN", "PACA_BACKUP_ENCRYPTION_KEY_HEX",
+    "PACA_CHECKPOINT_ANCHOR_OWNER_URL", "PACA_CHECKPOINT_RETENTION_DATABASE_URL",
+    "PACA_GATEWAY_HA_CONFIG_FILE", "PACA_GATEWAY_HA_CLUSTER_ID", "PACA_GATEWAY_HA_TIMELINE",
+    "PACA_GATEWAY_HA_ENABLED", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
+    "PGPASSWORD", "POSTGRES_PASSWORD", "LD_PRELOAD", "LD_LIBRARY_PATH",
+    "PYTHONSTARTUP", "PYTHONINSPECT", "PYTHONHOME", "PYTHONUSERBASE",
+})
+
+
+def _verify_environment(names):
+    _require(not (set(names) & _FORBIDDEN_ENV), "host_privileged_environment")
+
+
+def _read_owner_policy(path):
+    # Bind validation and reading to the same descriptor, not a pre-open stat.
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC |
+                           os.O_NONBLOCK), "rb") as handle:
+        info = os.fstat(handle.fileno())
+        _require(stat.S_ISREG(info.st_mode) and info.st_uid in (0, os.geteuid())
+                 and info.st_mode & 0o022 == 0 and info.st_size <= 65536,
+                 "host_policy_not_owner_controlled")
+        raw = handle.read(65537)
+        _require(len(raw) <= 65536, "host_policy_too_large")
+    return json.loads(raw, object_pairs_hook=_unique_object)
+
+
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        _require(key not in result, "host_policy_duplicate_field")
+        result[key] = value
+    return result
+
+
 def verify_linux_boundary():
     """Check effective kernel controls before running the trusted host app."""
     _require(os.geteuid() != 0 and os.getegid() != 0, "host_root_identity")
+    _verify_environment(os.environ)
     try:
         status = dict(line.split(":", 1) for line in
                       Path("/proc/self/status").read_text().splitlines() if ":" in line)
@@ -132,16 +179,7 @@ def verify_docker_boundary(container, networks, policy):
     actual_env = [item.split("=", 1)[0] for item in (cfg.get("Env") or [])]
     _require(set(actual_env) <= set(allowed_env) and len(actual_env) == len(set(actual_env)),
              "host_unapproved_environment")
-    forbidden_env = {"DATABASE_URL", "PACA_DATABASE_URL", "PACA_RUNTIME_DATABASE_URL",
-                     "PACA_MIGRATOR_DATABASE_URL", "PACA_BACKUP_DATABASE_URL",
-                     "PACA_TEST_ADMIN_DATABASE_URL", "PACA_BACKUP_PROVISION_URL",
-                     "PACA_MIGRATOR_ONETIME_VERIFIER", "PACA_OPA_BEARER_TOKEN",
-                     "PACA_CHECKPOINT_ANCHOR_OWNER_URL", "PACA_CHECKPOINT_RETENTION_DATABASE_URL",
-                     "PACA_API_EFFECT_KEY_HEX", "PACA_GATEWAY_HA_CONFIG_FILE",
-                     "PACA_GATEWAY_HA_CLUSTER_ID", "PACA_GATEWAY_HA_TIMELINE",
-                     "PACA_GATEWAY_HA_ENABLED", "LD_PRELOAD", "LD_LIBRARY_PATH",
-                     "PYTHONSTARTUP", "PYTHONINSPECT", "PYTHONHOME", "PYTHONUSERBASE"}
-    _require(not (set(actual_env) & forbidden_env), "host_privileged_environment")
+    _verify_environment(actual_env)
     approved = policy["mounts"]
     _require(type(approved) is list, "host_mount_policy_invalid")
     actual = [_mount_record(mount) for mount in container.get("Mounts", [])
@@ -207,8 +245,7 @@ def main():
         else:
             # Policy and Docker CLI must be controlled by the deployment owner,
             # not mounted inside or writable by an agent container.
-            _require(args.policy.stat().st_mode & 0o022 == 0, "host_policy_is_writable_by_others")
-            policy = json.loads(args.policy.read_text())
+            policy = _read_owner_policy(args.policy)
             _require(_id(policy["container_id"]), "host_container_identity_invalid")
             container = _docker("container", "inspect", policy["container_id"])
             networks = {name: _docker("network", "inspect", name) for name in policy["networks"]}

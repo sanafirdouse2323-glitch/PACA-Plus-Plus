@@ -82,3 +82,16 @@ def test_boundary_rejects_entrypoint_or_command_override():
     container["Config"]["Cmd"] = ["sh"]
     with pytest.raises(HostBoundaryError, match="application_command_mismatch"):
         verify_docker_boundary(container, networks, policy)
+
+
+@pytest.mark.parametrize("name", [
+    "PACA_TENANT_CONTEXT_HMAC_KEY", "PACA_OPA_OAUTH_CLIENT_SECRET",
+    "PACA_API_EFFECT_KEY_HEX", "PACA_EVIDENCE_ENCRYPTION_KEY_HEX",
+    "PACA_API_OAUTH_CLIENT_SECRET", "PACA_RUNTIME_PASSWORD",
+])
+def test_boundary_rejects_gateway_credentials_even_if_allowlisted(name):
+    container, networks, policy = _fixture()
+    container["Config"]["Env"].append(name + "=synthetic")
+    policy["environment"].append(name)
+    with pytest.raises(HostBoundaryError, match="privileged_environment"):
+        verify_docker_boundary(container, networks, policy)

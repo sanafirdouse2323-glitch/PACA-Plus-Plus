@@ -167,13 +167,23 @@ complements, not replaces, them. Do not expose the key to an agent host.
 `paca_service.effect_receiver.execute_local_effect` and
 `ops/effect_receiver_schema.sql` are the reference for a downstream whose
 effect and receipt are both in one PostgreSQL transaction. Bind the handler to
-its exact authorized route and resource, enforce tenant isolation and use a
+its exact authorized route, tenant and resource using independently resolved
+upstream identity and resource mapping. Enforce tenant isolation and use a
 dedicated owner-separated receiver role. Never call a network service, commit,
 or use another connection inside the handler. Verify the authenticated raw
-request; use the exact committed response bytes, disable response transforms,
-and reject duplicate security headers. Receipts must remain durable for the
-entire possible replay/reconciliation horizon. Receipts contain response data;
-apply upstream encryption/retention and access controls for that data. The
+request using raw header pairs, raw path and bounded body. Reject duplicate
+security headers, ambiguous JSON and mismatched tenant/identity headers.
+Successful receipt bodies are strict UTF-8 JSON, except 204/205 which are empty;
+their interpretation does not depend on unsigned Content-Type values. Use
+exact committed response bytes and disable response transforms. Internally,
+`ReceiptCipher` stores only AES-256-GCM encrypted result data with row identity,
+tenant, authenticated request digest, HTTP status and key ID bound as AAD.
+Provision an independent keyring, distinct from the HMAC key, and retain old
+keys for existing receipts; changing active keys must not delete old keys.
+The owner-only schema forbids rewriting completed receipts and never grants
+DELETE or TRUNCATE to the runtime. Earlier plaintext reference schemas are
+rejected, not silently converted. Receipts must remain durable for the entire
+possible replay/reconciliation horizon. The
 reference is not installed into arbitrary third-party services and cannot
 guarantee exactly-once external I/O. Production failover also needs downstream
 storage with proven fencing and durability; do not enable a mutating route
@@ -198,7 +208,8 @@ role, but no direct DELETE, and apply the optional owner migration
 `agent/ops/checkpoint_retention.sql`. Supply its distinct
 `PACA_CHECKPOINT_RETENTION_DATABASE_URL`; for HA set the offline
 `PACA_DATA_STATE_ROLE` to that role. No permissions or secrets are added to the
-agent runtime. Back up and verify recovery evidence before pruning. A stale plan,
+agent runtime. Retention plans must be owner-held private regular files, not
+symlinks, with bounded, duplicate-free JSON. Back up and verify recovery evidence before pruning. A stale plan,
 nonlinear/subgraph/orphan history, unexpected row change, or uncertain commit
 fails closed. Retain at least two checkpoints; prune complete old checkpoint
 groups, re-root the retained boundary, and independently advance the witness.
@@ -206,3 +217,12 @@ Never use pruning to resolve an uncertain operation or to delete the effect
 ledger. Historical IDs before the retained boundary are not valid write targets.
 The plan cannot establish whether an application still needs old history;
 operator review is mandatory. No automatic janitor or additional service.
+
+
+The isolated agent build context is default-deny. Keep `agent/.dockerignore`
+synchronized with explicit Dockerfile COPY inputs; do not reinclude directories
+or runtime credentials wholesale. The owner-side Docker check denies gateway,
+OPA, backup, migration and evidence credentials even if an operator mistakenly
+adds them to the host environment allowlist. The in-container guard repeats
+that name check before launching the app. Neither check replaces kernel network
+policy or protects against a malicious trusted host/daemon.

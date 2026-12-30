@@ -8,7 +8,7 @@ from urllib.parse import quote, urlsplit
 import httpx
 
 from .adapter_base import EffectOutcomeUnknown, EffectRejected, EffectRequest, ExecutionAdapter
-from .effect_contract import sign_request, verify_receipt
+from .effect_contract import parse_success_body, sign_request, verify_receipt
 from .http_transport import (
     ResponseBodyError, decode_strict_json, isolate_client_session, read_identity_body, stateless_stream,
 )
@@ -218,6 +218,15 @@ class HttpAPIAdapter(ExecutionAdapter):
                     if (len(signatures) != 1 or self._effect_key is None or
                             not verify_receipt(self._effect_key, envelope, response.status_code, body, signatures[0])):
                         raise EffectOutcomeUnknown("effect_commit_receipt_invalid")
+                    try:
+                        # Interpret authenticated bytes using the fixed contract,
+                        # not a mutable upstream Content-Type header.
+                        decoded = parse_success_body(response.status_code, body)
+                    except (ValueError, RecursionError) as exc:
+                        raise EffectOutcomeUnknown("effect_receipt_response_invalid") from exc
+                    if response.status_code not in (204, 205):
+                        summary["body"] = decoded if isinstance(decoded, (dict, list)) else {"value": decoded}
+                    return summary
 
                 if "application/json" in content_type:
                     try:

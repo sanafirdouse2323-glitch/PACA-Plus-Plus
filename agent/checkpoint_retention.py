@@ -15,6 +15,15 @@ from .distributed_anchor import anchor_from_env
 from .secure_checkpoint import SecurePostgresSaver
 
 
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("retention_plan_duplicate_field")
+        result[key] = value
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group(required=True)
@@ -35,14 +44,16 @@ def main():
         if args.plan:
             print(json.dumps(saver.retention_plan(args.plan, args.keep), sort_keys=True))
         else:
-            info = args.apply.stat()
-            if not stat.S_ISREG(info.st_mode) or info.st_size > 8192 or info.st_mode & 0o077:
-                raise ValueError("retention_plan_requires_private_bounded_file")
-            with args.apply.open("rb") as handle:
+            with os.fdopen(os.open(args.apply, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC |
+                                   os.O_NONBLOCK), "rb") as handle:
+                info = os.fstat(handle.fileno())
+                if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                        or info.st_size > 8192 or info.st_mode & 0o077):
+                    raise ValueError("retention_plan_requires_private_bounded_file")
                 raw = handle.read(8193)
             if len(raw) > 8192:
                 raise ValueError("retention_plan_too_large")
-            saver.prune_reviewed_history(json.loads(raw))
+            saver.prune_reviewed_history(json.loads(raw, object_pairs_hook=_unique_object))
             print("Pruned reviewed checkpoint prefix and advanced independent witness.")
     finally:
         saver.close()
