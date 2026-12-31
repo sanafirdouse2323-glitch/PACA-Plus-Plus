@@ -12,7 +12,15 @@ from uuid import UUID
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from .data_protection import EnterprisePolicyDefinition, inspect_and_transform
-from .inventory import Component, Declaration, Handle, Label, _unique_fields, inventories, inventory_for_tenant
+from .inventory import (
+    Component,
+    Declaration,
+    Handle,
+    Label,
+    _unique_fields,
+    inventories,
+    inventory_for_tenant,
+)
 from .invoice_binding import INFERENCE_POLICY, invoice_binding, validate_feature_text
 
 

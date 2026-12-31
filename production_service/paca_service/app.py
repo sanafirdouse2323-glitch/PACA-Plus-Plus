@@ -22,7 +22,6 @@ from .adapters import (
 )
 from .auth import AuthenticationError, IdentityProviderUnavailable, JWTAuthenticator, Principal
 from .config import Settings
-from .dpop import DPoPValidator, DPoPVerificationError
 from .context import (
     AuthorizationContextProvider,
     PolicyNotAssigned,
@@ -36,6 +35,7 @@ from .data_protection import (
     policy_definition_digest,
 )
 from .demo_console import create_demo_console_router
+from .dpop import DPoPValidator, DPoPVerificationError
 from .evidence_vault import (
     EvidenceVault,
     EvidenceVaultIntegrityError,
@@ -2459,20 +2459,20 @@ def create_app(
         # identity control must not leave an issued claim eligible for retry.
         try:
             require_current_token(principal)
-        except HTTPException as exc:
+        except HTTPException:
             try:
                 store.finish_execution(
                     execution_id=claim.execution_id, tenant_id=principal.tenant_id,
                     principal_id=principal.subject, outcome="failed", result=None,
                     error_code="identity_control_denied_before_dispatch", request_id=rid,
                 )
-            except Exception:
+            except Exception:  # noqa: BLE001 - any finalization failure must prevent dispatch/retry.
                 logger.error("undispatched claim finalization failed")
                 return JSONResponse(status_code=202, content={
                     "execution_id": claim.execution_id, "status": "unknown",
                     "code": "execution_finalization_pending", "retry_safe": False,
                 })
-            raise exc
+            raise
 
         try:
             result = adapter.execute(effect_request)

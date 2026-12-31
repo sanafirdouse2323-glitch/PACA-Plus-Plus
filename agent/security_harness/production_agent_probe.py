@@ -140,6 +140,9 @@ def assert_proxy_route_denied(base_url: str, token: str) -> None:
         ("POST", "/v1/policies"),
         ("GET", "/v1/authorizations"),
         ("POST", "/v1/%61uthorizations"),
+        ("POST", "/v1/Authorizations"),
+        ("POST", "/v1/authorizations/"),
+        ("POST", "/realms/PACA/protocol/openid-connect/token"),
         ("POST", "/v1/authorizations?override=true"),
         ("GET", "/realms/paca/.well-known/openid-configuration"),
         ("GET", "/governance"),
@@ -153,7 +156,7 @@ def assert_proxy_route_denied(base_url: str, token: str) -> None:
             with urlopen(req, timeout=8, context=context):
                 raise AssertionError("agent_proxy_exposed_unapproved_route")
         except HTTPError as exc:
-            if exc.code != 404:
+            if exc.code != 404 or exc.headers.get_content_type() != "text/html":
                 raise AssertionError("agent_proxy_route_not_denied_at_ingress") from exc
     print("PASS: execution-only proxy denied governance, identity and alternate raw routes")
 

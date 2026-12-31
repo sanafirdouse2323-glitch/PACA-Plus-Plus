@@ -124,6 +124,7 @@ def test_csv_declaration_matches_review_and_export_receipt():
 
 def test_signed_inventory_bundle_is_tenant_specific_and_fails_closed(monkeypatch):
     import base64
+
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
     app_a = {"application_id": str(uuid4()), "provider": "p", "model": "m", "environment": "test"}
