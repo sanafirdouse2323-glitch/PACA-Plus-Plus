@@ -29,6 +29,9 @@ def evaluate(store, tenant):
     if changed is None:
         logger.info("internal_monitor_busy request_id=%s", correlation)
         return None
+    if type(changed) is not int or changed < 0:
+        logger.error("internal_monitor_invalid_count request_id=%s", correlation)
+        return False
     logger.info("internal_monitor_ok changed=%d request_id=%s", changed, correlation)
     return True
 

@@ -2246,3 +2246,27 @@ def test_conflicting_backup_maintenance_modes_fail_before_credentials(monkeypatc
     monkeypatch.setattr(backup, "required", lambda *_args: pytest.fail("read credentials"))
     with pytest.raises(RuntimeError, match="select only one backup maintenance mode"):
         backup.main()
+
+
+@pytest.mark.parametrize("linked", ["globals.sql", "database.dump"])
+@pytest.mark.parametrize("kind", ["symlink", "hardlink"])
+def test_restore_preflight_rejects_linked_inputs(tmp_path, linked, kind):
+    root = tmp_path / "restore"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.write_bytes(b"synthetic")
+    for name in ("globals.sql", "database.dump"):
+        path = root / name
+        if name != linked:
+            path.write_bytes(b"synthetic")
+        elif kind == "symlink":
+            path.symlink_to(outside)
+        else:
+            path.hardlink_to(outside)
+    manifest = {
+        "format": "paca-postgresql-prototype-backup-v1",
+        "databases": [{"name": "db", "archive": "database.dump", "user_object_count": 0}],
+    }
+    with pytest.raises(RuntimeError, match="missing or empty"):
+        backup.validate_restore_manifest(root, manifest)
+    assert outside.read_bytes() == b"synthetic"
