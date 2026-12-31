@@ -1585,6 +1585,16 @@ class FakeStore:
         rows.sort(key=lambda row: row["event_id"], reverse=True)
         return rows
 
+    def evaluate_internal_security_alerts(
+        self, *, tenant_id: str, actor_subject: str, request_id: str | None,
+        threshold: int = 5, window_seconds: int = 300,
+    ) -> int:
+        # Scope-only in-memory fixture; PostgreSQL tests exercise shared locks and receipts.
+        return self.evaluate_security_alerts(
+            tenant_id=tenant_id, actor_subject=actor_subject, request_id=request_id,
+            threshold=threshold, window_seconds=window_seconds,
+        )
+
     def evaluate_security_alerts(
         self, *, tenant_id: str, actor_subject: str, request_id: str | None,
         threshold: int = 5, window_seconds: int = 300,
@@ -5266,12 +5276,7 @@ def test_expired_token_during_effect_withholds_output_without_shared_revocation(
             state["now"] = fixed_now + timedelta(seconds=15)
             return result
 
-    class Clock(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return state["now"] if tz is not None else state["now"].replace(tzinfo=None)
-
-    monkeypatch.setattr("paca_service.app.datetime", Clock)
+    monkeypatch.setattr("paca_service.app.time", lambda: state["now"].timestamp())
     store, adapter = FakeStore(), ExpiringAdapter()
     app = create_app(
         settings=make_settings(), store=store, opa=FakeOPA(),

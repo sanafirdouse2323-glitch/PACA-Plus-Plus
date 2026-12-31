@@ -4,7 +4,8 @@ import base64
 import hmac
 import logging
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import datetime
+from time import time
 from typing import Any, Literal, NoReturn
 from uuid import UUID, uuid4
 
@@ -215,7 +216,7 @@ def create_app(
         # after expiry, even when the optional shared cutoff is disabled.
         if principal.expires_at is not None and (
             type(principal.expires_at) is not int
-            or datetime.now(UTC).timestamp() >= principal.expires_at
+            or time() >= principal.expires_at
         ):
             raise HTTPException(status_code=401, detail={"code": "access_token_expired"})
         if not settings.shared_revocation_enabled:
