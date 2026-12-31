@@ -28,3 +28,5 @@ jobs:
           test "$(git -C before rev-parse HEAD)" = eb9ed20e1740f84cfd0d76576c3ce2ec79d14db2
           test "$(git -C after rev-parse HEAD)" = 7ed93b75b353a705a271ae05491f8cc63cef70cb
           bash scripts/rehearse_database_restore.sh before after
+      - name: Verify local standby promotion and named point recovery
+        run: bash scripts/rehearse_postgres_recovery.sh
