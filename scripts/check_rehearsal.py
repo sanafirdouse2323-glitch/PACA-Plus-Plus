@@ -5,7 +5,7 @@ from uuid import uuid4
 import pytest
 
 from test_postgres_store import TestPostgresStoreIntegration as _Fixture
-from paca_service.monitor import evaluate
+from paca_service.monitor import evaluate, monitor_status
 from paca_service.store import StoreError
 from paca_service.data_protection import inspect_and_transform
 from test_data_protection import policy
@@ -25,7 +25,7 @@ def fixture():
         obj.teardown_method()
 
 
-def test_internal_incident_chain(fixture):
+def test_internal_incident_chain(fixture, monkeypatch):
     s, tenant, actor = fixture.store, fixture.tenant_id, fixture.principal_id
     other = "second-" + uuid4().hex
     app = fixture._create_approved_incident_workload()
@@ -41,6 +41,13 @@ def test_internal_incident_chain(fixture):
         s.evaluate_internal_security_alerts(**event(), threshold=5, window_seconds=300)
     assert s.list_security_alerts(tenant, actor, status="open") == []
     assert evaluate(s, tenant) is True
+    monkeypatch.delenv("PACA_INTERNAL_MONITOR_TENANT", raising=False)
+    monkeypatch.setenv("PACA_INTERNAL_MONITOR_TENANTS", f"{tenant},{other}")
+    def status(t):
+        receipt = s.get_governance_snapshot(t, actor)["monitor_receipt"]
+        return monitor_status(t, receipt)["status"]
+    assert status(tenant) == "recent"
+    assert status(other) == "not_observed"
     alert, = s.list_security_alerts(tenant, actor, status="open")
     assert len(alert["evidence_event_ids"]) == 5
     aid = alert["alert_id"]
@@ -87,3 +94,18 @@ def test_multilingual_context(channel, prefix, sensitive):
         assert value not in repr(result.audit_summary(channel=channel))
     else:
         assert result.value == payload
+
+
+def test_two_tenant_reads_and_signed_scope(fixture):
+    # Distinct resource IDs plus the colliding IDs from the SQL rehearsal.
+    s = fixture.store
+    second = _Fixture()
+    second.setup_method()
+    try:
+        for own, foreign in ((fixture, second), (second, fixture)):
+            assert s.fetch_resource(own.tenant_id, own.principal_id, own.resource_id)["tenant_id"] == own.tenant_id
+            assert s.fetch_resource(own.tenant_id, own.principal_id, foreign.resource_id) is None
+        for tenant, actor in (("alpha", "owner-a"), ("beta", "owner-b")):
+            assert s.fetch_resource(tenant, actor, "same-id")["owner_id"] == actor
+    finally:
+        second.teardown_method()

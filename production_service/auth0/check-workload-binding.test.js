@@ -9,12 +9,18 @@ function fixture() {
   const clients=[{client_id:"fixture",audience,is_first_party:true,scopes:["document:read"],
     metadata:{paca_enabled:"true",paca_tenant_id:"alpha",paca_workload_id:"sample",paca_department_id:"ops"}}];
   const applications=[{tenant_id:"alpha",workload_subject:"sample",department_id:"ops",status:"approved",policy_status:"active"}];
-  return [{audience,namespace,bindings,clients,applications},Buffer.from(render(audience,namespace,bindings))];
+  return [{audience,namespace,bindings,clients,applications,reviewedScopes:{fixture:["document:read"]}},Buffer.from(render(audience,namespace,bindings))];
 }
 test("reviewed fixture agrees with the deployed export",()=>{
   assert.deepEqual(check(...fixture()),{attention_required:false,issues:[]});
 });
 for (const [name, mutate] of Object.entries({
+  missingScopeReview:x=>delete x.reviewedScopes,
+  missingClient:x=>x.reviewedScopes.other=["file:read"],
+  prematureInvoice:x=>x.clients[0].scopes.push("invoice:classify"),
+  duplicateScope:x=>x.clients[0].scopes.push("document:read"),
+  substitutedScope:x=>x.clients[0].scopes=["document:write"],
+  invalidScope:x=>x.clients[0].scopes=[null],
   pending:x=>x.applications[0].status="pending",
   revoked:x=>x.applications[0].status="revoked",
   draft:x=>x.applications[0].policy_status="draft",

@@ -37,12 +37,16 @@ check_rows() {
   test "$(sql "$1" -c "SET ROLE paca_runtime; SELECT count(*) FROM public.protected_resources")" = 0
   test "$(sql "$1" -c "SELECT relrowsecurity AND relforcerowsecurity FROM pg_class WHERE oid='public.protected_resources'::regclass")" = t
 }
+dump_data() {
+  docker exec "$db" pg_dump -U postgres --data-only "$1" | sed -E '/^\\(un)?restrict /d'
+}
 apply_bundle "$base"
 sql rehearsal <<'SQL'
 INSERT INTO public.protected_resources (tenant_id, resource_id, owner_id, kind, status) VALUES
   ('alpha','same-id','owner-a','document','active'), ('beta','same-id','owner-b','document','active');
 SQL
 check_rows rehearsal
+dump_data rehearsal > "$tmp/data-before"
 dump_schema rehearsal > "$tmp/before"
 docker exec "$db" pg_dump -U postgres -Fc rehearsal > "$tmp/before.dump"
 for pass in 1 2; do
@@ -57,6 +61,9 @@ docker exec -i "$db" pg_restore -U postgres --exit-on-error --single-transaction
 check_rows recovered
 dump_schema recovered > "$tmp/after"
 cmp "$tmp/before" "$tmp/after"
+dump_data recovered > "$tmp/data-after"
+cmp "$tmp/data-before" "$tmp/data-after"
+echo "PASS: full synthetic data dump matches restored baseline"
 test "$(sql recovered -c "SELECT to_regclass('paca_private.monitor_receipts') IS NULL AND to_regclass('paca_private.dpop_replay_receipts') IS NULL AND to_regclass('paca_private.subject_token_cutoffs') IS NULL")" = t
 echo "Pre-upgrade schema, ownership, grants, RLS and synthetic tenant rows restored"
 
@@ -72,8 +79,8 @@ export PACA_TEST_DATABASE_URL="postgresql://paca_runtime@/rehearsal?host=$tmp/so
 export PACA_TEST_ADMIN_DATABASE_URL="postgresql://postgres@/rehearsal?host=$tmp/socket"
 export PYTHONPATH="$PWD/$2/production_service:$PWD/$2/production_service/tests"
 tests="$2/production_service/tests"
-python -m pytest -q "$tests/test_postgres_store.py" -k 'rls_prevents_cross_tenant or registry_rls_prevents or signed_tenant_context_cannot_be_replayed'
-python -m pytest -q "$tests/test_postgres_store.py" -k 'suspension_and_revocation or shared_proof_replay or replay_only_claim'
+python -m pytest -q "$tests/test_postgres_store.py" -k 'rls_prevents_cross_tenant or compromised_runtime_credential or resource_lock_function_rejects or registry_rls_prevents or signed_tenant_context_cannot_be_replayed'
+python -m pytest -q "$tests/test_postgres_store.py" -k 'suspension_and_revocation or active_execution_serializes or signed_permit_lock or shared_proof_replay or replay_only_claim'
 python -m pytest -q "$tests/test_railway_prototype_backup.py" -k 'decrypt_encrypted_object_authenticates or backup_key_escrow_wraps or audit_stored_backups_requires or isolated_restore_environment'
 bash scripts/rehearse_postgres_recovery.sh
 python -m pytest -q "$tests/test_postgres_store.py" -k 'incident_containment or security_monitoring_detects or incident_tables_are_tenant'
