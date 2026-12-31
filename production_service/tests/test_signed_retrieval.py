@@ -219,7 +219,7 @@ class RetrievalTests(unittest.TestCase):
             ("revoked", "a", False),
             ("other_tenant", "b", True),
         ):
-            args = self.args | {"tenant": tenant, "authorize": lambda *_: allowed}
+            args = self.args | {"tenant": tenant, "authorize": lambda *_, decision=allowed: decision}
             samples = []
             for _ in range(100):
                 start = perf_counter_ns()
