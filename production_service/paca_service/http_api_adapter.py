@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import math
 import re
 from typing import Any, ClassVar
 from urllib.parse import quote, urlsplit
@@ -26,6 +27,15 @@ class HttpAPIAdapter(ExecutionAdapter):
     # HTTP path placeholders are one opaque ASCII path segment. Keep this
     # restriction local to HTTP routing; other adapters may use broader IDs.
     _RESOURCE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._~-]{0,255}$")
+    _HEADER_ID_RE = re.compile(r"^[A-Za-z0-9._:@~-]{1,256}$")
+    _FIELD_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
+    _FIELD_TYPES: ClassVar[frozenset[str]] = frozenset({"string", "integer", "number", "boolean"})
+    _RESERVED: ClassVar[frozenset[str]] = frozenset({
+        "tenant", "tenantid", "subject", "subjectid", "principal", "principalid",
+        "resource", "resourceid", "executionid", "idempotencykey", "authorization",
+        "accesstoken", "token", "credential", "credentials", "password", "secret",
+        "url", "uri", "host", "endpoint", "method", "path", "headers",
+    })
 
     def __init__(
         self,
@@ -78,6 +88,9 @@ class HttpAPIAdapter(ExecutionAdapter):
                 raise ValueError("invalid_upstream_action")
             if not isinstance(raw, dict):
                 raise TypeError("invalid_upstream_route")
+            if set(raw) - {"method", "path", "args_mode", "effect_not_applied_statuses",
+                           "argument_fields", "required_arguments"}:
+                raise ValueError(f"unknown_upstream_route_setting_for_{action}")
             method = raw.get("method")
             path = raw.get("path")
             args_mode = raw.get("args_mode", "json" if method != "GET" else "query")
@@ -85,16 +98,33 @@ class HttpAPIAdapter(ExecutionAdapter):
                 raise ValueError(f"unsupported_upstream_method_for_{action}")
             if not isinstance(path, str) or not path.startswith("/") or path.startswith("//"):
                 raise ValueError(f"upstream_path_must_be_absolute_path_for_{action}")
-            if "?" in path or "#" in path or "://" in path or "\\" in path:
+            if ("?" in path or "#" in path or "://" in path or "\\" in path
+                    or "%" in path or any(ord(ch) < 33 or ord(ch) > 126 for ch in path)):
                 raise ValueError(f"unsafe_upstream_path_for_{action}")
             if any(part in {".", ".."} for part in path.split("/")):
                 raise ValueError(f"unsafe_upstream_path_for_{action}")
             if re.sub(r"\{resource_id\}", "", path).find("{") >= 0 or re.sub(r"\{resource_id\}", "", path).find("}") >= 0:
                 raise ValueError(f"unsupported_path_template_for_{action}")
+            if path.split("/").count("{resource_id}") != 1:
+                raise ValueError(f"upstream_route_requires_one_resource_segment_for_{action}")
             if args_mode not in {"json", "query", "none"}:
                 raise ValueError(f"invalid_args_mode_for_{action}")
             if method != "GET" and args_mode == "query":
                 raise ValueError(f"mutating_route_cannot_use_query_arguments_for_{action}")
+            fields = raw.get("argument_fields", {})
+            required = raw.get("required_arguments", [])
+            if (
+                not isinstance(fields, dict) or len(fields) > 64
+                or any(not isinstance(name, str) or not self._FIELD_RE.fullmatch(name)
+                       or name.lower().replace("_", "") in self._RESERVED
+                       or not isinstance(kind, str) or kind not in self._FIELD_TYPES
+                       for name, kind in fields.items())
+                or not isinstance(required, list)
+                or any(not isinstance(name, str) or name not in fields for name in required)
+                or len(set(required)) != len(required)
+                or (args_mode == "none" and bool(fields))
+            ):
+                raise ValueError(f"invalid_upstream_argument_contract_for_{action}")
             # An upstream status is a definitive no-effect rejection only when
             # that upstream's documented contract explicitly guarantees it.
             # By default every non-2xx result is ambiguous and must be reconciled.
@@ -110,6 +140,8 @@ class HttpAPIAdapter(ExecutionAdapter):
                 "method": method,
                 "path": path,
                 "args_mode": args_mode,
+                "argument_fields": dict(fields),
+                "required_arguments": frozenset(required),
                 "effect_not_applied_statuses": frozenset(no_effect_statuses),
             }
         if client is not None and client.follow_redirects:
@@ -125,6 +157,20 @@ class HttpAPIAdapter(ExecutionAdapter):
     ) -> bool:
         return action in self._routes
 
+    @staticmethod
+    def _matches_field(value: Any, kind: str) -> bool:
+        if kind == "string":
+            try:
+                return isinstance(value, str) and len(value.encode("utf-8")) <= 65_536
+            except UnicodeEncodeError:
+                return False
+        if kind == "integer":
+            return type(value) is int and -(2**63) <= value < 2**63
+        if kind == "number":
+            return (type(value) in (float, int) and abs(value) <= 2**53
+                    and math.isfinite(value))
+        return type(value) is bool
+
     def execute(self, request: EffectRequest) -> dict[str, Any]:
         route = self._routes[request.action]
         if "{resource_id}" in route["path"] and (
@@ -133,6 +179,23 @@ class HttpAPIAdapter(ExecutionAdapter):
             or request.resource_id in {".", ".."}
         ):
             raise EffectRejected("unsafe_upstream_resource_identifier")
+        fields = route["argument_fields"]
+        arguments = request.arguments
+        if (
+            not isinstance(arguments, dict)
+            or not set(arguments) <= set(fields)
+            or not route["required_arguments"] <= set(arguments)
+            or any(not self._matches_field(value, fields[name]) for name, value in arguments.items())
+        ):
+            raise EffectRejected("upstream_argument_contract_rejected")
+        resource = request.context.get("resource", {})
+        if (
+            not isinstance(resource, dict)
+            or resource.get("id") != request.resource_id
+            or resource.get("tenant_id") != request.principal.tenant_id
+            or not self._HEADER_ID_RE.fullmatch(request.principal.tenant_id)
+        ):
+            raise EffectRejected("upstream_trusted_resource_binding_mismatch")
         path = route["path"].replace("{resource_id}", quote(request.resource_id, safe=""))
         url = self.base_url + path
         headers = {
@@ -140,6 +203,8 @@ class HttpAPIAdapter(ExecutionAdapter):
             "X-PACA-Execution-ID": request.execution_id,
             "Idempotency-Key": request.execution_id,
             "X-PACA-Tenant-ID": request.principal.tenant_id,
+            "X-PACA-Resource-ID": request.resource_id,
+            "X-PACA-Action": request.action,
         }
         traceparent = child_traceparent_header()
         request_id = current_request_id()

@@ -34,6 +34,10 @@ def request(
         subject="alice", tenant_id="tenant-1", roles=(),
         scopes=("file:read", "file:create", "tool:invoke"), tools=("text.word_count",),
     )
+    if isinstance(context.get("resource"), dict):
+        context = {**context, "resource": {
+            "id": resource_id, "tenant_id": principal.tenant_id, **context["resource"]
+        }}
     return EffectRequest(execution_id, principal, action, resource_id, arguments, context)
 def file_context(relative_path: str) -> dict:
     return {
@@ -255,7 +259,7 @@ def test_http_adapter_uses_configured_host_and_stable_downstream_idempotency_key
     client = httpx.Client(transport=httpx.MockTransport(responder))
     adapter = HttpAPIAdapter(
         "https://internal.example",
-        {"document.read": {"method": "GET", "path": "/v1/documents/{resource_id}", "args_mode": "query"}},
+        {"document.read": {"method": "GET", "path": "/v1/documents/{resource_id}", "args_mode": "query", "argument_fields": {"view": "string"}}},
         bearer_token="service-secret",
         timeout_seconds=1,
         client=client,
@@ -280,7 +284,7 @@ def test_http_adapter_never_follows_redirects_and_classifies_uncertain_effects()
     )
     adapter = HttpAPIAdapter(
         "https://internal.example",
-        {"document.update": {"method": "PATCH", "path": "/v1/documents/{resource_id}", "args_mode": "json"}},
+        {"document.update": {"method": "PATCH", "path": "/v1/documents/{resource_id}", "args_mode": "json", "argument_fields": {"name": "string"}}},
         bearer_token="test-service-token",
         timeout_seconds=1,
         client=redirect_client,
@@ -294,7 +298,7 @@ def test_http_adapter_never_follows_redirects_and_classifies_uncertain_effects()
         return httpx.Response(503, json={"error": "server"})
     adapter = HttpAPIAdapter(
         "https://internal.example",
-        {"document.update": {"method": "PATCH", "path": "/v1/documents/{resource_id}", "args_mode": "json"}},
+        {"document.update": {"method": "PATCH", "path": "/v1/documents/{resource_id}", "args_mode": "json", "argument_fields": {"name": "string"}}},
         bearer_token="test-service-token",
         timeout_seconds=1,
         client=httpx.Client(transport=httpx.MockTransport(broken)),
@@ -313,7 +317,7 @@ def test_http_adapter_rejects_dot_segment_resource_ids_before_network_request():
     )
     adapter = HttpAPIAdapter(
         "https://internal.example",
-        {"document.read": {"method": "GET", "path": "/v1/documents/{resource_id}", "args_mode": "query"}},
+        {"document.read": {"method": "GET", "path": "/v1/documents/{resource_id}", "args_mode": "query", "argument_fields": {"view": "string"}}},
         bearer_token="test-service-token",
         timeout_seconds=1,
         client=client,
@@ -354,7 +358,7 @@ def test_http_adapter_rejects_non_segment_resource_ids_before_token_or_network(
     )
     adapter = HttpAPIAdapter(
         "https://internal.example",
-        {"document.read": {"method": "GET", "path": "/v1/documents/{resource_id}", "args_mode": "query"}},
+        {"document.read": {"method": "GET", "path": "/v1/documents/{resource_id}", "args_mode": "query", "argument_fields": {"view": "string"}}},
         timeout_seconds=1,
         client=httpx.Client(transport=transport),
         token_provider=token_provider,
@@ -380,7 +384,7 @@ def test_http_adapter_accepts_documented_ascii_segment_identifier_formats(resour
     )
     adapter = HttpAPIAdapter(
         "https://internal.example",
-        {"document.read": {"method": "GET", "path": "/v1/documents/{resource_id}", "args_mode": "query"}},
+        {"document.read": {"method": "GET", "path": "/v1/documents/{resource_id}", "args_mode": "query", "argument_fields": {"view": "string"}}},
         bearer_token="test-service-token",
         timeout_seconds=1,
         client=client,
@@ -399,14 +403,14 @@ def test_http_adapter_rejects_unsafe_route_configuration():
     with pytest.raises(ValueError):
         HttpAPIAdapter(
             "https://internal.example",
-            {"document.read": {"method": "GET", "path": "//attacker.example/{resource_id}", "args_mode": "query"}},
+            {"document.read": {"method": "GET", "path": "//attacker.example/{resource_id}", "args_mode": "query", "argument_fields": {"view": "string"}}},
             bearer_token="test-service-token",
             timeout_seconds=1,
         )
     with pytest.raises(ValueError):
         HttpAPIAdapter(
             "https://internal.example",
-            {"document.update": {"method": "PATCH", "path": "/v1/documents/{resource_id}", "args_mode": "query"}},
+            {"document.update": {"method": "PATCH", "path": "/v1/documents/{resource_id}", "args_mode": "query", "argument_fields": {"view": "string"}}},
             bearer_token="test-service-token",
             timeout_seconds=1,
         )
@@ -430,7 +434,7 @@ def test_http_adapter_stops_reading_when_upstream_response_exceeds_size_limit():
     )
     adapter = HttpAPIAdapter(
         "https://internal.example",
-        {"document.read": {"method": "GET", "path": "/v1/documents/{resource_id}", "args_mode": "query"}},
+        {"document.read": {"method": "GET", "path": "/v1/documents/{resource_id}", "args_mode": "query", "argument_fields": {"view": "string"}}},
         bearer_token="test-service-token",
         timeout_seconds=1,
         client=client,
@@ -447,7 +451,7 @@ def test_http_adapter_treats_4xx_as_unknown_unless_route_contract_proves_no_effe
         return httpx.Response(400, json={"error": "bad request"})
     adapter = HttpAPIAdapter(
         "https://internal.example",
-        {"document.update": {"method": "PATCH", "path": "/v1/documents/{resource_id}", "args_mode": "json"}},
+        {"document.update": {"method": "PATCH", "path": "/v1/documents/{resource_id}", "args_mode": "json", "argument_fields": {"name": "string"}}},
         bearer_token="test-service-token",
         timeout_seconds=1,
         client=httpx.Client(transport=httpx.MockTransport(bad_request)),
@@ -466,6 +470,7 @@ def test_http_adapter_treats_4xx_as_unknown_unless_route_contract_proves_no_effe
                 "method": "PATCH",
                 "path": "/v1/documents/{resource_id}",
                 "args_mode": "json",
+                "argument_fields": {"name": "string"},
                 "effect_not_applied_statuses": [400, 422],
             }
         },
@@ -566,6 +571,7 @@ def test_http_api_adapter_uses_automatically_refreshed_service_tokens():
                 "method": "PATCH",
                 "path": "/v1/documents/{resource_id}",
                 "args_mode": "json",
+                "argument_fields": {"title": "string"},
             }
         },
         timeout_seconds=1,
@@ -618,6 +624,7 @@ def test_downstream_oauth_failure_stops_before_effect_request():
                 "method": "PATCH",
                 "path": "/v1/documents/{resource_id}",
                 "args_mode": "json",
+                "argument_fields": {"title": "string"},
             }
         },
         timeout_seconds=1,
@@ -655,7 +662,7 @@ def test_http_adapter_propagates_request_and_trace_correlation(monkeypatch):
     )
     adapter = HttpAPIAdapter(
         "https://internal.example",
-        {"document.read": {"method": "GET", "path": "/v1/documents/{resource_id}", "args_mode": "query"}},
+        {"document.read": {"method": "GET", "path": "/v1/documents/{resource_id}", "args_mode": "query", "argument_fields": {"view": "string"}}},
         bearer_token="service-secret",
         timeout_seconds=1,
         client=httpx.Client(transport=httpx.MockTransport(responder)),
@@ -671,3 +678,52 @@ def test_http_adapter_propagates_request_and_trace_correlation(monkeypatch):
     assert observed[0].headers["traceparent"] == (
         "00-4bf92f3577b34da6a3ce929d0e0e4736-1234567890abcdef-01"
     )
+
+def test_upstream_contract_denies_unreviewed_model_arguments_before_network():
+    observed = []
+    adapter = HttpAPIAdapter(
+        "https://internal.example", {"document.update": {
+            "method": "PATCH", "path": "/documents/{resource_id}",
+            "argument_fields": {"title": "string", "approved": "boolean"},
+            "required_arguments": ["title"],
+        }}, timeout_seconds=1, bearer_token="test-token",
+        client=httpx.Client(transport=httpx.MockTransport(
+            lambda req: observed.append(req) or httpx.Response(200, json={"ok": True})
+        )),
+    )
+    try:
+        for arguments in ({"title": "a", "tenant_id": "other"},
+                          {"title": {"resource_id": "other"}}, {"title": 7},
+                          {}, {"title": "a", "approved": 1}):
+            with pytest.raises(EffectRejected, match="upstream_argument_contract"):
+                adapter.execute(request("document.update", "doc", arguments,
+                                        {"resource": {"kind": "document"}}))
+        with pytest.raises(EffectRejected, match="binding_mismatch"):
+            adapter.execute(request("document.update", "doc", {"title": "a"},
+                                    {"resource": {"tenant_id": "other"}}))
+        assert observed == []
+        adapter.execute(request("document.update", "doc", {"title": "a", "approved": True},
+                                {"resource": {"kind": "document"}}))
+        assert observed[0].headers["X-PACA-Resource-ID"] == "doc"
+        assert observed[0].headers["X-PACA-Tenant-ID"] == "tenant-1"
+        assert observed[0].headers["X-PACA-Action"] == "document.update"
+    finally:
+        adapter.close()
+
+
+def test_tenant_scoped_files_and_hardlinks_are_bound_to_verified_tenant(tmp_path):
+    import hashlib
+
+    tenant_dir = tmp_path / ("tenant-" + hashlib.sha256(b"tenant-1").hexdigest())
+    tenant_dir.mkdir()
+    (tenant_dir / "report").write_text("tenant-only")
+    outside = tmp_path / "outside"
+    outside.write_text("outside")
+    adapter = SandboxedFileAdapter(str(tmp_path), tenant_scoped=True)
+    result = adapter.execute(request("file.read", "report", {}, file_context("report")))
+    assert result["content"] == "tenant-only"
+    with pytest.raises(EffectRejected):
+        adapter.execute(request("file.read", "report", {}, file_context("../outside")))
+    os.link(outside, tenant_dir / "alias")
+    with pytest.raises(EffectRejected, match="hardlink_forbidden"):
+        adapter.execute(request("file.read", "alias", {}, file_context("alias")))

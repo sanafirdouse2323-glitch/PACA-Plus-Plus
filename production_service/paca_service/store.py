@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from dataclasses import dataclass
@@ -12,7 +13,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
-from .inventory import configured_inventory
+from .inventory import inventory_for_tenant
 from .security import canonical_digest
 from .tenant_context import TenantContextError, sign_tenant_context
 
@@ -144,6 +145,44 @@ class PostgresStore:
             ).fetchone()
             if not row or row["tenant_id"] != "__paca_readiness__":
                 raise StoreError("signed tenant-context verification is unavailable")
+
+    def consume_dpop_proof(
+        self, tenant_id: str, subject: str, jkt: str, jti: str, expires_at: int,
+    ) -> bool:
+        # Global to the proof key, not partitioned by tenant or token. No raw
+        # proof ID or token is stored in the database.
+        digest = hashlib.sha256(f"{jkt}\0{jti}".encode("ascii")).digest()
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, subject)
+            row = conn.execute(
+                "SELECT public.paca_consume_dpop_proof(%s, %s, %s, %s) AS admitted",
+                (tenant_id, subject, digest, expires_at),
+            ).fetchone()
+            return row is not None and row["admitted"] is True
+
+    def token_is_active(self, tenant_id: str, subject: str, issued_at: int) -> bool:
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, subject)
+            row = conn.execute(
+                "SELECT public.paca_token_is_active(%s, %s, %s) AS active",
+                (tenant_id, subject, issued_at),
+            ).fetchone()
+            return row is not None and row["active"] is True
+
+    def identity_controls_ready(self, *, dpop_enabled: bool, revocation_enabled: bool) -> None:
+        with self.pool.connection() as conn:
+            names = []
+            if dpop_enabled:
+                names.append("public.paca_consume_dpop_proof(text,text,bytea,bigint)")
+            if revocation_enabled:
+                names.append("public.paca_token_is_active(text,text,bigint)")
+            for name in names:
+                row = conn.execute(
+                    "SELECT has_function_privilege(current_user, to_regprocedure(%s), 'EXECUTE') AS ok",
+                    (name,),
+                ).fetchone()
+                if row is None or row["ok"] is not True:
+                    raise StoreError("identity_control_database_migration_required")
 
     def _set_tenant_context(self, conn: Any, tenant_id: str, principal_id: str) -> None:
         """Install a short-lived context signed for this PostgreSQL transaction."""
@@ -2307,8 +2346,8 @@ class PostgresStore:
                     )
                     return ClaimResult("rejected", reason=mismatch)
 
-                inventory = configured_inventory()
-                if inventory is not None and inventory.tenant == tenant_id:
+                inventory = inventory_for_tenant(tenant_id)
+                if inventory is not None:
                     limit = next((
                         e.daily_execution_limit for e in inventory.entries
                         if e.application_id == workload_application_id

@@ -9,6 +9,7 @@ import ipaddress
 import json
 import re
 import uuid
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlsplit
 from urllib.error import HTTPError, URLError
@@ -54,7 +55,10 @@ class PACAClient:
     is not a safe retry of a prior execution attempt.
     """
 
-    def __init__(self, base_url: str, access_token: str, timeout: float = 10.0):
+    def __init__(
+        self, base_url: str, access_token: str, timeout: float = 10.0, *,
+        dpop_proof_factory: Callable[[str, str, str], str] | None = None,
+    ):
         parts = urlsplit(base_url)
         if parts.scheme not in {"http", "https"} or not parts.hostname:
             raise ValueError("base_url_must_be_absolute_http_url")
@@ -74,7 +78,10 @@ class PACAClient:
             raise ValueError("timeout_must_be_positive")
         self.base_url = base_url.rstrip("/")
         self.access_token = access_token
+        if dpop_proof_factory is not None and not callable(dpop_proof_factory):
+            raise ValueError("invalid_dpop_proof_factory")
         self.timeout = float(timeout)
+        self.dpop_proof_factory = dpop_proof_factory
 
     def _request(
         self,
@@ -87,6 +94,15 @@ class PACAClient:
             "Authorization": f"Bearer {self.access_token}",
             "Accept": "application/json",
         }
+        if self.dpop_proof_factory is not None:
+            # A trusted host signer must generate a fresh proof for every HTTP
+            # request, including retries. No fallback to bearer on failure.
+            proof = self.dpop_proof_factory(method, self.base_url + path, self.access_token)
+            if (not isinstance(proof, str) or not proof or len(proof) > 16_384
+                    or any(ch.isspace() for ch in proof)):
+                raise ValueError("invalid_dpop_proof")
+            headers["Authorization"] = f"DPoP {self.access_token}"
+            headers["DPoP"] = proof
         data = None
         if payload is not None:
             headers["Content-Type"] = "application/json"

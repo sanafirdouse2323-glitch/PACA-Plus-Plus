@@ -105,6 +105,47 @@ class TestPostgresStoreIntegration:
             replay_execution_id=replay_execution_id,
         )
 
+    def test_shared_proof_replay_and_subject_cutoff(self):
+        self.store.identity_controls_ready(dpop_enabled=True, revocation_enabled=True)
+        now = int(datetime.now(UTC).timestamp())
+        jkt, jti = "A" * 43, uuid4().hex
+
+        def consume(_):
+            return self.store.consume_dpop_proof(
+                self.tenant_id, self.principal_id, jkt, jti, now + 60,
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            assert sorted(workers.map(consume, range(2))) == [False, True]
+        assert not self.store.consume_dpop_proof(
+            self.tenant_id + "-other", self.principal_id, jkt, jti, now + 60,
+        )
+        with psycopg.connect(ADMIN_DATABASE_URL) as admin:
+            admin.execute(
+                """INSERT INTO paca_private.subject_token_cutoffs
+                       (tenant_id, subject_id, reject_issued_at_or_before)
+                   VALUES (%s, %s, %s)""",
+                (self.tenant_id, self.principal_id, now),
+            )
+        assert not self.store.token_is_active(self.tenant_id, self.principal_id, now)
+        assert self.store.token_is_active(self.tenant_id, self.principal_id, now + 1)
+        assert self.store.token_is_active(self.tenant_id + "-other", self.principal_id, now)
+        with psycopg.connect(ADMIN_DATABASE_URL) as admin:
+            admin.execute(
+                """UPDATE paca_private.subject_token_cutoffs SET suspended = true
+                   WHERE tenant_id = %s AND subject_id = %s""",
+                (self.tenant_id, self.principal_id),
+            )
+        assert not self.store.token_is_active(self.tenant_id, self.principal_id, now + 1)
+        with pytest.raises(InsufficientPrivilege), self.store.pool.connection() as conn:
+            conn.execute("SELECT * FROM paca_private.subject_token_cutoffs")
+        with self.store.pool.connection() as conn:
+            row = conn.execute(
+                "SELECT public.paca_token_is_active(%s, %s, %s) AS active",
+                (self.tenant_id + "-other", self.principal_id, now),
+            ).fetchone()
+            assert row["active"] is False
+
     def test_database_connection_uses_least_privilege_runtime_role(self):
         with self.store.pool.connection() as conn:
             role = conn.execute(

@@ -9,17 +9,17 @@ from uuid import UUID
 from .adapter_base import EffectRejected, EffectRequest, ExecutionAdapter
 from .context import AuthorizationContextProvider, ResourceStore
 from .data_protection import policy_definition_digest, validate_policy_definition
-from .inventory import configured_inventory
+from .inventory import inventories
 from .invoice_binding import classify_invoice
 from .retrieval import release_document
 
 
 class RegistryRetrievalAdapter(ExecutionAdapter):
     def __init__(self, root: Path, store: ResourceStore, opa: Any) -> None:
-        inventory = configured_inventory()
+        declared = inventories()
         if not root.is_absolute() or root.is_symlink() or not root.is_dir():
             raise ValueError("invalid_document_root")
-        if inventory is None or not inventory._signed:
+        if not declared or not all(item._signed for item in declared):
             raise ValueError("signed_inventory_required")
         self.root = root
         self.context = AuthorizationContextProvider(

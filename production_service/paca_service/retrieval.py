@@ -12,7 +12,7 @@ from uuid import UUID
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from .data_protection import EnterprisePolicyDefinition, inspect_and_transform
-from .inventory import Component, Declaration, Handle, Label, _unique_fields, configured_inventory
+from .inventory import Component, Declaration, Handle, Label, _unique_fields, inventories, inventory_for_tenant
 from .invoice_binding import INFERENCE_POLICY, invoice_binding, validate_feature_text
 
 
@@ -49,8 +49,8 @@ def _verified_document(raw: bytes, tenant: str, entry: Declaration, item: Compon
 def validate_document_root(root: Path, file_root: str | None = None, *,
                            release_deadline: datetime | None = None) -> int:
     """Check every declared dataset before the gateway starts serving requests."""
-    inventory = configured_inventory()
-    if inventory is None or not inventory._signed:
+    declared = inventories()
+    if not declared or not all(item._signed for item in declared):
         raise ValueError("signed_inventory_required")
     if (
         not root.is_absolute() or root.resolve(strict=True) != root
@@ -65,23 +65,24 @@ def validate_document_root(root: Path, file_root: str | None = None, *,
     inference = os.getenv("PACA_INVOICE_POLICY_SHA256") == INFERENCE_POLICY
     count = 0
     expected = set()
-    for entry in inventory.entries:
-        if release_deadline is not None and entry.expires <= release_deadline:
-            raise ValueError("inventory_review_due")
-        for item in entry.components:
-            if item.kind != "dataset":
-                continue
-            path = root / item.sha256
-            if path.is_symlink() or not path.is_file() or os.access(path, os.W_OK):
-                raise ValueError("immutable_document_required")
-            with path.open("rb") as stream:
-                doc = _verified_document(stream.read(65537), inventory.tenant, entry, item)
-            if inference:
-                validate_feature_text(doc.text)
-            if release_deadline is not None and doc.expires <= release_deadline:
-                raise ValueError("document_review_due")
-            expected.add(item.sha256)
-            count += 1
+    for inventory in declared:
+        for entry in inventory.entries:
+            if release_deadline is not None and entry.expires <= release_deadline:
+                raise ValueError("inventory_review_due")
+            for item in entry.components:
+                if item.kind != "dataset":
+                    continue
+                path = root / item.sha256
+                if path.is_symlink() or not path.is_file() or os.access(path, os.W_OK):
+                    raise ValueError("immutable_document_required")
+                with path.open("rb") as stream:
+                    doc = _verified_document(stream.read(65537), inventory.tenant, entry, item)
+                if inference:
+                    validate_feature_text(doc.text)
+                if release_deadline is not None and doc.expires <= release_deadline:
+                    raise ValueError("document_review_due")
+                expected.add(item.sha256)
+                count += 1
     if not count:
         raise ValueError("empty_document_inventory")
     if (inference or release_deadline is not None) and any(path.name not in expected for path in root.iterdir()):
@@ -99,8 +100,8 @@ def release_document(
     denied = "retrieval_denied"
     if not subject.strip() or not isinstance(raw, bytes) or not 0 < len(raw) <= 65536:
         raise PermissionError(denied)
-    inventory = configured_inventory()
-    if inventory is None or not inventory._signed or inventory.tenant != tenant:
+    inventory = inventory_for_tenant(tenant)
+    if inventory is None or not inventory._signed:
         raise PermissionError(denied)
     entry = next((e for e in inventory.entries if e.application_id == application_id), None)
     if entry is None or (entry.provider, entry.model, entry.environment) != (

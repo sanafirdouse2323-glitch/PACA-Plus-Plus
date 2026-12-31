@@ -15,6 +15,7 @@ from .app import create_app
 from .auth import JWTAuthenticator
 from .config import Settings
 from .database_tls import database_url_with_sslrootcert
+from .inventory import inventories
 from .invoice_binding import INFERENCE_POLICY, invoice_binding
 from .opa import OPAClient
 from .registry_retrieval import RegistryRetrievalAdapter
@@ -129,7 +130,9 @@ adapters.append(tools)
 if settings.file_root:
     root = Path(settings.file_root)
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
-    adapters.append(SandboxedFileAdapter(str(root)))
+    if len(inventories()) > 1 and not settings.file_tenant_scoped:
+        raise RuntimeError("multi_tenant_inventory_requires_scoped_file_root")
+    adapters.append(SandboxedFileAdapter(str(root), tenant_scoped=settings.file_tenant_scoped))
 
 if settings.file_root and set(settings.api_routes).intersection({"file.read", "file.create"}):
     raise RuntimeError("ambiguous_adapter_configuration_for_file_actions")

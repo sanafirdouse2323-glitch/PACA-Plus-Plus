@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from psycopg.errors import InsufficientPrivilege
 
-from .inventory import configured_inventory, restriction
+from .inventory import inventories, restriction
 from .invoice_binding import INFERENCE_POLICY
 from .opa import PolicyEngineUnavailable
 from .security import canonical_digest
@@ -121,22 +121,26 @@ def check_isolation(store):
 def run(settings, opa, store):
     if not settings.enforce_ai_application_registry or not settings.enforce_enterprise_policy:
         raise RuntimeError("enforcement required")
-    inventory = configured_inventory()
-    if not inventory or not inventory._signed or not inventory.entries:
+    declared = inventories()
+    if not declared or not all(item._signed for item in declared):
         raise RuntimeError("signed inventory required")
-    for entry in inventory.entries:
-        if entry.expires <= datetime.now(UTC) + timedelta(days=1):
-            raise RuntimeError("inventory renewal due")
-        candidate = entry.model_dump(mode="json")
-        if (restriction(inventory.tenant, dict(candidate, provider="invalid-provider-probe"),
-                        {"classification": "internal"}) is None
-                or restriction(inventory.tenant, candidate, {}) is None):
-            raise RuntimeError("component boundary failed")
+    for inventory in declared:
+        for entry in inventory.entries:
+            if entry.expires <= datetime.now(UTC) + timedelta(days=1):
+                raise RuntimeError("inventory renewal due")
+            candidate = entry.model_dump(mode="json")
+            if (restriction(inventory.tenant, dict(candidate, provider="invalid-provider-probe"),
+                            {"classification": "internal"}) is None
+                    or restriction(inventory.tenant, candidate, {}) is None):
+                raise RuntimeError("component boundary failed")
     print("PACA_CONFIG_OK True True", flush=True)
     print("PACA_COMPONENT_BOUNDARIES_OK", flush=True)
     wait_for_policy(opa)
     check_decisions(opa)
     store.ping()
+    if settings.dpop_public_origin or settings.shared_revocation_enabled:
+        store.identity_controls_ready(dpop_enabled=bool(settings.dpop_public_origin),
+                                      revocation_enabled=settings.shared_revocation_enabled)
     store.get_governance_snapshot("__paca_readiness__", "__paca_readiness__", limit=1)
     print("PACA_SNAPSHOT_OK", flush=True)
     check_isolation(store)

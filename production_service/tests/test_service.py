@@ -5129,3 +5129,124 @@ def test_tool_invoke_is_resource_bound_through_full_authorize_execute_path():
     assert len(calls) == 1
     assert calls[0].context["resource"]["attributes"]["tool_name"] == "text.word_count"
     assert opa.inputs[-1]["arguments"] == arguments
+
+
+def test_gateway_enforces_sender_binding_target_replay_and_shared_revocation(monkeypatch):
+    import json
+    from types import SimpleNamespace
+
+    import jwt
+    from cryptography.hazmat.primitives.asymmetric import ec, rsa
+
+    from paca_service.auth import JWTAuthenticator
+
+    settings = replace(
+        make_settings(), dpop_public_origin="https://gateway.example",
+        require_dpop=True, shared_revocation_enabled=True,
+    )
+    issuer_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    proof_key = ec.generate_private_key(ec.SECP256R1())
+    jwk = json.loads(jwt.algorithms.ECAlgorithm.to_jwk(proof_key.public_key()))
+    thumbprint = json.dumps(
+        {name: jwk[name] for name in ("crv", "kty", "x", "y")},
+        sort_keys=True, separators=(",", ":"),
+    )
+    def b64(raw):
+        return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+    now = int(datetime.now(UTC).timestamp())
+    token = jwt.encode({
+        "sub": "alice", "iss": settings.jwt_issuer, "aud": settings.jwt_audience,
+        "iat": now, "exp": now + 300, "tenant_id": "tenant-1",
+        "token_use": "access", "scope": "file:read", "roles": [], "tools": [],
+        "cnf": {"jkt": b64(hashlib.sha256(thumbprint.encode()).digest())},
+    }, issuer_key, algorithm="RS256")
+    auth = JWTAuthenticator(
+        settings.jwt_issuer, settings.jwt_audience, settings.jwt_jwks_url,
+        jwks_client=SimpleNamespace(
+            get_signing_key_from_jwt=lambda _: SimpleNamespace(key=issuer_key.public_key())
+        ),
+    )
+    store, adapter = FakeStore(), RecordingAdapter()
+    seen = set()
+    state = {"active": True, "available": True}
+
+    def consume(_tenant, _subject, jkt, jti, _expiry):
+        if not state["available"]:
+            raise RuntimeError("offline")
+        key = (jkt, jti)
+        if key in seen:
+            return False
+        seen.add(key)
+        return True
+
+    monkeypatch.setattr(store, "identity_controls_ready", lambda **_: None, raising=False)
+    monkeypatch.setattr(store, "consume_dpop_proof", consume, raising=False)
+    monkeypatch.setattr(store, "token_is_active", lambda *_: state["active"], raising=False)
+
+    def headers(target="https://gateway.example/v1/authorizations"):
+        proof = jwt.encode({
+            "jti": uuid4().hex, "iat": int(datetime.now(UTC).timestamp()),
+            "htm": "POST", "htu": target, "ath": b64(hashlib.sha256(token.encode()).digest()),
+        }, proof_key, algorithm="ES256", headers={"typ": "dpop+jwt", "jwk": jwk})
+        return {"Authorization": f"DPoP {token}", "DPoP": proof, "Host": "forged.example"}
+
+    body = {"action": "file.read", "resource_id": "file-1", "arguments": {}}
+    app = create_app(
+        settings=settings, store=store, opa=FakeOPA(), authenticator=auth,
+        adapter_router=AdapterRouter([adapter]),
+    )
+    with TestClient(app) as client:
+        admitted = headers()
+        assert client.post("/v1/authorizations", headers=admitted, json=body).status_code == 201
+        assert client.post("/v1/authorizations", headers=admitted, json=body).status_code == 401
+        wrong = headers("https://forged.example/v1/authorizations")
+        assert client.post("/v1/authorizations", headers=wrong, json=body).status_code == 401
+        assert client.post("/v1/authorizations", headers=auth_headers(token), json=body).status_code == 401
+        state["available"] = False
+        assert client.post("/v1/authorizations", headers=headers(), json=body).status_code == 503
+        state["available"] = True
+        state["active"] = False
+        assert client.post("/v1/authorizations", headers=headers(), json=body).status_code == 401
+    assert not adapter.requests
+
+
+@pytest.mark.parametrize("phase", ["before_dispatch", "before_disclosure"])
+def test_shared_revocation_fences_dispatch_and_disclosure(monkeypatch, phase):
+    class IssuedAuthenticator(FakeAuthenticator):
+        def authenticate(self, token):
+            return replace(super().authenticate(token), issued_at=123)
+
+    store = FakeStore()
+    active = True
+    checks = 0
+
+    def is_active(*_):
+        nonlocal checks
+        checks += 1
+        return active and not (phase == "before_dispatch" and checks >= 3)
+
+    class RevokingAdapter(RecordingAdapter):
+        def execute(self, request):
+            nonlocal active
+            result = super().execute(request)
+            active = False
+            return result
+
+    adapter = RevokingAdapter()
+    monkeypatch.setattr(store, "identity_controls_ready", lambda **_: None, raising=False)
+    monkeypatch.setattr(store, "token_is_active", is_active, raising=False)
+    app = create_app(
+        settings=replace(make_settings(), shared_revocation_enabled=True),
+        store=store, opa=FakeOPA(), authenticator=IssuedAuthenticator(),
+        adapter_router=AdapterRouter([adapter]),
+    )
+    with TestClient(app) as client:
+        permit = authorize(client)
+        checks = 0
+        response = execute(client, permit["permit_id"])
+        assert response.status_code == (401 if phase == "before_dispatch" else 202)
+        if phase == "before_disclosure":
+            assert response.json()["code"] == "workload_output_withheld"
+        assert "result" not in response.json()
+    assert len(adapter.requests) == (0 if phase == "before_dispatch" else 1)

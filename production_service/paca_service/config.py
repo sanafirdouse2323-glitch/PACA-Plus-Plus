@@ -259,6 +259,10 @@ class Settings:
     jwt_token_use_claim: str = "token_use"
     jwt_expected_token_use: str = "access"
     jwt_claim_namespace: str | None = None
+    dpop_public_origin: str | None = None
+    file_tenant_scoped: bool = False
+    require_dpop: bool = False
+    shared_revocation_enabled: bool = False
     opa_bearer_token: str | None = field(default=None, repr=False)
     opa_oauth_token_url: str | None = None
     opa_oauth_client_id: str | None = None
@@ -290,6 +294,26 @@ class Settings:
         env = dict(os.environ if environ is None else environ)
         demo_console_enabled = _strict_bool(env, "PACA_DEMO_CONSOLE_ENABLED", False)
         metrics_enabled = _strict_bool(env, "PACA_METRICS_ENABLED", False)
+        require_dpop = _strict_bool(env, "PACA_REQUIRE_DPOP", False)
+        shared_revocation_enabled = _strict_bool(env, "PACA_SHARED_REVOCATION_ENABLED", False)
+        dpop_public_origin = env.get("PACA_DPOP_PUBLIC_ORIGIN", "").strip() or None
+        if dpop_public_origin:
+            dpop_public_origin = _validate_service_url(
+                "PACA_DPOP_PUBLIC_ORIGIN", dpop_public_origin, allow_http=False
+            )
+            parts = urlsplit(dpop_public_origin)
+            try:
+                port = parts.port
+            except ValueError as exc:
+                raise ConfigurationError("PACA_DPOP_PUBLIC_ORIGIN has an invalid port.") from exc
+            if (parts.path not in ("", "/") or port == 0
+                    or any(ord(ch) <= 32 or ord(ch) >= 127 for ch in dpop_public_origin)
+                    or any(ch in dpop_public_origin for ch in ("?", "#", "\\", "%"))):
+                raise ConfigurationError("PACA_DPOP_PUBLIC_ORIGIN must be an HTTPS origin, without a path.")
+            dpop_public_origin = dpop_public_origin.rstrip("/")
+        if require_dpop and not dpop_public_origin:
+            raise ConfigurationError("PACA_REQUIRE_DPOP requires PACA_DPOP_PUBLIC_ORIGIN.")
+
         raw_metrics_token = env.get("PACA_METRICS_BEARER_TOKEN", "")
         metrics_token = raw_metrics_token or None
         if metrics_token is not None and (
@@ -651,6 +675,10 @@ class Settings:
             jwt_token_use_claim=token_use_claim,
             jwt_expected_token_use=expected_token_use,
             jwt_claim_namespace=claim_namespace,
+            dpop_public_origin=dpop_public_origin,
+            file_tenant_scoped=_strict_bool(env, "PACA_FILE_TENANT_SCOPED", False),
+            require_dpop=require_dpop,
+            shared_revocation_enabled=shared_revocation_enabled,
             opa_bearer_token=opa_bearer_token,
             opa_oauth_token_url=opa_oauth_token_url,
             opa_oauth_client_id=opa_oauth_client_id,

@@ -4,11 +4,11 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
-from .inventory import configured_inventory
+from .inventory import inventory_for_tenant
 
 
 def verify(root: Path, tenant: str) -> int:
-    inventory = configured_inventory()
+    inventory = inventory_for_tenant(tenant)
     if inventory is None or not inventory._signed or inventory.tenant != tenant:
         raise ValueError("signed tenant inventory required")
     checked = set()

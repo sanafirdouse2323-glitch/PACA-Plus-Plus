@@ -1772,4 +1772,87 @@ $paca_restore_function_owners$;
 -- migration only; the runtime never calls it directly.
 REVOKE ALL ON FUNCTION public.hmac(bytea, bytea, text) FROM PUBLIC, paca_runtime;
 
+-- Shared identity state is owned by the migration administrator, never the
+-- API runtime. Keep proof admission and revocation independent of worker state.
+CREATE TABLE IF NOT EXISTS paca_private.dpop_replay_receipts (
+    proof_digest BYTEA PRIMARY KEY CHECK (octet_length(proof_digest) = 32),
+    expires_at BIGINT NOT NULL CHECK (expires_at > 0)
+);
+CREATE INDEX IF NOT EXISTS dpop_replay_receipts_expiry_idx
+    ON paca_private.dpop_replay_receipts (expires_at);
+CREATE TABLE IF NOT EXISTS paca_private.subject_token_cutoffs (
+    tenant_id TEXT NOT NULL CHECK (length(tenant_id) BETWEEN 1 AND 256),
+    subject_id TEXT NOT NULL CHECK (length(subject_id) BETWEEN 1 AND 256),
+    reject_issued_at_or_before BIGINT CHECK (reject_issued_at_or_before >= 0),
+    suspended BOOLEAN NOT NULL DEFAULT FALSE,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (tenant_id, subject_id),
+    CHECK (suspended OR reject_issued_at_or_before IS NOT NULL)
+);
+ALTER TABLE paca_private.dpop_replay_receipts OWNER TO CURRENT_USER;
+ALTER TABLE paca_private.subject_token_cutoffs OWNER TO CURRENT_USER;
+REVOKE ALL ON TABLE paca_private.dpop_replay_receipts,
+    paca_private.subject_token_cutoffs FROM PUBLIC, paca_runtime;
+
+CREATE OR REPLACE FUNCTION public.paca_consume_dpop_proof(
+    p_tenant TEXT, p_subject TEXT, p_digest BYTEA, p_expires_at BIGINT
+) RETURNS BOOLEAN
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $paca_dpop$
+DECLARE
+    v_now BIGINT := floor(extract(epoch FROM clock_timestamp()))::bigint;
+    v_inserted INTEGER;
+BEGIN
+    IF p_tenant IS NULL OR p_subject IS NULL
+       OR public.paca_current_tenant_id() IS DISTINCT FROM p_tenant
+       OR current_setting('paca.ctx_principal_id', true) IS DISTINCT FROM p_subject
+       OR p_digest IS NULL OR octet_length(p_digest) <> 32
+       OR p_expires_at IS NULL OR p_expires_at <= v_now OR p_expires_at > v_now + 180
+    THEN
+        RETURN FALSE;
+    END IF;
+    -- Bound cleanup work on each request; retain still-valid receipts even
+    -- under contention. No per-process replay state or clock is authoritative.
+    DELETE FROM paca_private.dpop_replay_receipts
+    WHERE proof_digest IN (
+        SELECT proof_digest FROM paca_private.dpop_replay_receipts
+        WHERE expires_at <= v_now ORDER BY expires_at LIMIT 100
+        FOR UPDATE SKIP LOCKED
+    );
+    INSERT INTO paca_private.dpop_replay_receipts (proof_digest, expires_at)
+    VALUES (p_digest, p_expires_at) ON CONFLICT DO NOTHING;
+    GET DIAGNOSTICS v_inserted = ROW_COUNT;
+    RETURN v_inserted = 1;
+END;
+$paca_dpop$;
+
+CREATE OR REPLACE FUNCTION public.paca_token_is_active(
+    p_tenant TEXT, p_subject TEXT, p_issued_at BIGINT
+) RETURNS BOOLEAN
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $paca_token_active$
+BEGIN
+    IF p_tenant IS NULL OR p_subject IS NULL
+       OR public.paca_current_tenant_id() IS DISTINCT FROM p_tenant
+       OR current_setting('paca.ctx_principal_id', true) IS DISTINCT FROM p_subject
+       OR p_issued_at IS NULL OR p_issued_at < 0
+    THEN
+        RETURN FALSE;
+    END IF;
+    RETURN NOT EXISTS (
+        SELECT 1 FROM paca_private.subject_token_cutoffs
+        WHERE tenant_id = p_tenant AND subject_id = p_subject
+          AND (suspended OR p_issued_at <= reject_issued_at_or_before)
+    );
+END;
+$paca_token_active$;
+ALTER FUNCTION public.paca_consume_dpop_proof(text, text, bytea, bigint)
+    OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_token_is_active(text, text, bigint)
+    OWNER TO CURRENT_USER;
+REVOKE ALL ON FUNCTION public.paca_consume_dpop_proof(text, text, bytea, bigint),
+    public.paca_token_is_active(text, text, bigint) FROM PUBLIC, paca_runtime;
+
 COMMIT;

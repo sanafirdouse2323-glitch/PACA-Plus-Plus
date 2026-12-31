@@ -121,3 +121,41 @@ def test_csv_declaration_matches_review_and_export_receipt():
     assert declaration["export_policy_revision"] == "rev"
     component["declaration_sha256"] = None
     assert "declaration_sha256" not in _governance_csv(snapshot)
+
+def test_signed_inventory_bundle_is_tenant_specific_and_fails_closed(monkeypatch):
+    import base64
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    app_a = {"application_id": str(uuid4()), "provider": "p", "model": "m", "environment": "test"}
+    app_b = {**app_a, "application_id": str(uuid4())}
+    model = {"ref": "m", "kind": "model", "source": "s", "version": "1", "sha256": "a" * 64}
+    def entry(app):
+        return {**app, "expires": "2099-01-01T00:00:00Z", "classes": ["public"],
+                "components": [model], "daily_execution_limit": 2}
+    bundle = {"inventories": [
+        {"tenant": "alpha", "entries": [entry(app_a)]},
+        {"tenant": "beta", "entries": [entry(app_b)]},
+    ]}
+    key = Ed25519PrivateKey.generate()
+    def set_bundle(signed):
+        configured_inventory.cache_clear()
+        raw = json.dumps(bundle)
+        monkeypatch.setenv("PACA_COMPONENT_INVENTORY", raw)
+        if signed:
+            monkeypatch.setenv("PACA_INVENTORY_PUBLIC_KEY_B64",
+                               base64.b64encode(key.public_key().public_bytes_raw()).decode())
+            monkeypatch.setenv("PACA_INVENTORY_SIGNATURE_B64",
+                               base64.b64encode(key.sign(b"PACA++/inventory/v1\0" + raw.encode())).decode())
+    set_bundle(False)
+    with pytest.raises(RuntimeError):
+        configured_inventory()
+    set_bundle(True)
+    attrs = {"classification": "public"}
+    assert restriction("alpha", app_a, attrs) is None
+    assert restriction("beta", app_b, attrs) is None
+    assert restriction("alpha", app_b, attrs) == "inventory_missing"
+    assert restriction("unknown", app_a, attrs) == "inventory_missing"
+    bundle["inventories"][1]["tenant"] = "alpha"
+    set_bundle(True)
+    with pytest.raises(RuntimeError):
+        configured_inventory()
