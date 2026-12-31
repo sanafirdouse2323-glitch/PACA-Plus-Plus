@@ -1930,17 +1930,19 @@ def _measure_invoice_gateway(client, tokens, store, tenant, app_id, definition):
         "kind": "isolated_keycloak_postgres_opa_invoice", "verified_executions": len(samples),
         "latency_ms": {"p50": round(samples[9], 3), "p95": round(samples[18], 3),
                        "max": round(samples[-1], 3)},
-        "last_slot_wave": {
-            "requests": len(responses), "successes": sum(r.status_code == 200 for r in responses),
-            "denials": sum(r.status_code == 429 for r in responses), "wall_ms": wave_ms,
-        },
         "cross_tenant_permit_denied": True, "cross_tenant_receipt_denied": True,
         "suspension_enforced": True, "replay_denied": True, "budget_enforced": True,
     }
     destination = os.getenv("PACA_INVOICE_BENCHMARK_PATH")
     if destination:
         Path(destination).write_text(json.dumps(report, sort_keys=True) + "\n", encoding="utf-8")
-    return report
+    # Keep the established invoice evidence schema restricted to sequential calls.
+    wave = {
+        "commit": report["commit"], "requests": len(responses), "wall_ms": wave_ms,
+        "successes": sum(r.status_code == 200 for r in responses),
+        "denials": sum(r.status_code == 429 for r in responses),
+    }
+    return report, wave
 
 
 @pytest.mark.skipif(
@@ -2180,8 +2182,9 @@ def test_signed_retrieval_postgres_opa(tmp_path, monkeypatch, mode, capsys):
                 adapter_router=AdapterRouter([adapter]),
             )
             with TestClient(service) as client:
-                report = _measure_invoice_gateway(client, tokens, store, tenant, app_id, definition)
+                report, wave = _measure_invoice_gateway(client, tokens, store, tenant, app_id, definition)
             with capsys.disabled():
+                print("PACA_LAST_SLOT_WAVE", json.dumps(wave, sort_keys=True), flush=True)
                 print("PACA_INVOICE_BENCHMARK", json.dumps(report, sort_keys=True), flush=True)
             return
         scopes = ("document:read", "invoice:classify") if inference else ("document:read",)
