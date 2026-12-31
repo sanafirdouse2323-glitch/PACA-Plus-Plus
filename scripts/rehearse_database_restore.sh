@@ -8,8 +8,11 @@ image=postgres:18.7-alpine3.25@sha256:4eb13de708a64eaf62abcffd1e3a79a3da2b997c19
 tmp=$(mktemp -d)
 db=
 trap 'if [[ -n "$db" ]]; then docker rm -f "$db" >/dev/null; fi; rm -rf "$tmp"' EXIT
-# No network, host ports, credentials, or bind mounts. Only local container sockets.
-db=$(docker run -d --network none -e POSTGRES_HOST_AUTH_METHOD=trust "$image")
+# Share only a private temporary Unix socket directory with the local test runner.
+# The parent mktemp directory is accessible only to this CI user.
+mkdir "$tmp/socket"
+chmod 1777 "$tmp/socket"
+db=$(docker run -d --network none -v "$tmp/socket:/var/run/postgresql" -e POSTGRES_HOST_AUTH_METHOD=trust "$image")
 sql() { docker exec -i "$db" psql -X -qAt -U postgres -d "$1" -v ON_ERROR_STOP=1 "${@:2}"; }
 for i in {1..60}; do
   if docker exec "$db" sh -c 'test "$(cat /proc/1/comm)" = postgres && pg_isready -q -U postgres'; then break; fi
@@ -56,3 +59,23 @@ dump_schema recovered > "$tmp/after"
 cmp "$tmp/before" "$tmp/after"
 test "$(sql recovered -c "SELECT to_regclass('paca_private.monitor_receipts') IS NULL AND to_regclass('paca_private.dpop_replay_receipts') IS NULL AND to_regclass('paca_private.subject_token_cutoffs') IS NULL")" = t
 echo "Pre-upgrade schema, ownership, grants, RLS and synthetic tenant rows restored"
+
+# Run signed-context tests on the upgraded copy, never the restored baseline.
+export PACA_TENANT_CONTEXT_HMAC_KEY=$(python -c 'import secrets;print(secrets.token_hex(32))')
+export PACA_TENANT_CONTEXT_KEY_ID=v1
+sql rehearsal <<SQL
+INSERT INTO paca_private.tenant_context_keys(key_id,key_material,enabled)
+VALUES ('v1',decode('$PACA_TENANT_CONTEXT_HMAC_KEY','hex'),true);
+SQL
+export PACA_REHEARSAL_SOCKET="$tmp/socket"
+export PACA_TEST_DATABASE_URL="postgresql://paca_runtime@/rehearsal?host=$tmp/socket"
+export PACA_TEST_ADMIN_DATABASE_URL="postgresql://postgres@/rehearsal?host=$tmp/socket"
+export PYTHONPATH="$PWD/$2/production_service:$PWD/$2/production_service/tests"
+tests="$2/production_service/tests"
+python -m pytest -q "$tests/test_postgres_store.py" -k 'rls_prevents_cross_tenant or registry_rls_prevents or signed_tenant_context_cannot_be_replayed'
+python -m pytest -q "$tests/test_postgres_store.py" -k 'suspension_and_revocation or shared_proof_replay or replay_only_claim'
+python -m pytest -q "$tests/test_railway_prototype_backup.py" -k 'decrypt_encrypted_object_authenticates or backup_key_escrow_wraps or audit_stored_backups_requires or isolated_restore_environment'
+bash scripts/rehearse_postgres_recovery.sh
+python -m pytest -q "$tests/test_postgres_store.py" -k 'incident_containment or security_monitoring_detects or incident_tables_are_tenant'
+python -m pytest -q scripts/check_rehearsal.py
+python -m pytest -q "$tests/test_data_protection.py" "$tests/test_signed_inventory.py" "$tests/test_signed_retrieval.py" "$tests/test_invoice_governed_inputs.py"

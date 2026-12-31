@@ -47,6 +47,24 @@ test "$(query 5433 'select pg_is_in_recovery()')" = f
 query 5433 'insert into synthetic values(4)'
 test "$(query 5433 'select sum(id) from synthetic')" = 10
 echo "PASS: fenced source, verified replica promotion and new write"
+# Rebuild the fenced node from the promoted primary without reusing stale WAL.
+pg_basebackup -h /tmp -p 5433 -D /tmp/rejoined -X stream -c fast
+touch rejoined/standby.signal
+echo "primary_conninfo = 'host=/tmp port=5433 user=postgres'" >> rejoined/postgresql.conf
+start rejoined 5432
+test "$(query 5432 'select pg_is_in_recovery()')" = t
+query 5433 'insert into synthetic values(5)'
+for i in $(seq 1 45); do
+  if [ "$(query 5432 'select count(*) from synthetic')" = 5 ]; then break; fi
+  sleep 1
+done
+test "$(query 5432 'select count(*) from synthetic')" = 5
+pg_ctl -D replica -m fast -w stop
+pg_ctl -D rejoined -w promote
+test "$(query 5432 'select pg_is_in_recovery()')" = f
+query 5432 'insert into synthetic values(6)'
+test "$(query 5432 'select array_agg(id order by id) from synthetic')" = '{1,2,3,4,5,6}'
+echo "PASS: fenced old node rebuilt, synchronized and promoted back with all six writes"
 touch recovered/recovery.signal
 cat >> recovered/postgresql.conf <<'PG'
 archive_mode = off
@@ -59,5 +77,5 @@ PG
 start recovered 5434
 test "$(query 5434 'select pg_is_in_recovery()')" = f
 test "$(query 5434 'select array_agg(id order by id) from synthetic')" = '{1,2}'
-echo "PASS: named recovery target retained writes 1 and 2, excluded writes 3 and 4"
+echo "PASS: named recovery target retained writes 1 and 2, excluded writes 3 through 6"
 SH

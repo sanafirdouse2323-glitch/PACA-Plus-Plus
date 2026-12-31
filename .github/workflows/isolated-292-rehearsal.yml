@@ -23,10 +23,12 @@ jobs:
           ref: 7ed93b75b353a705a271ae05491f8cc63cef70cb
           path: after
           persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --require-hashes -r after/production_service/requirements-test.lock
       - name: Verify both pinned revisions and restore after upgrade
         run: |
           test "$(git -C before rev-parse HEAD)" = eb9ed20e1740f84cfd0d76576c3ce2ec79d14db2
           test "$(git -C after rev-parse HEAD)" = 7ed93b75b353a705a271ae05491f8cc63cef70cb
           bash scripts/rehearse_database_restore.sh before after
-      - name: Verify local standby promotion and named point recovery
-        run: bash scripts/rehearse_postgres_recovery.sh
