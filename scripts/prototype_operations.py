@@ -232,16 +232,20 @@ def verified_backup_time(evidence):
             or not all(isinstance(name, str) for name in databases + source_names)
             or set(databases) != DATABASES or set(source_names) != DATABASES):
         return None
-    source_counts = {item["name"]: item.get("user_object_count") for item in source_databases}
+    sources = {item["name"]: item for item in source_databases}
     for item in restores:
+        source = sources[item["database"]]
         count = item.get("user_objects")
         if (item.get("data_integrity_verified") is not True
                 or item.get("verification_level") != "snapshot_consistent_logical_data"
                 or not matches(HEX, item.get("data_fingerprint_sha256"))
                 or type(item.get("row_count")) is not int or item["row_count"] < 0
                 or type(count) is not int or count < 0
-                or type(source_counts[item["database"]]) is not int
-                or source_counts[item["database"]] != count):
+                or type(source.get("user_object_count")) is not int
+                or source["user_object_count"] != count
+                or type(source.get("row_count")) is not int
+                or source["row_count"] != item["row_count"]
+                or source.get("data_fingerprint_sha256") != item["data_fingerprint_sha256"]):
             return None
     try:
         started = datetime.strptime(match.group(1), "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)

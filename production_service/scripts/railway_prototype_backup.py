@@ -2377,7 +2377,11 @@ def main() -> None:
             "plaintext_archive_sha256": plaintext_sha,
             "database_count": len(databases),
             "databases": [
-                {"name": entry["name"], "user_object_count": entry["user_object_count"]}
+                {
+                    "name": entry["name"], "user_object_count": entry["user_object_count"],
+                    "row_count": entry["data_fingerprint"]["row_count"],
+                    "data_fingerprint_sha256": entry["data_fingerprint"]["sha256"],
+                }
                 for entry in databases
             ],
             "server_version": manifest["server_version"],
