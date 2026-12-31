@@ -11,6 +11,7 @@ import re
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -1965,6 +1966,15 @@ def fingerprint_database_url(database_url: str) -> dict[str, object]:
         return result
 
 
+def _regular_restore_input(path: Path) -> bool:
+    """Require a nonempty, single-link file in the private restore directory."""
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    return stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size > 0
+
+
 def validate_restore_manifest(bundle_dir: Path, manifest: dict) -> list[dict]:
     """Reject incomplete or ambiguous restore instructions before starting PostgreSQL."""
     if not isinstance(manifest, dict):
@@ -1979,7 +1989,7 @@ def validate_restore_manifest(bundle_dir: Path, manifest: dict) -> list[dict]:
     if not isinstance(databases, list) or not databases:
         raise RuntimeError("backup manifest must contain at least one database")
     globals_path = bundle_dir / "globals.sql"
-    if not globals_path.is_file() or not globals_path.stat().st_size:
+    if not _regular_restore_input(globals_path):
         raise RuntimeError("cluster role/grant export is missing or empty")
 
     seen_names: set[str] = set()
@@ -2006,7 +2016,7 @@ def validate_restore_manifest(bundle_dir: Path, manifest: dict) -> list[dict]:
         ):
             raise RuntimeError("backup manifest contains an invalid object inventory count")
         archive_path = bundle_dir / archive_name
-        if not archive_path.is_file() or not archive_path.stat().st_size:
+        if not _regular_restore_input(archive_path):
             raise RuntimeError("backup manifest references a missing or empty database archive")
         if (
             manifest_format == "paca-postgresql-prototype-backup-v2"
