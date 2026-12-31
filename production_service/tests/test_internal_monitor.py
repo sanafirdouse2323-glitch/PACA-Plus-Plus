@@ -130,3 +130,21 @@ def test_monitor_receipt_requires_current_tenant_and_fresh_database_observation(
         receipt = {"last_success_at": now - timedelta(seconds=age), "observed_at": now}
         assert monitor_status("tenant-a", receipt)["status"] == expected
         assert monitor_status("tenant-b", receipt)["status"] == "not_configured"
+
+
+@pytest.mark.parametrize("invalid", [-1, True, "private payload", 1.5])
+def test_invalid_counts_degrade_and_recover_without_exposure(invalid, caplog):
+    from paca_service.monitor import monitor_round
+
+    store = Mock()
+    store.evaluate_internal_security_alerts.side_effect = [invalid, 0, 0, 0]
+    failures = {"tenant-a": 2, "tenant-b": 0}
+    caplog.set_level("INFO", logger="paca_service")
+    monitor_round(store, failures, Event())
+    assert failures == {"tenant-a": 3, "tenant-b": 0}
+    assert "internal_monitor_degraded" in caplog.text
+    monitor_round(store, failures, Event())
+    assert failures == {"tenant-a": 0, "tenant-b": 0}
+    assert "internal_monitor_recovered" in caplog.text
+    assert "private payload" not in caplog.text
+    assert "tenant-a" not in caplog.text
