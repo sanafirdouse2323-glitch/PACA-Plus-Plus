@@ -5250,3 +5250,37 @@ def test_shared_revocation_fences_dispatch_and_disclosure(monkeypatch, phase):
             assert response.json()["code"] == "workload_output_withheld"
         assert "result" not in response.json()
     assert len(adapter.requests) == (0 if phase == "before_dispatch" else 1)
+
+
+def test_expired_token_during_effect_withholds_output_without_shared_revocation(monkeypatch):
+    fixed_now = datetime.now(UTC)
+    state = {"now": fixed_now}
+
+    class ExpiringAuthenticator(FakeAuthenticator):
+        def authenticate(self, token):
+            return replace(super().authenticate(token), expires_at=int(fixed_now.timestamp()) + 10)
+
+    class ExpiringAdapter(RecordingAdapter):
+        def execute(self, request):
+            result = super().execute(request)
+            state["now"] = fixed_now + timedelta(seconds=15)
+            return result
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return state["now"] if tz is not None else state["now"].replace(tzinfo=None)
+
+    monkeypatch.setattr("paca_service.app.datetime", Clock)
+    store, adapter = FakeStore(), ExpiringAdapter()
+    app = create_app(
+        settings=make_settings(), store=store, opa=FakeOPA(),
+        authenticator=ExpiringAuthenticator(), adapter_router=AdapterRouter([adapter]),
+    )
+    with TestClient(app) as client:
+        permit = authorize(client)
+        response = execute(client, permit["permit_id"])
+        assert response.status_code == 202
+        assert response.json()["code"] == "workload_output_withheld"
+        assert "result" not in response.json()
+    assert len(adapter.requests) == 1

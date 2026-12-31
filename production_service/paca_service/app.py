@@ -4,7 +4,7 @@ import base64
 import hmac
 import logging
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Literal, NoReturn
 from uuid import UUID, uuid4
 
@@ -47,7 +47,7 @@ from .http_boundary import RequestBoundaryMiddleware
 from .incident_routes import create_security_incident_router
 from .inventory import configured_inventory
 from .metrics import render_prometheus_metrics
-from .monitor import internal_monitor
+from .monitor import internal_monitor, monitor_status
 from .opa import OPAClient, PolicyEngineUnavailable
 from .registry_retrieval import RegistryRetrievalAdapter
 from .schemas import (
@@ -194,7 +194,10 @@ def create_app(
     app.add_middleware(RequestBoundaryMiddleware)
     app.include_router(create_demo_console_router(settings.demo_console_enabled))
     app.include_router(
-        create_governance_console_router(issuer=settings.jwt_issuer, audience=settings.jwt_audience)
+        create_governance_console_router(
+            issuer=settings.jwt_issuer, audience=settings.jwt_audience,
+            require_dpop=settings.require_dpop,
+        )
     )
     bearer = HTTPBearer(auto_error=False)
 
@@ -208,6 +211,13 @@ def create_app(
             )
 
     def require_current_token(principal: Principal) -> None:
+        # A token accepted before a long effect must not authorize disclosure
+        # after expiry, even when the optional shared cutoff is disabled.
+        if principal.expires_at is not None and (
+            type(principal.expires_at) is not int
+            or datetime.now(UTC).timestamp() >= principal.expires_at
+        ):
+            raise HTTPException(status_code=401, detail={"code": "access_token_expired"})
         if not settings.shared_revocation_enabled:
             return
         if type(principal.issued_at) is not int:
@@ -468,7 +478,11 @@ def create_app(
             require_current_token(principal)
         except HTTPException as exc:
             if exc.status_code == 401:
-                withhold("output_access_token_revoked")
+                withhold(
+                    "output_access_token_expired"
+                    if exc.detail == {"code": "access_token_expired"}
+                    else "output_access_token_revoked"
+                )
             raise
 
         try:
@@ -537,7 +551,11 @@ def create_app(
             require_current_token(principal)
         except HTTPException as exc:
             if exc.status_code == 401:
-                withhold("output_access_token_revoked")
+                withhold(
+                    "output_access_token_expired"
+                    if exc.detail == {"code": "access_token_expired"}
+                    else "output_access_token_revoked"
+                )
             raise
         return output
 
@@ -1197,6 +1215,18 @@ def create_app(
             raise HTTPException(
                 status_code=503, detail={"code": "governance_snapshot_unavailable"}
             ) from exc
+        require_current_token(principal)
+        # Configuration is not external assurance; the heartbeat proves only
+        # this tenant's last committed internal detector evaluation.
+        snapshot["runtime_controls"] = {
+            "application_registry_enabled": settings.enforce_ai_application_registry,
+            "enterprise_policy_enabled": settings.enforce_enterprise_policy,
+            "shared_revocation_enabled": settings.shared_revocation_enabled,
+            "sender_binding_required": settings.require_dpop,
+            "monitor": monitor_status(principal.tenant_id, snapshot.pop("monitor_receipt", None)),
+            "recovery_evidence": "not_verified_by_gateway",
+            "external_upstream_evidence": "not_verified_by_gateway",
+        }
         return jsonable_encoder(_with_evidence_counts(snapshot, principal.tenant_id))
 
     @app.get("/v1/governance/report")
@@ -1256,6 +1286,9 @@ def create_app(
             raise HTTPException(
                 status_code=503, detail={"code": "governance_snapshot_unavailable"}
             ) from exc
+
+        require_current_token(principal)
+        snapshot.pop("monitor_receipt", None)
 
         # The event list is limited and concurrent exports can move its window.
         # Bind this response to its own decision, independently of the visible rows.

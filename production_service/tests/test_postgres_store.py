@@ -3362,6 +3362,23 @@ class TestPostgresStoreIntegration:
                 **{**args, "tenant_id": self.tenant_id + "-other"}
             ) == 0
         assert self.store.evaluate_internal_security_alerts(**args) == 0
+        with self.store.pool.connection() as conn, conn.transaction():
+            self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
+            receipt = conn.execute(
+                "SELECT public.paca_monitor_receipt(%s) AS last_success",
+                (self.tenant_id,),
+            ).fetchone()
+            assert receipt["last_success"] is not None
+            assert conn.execute(
+                "SELECT public.paca_monitor_receipt(%s) AS last_success",
+                (self.tenant_id + "-other",),
+            ).fetchone()["last_success"] is None
+            assert conn.execute(
+                "SELECT public.paca_record_monitor_success(%s) AS recorded",
+                (self.tenant_id,),
+            ).fetchone()["recorded"] is False
+        with pytest.raises(InsufficientPrivilege), self.store.pool.connection() as conn:
+            conn.execute("SELECT * FROM paca_private.monitor_receipts")
 
     def test_security_monitoring_detects_repeated_denials_and_tracks_alert_lifecycle(self):
         request_ids = ["monitor-denial-" + uuid4().hex for _ in range(3)]

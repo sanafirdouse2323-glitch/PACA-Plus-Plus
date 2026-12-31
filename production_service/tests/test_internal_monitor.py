@@ -115,3 +115,18 @@ def test_peer_contention_does_not_clear_or_increment_failure_count(caplog):
     assert failures == {"tenant-a": 2}
     assert "internal_monitor_busy" in caplog.text
     assert "internal_monitor_ok" not in caplog.text
+
+
+def test_monitor_receipt_requires_current_tenant_and_fresh_database_observation(monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    from paca_service.monitor import monitor_status
+
+    monkeypatch.delenv("PACA_INTERNAL_MONITOR_TENANTS", raising=False)
+    monkeypatch.setenv("PACA_INTERNAL_MONITOR_TENANT", "tenant-a")
+    now = datetime.now(UTC)
+    assert monitor_status("tenant-a", None)["status"] == "not_observed"
+    for age, expected in ((0, "recent"), (301, "stale"), (-1, "stale")):
+        receipt = {"last_success_at": now - timedelta(seconds=age), "observed_at": now}
+        assert monitor_status("tenant-a", receipt)["status"] == expected
+        assert monitor_status("tenant-b", receipt)["status"] == "not_configured"

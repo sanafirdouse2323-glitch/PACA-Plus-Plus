@@ -275,7 +275,9 @@ def onboard(prefix, principal, tenant):
         raise RuntimeError("unexpected synthetic enrollment status")
 
 
-with httpx.Client(base_url="https://paca-proxy:8443", verify=context, trust_env=False,
+# The provisioner is a trusted short-lived control-plane workload. The agent
+# proxy intentionally rejects registration, policy and other governance routes.
+with httpx.Client(base_url="http://api:8000", verify=context, trust_env=False,
                   follow_redirects=False, timeout=10) as enterprise_client:
     other, _ = fixture_identity("paca-other-e2e-client")
     onboard("paca-", principal, "tenant-e2e")

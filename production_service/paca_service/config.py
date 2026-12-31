@@ -261,6 +261,7 @@ class Settings:
     jwt_claim_namespace: str | None = None
     dpop_public_origin: str | None = None
     file_tenant_scoped: bool = False
+    api_allowed_tenants: tuple[str, ...] = ()
     require_dpop: bool = False
     shared_revocation_enabled: bool = False
     opa_bearer_token: str | None = field(default=None, repr=False)
@@ -503,6 +504,21 @@ class Settings:
         ):
             raise ConfigurationError("PACA_API_ROUTES_JSON must map action names to route objects.")
 
+        try:
+            allowed_tenants = json.loads(env.get("PACA_API_ALLOWED_TENANTS_JSON", "[]"))
+        except (ValueError, RecursionError) as exc:
+            raise ConfigurationError("PACA_API_ALLOWED_TENANTS_JSON must be a JSON list.") from exc
+        if (
+            not isinstance(allowed_tenants, list) or len(allowed_tenants) > 16
+            or any(not isinstance(tenant, str)
+                   or not re.fullmatch(r"[A-Za-z0-9._:@~-]{1,256}", tenant)
+                   for tenant in allowed_tenants)
+            or len(set(allowed_tenants)) != len(allowed_tenants)
+        ):
+            raise ConfigurationError("PACA_API_ALLOWED_TENANTS_JSON must contain distinct tenant identifiers.")
+        if allowed_tenants and not routes:
+            raise ConfigurationError("Upstream tenant binding requires configured API routes.")
+
         base = env.get("PACA_API_BASE_URL", "").strip() or None
         if routes and not base:
             raise ConfigurationError("PACA_API_BASE_URL is required when API routes are configured.")
@@ -665,6 +681,7 @@ class Settings:
             execution_timeout_seconds=execution_timeout,
             api_base_url=base,
             api_routes=routes,
+            api_allowed_tenants=tuple(allowed_tenants),
             api_bearer_token=api_bearer_token,
             file_root=env.get("PACA_FILE_ROOT", "").strip() or None,
             database_sslrootcert_pem=database_sslrootcert_pem,

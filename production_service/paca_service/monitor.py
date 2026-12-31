@@ -5,6 +5,7 @@ import logging
 import os
 import re
 from contextlib import contextmanager
+from datetime import datetime, timedelta
 from threading import Event, Thread, Timer
 from uuid import uuid4
 
@@ -63,6 +64,21 @@ def monitor_tenants():
             or any(not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", t) for t in tenants)):
         raise ValueError("invalid internal monitor tenant")
     return tuple(tenants)
+
+
+def monitor_status(tenant: str, receipt: dict | None) -> dict:
+    """Separate configuration from a database-confirmed recent successful cycle."""
+    configured = tenant in monitor_tenants()
+    last = receipt.get("last_success_at") if isinstance(receipt, dict) else None
+    observed = receipt.get("observed_at") if isinstance(receipt, dict) else None
+    status = "not_configured"
+    if configured:
+        status = "not_observed"
+        if (isinstance(last, datetime) and isinstance(observed, datetime)
+                and last.tzinfo is not None and observed.tzinfo is not None):
+            age = observed - last
+            status = "recent" if timedelta(0) <= age <= timedelta(minutes=5) else "stale"
+    return {"status": status, "configured": configured, "last_success_at": last}
 
 
 def monitor_round(store, failures, stop):

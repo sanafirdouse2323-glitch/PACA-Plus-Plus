@@ -1378,9 +1378,16 @@ class PostgresStore:
             if not lock["acquired"]:
                 return None
             self._set_tenant_context(conn, tenant_id, actor_subject)
-            return self._evaluate_alerts(
+            changed = self._evaluate_alerts(
                 conn, tenant_id, actor_subject, request_id, threshold, window_seconds
             )
+            receipt = conn.execute(
+                "SELECT public.paca_record_monitor_success(%s) AS recorded",
+                (tenant_id,),
+            ).fetchone()
+            if not receipt or receipt["recorded"] is not True:
+                raise StoreError("monitor_receipt_not_recorded")
+            return changed
 
     @staticmethod
     def _evaluate_alerts(
@@ -1662,6 +1669,11 @@ class PostgresStore:
                 "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
             )
             self._set_tenant_context(conn, tenant_id, principal_id)
+            monitor_receipt = conn.execute(
+                "SELECT public.paca_monitor_receipt(%s) AS last_success_at, "
+                "clock_timestamp() AS observed_at",
+                (tenant_id,),
+            ).fetchone()
 
             application_counts = conn.execute(
                 """
@@ -1956,6 +1968,7 @@ class PostgresStore:
         return {
             "generated_at": datetime.now(UTC),
             "window": {"audit_events": "last_24_hours"},
+            "monitor_receipt": dict(monitor_receipt) if monitor_receipt else None,
             "summary": {
                 "applications": {
                     "total": sum(app_by_status.values()),

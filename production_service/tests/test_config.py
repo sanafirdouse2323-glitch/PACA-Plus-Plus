@@ -907,3 +907,12 @@ def test_identity_controls_are_explicit_and_require_trusted_https_origin():
     ))
     assert settings.dpop_public_origin == "https://api.example"
     assert settings.require_dpop and settings.shared_revocation_enabled and settings.file_tenant_scoped
+
+
+def test_upstream_allowed_tenants_are_explicit_bounded_and_unique():
+    routes = '{"document.read":{"method":"GET","path":"/documents/{resource_id}"}}'
+    env = base_env(PACA_API_BASE_URL="http://127.0.0.1:9010", PACA_API_ROUTES_JSON=routes)
+    assert Settings.from_env({**env, "PACA_API_ALLOWED_TENANTS_JSON": '["tenant-a"]'}).api_allowed_tenants == ("tenant-a",)
+    for value in ('["tenant-a","tenant-a"]', '["bad id"]', '{}', '[true]', '"tenant-a"'):
+        with pytest.raises(ConfigurationError, match="PACA_API_ALLOWED_TENANTS_JSON"):
+            Settings.from_env({**env, "PACA_API_ALLOWED_TENANTS_JSON": value})

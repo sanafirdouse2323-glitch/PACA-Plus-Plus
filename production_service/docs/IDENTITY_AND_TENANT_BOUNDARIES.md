@@ -96,3 +96,39 @@ host/network bypass exercise, concurrent replay and revocation tests against
 PostgreSQL, current policy/DLP and two-tenant checks, restored identity evidence,
 and availability/latency measurements. Shared identity state is not multi-host
 database HA; no HA or provider integration is claimed by this source change.
+
+## Host scope and connected operator evidence
+
+When downstream routes are configured, the production bootstrap requires
+`PACA_API_ALLOWED_TENANTS_JSON`, an explicit JSON list of the verified tenant
+identifiers covered by the reviewed service credential and upstream contract.
+An unlisted tenant cannot acquire the connector credential or dispatch an
+effect. The upstream still independently verifies its own credential, audience,
+scope and resource ACL; this deployment allowlist does not replace that check.
+
+The containerized test host now reaches only the exact authorization and
+execution endpoints, execution status, the test identity token endpoint and
+readiness through its TLS proxy. The trusted fixture provisioner uses its
+private control-plane network for governance APIs. This proxy is not a
+production host firewall. Its negative probes cover disallowed methods, raw
+path encodings, query overrides, governance routes and other identity routes
+in the isolated Docker topology. The loopback HTTP contract test also runs
+an independently authorizing resource server with transactional persistent
+receipts; it uses synthetic resources and local credentials only.
+
+On the governance dashboard, the enforcement flags describe configuration,
+while the last internal detector cycle is a PostgreSQL receipt updated in
+the same transaction as a successful evaluation. Missing, older than five
+minutes, or future-dated receipts are not recent evidence. No extra monitor
+service or per-cycle audit history is required. After a restore, isolate the
+gateway and establish a new committed monitor cycle before using the receipt
+as post-restore evidence: an old receipt may have been restored from backup.
+An internal detector receipt is not evidence of external monitoring delivery,
+backup correctness, availability, or protection across an independent host.
+
+The current browser console uses bearer tokens. When proof binding is required,
+the console explicitly refuses bearer sign-in rather than repeatedly consuming
+identity-provider requests or silently bypassing the requirement. Use an
+approved proof-capable client; the ordinary bearer dashboard remains available
+when mandatory proof binding is disabled. Protected dispatch and result
+release also check access-token expiry, including if shared revocation is off.

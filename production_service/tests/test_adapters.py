@@ -727,3 +727,18 @@ def test_tenant_scoped_files_and_hardlinks_are_bound_to_verified_tenant(tmp_path
     os.link(outside, tenant_dir / "alias")
     with pytest.raises(EffectRejected, match="hardlink_forbidden"):
         adapter.execute(request("file.read", "alias", {}, file_context("alias")))
+
+
+def test_connector_tenant_restriction_is_enforced_before_credentials_or_network():
+    calls = []
+    adapter = HttpAPIAdapter(
+        "https://api.example", {"document.read": {
+            "method": "GET", "path": "/documents/{resource_id}", "args_mode": "none",
+        }}, 1, bearer_token="test-only", allowed_tenants=("other-tenant",),
+        client=httpx.Client(transport=httpx.MockTransport(
+            lambda req: calls.append(req) or httpx.Response(200, json={"ok": True})
+        )),
+    )
+    with pytest.raises(EffectRejected, match="upstream_tenant_not_bound_to_connector"):
+        adapter.execute(request("document.read", "doc-a", {}, {"resource": {"kind": "document"}}))
+    assert calls == []

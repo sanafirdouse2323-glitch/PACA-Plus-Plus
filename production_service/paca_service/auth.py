@@ -31,6 +31,7 @@ class Principal:
     actor_subject: str | None = None
     issued_at: int | None = None
     confirmation_jkt: str | None = None
+    expires_at: int | None = None
 
 
 class JWTAuthenticator:
@@ -129,8 +130,11 @@ class JWTAuthenticator:
         elif dpop:
             raise AuthenticationError("dpop_token_binding_required")
         issued_at = claims["iat"]
+        expires_at = claims["exp"]
         if type(issued_at) is not int or issued_at < 0:
             raise AuthenticationError("invalid_token_issue_time")
+        if type(expires_at) is not int or expires_at <= issued_at:
+            raise AuthenticationError("invalid_token_expiry")
 
         token_use = self._claim(claims, self.token_use_claim)
         if token_use != self.expected_token_use:
@@ -221,6 +225,7 @@ class JWTAuthenticator:
             workload_id=raw_workload_id,
             issued_at=issued_at,
             confirmation_jkt=confirmation_jkt,
+            expires_at=expires_at,
         )
 
     @staticmethod

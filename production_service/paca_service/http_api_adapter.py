@@ -46,6 +46,7 @@ class HttpAPIAdapter(ExecutionAdapter):
         client: httpx.Client | None = None,
         max_response_bytes: int = 1_000_000,
         token_provider: ClientCredentialsTokenProvider | None = None,
+        allowed_tenants: tuple[str, ...] | None = None,
     ) -> None:
         parts = urlsplit(base_url)
         if parts.scheme not in {"http", "https"} or not parts.hostname:
@@ -78,6 +79,14 @@ class HttpAPIAdapter(ExecutionAdapter):
             raise ValueError("upstream_timeout_must_be_positive")
         if not isinstance(max_response_bytes, int) or isinstance(max_response_bytes, bool) or max_response_bytes < 1:
             raise ValueError("max_response_bytes_must_be_positive")
+        if allowed_tenants is not None and (
+            not isinstance(allowed_tenants, tuple) or not 1 <= len(allowed_tenants) <= 16
+            or any(not isinstance(tenant, str) or not self._HEADER_ID_RE.fullmatch(tenant)
+                   for tenant in allowed_tenants)
+            or len(set(allowed_tenants)) != len(allowed_tenants)
+        ):
+            raise ValueError("invalid_upstream_allowed_tenants")
+        self.allowed_tenants = frozenset(allowed_tenants) if allowed_tenants is not None else None
         self.base_url = base_url.rstrip("/")
         self.bearer_token = bearer_token
         self.token_provider = token_provider
@@ -173,6 +182,8 @@ class HttpAPIAdapter(ExecutionAdapter):
 
     def execute(self, request: EffectRequest) -> dict[str, Any]:
         route = self._routes[request.action]
+        if self.allowed_tenants is not None and request.principal.tenant_id not in self.allowed_tenants:
+            raise EffectRejected("upstream_tenant_not_bound_to_connector")
         if "{resource_id}" in route["path"] and (
             not isinstance(request.resource_id, str)
             or not self._RESOURCE_ID_RE.fullmatch(request.resource_id)

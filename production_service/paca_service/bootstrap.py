@@ -90,6 +90,8 @@ logging.getLogger("paca_service").info(
 
 adapters = []
 if settings.api_routes:
+    if not settings.api_allowed_tenants:
+        raise RuntimeError("upstream_connector_requires_explicit_tenant_binding")
     api_token_provider = (
         ClientCredentialsTokenProvider(
             settings.api_oauth_token_url or "",
@@ -108,6 +110,7 @@ if settings.api_routes:
             settings.api_base_url or "",
             settings.api_routes,
             settings.execution_timeout_seconds,
+            allowed_tenants=settings.api_allowed_tenants,
             bearer_token=settings.api_bearer_token,
             token_provider=api_token_provider,
         )

@@ -91,7 +91,7 @@
       <h1>PACA++</h1>
       <p class="subtitle">A tenant-scoped operational view of AI applications, risks, mitigation tasks, evidence-review status, alerts, incidents and audit metadata.</p>
     </div>
-    <section class="connection" aria-label="API connection">
+    <section id="apiConnection" class="connection" aria-label="API connection" data-require-dpop="__PACA_REQUIRE_DPOP__">
       <button id="enterpriseLogin" hidden type="button" data-origin="__PACA_LOGIN_ORIGIN__"
               data-client="__PACA_PUBLIC_CLIENT__" data-audience="__PACA_LOGIN_AUDIENCE__">Sign in with Auth0</button>
       <label for="token">Short-lived OIDC access token</label>
@@ -133,6 +133,8 @@
       <h2 id="coverageTitle">Governance records</h2>
       <p id="reviewSummary" class="description"></p>
       <p id="recordCoverage" role="status">Load a snapshot to check record coverage.</p>
+      <p id="runtimeControlStatus" class="description" role="status">Load a snapshot to inspect gateway configuration and tenant monitor evidence.</p>
+      <p id="runtimeEvidenceStatus" class="description"></p>
       <p class="description">Counts cover applications, risks, mitigations, evidence, alerts and incidents across this tenant. Export activity is excluded. Empty categories can be expected. Record counts alone cannot establish security or compliance.</p>
     </section>
     <div class="metrics">
@@ -297,7 +299,8 @@
 (() => {
   "use strict";
 
-  const state = { token: "", snapshot: null, busy: false };
+  const state = { token: "", snapshot: null, busy: false, session: 0 };
+  const requiresProof = document.getElementById("apiConnection").dataset.requireDpop === "true";
   const $ = (id) => document.getElementById(id);
   const setText = (id, value) => { $(id).textContent = value === null || value === undefined || value === "" ? "—" : String(value); };
 
@@ -316,7 +319,7 @@
     $("evaluateNow").disabled = $("repeatChecks").disabled = value || !state.snapshot || !state.token;
     exerciseButtons();
     $("enterpriseLogin").disabled = value;
-    $("connectButton").disabled = value;
+    $("connectButton").disabled = value || requiresProof;
     $("disconnectButton").disabled = value;
     const hasSnapshot = state.snapshot !== null;
     $("refreshButton").disabled = value || !hasSnapshot;
@@ -328,6 +331,8 @@
   function clearSnapshotView() {
     setText("reviewSummary", "");
     setText("recordCoverage", "Load a snapshot to check record coverage.");
+    setText("runtimeControlStatus", "Load a snapshot to inspect gateway configuration and tenant monitor evidence.");
+    setText("runtimeEvidenceStatus", "");
     state.snapshot = null;
     stopChecks();
     $("evaluateNow").disabled = $("repeatChecks").disabled = true;
@@ -453,6 +458,26 @@
       {value:r => r.registry_sha256},
       {value:r => r.declaration_sha256 || "Undeclared"}
     ]);
+    const controls = snapshot.runtime_controls;
+    if (controls) {
+      const enabled = value => value === true ? "enabled" : "not enabled";
+      const monitor = controls.monitor || {};
+      const monitorLabel = ({
+        recent: "recent committed cycle", stale: "stale receipt",
+        not_observed: "no observed cycle", not_configured: "not configured for this tenant"
+      })[monitor.status] || "unknown";
+      setText("runtimeControlStatus", "Gateway configuration — application registry: " +
+        enabled(controls.application_registry_enabled) + "; enterprise policy: " +
+        enabled(controls.enterprise_policy_enabled) + "; shared revocation: " +
+        enabled(controls.shared_revocation_enabled) + "; required sender binding: " +
+        enabled(controls.sender_binding_required) + ". Internal monitor: " + monitorLabel +
+        (monitor.last_success_at ? " (" + formatDate(monitor.last_success_at) + ")" : "") + ".");
+      setText("runtimeEvidenceStatus",
+        "Recovery, external upstream authorization and host isolation require separate verification; this gateway snapshot does not establish them.");
+    } else {
+      setText("runtimeControlStatus", "Runtime control evidence unavailable.");
+      setText("runtimeEvidenceStatus", "");
+    }
     const coverage = summary.record_coverage;
     const inventory = apps.total === 0 ? "No registered AI applications in this tenant. " : "";
     setText("recordCoverage", inventory + (coverage
@@ -693,6 +718,7 @@
   $("riskExercise").addEventListener("click", () => exercise("risk"));
   $("reviewExercise").addEventListener("click", () => exercise("review"));
   function invalidateSession() {
+    state.session += 1;
     clearTimeout(state.expiry);
     state.token = "";
     $("token").value = "";
@@ -700,9 +726,11 @@
     clearSnapshotView();
   }
   async function requestJson(path, options) {
+    const session = state.session;
+    const token = state.token;
     const headers = new Headers((options && options.headers) || {});
     headers.set("Accept", "application/json");
-    headers.set("Authorization", "Bearer " + state.token);
+    headers.set("Authorization", "Bearer " + token);
     if (options && options.body !== undefined) headers.set("Content-Type", "application/json");
     const response = await fetch(path, {
       method: (options && options.method) || "GET",
@@ -713,6 +741,7 @@
       redirect: "error",
       signal: AbortSignal.timeout(20000)
     });
+    if (session !== state.session || token !== state.token) throw new Error("Session changed.");
     if (!response.ok) {
       if (response.status === 401) invalidateSession();
       let code = "request_failed";
@@ -724,9 +753,15 @@
       error.status = response.status;
       throw error;
     }
-    return response.json();
+    const payload = await response.json();
+    if (session !== state.session || token !== state.token) throw new Error("Session changed.");
+    return payload;
   }
   async function loadSnapshot() {
+    if (requiresProof) {
+      message("This deployment requires proof-bound tokens. The bearer-only browser console is disabled.", "error");
+      return;
+    }
     if (!state.token) {
       message("Paste a short-lived access token before connecting.", "error");
       $("connectionStatus").textContent = "Not connected";
@@ -853,6 +888,8 @@
   }
   async function downloadReport(format) {
     if (state.busy || !state.snapshot || !state.token) return;
+    const session = state.session;
+    const token = state.token;
     setBusy(true);
     clearMessage();
     try {
@@ -864,6 +901,7 @@
         redirect: "error",
         signal: AbortSignal.timeout(20000)
       });
+      if (session !== state.session || token !== state.token) throw new Error("Session changed.");
       if (!response.ok) {
         if (response.status === 401) invalidateSession();
         let code = "report_export_failed";
@@ -874,6 +912,7 @@
         throw new Error("Report export returned HTTP " + response.status + " (" + code + ").");
       }
       const blob = await response.blob();
+      if (session !== state.session || token !== state.token) throw new Error("Session changed.");
       const objectUrl = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = objectUrl;
@@ -914,9 +953,14 @@
   function randomValue() {
     return encodeBytes(crypto.getRandomValues(new Uint8Array(32)));
   }
-  login.hidden = !config.client;
+  login.hidden = !config.client || requiresProof;
+  if (requiresProof) {
+    $("token").disabled = true;
+    $("connectButton").disabled = true;
+    message("This deployment requires proof-bound tokens. Use an approved DPoP-capable API client; browser bearer sign-in is disabled.", "error");
+  }
   login.addEventListener("click", async () => {
-    if (state.busy || !config.client) return;
+    if (state.busy || !config.client || requiresProof) return;
     if (!window.isSecureContext || !("BroadcastChannel" in window)) {
       message("Sign-in requires HTTPS and a browser with BroadcastChannel support.", "error");
       return;
@@ -932,9 +976,7 @@
     const channel = new BroadcastChannel("paca-login-" + transaction);
     let timeout, checkClosed;
     setBusy(true);
-    clearSnapshotView();
-    state.token = "";
-    $("token").value = "";
+    invalidateSession();
     $("connectionStatus").textContent = "Waiting for sign-in";
     try {
       const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
@@ -964,6 +1006,7 @@
       const result = await response.json();
       if (result.token_type?.toLowerCase() !== "bearer" || typeof result.access_token !== "string" ||
           !result.access_token || !Number.isFinite(result.expires_in) || result.expires_in <= 0) throw new Error();
+      state.session += 1;
       state.token = result.access_token;
       clearTimeout(state.expiry);
       state.expiry = setTimeout(() => {
@@ -986,7 +1029,9 @@
   $("connectButton").addEventListener("click", () => {
     clearTimeout(state.expiry);
     const nextToken = $("token").value.trim();
+    if (requiresProof) return;
     if (nextToken !== state.token) clearSnapshotView();
+    state.session += 1;
     state.token = nextToken;
     loadSnapshot();
   });
