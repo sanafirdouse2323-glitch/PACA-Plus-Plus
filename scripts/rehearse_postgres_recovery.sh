@@ -75,6 +75,12 @@ recovery_target_timeline = 'current'
 hot_standby = off
 PG
 start recovered 5434
+# A started postmaster may still reject SQL while finishing recovery.
+for i in $(seq 1 60); do
+  if pg_isready -q -h /tmp -p 5434 -U postgres; then break; fi
+  sleep 1
+done
+pg_isready -q -h /tmp -p 5434 -U postgres || { tail -40 /tmp/recovered.log; exit 1; }
 test "$(query 5434 'select pg_is_in_recovery()')" = f
 test "$(query 5434 'select array_agg(id order by id) from synthetic')" = '{1,2}'
 echo "PASS: named recovery target retained writes 1 and 2, excluded writes 3 through 6"

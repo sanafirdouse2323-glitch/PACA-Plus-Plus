@@ -7,7 +7,7 @@ candidate=$2/production_service/paca_service
 image=postgres:18.7-alpine3.25@sha256:4eb13de708a64eaf62abcffd1e3a79a3da2b997c19e3ed4bbb418b928f925733
 tmp=$(mktemp -d)
 db=
-trap 'if [[ -n "$db" ]]; then docker rm -f "$db" >/dev/null; fi; rm -rf "$tmp"' EXIT
+trap 'if [[ -n "$db" ]]; then docker stop -t 15 "$db" >/dev/null || true; docker rm -f "$db" >/dev/null; fi; chmod -t "$tmp/socket" 2>/dev/null || true; rm -rf "$tmp"' EXIT
 # Share only a private temporary Unix socket directory with the local test runner.
 # The parent mktemp directory is accessible only to this CI user.
 mkdir "$tmp/socket"
