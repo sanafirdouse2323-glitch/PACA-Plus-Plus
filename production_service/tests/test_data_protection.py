@@ -618,3 +618,34 @@ def test_nested_ai_content_release_matrix(channel):
                 assert "[REDACTED:EMAIL]" in repr(result.value)
             else:
                 assert result.value == payload
+
+
+@pytest.mark.parametrize("channel", ["input", "output"])
+@pytest.mark.parametrize("handling", ["block", "redact"])
+@pytest.mark.parametrize("tail", [
+    "",
+    "-----END RSA PRIVATE KEY-----more",
+    "-----BEGIN PRIVATE KEY-----nested-----END PRIVATE KEY-----more",
+    "X" * 65537 + "-----END PRIVATE KEY-----",
+])
+def test_private_key_protection_handles_partial_and_long_blocks(channel, handling, tail):
+    definition = policy()
+    rule = next(r for r in definition["data_protection"] if r["detector"] == "private_key")
+    rule[f"{channel}_action"] = handling
+    value = "before -----BEGIN PRIVATE KEY-----\nsynthetic_material\n" + tail
+    result = inspect_and_transform(definition, value, channel=channel, action="file.read")
+    assert result.outcome == handling
+    assert result.value == (None if handling == "block" else "before [REDACTED:PRIVATE_KEY]")
+    assert "synthetic_material" not in repr(result.audit_summary(channel=channel))
+
+
+def test_distinct_private_keys_preserve_intervening_text_and_public_keys():
+    definition = policy()
+    rule = next(r for r in definition["data_protection"] if r["detector"] == "private_key")
+    rule["output_action"] = "redact"
+    public = "-----BEGIN PUBLIC KEY-----public-----END PUBLIC KEY-----"
+    key = "-----BEGIN RSA PRIVATE KEY-----example-----END RSA PRIVATE KEY-----"
+    result = inspect_and_transform(
+        definition, key + public + key, channel="output", action="file.read"
+    )
+    assert result.value == "[REDACTED:PRIVATE_KEY]" + public + "[REDACTED:PRIVATE_KEY]"
