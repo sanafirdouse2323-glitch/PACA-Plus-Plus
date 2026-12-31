@@ -118,6 +118,40 @@ def check_isolation(store):
     print("PACA_ROLLBACK_ISOLATION_OK", flush=True)
 
 
+def check_monitor_receipts(store):
+    """Exercise the actual runtime grants without persisting a monitor heartbeat."""
+    tenant = "probe-" + uuid4().hex
+    monitor = "service:internal-alert-monitor"
+    read = "SELECT public.paca_monitor_receipt(%s) AS observed"
+    write = "SELECT public.paca_record_monitor_success(%s) AS accepted"
+
+    with store.pool.connection() as conn, conn.transaction(force_rollback=True):
+        conn.execute("SET LOCAL statement_timeout = '10s'")
+        conn.execute("SET LOCAL lock_timeout = '2s'")
+        store._set_tenant_context(conn, tenant, "probe-operator")
+        if conn.execute(write, (tenant,)).fetchone()["accepted"] is not False:
+            raise RuntimeError("non-monitor receipt write accepted")
+        if conn.execute(read, (tenant,)).fetchone()["observed"] is not None:
+            raise RuntimeError("unexpected monitor receipt")
+        store._set_tenant_context(conn, tenant, monitor)
+        if conn.execute(write, (tenant,)).fetchone()["accepted"] is not True:
+            raise RuntimeError("monitor receipt write failed")
+        if conn.execute(read, (tenant,)).fetchone()["observed"] is None:
+            raise RuntimeError("monitor receipt missing")
+        store._set_tenant_context(conn, "other-" + uuid4().hex, monitor)
+        if conn.execute(read, (tenant,)).fetchone()["observed"] is not None:
+            raise RuntimeError("foreign monitor receipt visible")
+        if conn.execute(write, (tenant,)).fetchone()["accepted"] is not False:
+            raise RuntimeError("foreign monitor receipt write accepted")
+
+    with store.pool.connection() as conn, conn.transaction(force_rollback=True):
+        conn.execute("SET LOCAL statement_timeout = '10s'")
+        store._set_tenant_context(conn, tenant, monitor)
+        if conn.execute(read, (tenant,)).fetchone()["observed"] is not None:
+            raise RuntimeError("monitor receipt rollback failed")
+    print("PACA_MONITOR_RECEIPT_ROLLBACK_OK", flush=True)
+
+
 def run(settings, opa, store):
     if not settings.enforce_ai_application_registry or not settings.enforce_enterprise_policy:
         raise RuntimeError("enforcement required")
@@ -144,6 +178,7 @@ def run(settings, opa, store):
     store.get_governance_snapshot("__paca_readiness__", "__paca_readiness__", limit=1)
     print("PACA_SNAPSHOT_OK", flush=True)
     check_isolation(store)
+    check_monitor_receipts(store)
     print("PACA_TENANT_CONTEXT_OK", flush=True)
 
 
