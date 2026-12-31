@@ -5,6 +5,8 @@ from uuid import uuid4
 import pytest
 
 from test_postgres_store import TestPostgresStoreIntegration as _Fixture
+from paca_service.monitor import evaluate
+from paca_service.store import StoreError
 from paca_service.data_protection import inspect_and_transform
 from test_data_protection import policy
 
@@ -35,7 +37,10 @@ def test_internal_incident_chain(fixture):
                        principal_id=actor, request_id=str(uuid4()), action="file.read",
                        resource_id=fixture.resource_id, reason_code="policy_denied",
                        details={"synthetic_test": True})
-    assert s.evaluate_internal_security_alerts(**event(), threshold=5, window_seconds=300) == 1
+    with pytest.raises(StoreError, match="monitor_receipt_not_recorded"):
+        s.evaluate_internal_security_alerts(**event(), threshold=5, window_seconds=300)
+    assert s.list_security_alerts(tenant, actor, status="open") == []
+    assert evaluate(s, tenant) is True
     alert, = s.list_security_alerts(tenant, actor, status="open")
     assert len(alert["evidence_event_ids"]) == 5
     aid = alert["alert_id"]
@@ -53,7 +58,7 @@ def test_internal_incident_chain(fixture):
                                             rationale="Suspend the synthetic workload during the exercise.")
     assert contained["status"] == "contained"
     assert s.get_ai_application(tenant, actor, app_id)["status"] == "suspended"
-    # Verify continued service for an unrelated signed tenant context.
+    # Verify continued access to a separate resource and denial to the foreign tenant.
     assert s.fetch_resource(tenant, actor, fixture.resource_id)["tenant_id"] == tenant
     assert s.fetch_resource(other, actor, fixture.resource_id) is None
     for version, status in [(2, "resolved"), (3, "closed")]:
