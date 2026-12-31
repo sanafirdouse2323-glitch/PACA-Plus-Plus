@@ -1741,6 +1741,13 @@ def _run_oidc_authorization_and_execution_flow(
 
                     # Closing an incident must never restore authorization implicitly.
                     incident_path = f"/v1/incidents/{incident_id}"
+                    for credential in (token, other_tenant_token):
+                        blocked_history = enterprise_client.get(
+                            f"{incident_path}/history", headers={"Authorization": f"Bearer {credential}"},
+                        )
+                        assert blocked_history.status_code in (403, 404)
+                        assert incident_id not in blocked_history.text
+                        assert workload_alerts[0]["alert_id"] not in blocked_history.text
                     version = contained.json()["version"]
                     for state in ("resolved", "closed"):
                         update = {
@@ -1864,6 +1871,38 @@ def _measure_invoice_gateway(client, tokens, store, tenant, app_id, definition):
     replay = client.post(execute, headers={**owner, **key}, json=body)
     assert replay.status_code == 409 and replay.json()["detail"]["code"] == "fresh_document_read_required"
 
+    # The isolated signed inventory grants exactly one more execution.
+    # Issue distinct permits first, then synchronize their execution requests.
+    from concurrent.futures import ThreadPoolExecutor
+
+    contenders = []
+    for _ in range(4):
+        issued = client.post(path, headers=owner, json=operation)
+        assert issued.status_code == 201
+        contenders.append(issued.json()["permit_id"])
+    assert len(set(contenders)) == len(contenders)
+    gate = threading.Barrier(len(contenders), timeout=10)
+
+    def compete(permit_id):
+        gate.wait()
+        return client.post(
+            execute, headers={**owner, "Idempotency-Key": uuid.uuid4().hex},
+            json=dict(operation, permit_id=permit_id),
+        )
+
+    with ThreadPoolExecutor(max_workers=len(contenders)) as pool:
+        wave_start = time.perf_counter()
+        responses = list(pool.map(compete, contenders))
+        wave_ms = round((time.perf_counter() - wave_start) * 1000, 3)
+    assert sorted(r.status_code for r in responses) == [200, 429, 429, 429]
+    for attempt in responses:
+        if attempt.status_code == 200:
+            assert attempt.json()["status"] == "succeeded"
+            assert attempt.json()["result"] == outcome["result"]
+        else:
+            assert attempt.json()["detail"]["code"] in {"execution_budget_busy", "daily_execution_limit"}
+            assert "label" not in attempt.text and "result" not in attempt.json()
+
     fresh = client.post(path, headers=owner, json=operation)
     assert fresh.status_code == 201
     body = dict(operation, permit_id=fresh.json()["permit_id"])
@@ -1891,6 +1930,10 @@ def _measure_invoice_gateway(client, tokens, store, tenant, app_id, definition):
         "kind": "isolated_keycloak_postgres_opa_invoice", "verified_executions": len(samples),
         "latency_ms": {"p50": round(samples[9], 3), "p95": round(samples[18], 3),
                        "max": round(samples[-1], 3)},
+        "last_slot_wave": {
+            "requests": len(responses), "successes": sum(r.status_code == 200 for r in responses),
+            "denials": sum(r.status_code == 429 for r in responses), "wall_ms": wave_ms,
+        },
         "cross_tenant_permit_denied": True, "cross_tenant_receipt_denied": True,
         "suspension_enforced": True, "replay_denied": True, "budget_enforced": True,
     }
@@ -2073,7 +2116,7 @@ def test_signed_retrieval_postgres_opa(tmp_path, monkeypatch, mode, capsys):
         inventory = json.dumps({"tenant": tenant, "entries": [{
             "application_id": app_id, "provider": "synthetic", "model": model,
             "environment": environment_name, "classes": ["internal"], "expires": expiry,
-            "components": components, "daily_execution_limit": 20 if gateway else 1,
+            "components": components, "daily_execution_limit": 21 if gateway else 1,
         }]})
         key = Ed25519PrivateKey.generate()
         signature = key.sign(b"PACA++/inventory/v1\0" + inventory.encode())
