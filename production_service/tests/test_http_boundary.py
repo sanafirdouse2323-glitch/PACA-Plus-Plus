@@ -63,7 +63,7 @@ def invoke(
 
 
 def test_rejects_duplicate_authorization_and_idempotency_headers():
-    for name in (b"authorization", b"idempotency-key"):
+    for name in (b"authorization", b"idempotency-key", b"dpop"):
         status, _, _ = invoke(
             [(name, b"one"), (name, b"two")],
             [b""],

@@ -173,6 +173,31 @@ REVOKE ALL ON FUNCTION public.paca_context_is_valid() FROM PUBLIC, paca_runtime;
 REVOKE ALL ON FUNCTION public.paca_current_tenant_id() FROM PUBLIC, paca_runtime;
 REVOKE ALL ON FUNCTION public.paca_set_tenant_context(text, text, integer, text, bigint, bigint, text, text) FROM PUBLIC, paca_runtime;
 
+-- The latest monitor receipt is read/write only via signed-context functions.
+ALTER TABLE paca_private.monitor_receipts OWNER TO CURRENT_USER;
+REVOKE ALL ON TABLE paca_private.monitor_receipts FROM PUBLIC, paca_runtime;
+ALTER FUNCTION public.paca_record_monitor_success(text) OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_monitor_receipt(text) OWNER TO CURRENT_USER;
+REVOKE ALL ON FUNCTION public.paca_record_monitor_success(text),
+    public.paca_monitor_receipt(text) FROM PUBLIC, paca_runtime;
+GRANT EXECUTE ON FUNCTION public.paca_record_monitor_success(text),
+    public.paca_monitor_receipt(text) TO paca_runtime;
+
+-- The runtime may admit a verified proof and consult a cutoff only under
+-- its signed identity context. It cannot inspect, edit or truncate either table.
+ALTER TABLE paca_private.dpop_replay_receipts OWNER TO CURRENT_USER;
+ALTER TABLE paca_private.subject_token_cutoffs OWNER TO CURRENT_USER;
+REVOKE ALL ON TABLE paca_private.dpop_replay_receipts,
+    paca_private.subject_token_cutoffs FROM PUBLIC, paca_runtime;
+ALTER FUNCTION public.paca_consume_dpop_proof(text, text, bytea, bigint)
+    OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_token_is_active(text, text, bigint)
+    OWNER TO CURRENT_USER;
+REVOKE ALL ON FUNCTION public.paca_consume_dpop_proof(text, text, bytea, bigint),
+    public.paca_token_is_active(text, text, bigint) FROM PUBLIC, paca_runtime;
+GRANT EXECUTE ON FUNCTION public.paca_consume_dpop_proof(text, text, bytea, bigint),
+    public.paca_token_is_active(text, text, bigint) TO paca_runtime;
+
 GRANT EXECUTE ON FUNCTION public.paca_context_is_valid() TO paca_runtime;
 GRANT EXECUTE ON FUNCTION public.paca_current_tenant_id() TO paca_runtime;
 GRANT EXECUTE ON FUNCTION public.paca_set_tenant_context(text, text, integer, text, bigint, bigint, text, text) TO paca_runtime;

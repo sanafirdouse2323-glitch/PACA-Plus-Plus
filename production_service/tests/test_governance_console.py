@@ -134,3 +134,20 @@ def test_governance_login_requests_identity_scopes_without_action_permissions():
         "tool:invoke",
     ):
         assert permission not in html
+
+
+def test_required_sender_binding_disables_incompatible_bearer_browser_login(monkeypatch):
+    monkeypatch.setenv("PACA_DASHBOARD_CLIENT_ID", "public-client-123")
+    app = FastAPI()
+    app.include_router(create_governance_console_router(
+        issuer="https://id.example/", audience="test", require_dpop=True,
+    ))
+    with TestClient(app) as client:
+        response = client.get("/governance")
+    assert response.status_code == 200
+    assert 'data-require-dpop="true"' in response.text
+    assert 'data-client=""' in response.text
+    assert "https://id.example" not in response.headers["content-security-policy"]
+    assert "browser bearer sign-in is disabled" in response.text
+    assert 'id="runtimeControlStatus"' in response.text
+    assert "session !== state.session" in response.text

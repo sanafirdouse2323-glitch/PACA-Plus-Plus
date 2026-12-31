@@ -15,6 +15,7 @@ from .app import create_app
 from .auth import JWTAuthenticator
 from .config import Settings
 from .database_tls import database_url_with_sslrootcert
+from .inventory import inventories
 from .invoice_binding import INFERENCE_POLICY, invoice_binding
 from .opa import OPAClient
 from .registry_retrieval import RegistryRetrievalAdapter
@@ -89,6 +90,8 @@ logging.getLogger("paca_service").info(
 
 adapters = []
 if settings.api_routes:
+    if not settings.api_allowed_tenants:
+        raise RuntimeError("upstream_connector_requires_explicit_tenant_binding")
     api_token_provider = (
         ClientCredentialsTokenProvider(
             settings.api_oauth_token_url or "",
@@ -107,6 +110,7 @@ if settings.api_routes:
             settings.api_base_url or "",
             settings.api_routes,
             settings.execution_timeout_seconds,
+            allowed_tenants=settings.api_allowed_tenants,
             bearer_token=settings.api_bearer_token,
             token_provider=api_token_provider,
         )
@@ -129,7 +133,9 @@ adapters.append(tools)
 if settings.file_root:
     root = Path(settings.file_root)
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
-    adapters.append(SandboxedFileAdapter(str(root)))
+    if len(inventories()) > 1 and not settings.file_tenant_scoped:
+        raise RuntimeError("multi_tenant_inventory_requires_scoped_file_root")
+    adapters.append(SandboxedFileAdapter(str(root), tenant_scoped=settings.file_tenant_scoped))
 
 if settings.file_root and set(settings.api_routes).intersection({"file.read", "file.create"}):
     raise RuntimeError("ambiguous_adapter_configuration_for_file_actions")

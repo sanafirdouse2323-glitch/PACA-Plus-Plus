@@ -1,4 +1,4 @@
-"""DPoP proof validation primitives; not wired into the HTTP gateway."""
+"""DPoP proof validation for the resource server."""
 from __future__ import annotations
 
 import base64
@@ -28,9 +28,8 @@ class DPoPValidator:
 
     verify_dpop_proof is a proof-only utility. For resource access,
     verify_bound_proof additionally requires a JKT from a *verified* token
-    and an atomic, durable replay admission function. Neither path is wired
-    into the current HTTP gateway; it must continue rejecting cnf tokens
-    until the resource-server integration and replay storage are deployed.
+    and an atomic, durable replay admission function. The opt-in gateway
+    integration uses a fixed public origin and shared PostgreSQL admission.
     """
 
     def __init__(self, max_clock_skew_seconds: float = 60.0):

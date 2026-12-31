@@ -9,6 +9,7 @@ import ipaddress
 import json
 import re
 import uuid
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlsplit
 from urllib.error import HTTPError, URLError
@@ -54,7 +55,10 @@ class PACAClient:
     is not a safe retry of a prior execution attempt.
     """
 
-    def __init__(self, base_url: str, access_token: str, timeout: float = 10.0):
+    def __init__(
+        self, base_url: str, access_token: str, timeout: float = 10.0, *,
+        dpop_proof_factory: Callable[[str, str, str], str] | None = None,
+    ):
         parts = urlsplit(base_url)
         if parts.scheme not in {"http", "https"} or not parts.hostname:
             raise ValueError("base_url_must_be_absolute_http_url")
@@ -74,7 +78,10 @@ class PACAClient:
             raise ValueError("timeout_must_be_positive")
         self.base_url = base_url.rstrip("/")
         self.access_token = access_token
+        if dpop_proof_factory is not None and not callable(dpop_proof_factory):
+            raise ValueError("invalid_dpop_proof_factory")
         self.timeout = float(timeout)
+        self.dpop_proof_factory = dpop_proof_factory
 
     def _request(
         self,
@@ -87,6 +94,15 @@ class PACAClient:
             "Authorization": f"Bearer {self.access_token}",
             "Accept": "application/json",
         }
+        if self.dpop_proof_factory is not None:
+            # A trusted host signer must generate a fresh proof for every HTTP
+            # request, including retries. No fallback to bearer on failure.
+            proof = self.dpop_proof_factory(method, self.base_url + path, self.access_token)
+            if (not isinstance(proof, str) or not proof or len(proof) > 16_384
+                    or any(ch.isspace() for ch in proof)):
+                raise ValueError("invalid_dpop_proof")
+            headers["Authorization"] = f"DPoP {self.access_token}"
+            headers["DPoP"] = proof
         data = None
         if payload is not None:
             headers["Content-Type"] = "application/json"
@@ -172,12 +188,12 @@ class PACAClient:
         policy_revision = permit.get("policy_revision")
         if (
             not isinstance(tenant_id, str) or not tenant_id.strip()
-            or len(tenant_id) > 256 or "\\x00" in tenant_id
+            or len(tenant_id) > 256 or "\x00" in tenant_id
         ):
             raise PACARequestError(None, "authorization_response_missing_tenant")
         if (
             not isinstance(principal_id, str) or not principal_id.strip()
-            or len(principal_id) > 256 or "\\x00" in principal_id
+            or len(principal_id) > 256 or "\x00" in principal_id
         ):
             raise PACARequestError(None, "authorization_response_missing_principal")
         if not isinstance(context_digest, str) or not _DIGEST_RE.fullmatch(context_digest):
@@ -198,12 +214,15 @@ class PACAClient:
         arguments: dict[str, Any],
         permit_id: str,
         idempotency_key: str,
+        replay_execution_id: str | None = None,
     ) -> dict[str, Any]:
         """Execute using a previously issued permit.
 
         For retries after a timeout or connection loss, reuse the same permit_id
         and idempotency_key. Inspect an 'unknown' response/status and reconcile
         the downstream system; never create a new key to force a retry.
+        When a terminal receipt already exists, supply its replay_execution_id
+        to request disclosure only, without allowing another execution claim.
         """
         operation = self._validate_operation(action, resource_id, arguments)
         if not isinstance(permit_id, str) or not permit_id:
@@ -216,6 +235,11 @@ class PACAClient:
             raise ValueError("invalid_idempotency_key")
         execution = dict(operation)
         execution["permit_id"] = canonical_permit_id
+        if replay_execution_id is not None:
+            try:
+                execution["replay_execution_id"] = str(uuid.UUID(replay_execution_id))
+            except (ValueError, TypeError, AttributeError) as exc:
+                raise ValueError("invalid_replay_execution_id") from exc
         return self._request(
             "POST", "/v1/executions", execution, idempotency_key=idempotency_key
         )

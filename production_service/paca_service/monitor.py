@@ -1,10 +1,11 @@
-"""Internal bounded tenant monitoring for a single Linux container."""
+"""Bounded tenant monitoring with local worker and database transaction coordination."""
 from __future__ import annotations
 
 import logging
 import os
 import re
 from contextlib import contextmanager
+from datetime import datetime, timedelta
 from threading import Event, Thread, Timer
 from uuid import uuid4
 
@@ -18,13 +19,16 @@ logger = logging.getLogger("paca_service")
 def evaluate(store, tenant):
     correlation = uuid4().hex
     try:
-        changed = store.evaluate_security_alerts(
+        changed = store.evaluate_internal_security_alerts(
             tenant_id=tenant, actor_subject="service:internal-alert-monitor",
             request_id=correlation, threshold=5, window_seconds=300,
         )
     except (psycopg.Error, TenantContextError, OSError, ValueError, RuntimeError):
         logger.error("internal_monitor_failed request_id=%s", correlation)
         return False
+    if changed is None:
+        logger.info("internal_monitor_busy request_id=%s", correlation)
+        return None
     logger.info("internal_monitor_ok changed=%d request_id=%s", changed, correlation)
     return True
 
@@ -62,11 +66,29 @@ def monitor_tenants():
     return tuple(tenants)
 
 
+def monitor_status(tenant: str, receipt: dict | None) -> dict:
+    """Separate configuration from a database-confirmed recent successful cycle."""
+    configured = tenant in monitor_tenants()
+    last = receipt.get("last_success_at") if isinstance(receipt, dict) else None
+    observed = receipt.get("observed_at") if isinstance(receipt, dict) else None
+    status = "not_configured"
+    if configured:
+        status = "not_observed"
+        if (isinstance(last, datetime) and isinstance(observed, datetime)
+                and last.tzinfo is not None and observed.tzinfo is not None):
+            age = observed - last
+            status = "recent" if timedelta(0) <= age <= timedelta(minutes=5) else "stale"
+    return {"status": status, "configured": configured, "last_success_at": last}
+
+
 def monitor_round(store, failures, stop):
     for slot, tenant in enumerate(failures):
         if stop.is_set():
             break
-        if supervised_cycle(store, tenant):
+        outcome = supervised_cycle(store, tenant)
+        if outcome is None:
+            continue  # Peer is evaluating; neither success nor failure.
+        if outcome:
             if failures[tenant]:
                 logger.info("internal_monitor_recovered failures=%d slot=%d", failures[tenant], slot)
             failures[tenant] = 0

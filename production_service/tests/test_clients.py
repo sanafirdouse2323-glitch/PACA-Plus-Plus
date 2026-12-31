@@ -695,3 +695,17 @@ def test_opa_overload_is_bounded_and_recovers_after_failure():
                 first.result(timeout=5)
         assert opa.evaluate({}).allowed is False
         assert len(calls) == 2
+
+def test_verified_dpop_binding_is_not_equivalent_to_bearer(rsa_keys):
+    private, public = rsa_keys
+    auth = JWTAuthenticator(
+        ISSUER, AUDIENCE, "https://identity.example.org/jwks", jwks_client=FakeJWKS(public)
+    )
+    token = signed_token(private, cnf={"jkt": "a" * 43})
+    with pytest.raises(AuthenticationError):
+        auth.authenticate(token)
+    assert auth.authenticate(token, dpop=True).confirmation_jkt == "a" * 43
+    with pytest.raises(AuthenticationError):
+        auth.authenticate(signed_token(private), dpop=True)
+    with pytest.raises(AuthenticationError):
+        auth.authenticate(signed_token(private, cnf={"jkt": "a" * 43, "other": "x"}), dpop=True)

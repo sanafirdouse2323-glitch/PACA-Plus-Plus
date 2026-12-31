@@ -1585,6 +1585,16 @@ class FakeStore:
         rows.sort(key=lambda row: row["event_id"], reverse=True)
         return rows
 
+    def evaluate_internal_security_alerts(
+        self, *, tenant_id: str, actor_subject: str, request_id: str | None,
+        threshold: int = 5, window_seconds: int = 300,
+    ) -> int:
+        # Scope-only in-memory fixture; PostgreSQL tests exercise shared locks and receipts.
+        return self.evaluate_security_alerts(
+            tenant_id=tenant_id, actor_subject=actor_subject, request_id=request_id,
+            threshold=threshold, window_seconds=window_seconds,
+        )
+
     def evaluate_security_alerts(
         self, *, tenant_id: str, actor_subject: str, request_id: str | None,
         threshold: int = 5, window_seconds: int = 300,
@@ -1761,6 +1771,9 @@ class FakeStore:
                 })
                 return ClaimResult("rejected", reason=reason)
         previous_id = self.idempotency.get(key)
+        replay_execution_id = kwargs.get("replay_execution_id")
+        if replay_execution_id is not None and str(replay_execution_id) != previous_id:
+            return ClaimResult("rejected", reason="prior_execution_not_found")
         if previous_id:
             previous = self.executions[previous_id]
             if previous["request"] != req_hash:
@@ -2040,6 +2053,34 @@ def test_successful_operation_replays_result_without_calling_adapter_twice():
         assert second.json()["idempotent_replay"] is True
     assert len(adapter.requests) == 1
     assert len(opa.inputs) == 5
+
+
+def test_replay_only_never_creates_an_effect_and_requires_original_execution_id():
+    app, store, _opa, adapter = make_client()
+    with TestClient(app) as client:
+        permit = authorize(client)
+        body = {
+            "permit_id": permit["permit_id"], "action": "file.read",
+            "resource_id": "file-1", "arguments": {},
+            "replay_execution_id": str(uuid4()),
+        }
+        headers = {**auth_headers(), "Idempotency-Key": "request-1"}
+        missing = client.post("/v1/executions", headers=headers, json=body)
+        assert missing.status_code == 409
+        assert missing.json()["detail"]["code"] == "prior_execution_not_found"
+        assert not store.executions
+        assert not adapter.requests
+
+        first = execute(client, permit["permit_id"])
+        assert first.status_code == 200
+        wrong = client.post("/v1/executions", headers=headers, json=body)
+        assert wrong.status_code == 409
+        body["replay_execution_id"] = first.json()["execution_id"]
+        replay = client.post("/v1/executions", headers=headers, json=body)
+        assert replay.status_code == 200
+        assert replay.json()["idempotent_replay"] is True
+        assert replay.json()["execution_id"] == body["replay_execution_id"]
+        assert len(adapter.requests) == 1
 
 
 @pytest.mark.parametrize("change", ["owner", "deleted", "attributes", "denied", "revision", "unavailable"])
@@ -5098,3 +5139,153 @@ def test_tool_invoke_is_resource_bound_through_full_authorize_execute_path():
     assert len(calls) == 1
     assert calls[0].context["resource"]["attributes"]["tool_name"] == "text.word_count"
     assert opa.inputs[-1]["arguments"] == arguments
+
+
+def test_gateway_enforces_sender_binding_target_replay_and_shared_revocation(monkeypatch):
+    import json
+    from types import SimpleNamespace
+
+    import jwt
+    from cryptography.hazmat.primitives.asymmetric import ec, rsa
+
+    from paca_service.auth import JWTAuthenticator
+
+    settings = replace(
+        make_settings(), dpop_public_origin="https://gateway.example",
+        require_dpop=True, shared_revocation_enabled=True,
+    )
+    issuer_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    proof_key = ec.generate_private_key(ec.SECP256R1())
+    jwk = json.loads(jwt.algorithms.ECAlgorithm.to_jwk(proof_key.public_key()))
+    thumbprint = json.dumps(
+        {name: jwk[name] for name in ("crv", "kty", "x", "y")},
+        sort_keys=True, separators=(",", ":"),
+    )
+    def b64(raw):
+        return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+    now = int(datetime.now(UTC).timestamp())
+    token = jwt.encode({
+        "sub": "alice", "iss": settings.jwt_issuer, "aud": settings.jwt_audience,
+        "iat": now, "exp": now + 300, "tenant_id": "tenant-1",
+        "token_use": "access", "scope": "file:read", "roles": [], "tools": [],
+        "cnf": {"jkt": b64(hashlib.sha256(thumbprint.encode()).digest())},
+    }, issuer_key, algorithm="RS256")
+    auth = JWTAuthenticator(
+        settings.jwt_issuer, settings.jwt_audience, settings.jwt_jwks_url,
+        jwks_client=SimpleNamespace(
+            get_signing_key_from_jwt=lambda _: SimpleNamespace(key=issuer_key.public_key())
+        ),
+    )
+    store, adapter = FakeStore(), RecordingAdapter()
+    seen = set()
+    state = {"active": True, "available": True}
+
+    def consume(_tenant, _subject, jkt, jti, _expiry):
+        if not state["available"]:
+            raise RuntimeError("offline")
+        key = (jkt, jti)
+        if key in seen:
+            return False
+        seen.add(key)
+        return True
+
+    monkeypatch.setattr(store, "identity_controls_ready", lambda **_: None, raising=False)
+    monkeypatch.setattr(store, "consume_dpop_proof", consume, raising=False)
+    monkeypatch.setattr(store, "token_is_active", lambda *_: state["active"], raising=False)
+
+    def headers(target="https://gateway.example/v1/authorizations"):
+        proof = jwt.encode({
+            "jti": uuid4().hex, "iat": int(datetime.now(UTC).timestamp()),
+            "htm": "POST", "htu": target, "ath": b64(hashlib.sha256(token.encode()).digest()),
+        }, proof_key, algorithm="ES256", headers={"typ": "dpop+jwt", "jwk": jwk})
+        return {"Authorization": f"DPoP {token}", "DPoP": proof, "Host": "forged.example"}
+
+    body = {"action": "file.read", "resource_id": "file-1", "arguments": {}}
+    app = create_app(
+        settings=settings, store=store, opa=FakeOPA(), authenticator=auth,
+        adapter_router=AdapterRouter([adapter]),
+    )
+    with TestClient(app) as client:
+        admitted = headers()
+        assert client.post("/v1/authorizations", headers=admitted, json=body).status_code == 201
+        assert client.post("/v1/authorizations", headers=admitted, json=body).status_code == 401
+        wrong = headers("https://forged.example/v1/authorizations")
+        assert client.post("/v1/authorizations", headers=wrong, json=body).status_code == 401
+        assert client.post("/v1/authorizations", headers=auth_headers(token), json=body).status_code == 401
+        state["available"] = False
+        assert client.post("/v1/authorizations", headers=headers(), json=body).status_code == 503
+        state["available"] = True
+        state["active"] = False
+        assert client.post("/v1/authorizations", headers=headers(), json=body).status_code == 401
+    assert not adapter.requests
+
+
+@pytest.mark.parametrize("phase", ["before_dispatch", "before_disclosure"])
+def test_shared_revocation_fences_dispatch_and_disclosure(monkeypatch, phase):
+    class IssuedAuthenticator(FakeAuthenticator):
+        def authenticate(self, token):
+            return replace(super().authenticate(token), issued_at=123)
+
+    store = FakeStore()
+    active = True
+    checks = 0
+
+    def is_active(*_):
+        nonlocal checks
+        checks += 1
+        return active and not (phase == "before_dispatch" and checks >= 3)
+
+    class RevokingAdapter(RecordingAdapter):
+        def execute(self, request):
+            nonlocal active
+            result = super().execute(request)
+            active = False
+            return result
+
+    adapter = RevokingAdapter()
+    monkeypatch.setattr(store, "identity_controls_ready", lambda **_: None, raising=False)
+    monkeypatch.setattr(store, "token_is_active", is_active, raising=False)
+    app = create_app(
+        settings=replace(make_settings(), shared_revocation_enabled=True),
+        store=store, opa=FakeOPA(), authenticator=IssuedAuthenticator(),
+        adapter_router=AdapterRouter([adapter]),
+    )
+    with TestClient(app) as client:
+        permit = authorize(client)
+        checks = 0
+        response = execute(client, permit["permit_id"])
+        assert response.status_code == (401 if phase == "before_dispatch" else 202)
+        if phase == "before_disclosure":
+            assert response.json()["code"] == "workload_output_withheld"
+        assert "result" not in response.json()
+    assert len(adapter.requests) == (0 if phase == "before_dispatch" else 1)
+
+
+def test_expired_token_during_effect_withholds_output_without_shared_revocation(monkeypatch):
+    fixed_now = datetime.now(UTC)
+    state = {"now": fixed_now}
+
+    class ExpiringAuthenticator(FakeAuthenticator):
+        def authenticate(self, token):
+            return replace(super().authenticate(token), expires_at=int(fixed_now.timestamp()) + 10)
+
+    class ExpiringAdapter(RecordingAdapter):
+        def execute(self, request):
+            result = super().execute(request)
+            state["now"] = fixed_now + timedelta(seconds=15)
+            return result
+
+    monkeypatch.setattr("paca_service.app.time", lambda: state["now"].timestamp())
+    store, adapter = FakeStore(), ExpiringAdapter()
+    app = create_app(
+        settings=make_settings(), store=store, opa=FakeOPA(),
+        authenticator=ExpiringAuthenticator(), adapter_router=AdapterRouter([adapter]),
+    )
+    with TestClient(app) as client:
+        permit = authorize(client)
+        response = execute(client, permit["permit_id"])
+        assert response.status_code == 202
+        assert response.json()["code"] == "workload_output_withheld"
+        assert "result" not in response.json()
+    assert len(adapter.requests) == 1

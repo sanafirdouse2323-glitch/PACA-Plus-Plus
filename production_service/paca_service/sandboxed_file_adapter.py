@@ -18,13 +18,16 @@ class SandboxedFileAdapter(ExecutionAdapter):
     Creation uses a fully written temporary file and a no-overwrite hard link.
     """
 
-    def __init__(self, root: str, max_file_bytes: int = 1_000_000) -> None:
+    def __init__(
+        self, root: str, max_file_bytes: int = 1_000_000, *, tenant_scoped: bool = False,
+    ) -> None:
         if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY"):
             raise RuntimeError("sandboxed_file_adapter_requires_posix_nofollow")
         self.root = Path(root).resolve(strict=True)
         if not self.root.is_dir():
             raise ValueError("file_root_must_be_directory")
         self.max_file_bytes = max_file_bytes
+        self.tenant_scoped = tenant_scoped
 
     def supports(
         self, action: str, arguments: dict[str, Any], context: dict[str, Any]
@@ -41,6 +44,17 @@ class SandboxedFileAdapter(ExecutionAdapter):
 
     def execute(self, request: EffectRequest) -> dict[str, Any]:
         relative_path = request.context["resource"]["attributes"]["relative_path"]
+        if self.tenant_scoped:
+            resource = request.context["resource"]
+            if (resource.get("tenant_id") != request.principal.tenant_id
+                    or resource.get("id") != request.resource_id):
+                raise EffectRejected("file_resource_binding_mismatch")
+            # Hash arbitrary verified tenant IDs to one unambiguous directory.
+            # The trusted administrator provisions the directory, never the AI.
+            tenant_dir = "tenant-" + hashlib.sha256(
+                request.principal.tenant_id.encode("utf-8")
+            ).hexdigest()
+            relative_path = tenant_dir + "/" + relative_path
         parent_fd, leaf = self._open_parent(relative_path)
         try:
             if request.action == "file.read":
@@ -89,6 +103,8 @@ class SandboxedFileAdapter(ExecutionAdapter):
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode):
                 raise EffectRejected("resource_not_regular_file")
+            if info.st_nlink != 1:
+                raise EffectRejected("resource_hardlink_forbidden")
             if info.st_size > self.max_file_bytes:
                 raise EffectRejected("file_size_limit_exceeded")
             chunks: list[bytes] = []

@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from functools import lru_cache
 from hashlib import sha256
 
-from .inventory import configured_inventory
+from .inventory import InventoryBundle, configured_inventory
 from .security import canonical_digest
 
 MODEL = "e0a63986739f6df6a977bf481f3a58554f96599564fae35e7b1abb7cd87d11c7"
@@ -25,6 +25,7 @@ def invoice_binding():
     inventory = configured_inventory()
     error = "invalid invoice deployment binding"
     if (not encoded or len(encoded) > 4096 or policy not in (POLICY, INFERENCE_POLICY) or inventory is None
+            or isinstance(inventory, InventoryBundle)
             or not inventory._signed or len(inventory.entries) != 1):
         raise RuntimeError(error)
     entry = inventory.entries[0]

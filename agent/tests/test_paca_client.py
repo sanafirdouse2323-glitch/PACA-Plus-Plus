@@ -4,17 +4,25 @@ import json
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
+import pytest
+
 from agent.paca_client import PACAClient
 
 
-def test_client_performs_authorize_then_execute_with_same_operation_and_key():
+@pytest.mark.parametrize("proof_bound", [False, True])
+def test_client_performs_authorize_then_execute_with_same_operation_and_key(proof_bound):
     observed = []
+    proofs = []
+
+    def signer(method, url, token):
+        proofs.append((method, url, token))
+        return f"test-proof-{len(proofs)}"
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             observed.append((self.path, self.headers.get("Authorization"),
-                             self.headers.get("Idempotency-Key"), body))
+                             self.headers.get("Idempotency-Key"), body, self.headers.get("DPoP")))
             if self.path == "/v1/authorizations":
                 result = {
                     "permit_id": "00000000-0000-0000-0000-000000000123",
@@ -39,7 +47,8 @@ def test_client_performs_authorize_then_execute_with_same_operation_and_key():
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        client = PACAClient(f"http://127.0.0.1:{server.server_port}", "test-token")
+        base = f"http://127.0.0.1:{server.server_port}"
+        client = PACAClient(base, "test-token", dpop_proof_factory=signer if proof_bound else None)
         result = client.authorize_and_execute(
             action="file.read",
             resource_id="report-1",
@@ -53,7 +62,15 @@ def test_client_performs_authorize_then_execute_with_same_operation_and_key():
 
     assert result["status"] == "succeeded"
     assert [entry[0] for entry in observed] == ["/v1/authorizations", "/v1/executions"]
-    assert all(entry[1] == "Bearer test-token" for entry in observed)
+    assert all(entry[1] == ("DPoP test-token" if proof_bound else "Bearer test-token")
+               for entry in observed)
+    assert [entry[4] for entry in observed] == (
+        ["test-proof-1", "test-proof-2"] if proof_bound else [None, None]
+    )
+    assert proofs == ([
+        ("POST", base + "/v1/authorizations", "test-token"),
+        ("POST", base + "/v1/executions", "test-token"),
+    ] if proof_bound else [])
     assert observed[0][2] is None
     assert observed[1][2] == "stable-operation-1"
     assert observed[0][3] == {
@@ -242,3 +259,21 @@ def test_client_rejects_authorization_response_without_verified_identity():
         server.shutdown()
         thread.join()
         server.server_close()
+
+def test_terminal_replay_sends_exact_execution_id_and_original_permit(monkeypatch):
+    permit = "00000000-0000-0000-0000-000000000123"
+    execution = "00000000-0000-0000-0000-000000000456"
+    client = PACAClient("https://gateway.example.test", "test-token")
+    observed = []
+
+    def request(method, path, payload, idempotency_key):
+        observed.append((method, path, payload, idempotency_key))
+        return {"status": "succeeded", "execution_id": execution, "idempotent_replay": True}
+
+    monkeypatch.setattr(client, "_request", request)
+    client.execute(action="file.read", resource_id="r", arguments={}, permit_id=permit,
+                   idempotency_key="stable-key", replay_execution_id=execution)
+    assert observed == [("POST", "/v1/executions", {
+        "action": "file.read", "resource_id": "r", "arguments": {},
+        "permit_id": permit, "replay_execution_id": execution,
+    }, "stable-key")]

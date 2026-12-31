@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from dataclasses import dataclass
@@ -12,7 +13,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
-from .inventory import configured_inventory
+from .inventory import inventory_for_tenant
 from .security import canonical_digest
 from .tenant_context import TenantContextError, sign_tenant_context
 
@@ -144,6 +145,44 @@ class PostgresStore:
             ).fetchone()
             if not row or row["tenant_id"] != "__paca_readiness__":
                 raise StoreError("signed tenant-context verification is unavailable")
+
+    def consume_dpop_proof(
+        self, tenant_id: str, subject: str, jkt: str, jti: str, expires_at: int,
+    ) -> bool:
+        # Global to the proof key, not partitioned by tenant or token. No raw
+        # proof ID or token is stored in the database.
+        digest = hashlib.sha256(f"{jkt}\0{jti}".encode("ascii")).digest()
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, subject)
+            row = conn.execute(
+                "SELECT public.paca_consume_dpop_proof(%s, %s, %s, %s) AS admitted",
+                (tenant_id, subject, digest, expires_at),
+            ).fetchone()
+            return row is not None and row["admitted"] is True
+
+    def token_is_active(self, tenant_id: str, subject: str, issued_at: int) -> bool:
+        with self.pool.connection() as conn, conn.transaction():
+            self._set_tenant_context(conn, tenant_id, subject)
+            row = conn.execute(
+                "SELECT public.paca_token_is_active(%s, %s, %s) AS active",
+                (tenant_id, subject, issued_at),
+            ).fetchone()
+            return row is not None and row["active"] is True
+
+    def identity_controls_ready(self, *, dpop_enabled: bool, revocation_enabled: bool) -> None:
+        with self.pool.connection() as conn:
+            names = []
+            if dpop_enabled:
+                names.append("public.paca_consume_dpop_proof(text,text,bytea,bigint)")
+            if revocation_enabled:
+                names.append("public.paca_token_is_active(text,text,bigint)")
+            for name in names:
+                row = conn.execute(
+                    "SELECT has_function_privilege(current_user, to_regprocedure(%s), 'EXECUTE') AS ok",
+                    (name,),
+                ).fetchone()
+                if row is None or row["ok"] is not True:
+                    raise StoreError("identity_control_database_migration_required")
 
     def _set_tenant_context(self, conn: Any, tenant_id: str, principal_id: str) -> None:
         """Install a short-lived context signed for this PostgreSQL transaction."""
@@ -1318,12 +1357,49 @@ class PostgresStore:
     ) -> int:
         with self.pool.connection() as conn, conn.transaction():
             self._set_tenant_context(conn, tenant_id, actor_subject)
-            row = conn.execute(
-                """
-                SELECT public.paca_evaluate_security_alerts(%s, %s, %s, %s, %s) AS changed_count
-                """,
-                (tenant_id, actor_subject, request_id, threshold, window_seconds),
+            return self._evaluate_alerts(
+                conn, tenant_id, actor_subject, request_id, threshold, window_seconds
+            )
+
+    def evaluate_internal_security_alerts(
+        self, *, tenant_id: str, actor_subject: str, request_id: str | None,
+        threshold: int = 5, window_seconds: int = 300,
+    ) -> int | None:
+        """Try one bounded monitor cycle across all replicas sharing this database."""
+        with self.pool.connection() as conn, conn.transaction():
+            # Bound each statement and lock wait; transaction-scoped advisory
+            # locks release on commit/rollback or connection loss, not a timer.
+            conn.execute("SET LOCAL statement_timeout = '20s'")
+            conn.execute("SET LOCAL lock_timeout = '3s'")
+            lock = conn.execute(
+                "SELECT pg_try_advisory_xact_lock(hashtextextended(%s, 0)) AS acquired",
+                ("paca:internal-monitor:" + tenant_id,),
             ).fetchone()
+            if not lock["acquired"]:
+                return None
+            self._set_tenant_context(conn, tenant_id, actor_subject)
+            changed = self._evaluate_alerts(
+                conn, tenant_id, actor_subject, request_id, threshold, window_seconds
+            )
+            receipt = conn.execute(
+                "SELECT public.paca_record_monitor_success(%s) AS recorded",
+                (tenant_id,),
+            ).fetchone()
+            if not receipt or receipt["recorded"] is not True:
+                raise StoreError("monitor_receipt_not_recorded")
+            return changed
+
+    @staticmethod
+    def _evaluate_alerts(
+        conn: Any, tenant_id: str, actor_subject: str, request_id: str | None,
+        threshold: int, window_seconds: int,
+    ) -> int:
+        row = conn.execute(
+            """
+            SELECT public.paca_evaluate_security_alerts(%s, %s, %s, %s, %s) AS changed_count
+            """,
+            (tenant_id, actor_subject, request_id, threshold, window_seconds),
+        ).fetchone()
         return int(row["changed_count"])
 
     def list_security_alerts(
@@ -1593,6 +1669,11 @@ class PostgresStore:
                 "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
             )
             self._set_tenant_context(conn, tenant_id, principal_id)
+            monitor_receipt = conn.execute(
+                "SELECT public.paca_monitor_receipt(%s) AS last_success_at, "
+                "clock_timestamp() AS observed_at",
+                (tenant_id,),
+            ).fetchone()
 
             application_counts = conn.execute(
                 """
@@ -1887,6 +1968,7 @@ class PostgresStore:
         return {
             "generated_at": datetime.now(UTC),
             "window": {"audit_events": "last_24_hours"},
+            "monitor_receipt": dict(monitor_receipt) if monitor_receipt else None,
             "summary": {
                 "applications": {
                     "total": sum(app_by_status.values()),
@@ -2065,7 +2147,7 @@ class PostgresStore:
         self, *, permit_id: UUID | str, tenant_id: str, principal_id: str,
         action: str, resource_id: str, arguments_digest: str, context_digest: str,
         policy_revision: str, idempotency_key: str, context: dict[str, Any],
-        request_id: str | None,
+        request_id: str | None, replay_execution_id: UUID | None = None,
     ) -> ClaimResult:
         if not _IDEMPOTENCY_KEY.fullmatch(idempotency_key):
             return ClaimResult("rejected", reason="invalid_idempotency_key")
@@ -2137,6 +2219,25 @@ class PostgresStore:
                     """,
                     (tenant_id, principal_id, idempotency_key),
                 ).fetchone()
+                # A host that has already recorded success may only recover
+                # the exact prior execution. In particular, a restored or
+                # incomplete gateway database must never cause a new effect.
+                if replay_execution_id is not None:
+                    reason = workload_mismatch
+                    if reason is None and (
+                        existing is None or existing["execution_id"] != replay_execution_id
+                    ):
+                        reason = "prior_execution_not_found"
+                    if reason is not None:
+                        self._audit(
+                            conn, request_id=request_id, tenant_id=tenant_id,
+                            principal_id=principal_id, event_type="execution_rejected",
+                            reason_code=reason, action=action, resource_id=resource_id,
+                            permit_id=permit_uuid,
+                        )
+                        return ClaimResult("rejected", reason=reason)
+                    assert existing is not None
+                    return self._existing_claim(existing, request_digest)
                 if existing and not workload_mismatch:
                     return self._existing_claim(existing, request_digest)
 
@@ -2258,8 +2359,8 @@ class PostgresStore:
                     )
                     return ClaimResult("rejected", reason=mismatch)
 
-                inventory = configured_inventory()
-                if inventory is not None and inventory.tenant == tenant_id:
+                inventory = inventory_for_tenant(tenant_id)
+                if inventory is not None:
                     limit = next((
                         e.daily_execution_limit for e in inventory.entries
                         if e.application_id == workload_application_id

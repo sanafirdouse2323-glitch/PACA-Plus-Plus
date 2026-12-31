@@ -89,7 +89,7 @@ class TestPostgresStoreIntegration:
     def teardown_method(self):
         self.store.close()
 
-    def claim(self, key: str):
+    def claim(self, key: str, *, replay_execution_id: UUID | None = None):
         return self.store.claim_execution(
             permit_id=self.permit.permit_id,
             tenant_id=self.tenant_id,
@@ -102,7 +102,49 @@ class TestPostgresStoreIntegration:
             idempotency_key=key,
             context=self.context,
             request_id="test-request",
+            replay_execution_id=replay_execution_id,
         )
+
+    def test_shared_proof_replay_and_subject_cutoff(self):
+        self.store.identity_controls_ready(dpop_enabled=True, revocation_enabled=True)
+        now = int(datetime.now(UTC).timestamp())
+        jkt, jti = "A" * 43, uuid4().hex
+
+        def consume(_):
+            return self.store.consume_dpop_proof(
+                self.tenant_id, self.principal_id, jkt, jti, now + 60,
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            assert sorted(workers.map(consume, range(2))) == [False, True]
+        assert not self.store.consume_dpop_proof(
+            self.tenant_id + "-other", self.principal_id, jkt, jti, now + 60,
+        )
+        with psycopg.connect(ADMIN_DATABASE_URL) as admin:
+            admin.execute(
+                """INSERT INTO paca_private.subject_token_cutoffs
+                       (tenant_id, subject_id, reject_issued_at_or_before)
+                   VALUES (%s, %s, %s)""",
+                (self.tenant_id, self.principal_id, now),
+            )
+        assert not self.store.token_is_active(self.tenant_id, self.principal_id, now)
+        assert self.store.token_is_active(self.tenant_id, self.principal_id, now + 1)
+        assert self.store.token_is_active(self.tenant_id + "-other", self.principal_id, now)
+        with psycopg.connect(ADMIN_DATABASE_URL) as admin:
+            admin.execute(
+                """UPDATE paca_private.subject_token_cutoffs SET suspended = true
+                   WHERE tenant_id = %s AND subject_id = %s""",
+                (self.tenant_id, self.principal_id),
+            )
+        assert not self.store.token_is_active(self.tenant_id, self.principal_id, now + 1)
+        with pytest.raises(InsufficientPrivilege), self.store.pool.connection() as conn:
+            conn.execute("SELECT * FROM paca_private.subject_token_cutoffs")
+        with self.store.pool.connection() as conn:
+            row = conn.execute(
+                "SELECT public.paca_token_is_active(%s, %s, %s) AS active",
+                (self.tenant_id + "-other", self.principal_id, now),
+            ).fetchone()
+            assert row["active"] is False
 
     def test_database_connection_uses_least_privilege_runtime_role(self):
         with self.store.pool.connection() as conn:
@@ -447,6 +489,28 @@ class TestPostgresStoreIntegration:
         )
         assert completed_permit is not None
         assert completed_permit.status == "succeeded"
+
+    def test_replay_only_claim_never_creates_a_new_execution(self):
+        missing = self.claim("receipt-key", replay_execution_id=uuid4())
+        assert missing.disposition == "rejected"
+        assert missing.reason == "prior_execution_not_found"
+        permit = self.store.get_permit(
+            self.permit.permit_id, self.tenant_id, self.principal_id
+        )
+        assert permit is not None and permit.status == "issued"
+        claim = self.claim("receipt-key")
+        assert claim.disposition == "claimed"
+        self.store.finish_execution(
+            execution_id=claim.execution_id, tenant_id=self.tenant_id,
+            principal_id=self.principal_id, outcome="succeeded", result={"ok": True},
+            error_code=None, request_id="test-request",
+        )
+        wrong = self.claim("receipt-key", replay_execution_id=uuid4())
+        assert wrong.reason == "prior_execution_not_found"
+        assert claim.execution_id is not None
+        replay = self.claim("receipt-key", replay_execution_id=UUID(claim.execution_id))
+        assert replay.disposition == "replayed_success"
+        assert replay.result == {"ok": True}
 
     def test_runtime_cannot_directly_mutate_permit_or_execution_state(self):
         claim = self.claim("direct-update-guard-" + uuid4().hex)
@@ -3282,6 +3346,39 @@ class TestPostgresStoreIntegration:
                 ciphertext=encrypted.ciphertext,
             )
         assert duplicate.value.sqlstate == "23505"
+
+    def test_internal_monitor_lock_is_shared_and_released_by_transaction(self):
+        key = "paca:internal-monitor:" + self.tenant_id
+        args = {
+            "tenant_id": self.tenant_id,
+            "actor_subject": "service:internal-alert-monitor",
+            "request_id": "test-monitor",
+        }
+        # A different connection represents another worker/replica.
+        with self.store.pool.connection() as conn, conn.transaction():
+            conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (key,))
+            assert self.store.evaluate_internal_security_alerts(**args) is None
+            assert self.store.evaluate_internal_security_alerts(
+                **{**args, "tenant_id": self.tenant_id + "-other"}
+            ) == 0
+        assert self.store.evaluate_internal_security_alerts(**args) == 0
+        with self.store.pool.connection() as conn, conn.transaction():
+            self.store._set_tenant_context(conn, self.tenant_id, self.principal_id)
+            receipt = conn.execute(
+                "SELECT public.paca_monitor_receipt(%s) AS last_success",
+                (self.tenant_id,),
+            ).fetchone()
+            assert receipt["last_success"] is not None
+            assert conn.execute(
+                "SELECT public.paca_monitor_receipt(%s) AS last_success",
+                (self.tenant_id + "-other",),
+            ).fetchone()["last_success"] is None
+            assert conn.execute(
+                "SELECT public.paca_record_monitor_success(%s) AS recorded",
+                (self.tenant_id,),
+            ).fetchone()["recorded"] is False
+        with pytest.raises(InsufficientPrivilege), self.store.pool.connection() as conn:
+            conn.execute("SELECT * FROM paca_private.monitor_receipts")
 
     def test_security_monitoring_detects_repeated_denials_and_tracks_alert_lifecycle(self):
         request_ids = ["monitor-denial-" + uuid4().hex for _ in range(3)]

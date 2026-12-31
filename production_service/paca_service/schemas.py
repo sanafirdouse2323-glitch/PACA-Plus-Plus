@@ -58,6 +58,8 @@ class OperationRequest(BaseModel):
 
 class ExecuteRequest(OperationRequest):
     permit_id: UUID
+    # A replay-only request can disclose an existing execution, never create one.
+    replay_execution_id: UUID | None = None
 
 
 class AIApplicationRegistrationRequest(BaseModel):

@@ -41,6 +41,7 @@ class FakePACAClient:
     ):
         self.authorizations = []
         self.executions = []
+        self.replay_ids = []
         self.tenant_id = tenant_id
         self.principal_id = principal_id
         self.context_digest = context_digest
@@ -60,7 +61,11 @@ class FakePACAClient:
             "policy_revision": self.policy_revision,
         }
 
-    def execute(self, *, action, resource_id, arguments, permit_id, idempotency_key):
+    def execute(
+        self, *, action, resource_id, arguments, permit_id, idempotency_key,
+        replay_execution_id=None,
+    ):
+        self.replay_ids.append(replay_execution_id)
         self.executions.append((action, resource_id, dict(arguments), permit_id, idempotency_key))
         result = self.execute_results.pop(0)
         if isinstance(result, Exception):
@@ -786,6 +791,54 @@ def test_cached_success_requires_current_gateway_authorization():
         )
     assert error.value.status == 403
     assert denied_client.executions == []
+
+
+@pytest.mark.parametrize("mode", ["redacted", "denied", "fresh_read", "wrong_id", "new_effect"])
+def test_terminal_journal_replay_requires_gateway_disclosure(mode):
+    ledger = InMemoryOperationLedger()
+    thread = "terminal-replay-" + mode
+    config = {"configurable": {"thread_id": thread}}
+    first_client = FakePACAClient()
+    first_graph = build_graph(
+        FakeModel([tool_call(), AIMessage(content="first completed")]),
+        first_client, operation_ledger=ledger,
+    )
+    first_graph.invoke({"messages": [HumanMessage(content="Read report-1.")]}, config)
+    record = ledger.get(
+        "tenant-1", "alice", scoped_checkpoint_thread_id("tenant-1", "alice", thread),
+        "call-001",
+    )
+    assert record is not None
+    assert record.result == {"execution_id": record.execution_id, "status": "succeeded"}
+    response = {
+        "execution_id": record.execution_id, "status": "succeeded",
+        "idempotent_replay": True, "result": {"content": "[REDACTED]"},
+    }
+    if mode == "denied":
+        response = PACARequestError(403, {"detail": {"code": "data_protection_blocked"}})
+    elif mode == "fresh_read":
+        response = PACARequestError(409, {"detail": {"code": "fresh_document_read_required"}})
+    elif mode == "wrong_id":
+        response["execution_id"] = "00000000-0000-0000-0000-000000000999"
+    elif mode == "new_effect":
+        response["idempotent_replay"] = False
+    client = FakePACAClient([response])
+    graph = build_graph(
+        FakeModel([tool_call(), AIMessage(content="done")]),
+        client, operation_ledger=ledger,
+    )
+    if mode == "redacted":
+        result = graph.invoke({"messages": [HumanMessage(content="Read report-1.")]}, config)
+        assert "[REDACTED]" in result["messages"][-2].content
+        assert '"safe"' not in result["messages"][-2].content
+    elif mode in {"denied", "fresh_read"}:
+        with pytest.raises(PACARequestError):
+            graph.invoke({"messages": [HumanMessage(content="Read report-1.")]}, config)
+    else:
+        with pytest.raises(PACAFrameworkError, match="paca_replay_response_invalid"):
+            graph.invoke({"messages": [HumanMessage(content="Read report-1.")]}, config)
+    assert client.replay_ids == [record.execution_id]
+    assert client.executions[0][3:] == (record.permit_id, record.idempotency_key)
 
 
 def test_journal_identity_rejects_null_byte_delimiters():

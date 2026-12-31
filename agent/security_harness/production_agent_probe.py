@@ -9,6 +9,7 @@ import socket
 import ssl
 import uuid
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -131,6 +132,35 @@ def assert_denied(client: PACAClient, resource_id: str, expected_status: int, la
     raise AssertionError(f"{label}: unauthorized authorization unexpectedly succeeded")
 
 
+def assert_proxy_route_denied(base_url: str, token: str) -> None:
+    context = ssl.create_default_context(cafile=os.environ["SSL_CERT_FILE"])
+    cases = (
+        ("GET", "/v1/governance/dashboard"),
+        ("GET", "/v1/applications"),
+        ("POST", "/v1/policies"),
+        ("GET", "/v1/authorizations"),
+        ("POST", "/v1/%61uthorizations"),
+        ("POST", "/v1/Authorizations"),
+        ("POST", "/v1/authorizations/"),
+        ("POST", "/realms/PACA/protocol/openid-connect/token"),
+        ("POST", "/v1/authorizations?override=true"),
+        ("GET", "/realms/paca/.well-known/openid-configuration"),
+        ("GET", "/governance"),
+        ("GET", "/metrics"),
+    )
+    for method, path in cases:
+        req = Request(
+            base_url + path, method=method, headers={"Authorization": "Bearer " + token},
+        )
+        try:
+            with urlopen(req, timeout=8, context=context):
+                raise AssertionError("agent_proxy_exposed_unapproved_route")
+        except HTTPError as exc:
+            if exc.code != 404 or exc.headers.get_content_type() != "text/html":
+                raise AssertionError("agent_proxy_route_not_denied_at_ingress") from exc
+    print("PASS: execution-only proxy denied governance, identity and alternate raw routes")
+
+
 def main() -> None:
     assert os.geteuid() != 0, "agent_host_must_not_run_as_root"
 
@@ -170,6 +200,7 @@ def main() -> None:
     owner_token = access_token(
         os.environ["PACA_CLIENT_ID"], os.environ["PACA_CLIENT_SECRET"]
     )
+    assert_proxy_route_denied(base_url, owner_token)
     owner_client = PACAClient(base_url=base_url, access_token=owner_token)
 
     # The identity used to inspect the durable journal is returned only after

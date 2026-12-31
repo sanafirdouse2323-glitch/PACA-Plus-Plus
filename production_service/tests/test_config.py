@@ -890,3 +890,29 @@ def test_gateway_and_opa_have_distinct_recipients(target):
         Settings.from_env(env)
     env[target] = "https://decision.example.org/"
     assert Settings.from_env(env).jwt_audience == env["PACA_JWT_AUDIENCE"]
+
+def test_identity_controls_are_explicit_and_require_trusted_https_origin():
+    assert not Settings.from_env(base_env()).require_dpop
+    assert not Settings.from_env(base_env()).shared_revocation_enabled
+    with pytest.raises(ConfigurationError, match="PACA_REQUIRE_DPOP"):
+        Settings.from_env(base_env(PACA_REQUIRE_DPOP="true"))
+    for origin in ("http://api.example", "https://api.example/path",
+                   "https://api.example:abc", "https://api.example?x=1"):
+        with pytest.raises(ConfigurationError):
+            Settings.from_env(base_env(PACA_DPOP_PUBLIC_ORIGIN=origin))
+    settings = Settings.from_env(base_env(
+        PACA_DPOP_PUBLIC_ORIGIN="https://api.example/",
+        PACA_REQUIRE_DPOP="true", PACA_SHARED_REVOCATION_ENABLED="true",
+        PACA_FILE_TENANT_SCOPED="true",
+    ))
+    assert settings.dpop_public_origin == "https://api.example"
+    assert settings.require_dpop and settings.shared_revocation_enabled and settings.file_tenant_scoped
+
+
+def test_upstream_allowed_tenants_are_explicit_bounded_and_unique():
+    routes = '{"document.read":{"method":"GET","path":"/documents/{resource_id}"}}'
+    env = base_env(PACA_API_BASE_URL="http://127.0.0.1:9010", PACA_API_ROUTES_JSON=routes)
+    assert Settings.from_env({**env, "PACA_API_ALLOWED_TENANTS_JSON": '["tenant-a"]'}).api_allowed_tenants == ("tenant-a",)
+    for value in ('["tenant-a","tenant-a"]', '["bad id"]', '{}', '[true]', '"tenant-a"'):
+        with pytest.raises(ConfigurationError, match="PACA_API_ALLOWED_TENANTS_JSON"):
+            Settings.from_env({**env, "PACA_API_ALLOWED_TENANTS_JSON": value})

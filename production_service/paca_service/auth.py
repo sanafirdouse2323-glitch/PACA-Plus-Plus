@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -28,6 +29,9 @@ class Principal:
     department_id: str | None = None
     workload_id: str | None = None
     actor_subject: str | None = None
+    issued_at: int | None = None
+    confirmation_jkt: str | None = None
+    expires_at: int | None = None
 
 
 class JWTAuthenticator:
@@ -78,7 +82,7 @@ class JWTAuthenticator:
             cooldown_duration=30,
         )
 
-    def authenticate(self, token: str) -> Principal:
+    def authenticate(self, token: str, *, dpop: bool = False) -> Principal:
         if not isinstance(token, str) or not token or len(token) > 16384:
             raise AuthenticationError("invalid_bearer_token")
         try:
@@ -109,11 +113,28 @@ class JWTAuthenticator:
             ):
                 raise AuthenticationError("invalid_access_token_type")
 
-        # This gateway accepts bearer tokens only. A confirmation claim (RFC 7800)
-        # requires proof of possession; never silently downgrade it to bearer.
-        # Reject even null/malformed claims until sender binding is supported.
+        # A proof-bound token must never be accepted as a bearer credential.
+        # Only the resource-server DPoP branch may request its verified binding.
+        confirmation_jkt = None
         if "cnf" in claims:
-            raise AuthenticationError("sender_constrained_token_unsupported")
+            if not dpop:
+                raise AuthenticationError("sender_constrained_token_unsupported")
+            confirmation = claims["cnf"]
+            if (
+                not isinstance(confirmation, dict) or set(confirmation) != {"jkt"}
+                or not isinstance(confirmation["jkt"], str)
+                or not re.fullmatch(r"[A-Za-z0-9_-]{43}", confirmation["jkt"])
+            ):
+                raise AuthenticationError("invalid_dpop_token_binding")
+            confirmation_jkt = confirmation["jkt"]
+        elif dpop:
+            raise AuthenticationError("dpop_token_binding_required")
+        issued_at = claims["iat"]
+        expires_at = claims["exp"]
+        if type(issued_at) is not int or issued_at < 0:
+            raise AuthenticationError("invalid_token_issue_time")
+        if type(expires_at) is not int or expires_at <= issued_at:
+            raise AuthenticationError("invalid_token_expiry")
 
         token_use = self._claim(claims, self.token_use_claim)
         if token_use != self.expected_token_use:
@@ -121,9 +142,11 @@ class JWTAuthenticator:
 
         subject = claims.get("sub")
         tenant_id = self._claim(claims, "tenant_id")
-        if not isinstance(subject, str) or not subject.strip():
+        if (not isinstance(subject, str) or not subject.strip()
+                or len(subject) > 256 or "\x00" in subject):
             raise AuthenticationError("invalid_subject")
-        if not isinstance(tenant_id, str) or not tenant_id.strip():
+        if (not isinstance(tenant_id, str) or not tenant_id.strip()
+                or len(tenant_id) > 256 or "\x00" in tenant_id):
             raise AuthenticationError("invalid_tenant_claim")
         token_id = claims.get("jti")
         if self.token_profile == "rfc9068":
@@ -200,6 +223,9 @@ class JWTAuthenticator:
             token_id=token_id,
             department_id=raw_department_id,
             workload_id=raw_workload_id,
+            issued_at=issued_at,
+            confirmation_jkt=confirmation_jkt,
+            expires_at=expires_at,
         )
 
     @staticmethod

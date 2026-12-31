@@ -69,6 +69,19 @@ class Inventory(BaseModel):
         return self
 
 
+class InventoryBundle(BaseModel):
+    """One deployment-signed collection of independently tenant-bound inventories."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    inventories: tuple[Inventory, ...] = Field(min_length=2, max_length=16)
+
+    @model_validator(mode="after")
+    def unique_tenants(self):
+        if len({inventory.tenant for inventory in self.inventories}) != len(self.inventories):
+            raise ValueError("duplicate inventory tenant")
+        return self
+
+
 def _unique_fields(pairs):
     result = {}
     for key, value in pairs:
@@ -79,7 +92,7 @@ def _unique_fields(pairs):
 
 
 @lru_cache(maxsize=1)
-def configured_inventory() -> Inventory | None:
+def configured_inventory() -> Inventory | InventoryBundle | None:
     raw = os.getenv("PACA_COMPONENT_INVENTORY")
     key = os.getenv("PACA_INVENTORY_PUBLIC_KEY_B64")
     signature = os.getenv("PACA_INVENTORY_SIGNATURE_B64")
@@ -97,7 +110,16 @@ def configured_inventory() -> Inventory | None:
                 b"PACA++/inventory/v1\0" + raw.encode("utf-8"),
             )
         # Reject ambiguous JSON before validation, including in nested components.
-        json.loads(raw, object_pairs_hook=_unique_fields)
+        if len(raw.encode("utf-8")) > 2_000_000:
+            raise ValueError("inventory byte limit")
+        document = json.loads(raw, object_pairs_hook=_unique_fields)
+        if isinstance(document, dict) and "inventories" in document:
+            if key is None:
+                raise ValueError("multi-tenant inventory requires a signature")
+            bundle = InventoryBundle.model_validate_json(raw)
+            for inventory in bundle.inventories:
+                inventory._signed = True
+            return bundle
         inventory = Inventory.model_validate_json(raw)
         if key is None and any(e.daily_execution_limit is not None for e in inventory.entries):
             raise ValueError("execution limits require signed inventory")
@@ -107,20 +129,32 @@ def configured_inventory() -> Inventory | None:
         raise RuntimeError("invalid component inventory") from None
 
 
+def inventories() -> tuple[Inventory, ...]:
+    config = configured_inventory()
+    if config is None:
+        return ()
+    return config.inventories if isinstance(config, InventoryBundle) else (config,)
+
+
+def inventory_for_tenant(tenant: str) -> Inventory | None:
+    return next((item for item in inventories() if item.tenant == tenant), None)
+
+
 def declaration(tenant, application):
-    inventory = configured_inventory()
-    if inventory is None or inventory.tenant != tenant:
+    inventory = inventory_for_tenant(tenant)
+    if inventory is None:
         return None
     return next((entry for entry in inventory.entries
                  if str(entry.application_id) == str(application["application_id"])), None)
 
 
 def restriction(tenant, application, attributes):
-    inventory = configured_inventory()
-    if inventory is None:
+    configured = inventories()
+    if not configured:
         return None
-    if inventory.tenant != tenant:
-        return "inventory_missing" if inventory._signed else None
+    inventory = inventory_for_tenant(tenant)
+    if inventory is None:
+        return "inventory_missing" if any(item._signed for item in configured) else None
     entry = declaration(tenant, application)
     if entry is None:
         return "inventory_missing"

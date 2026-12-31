@@ -378,4 +378,50 @@ REVOKE ALL ON FUNCTION public.paca_evaluate_security_alerts(text, text, text, in
 REVOKE ALL ON FUNCTION public.paca_update_security_alert(text, text, text, uuid, integer, text, text)
     FROM PUBLIC, paca_runtime;
 
+-- A compact, durable, latest-success receipt. Unlike process logs it survives
+-- worker replacement and is shared by every gateway instance using this DB.
+CREATE TABLE IF NOT EXISTS paca_private.monitor_receipts (
+    tenant_id TEXT PRIMARY KEY CHECK (length(tenant_id) BETWEEN 1 AND 256),
+    last_success_at TIMESTAMPTZ NOT NULL
+);
+ALTER TABLE paca_private.monitor_receipts OWNER TO CURRENT_USER;
+REVOKE ALL ON TABLE paca_private.monitor_receipts FROM PUBLIC, paca_runtime;
+
+CREATE OR REPLACE FUNCTION public.paca_record_monitor_success(p_tenant TEXT)
+RETURNS BOOLEAN
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $paca_monitor_success$
+BEGIN
+    IF p_tenant IS NULL
+       OR public.paca_current_tenant_id() IS DISTINCT FROM p_tenant
+       OR current_setting('paca.ctx_principal_id', true)
+          IS DISTINCT FROM 'service:internal-alert-monitor'
+    THEN
+        RETURN FALSE;
+    END IF;
+    INSERT INTO paca_private.monitor_receipts (tenant_id, last_success_at)
+    VALUES (p_tenant, clock_timestamp())
+    ON CONFLICT (tenant_id) DO UPDATE
+      SET last_success_at = GREATEST(monitor_receipts.last_success_at, EXCLUDED.last_success_at);
+    RETURN TRUE;
+END;
+$paca_monitor_success$;
+
+CREATE OR REPLACE FUNCTION public.paca_monitor_receipt(p_tenant TEXT)
+RETURNS TIMESTAMPTZ
+LANGUAGE sql SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $paca_monitor_receipt$
+    SELECT last_success_at
+    FROM paca_private.monitor_receipts
+    WHERE tenant_id = p_tenant
+      AND public.paca_current_tenant_id() = p_tenant
+$paca_monitor_receipt$;
+
+ALTER FUNCTION public.paca_record_monitor_success(text) OWNER TO CURRENT_USER;
+ALTER FUNCTION public.paca_monitor_receipt(text) OWNER TO CURRENT_USER;
+REVOKE ALL ON FUNCTION public.paca_record_monitor_success(text),
+    public.paca_monitor_receipt(text) FROM PUBLIC, paca_runtime;
+
 COMMIT;

@@ -5,6 +5,7 @@ import hmac
 import logging
 from contextlib import asynccontextmanager
 from datetime import datetime
+from time import time
 from typing import Any, Literal, NoReturn
 from uuid import UUID, uuid4
 
@@ -35,6 +36,7 @@ from .data_protection import (
     policy_definition_digest,
 )
 from .demo_console import create_demo_console_router
+from .dpop import DPoPValidator, DPoPVerificationError
 from .evidence_vault import (
     EvidenceVault,
     EvidenceVaultIntegrityError,
@@ -46,7 +48,7 @@ from .http_boundary import RequestBoundaryMiddleware
 from .incident_routes import create_security_incident_router
 from .inventory import configured_inventory
 from .metrics import render_prometheus_metrics
-from .monitor import internal_monitor
+from .monitor import internal_monitor, monitor_status
 from .opa import OPAClient, PolicyEngineUnavailable
 from .registry_retrieval import RegistryRetrievalAdapter
 from .schemas import (
@@ -168,6 +170,7 @@ def create_app(
         try:
             store.open()
             store.ping()
+            check_identity_dependencies()
             # Cross-tenant stale-execution recovery is administrator-only.
             with internal_monitor(store):
                 yield
@@ -192,31 +195,105 @@ def create_app(
     app.add_middleware(RequestBoundaryMiddleware)
     app.include_router(create_demo_console_router(settings.demo_console_enabled))
     app.include_router(
-        create_governance_console_router(issuer=settings.jwt_issuer, audience=settings.jwt_audience)
+        create_governance_console_router(
+            issuer=settings.jwt_issuer, audience=settings.jwt_audience,
+            require_dpop=settings.require_dpop,
+        )
     )
     bearer = HTTPBearer(auto_error=False)
 
     app.add_middleware(RequestObservabilityMiddleware)
 
+    def check_identity_dependencies() -> None:
+        if settings.dpop_public_origin or settings.shared_revocation_enabled:
+            store.identity_controls_ready(
+                dpop_enabled=bool(settings.dpop_public_origin),
+                revocation_enabled=settings.shared_revocation_enabled,
+            )
+
+    def require_current_token(principal: Principal) -> None:
+        # A token accepted before a long effect must not authorize disclosure
+        # after expiry, even when the optional shared cutoff is disabled.
+        if principal.expires_at is not None and (
+            type(principal.expires_at) is not int
+            or time() >= principal.expires_at
+        ):
+            raise HTTPException(status_code=401, detail={"code": "access_token_expired"})
+        if not settings.shared_revocation_enabled:
+            return
+        if type(principal.issued_at) is not int:
+            raise HTTPException(status_code=401, detail={"code": "invalid_access_token"})
+        try:
+            active = store.token_is_active(
+                principal.tenant_id, principal.subject, principal.issued_at
+            )
+        except Exception as exc:
+            raise HTTPException(
+                status_code=503, detail={"code": "identity_control_unavailable"}
+            ) from exc
+        if active is not True:
+            raise HTTPException(status_code=401, detail={"code": "access_token_revoked"})
+
+    dpop_validator = DPoPValidator()
+
     def current_principal(
+        request: Request,
         credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
     ) -> Principal:
-        if credentials is None or credentials.scheme.lower() != "bearer":
+        scheme, separator, token = (request.headers.get("authorization") or "").partition(" ")
+        scheme = scheme.lower()
+        proof = request.headers.get("dpop")
+        if (
+            not separator or not token or any(ch.isspace() or ch == chr(0) for ch in token)
+            or scheme not in {"bearer", "dpop"}
+            or (settings.require_dpop and scheme != "dpop")
+            or (scheme == "bearer" and proof is not None)
+        ):
             raise HTTPException(
                 status_code=401,
-                detail={"code": "bearer_token_required"},
-                headers={"WWW-Authenticate": "Bearer"},
+                detail={"code": "dpop_token_required" if settings.require_dpop else "bearer_token_required"},
+                headers={"WWW-Authenticate": "DPoP" if settings.require_dpop else "Bearer"},
             )
         try:
-            return authenticator.authenticate(credentials.credentials)
-        except AuthenticationError as exc:
+            if scheme == "dpop":
+                if not settings.dpop_public_origin or not proof:
+                    raise AuthenticationError("dpop_not_configured_or_missing_proof")
+                principal = authenticator.authenticate(token, dpop=True)
+                raw_path = request.scope.get("raw_path")
+                if not isinstance(raw_path, bytes) or not raw_path.startswith(b"/"):
+                    raise AuthenticationError("dpop_target_unavailable")
+                try:
+                    target = settings.dpop_public_origin + raw_path.decode("ascii")
+                except UnicodeDecodeError as exc:
+                    raise AuthenticationError("invalid_dpop_target") from exc
+                if "?" in target or "#" in target or request.scope.get("root_path"):
+                    raise AuthenticationError("invalid_dpop_target")
+                # Never derive htu from Host, Forwarded or X-Forwarded-*.
+                dpop_validator.verify_bound_proof(
+                    proof, request.method, target,
+                    access_token=token, expected_jkt=principal.confirmation_jkt or "",
+                    consume_replay=lambda jkt, jti, expiry: store.consume_dpop_proof(
+                        principal.tenant_id, principal.subject, jkt, jti, expiry,
+                    ),
+                )
+            else:
+                if credentials is None:
+                    raise AuthenticationError("invalid_bearer_token")
+                principal = authenticator.authenticate(token)
+        except (AuthenticationError, DPoPVerificationError) as exc:
+            if str(exc) == "dpop_replay_store_unavailable":
+                raise HTTPException(
+                    status_code=503, detail={"code": "identity_control_unavailable"}
+                ) from exc
             raise HTTPException(
                 status_code=401,
                 detail={"code": str(exc)},
-                headers={"WWW-Authenticate": "Bearer"},
+                headers={"WWW-Authenticate": "DPoP" if scheme == "dpop" else "Bearer"},
             ) from exc
         except IdentityProviderUnavailable as exc:
             raise HTTPException(status_code=503, detail={"code": str(exc)}) from exc
+        require_current_token(principal)
+        return principal
 
     def request_id(request: Request) -> str:
         return request.state.request_id
@@ -399,6 +476,17 @@ def create_app(
             raise HTTPException(status_code=403, detail={"code": "workload_output_withheld"})
 
         try:
+            require_current_token(principal)
+        except HTTPException as exc:
+            if exc.status_code == 401:
+                withhold(
+                    "output_access_token_expired"
+                    if exc.detail == {"code": "access_token_expired"}
+                    else "output_access_token_revoked"
+                )
+            raise
+
+        try:
             latest = context_provider.build(
                 principal, operation.action, operation.resource_id, operation.arguments
             )
@@ -457,9 +545,20 @@ def create_app(
         # that actually governed disclosure, rather than the dispatch policy.
         if latest.get("enterprise_policy") is not None:
             context["enterprise_policy"] = latest["enterprise_policy"]
-        return inspect_policy_payload(
+        output = inspect_policy_payload(
             latest, operation, principal, rid, channel="output", value=value
         )
+        try:
+            require_current_token(principal)
+        except HTTPException as exc:
+            if exc.status_code == 401:
+                withhold(
+                    "output_access_token_expired"
+                    if exc.detail == {"code": "access_token_expired"}
+                    else "output_access_token_revoked"
+                )
+            raise
+        return output
 
     @app.get("/healthz")
     def healthz() -> dict[str, str]:
@@ -469,6 +568,7 @@ def create_app(
     def readyz() -> dict[str, str]:
         try:
             store.ping()
+            check_identity_dependencies()
             opa.health()
         except Exception as exc:
             logger.warning("readiness check failed")
@@ -1116,6 +1216,18 @@ def create_app(
             raise HTTPException(
                 status_code=503, detail={"code": "governance_snapshot_unavailable"}
             ) from exc
+        require_current_token(principal)
+        # Configuration is not external assurance; the heartbeat proves only
+        # this tenant's last committed internal detector evaluation.
+        snapshot["runtime_controls"] = {
+            "application_registry_enabled": settings.enforce_ai_application_registry,
+            "enterprise_policy_enabled": settings.enforce_enterprise_policy,
+            "shared_revocation_enabled": settings.shared_revocation_enabled,
+            "sender_binding_required": settings.require_dpop,
+            "monitor": monitor_status(principal.tenant_id, snapshot.pop("monitor_receipt", None)),
+            "recovery_evidence": "not_verified_by_gateway",
+            "external_upstream_evidence": "not_verified_by_gateway",
+        }
         return jsonable_encoder(_with_evidence_counts(snapshot, principal.tenant_id))
 
     @app.get("/v1/governance/report")
@@ -1175,6 +1287,9 @@ def create_app(
             raise HTTPException(
                 status_code=503, detail={"code": "governance_snapshot_unavailable"}
             ) from exc
+
+        require_current_token(principal)
+        snapshot.pop("monitor_receipt", None)
 
         # The event list is limited and concurrent exports can move its window.
         # Bind this response to its own decision, independently of the visible rows.
@@ -1977,6 +2092,7 @@ def create_app(
             )
             raise HTTPException(status_code=403, detail={"code": "authorization_denied"})
 
+        require_current_token(principal)
         try:
             permit = store.issue_permit(
                 tenant_id=principal.tenant_id,
@@ -2233,6 +2349,7 @@ def create_app(
             logger.exception("ambiguous adapter configuration")
             raise HTTPException(status_code=503, detail={"code": "adapter_configuration_error"}) from exc
 
+        require_current_token(principal)
         try:
             claim = store.claim_execution(
                 permit_id=permit_id, tenant_id=principal.tenant_id, principal_id=principal.subject,
@@ -2240,11 +2357,23 @@ def create_app(
                 arguments_digest=argument_hash, context_digest=context_hash,
                 policy_revision=decision.policy_revision, idempotency_key=idempotency_key,
                 context=context, request_id=rid,
+                replay_execution_id=operation.replay_execution_id,
             )
         except Exception as exc:
             logger.exception("atomic execution claim failed")
             raise HTTPException(status_code=503, detail={"code": "execution_store_unavailable"}) from exc
 
+        if operation.replay_execution_id is not None and (
+            claim.disposition == "claimed"
+            or (
+                claim.disposition in {"replayed_success", "in_progress", "failed", "outcome_unknown"}
+                and str(operation.replay_execution_id) != str(claim.execution_id)
+            )
+        ):
+            # Defense in depth: even a misbehaving store cannot cause the
+            # adapter to dispatch a replay-only request or release another result.
+            logger.error("replay_only_claim_contract_violation")
+            raise HTTPException(status_code=503, detail={"code": "replay_only_claim_invalid"})
         if claim.disposition == "replayed_success":
             if isinstance(adapter, RegistryRetrievalAdapter):
                 raise HTTPException(status_code=409, detail={"code": "fresh_document_read_required"})
@@ -2327,6 +2456,25 @@ def create_app(
             arguments=effect_arguments,
             context=effect_context,
         )
+        # Check again just before external dispatch. A revoked or unavailable
+        # identity control must not leave an issued claim eligible for retry.
+        try:
+            require_current_token(principal)
+        except HTTPException:
+            try:
+                store.finish_execution(
+                    execution_id=claim.execution_id, tenant_id=principal.tenant_id,
+                    principal_id=principal.subject, outcome="failed", result=None,
+                    error_code="identity_control_denied_before_dispatch", request_id=rid,
+                )
+            except Exception:  # noqa: BLE001 - any finalization failure must prevent dispatch/retry.
+                logger.error("undispatched claim finalization failed")
+                return JSONResponse(status_code=202, content={
+                    "execution_id": claim.execution_id, "status": "unknown",
+                    "code": "execution_finalization_pending", "retry_safe": False,
+                })
+            raise
+
         try:
             result = adapter.execute(effect_request)
         except EffectRejected as exc:
@@ -2482,6 +2630,9 @@ def create_app(
                     "retry_safe": False,
                 },
             )
+        # Finalization may have taken time. Do not release a stored result to
+        # a token revoked while the execution receipt was being committed.
+        require_current_token(principal)
         return {
             "execution_id": claim.execution_id,
             "status": "succeeded",
