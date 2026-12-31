@@ -1975,6 +1975,36 @@ def _regular_restore_input(path: Path) -> bool:
     return stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size > 0
 
 
+def _validate_source_fingerprint(value: dict) -> None:
+    """Reject inconsistent v2 evidence before creating a temporary database."""
+    error = "invalid backup source data fingerprint"
+    digest = value.get("sha256")
+    relations = value.get("relations")
+    if (
+        value.get("algorithm") != "sha256-paca-postgres-logical-dataset-v1"
+        or not isinstance(digest, str)
+        or not re.fullmatch(r"[0-9a-f]{64}", digest)
+        or not isinstance(relations, list)
+        or not all(isinstance(item, dict) for item in relations)
+    ):
+        raise RuntimeError(error)
+    for field in ("relation_count", "row_count", "sequence_count", "large_object_count"):
+        if type(value.get(field)) is not int or value[field] < 0:
+            raise RuntimeError(error)
+    seen = set()
+    total = 0
+    for relation in relations:
+        key = (relation.get("schema"), relation.get("name"))
+        rows = relation.get("row_count")
+        if (not all(isinstance(part, str) and part for part in key)
+                or key in seen or type(rows) is not int or rows < 0):
+            raise RuntimeError(error)
+        seen.add(key)
+        total += rows
+    if value["relation_count"] != len(seen) or value["row_count"] != total:
+        raise RuntimeError(error)
+
+
 def validate_restore_manifest(bundle_dir: Path, manifest: dict) -> list[dict]:
     """Reject incomplete or ambiguous restore instructions before starting PostgreSQL."""
     if not isinstance(manifest, dict):
@@ -2025,6 +2055,9 @@ def validate_restore_manifest(bundle_dir: Path, manifest: dict) -> list[dict]:
             raise RuntimeError("version 2 backup is missing its source data fingerprint")
         seen_names.add(name)
         seen_archives.add(archive_name)
+    if manifest_format == "paca-postgresql-prototype-backup-v2":
+        for entry in databases:
+            _validate_source_fingerprint(entry["data_fingerprint"])
     return databases
 
 

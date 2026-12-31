@@ -2270,3 +2270,31 @@ def test_restore_preflight_rejects_linked_inputs(tmp_path, linked, kind):
     with pytest.raises(RuntimeError, match="missing or empty"):
         backup.validate_restore_manifest(root, manifest)
     assert outside.read_bytes() == b"synthetic"
+
+
+@pytest.mark.parametrize("change", [
+    {"algorithm": "unknown"}, {"sha256": "g" * 64}, {"sha256": None},
+    {"row_count": True}, {"sequence_count": -1}, {"large_object_count": 0.0},
+    {"row_count": 0}, {"relation_count": 2}, {"relations": [None]},
+    {"relations": [{"schema": "public", "name": "items", "row_count": True}]},
+    {"relations": [{"schema": "public", "name": "items", "row_count": 1}] * 2,
+     "row_count": 2, "relation_count": 2},
+])
+def test_v2_preflight_rejects_inconsistent_fingerprint_before_start(tmp_path, monkeypatch, change):
+    (tmp_path / "globals.sql").write_bytes(b"roles")
+    (tmp_path / "db.dump").write_bytes(b"archive")
+    fingerprint = {
+        "algorithm": "sha256-paca-postgres-logical-dataset-v1",
+        "sha256": "a" * 64, "row_count": 1, "relation_count": 1,
+        "sequence_count": 0, "large_object_count": 0,
+        "relations": [{"schema": "public", "name": "items", "kind": "r", "row_count": 1}],
+        "scope": "synthetic",
+    }
+    entry = {"name": "db", "archive": "db.dump", "user_object_count": 1,
+             "data_fingerprint": fingerprint}
+    manifest = {"format": "paca-postgresql-prototype-backup-v2", "databases": [entry]}
+    assert backup.validate_restore_manifest(tmp_path, manifest) == [entry]
+    fingerprint.update(change)
+    monkeypatch.setattr(backup.tempfile, "mkdtemp", lambda **kw: pytest.fail("restore started"))
+    with pytest.raises(RuntimeError, match="invalid backup source data fingerprint"):
+        backup.restore_test(tmp_path, manifest)
