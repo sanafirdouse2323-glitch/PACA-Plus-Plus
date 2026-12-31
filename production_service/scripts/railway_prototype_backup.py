@@ -1985,6 +1985,7 @@ def _validate_source_fingerprint(value: dict) -> None:
         or not isinstance(digest, str)
         or not re.fullmatch(r"[0-9a-f]{64}", digest)
         or not isinstance(relations, list)
+        or not all(isinstance(item, dict) for item in relations)
     ):
         raise RuntimeError(error)
     for field in ("relation_count", "row_count", "sequence_count", "large_object_count"):
@@ -1993,8 +1994,6 @@ def _validate_source_fingerprint(value: dict) -> None:
     seen = set()
     total = 0
     for relation in relations:
-        if not isinstance(relation, dict):
-            raise RuntimeError(error)
         key = (relation.get("schema"), relation.get("name"))
         rows = relation.get("row_count")
         if (not all(isinstance(part, str) and part for part in key)
