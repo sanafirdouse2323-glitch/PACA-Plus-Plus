@@ -27,7 +27,9 @@ def backup_event():
         "evidence_encrypted_sha256": "c" * 64,
         "database_count": 2,
         "databases": [
-            {"name": name, "user_object_count": 1} for name in sorted(ops.DATABASES)
+            {"name": name, "user_object_count": 1, "row_count": 1,
+             "data_fingerprint_sha256": "d" * 64}
+            for name in sorted(ops.DATABASES)
         ],
         "downloaded_and_decrypted": True,
         "restore_test": {
@@ -299,3 +301,22 @@ def test_preflight_children_with_synthetic_operator_inventory():
             except runner.MigrationError:
                 continue
             raise AssertionError("unexpected audit input accepted")
+
+
+def test_restore_evidence_is_bound_to_source_by_database_name():
+    event = backup_event()
+    sources = event["databases"]
+    restored = event["restore_test"]["restored_databases"]
+    sources[0]["data_fingerprint_sha256"] = restored[0]["data_fingerprint_sha256"] = "e" * 64
+    sources.reverse()
+    assert ops.verified_backup_time(event) is not None
+    restored[0]["data_fingerprint_sha256"], restored[1]["data_fingerprint_sha256"] = (
+        restored[1]["data_fingerprint_sha256"], restored[0]["data_fingerprint_sha256"]
+    )
+    assert ops.verified_backup_time(event) is None
+    for field, bad in (("row_count", True), ("row_count", 2), ("data_fingerprint_sha256", "f" * 64)):
+        event = backup_event()
+        event["databases"][0][field] = bad
+        assert ops.verified_backup_time(event) is None
+        del event["databases"][0][field]
+        assert ops.verified_backup_time(event) is None
