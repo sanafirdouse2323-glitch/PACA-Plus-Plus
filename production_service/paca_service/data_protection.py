@@ -71,9 +71,26 @@ _CREDENTIAL_FORMATS = (
         r"[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_-])"
     ),
 )
-_PRIVATE_KEY = re.compile(
-    r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]{1,65536}?-----END [A-Z ]*PRIVATE KEY-----"
+_PRIVATE_KEY_MARKER = re.compile(
+    r"-----(BEGIN|END) ((?:[A-Z0-9]+(?:-[A-Z0-9]+)* )*PRIVATE KEY)-----"
 )
+
+
+def _private_key_spans(text: str):
+    """Scan once. An ambiguous or unfinished block protects the remaining text."""
+    opening = None
+    for marker in _PRIVATE_KEY_MARKER.finditer(text):
+        if opening is None:
+            if marker[1] == "BEGIN":
+                opening = marker
+        elif marker[1] == "BEGIN" or marker[2] != opening[2]:
+            break
+        else:
+            yield opening.start(), marker.end()
+            opening = None
+    if opening is not None:
+        yield opening.start(), len(text)
+
 
 _MAX_DEPTH = 16
 _MAX_NODES = 10_000
@@ -383,8 +400,8 @@ def _matches(text: str) -> list[_Match]:
         span_start, span_end = original_span(match.start(), match.end())
         found.append(_Match(span_start, span_end, "cloud_key", span_start, span_end))
 
-    for match in _PRIVATE_KEY.finditer(detection_text):
-        span_start, span_end = original_span(match.start(), match.end())
+    for start, end in _private_key_spans(detection_text):
+        span_start, span_end = original_span(start, end)
         found.append(_Match(span_start, span_end, "private_key", span_start, span_end))
 
     for match in _EMAIL.finditer(detection_text):
