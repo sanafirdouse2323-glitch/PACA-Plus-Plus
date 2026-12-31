@@ -1,0 +1,30 @@
+name: PACA isolated database rollback
+on:
+  push:
+    branches: ['security/paca-292-rehearsal-*']
+permissions:
+  contents: read
+jobs:
+  postgres18:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: node --test production_service/auth0/*.test.js
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: eb9ed20e1740f84cfd0d76576c3ce2ec79d14db2
+          path: before
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 7ed93b75b353a705a271ae05491f8cc63cef70cb
+          path: after
+          persist-credentials: false
+      - name: Verify both pinned revisions and restore after upgrade
+        run: |
+          test "$(git -C before rev-parse HEAD)" = eb9ed20e1740f84cfd0d76576c3ce2ec79d14db2
+          test "$(git -C after rev-parse HEAD)" = 7ed93b75b353a705a271ae05491f8cc63cef70cb
+          bash scripts/rehearse_database_restore.sh before after
