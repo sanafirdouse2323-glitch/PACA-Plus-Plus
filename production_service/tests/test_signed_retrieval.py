@@ -206,3 +206,34 @@ class RetrievalTests(unittest.TestCase):
             doc.symlink_to(target)
             with self.assertRaises(ValueError):
                 validate_document_root(root)
+
+    def test_offline_release_measurements(self):
+        """Use pytest -s to collect aggregate timings. No network or real records."""
+        from time import perf_counter_ns
+
+        # Warm the signed inventory cache outside the measured region.
+        release_document(self.raw, **self.args)
+        report = {}
+        for case, tenant, allowed in (
+            ("redacted", "a", True),
+            ("revoked", "a", False),
+            ("other_tenant", "b", True),
+        ):
+            args = self.args | {"tenant": tenant, "authorize": lambda *_: allowed}
+            samples = []
+            for _ in range(100):
+                start = perf_counter_ns()
+                try:
+                    result = release_document(self.raw, **args)
+                except PermissionError:
+                    elapsed = perf_counter_ns() - start
+                    self.assertNotEqual(case, "redacted")
+                else:
+                    elapsed = perf_counter_ns() - start
+                    self.assertEqual(case, "redacted")
+                    self.assertEqual(result["text"], "Contact [REDACTED:EMAIL]")
+                samples.append(elapsed)
+            samples.sort()
+            report[case] = {"samples": len(samples), "p50_ns": samples[49],
+                            "p95_ns": samples[94], "p99_ns": samples[98]}
+        print(json.dumps({"offline_signed_retrieval": report}, sort_keys=True))
