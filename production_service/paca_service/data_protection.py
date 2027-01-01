@@ -670,6 +670,8 @@ def inspect_and_transform(
     redacted value must replace the original payload passed to the adapter or
     returned to the client.
     """
+    if not isinstance(channel, str) or channel not in ("input", "output"):
+        raise DataProtectionError("data_protection_channel_invalid")
     definition = validate_policy_definition(policy_definition)
     if not isinstance(action, str) or not _ACTION_RE.fullmatch(action):
         raise DataProtectionError("data_protection_action_invalid")
@@ -714,3 +716,4 @@ def inspect_and_transform(
         reason="sensitive_data_redacted" if changed else "no_blocking_data_detected",
         changed_values=changed,
     )
+

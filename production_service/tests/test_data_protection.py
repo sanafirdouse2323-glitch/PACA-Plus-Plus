@@ -649,3 +649,24 @@ def test_distinct_private_keys_preserve_intervening_text_and_public_keys():
         definition, key + public + key, channel="output", action="file.read"
     )
     assert result.value == "[REDACTED:PRIVATE_KEY]" + public + "[REDACTED:PRIVATE_KEY]"
+
+
+@pytest.mark.parametrize("channel", ["INPUT", "", "unknown", None, 1, [], {}])
+def test_invalid_data_protection_channel_fails_closed(channel):
+    configured = policy(email="allow")
+    configured["data_protection"][0]["input_action"] = "block"
+    with pytest.raises(DataProtectionError, match="^data_protection_channel_invalid$"):
+        inspect_and_transform(
+            configured, {"body": "user@example.test"}, channel=channel, action="file.read"
+        )
+
+
+def test_asymmetric_data_protection_channels_remain_distinct():
+    configured = policy(email="allow")
+    configured["data_protection"][0]["input_action"] = "block"
+    payload = {"body": "user@example.test"}
+    assert inspect_and_transform(configured, payload, channel="input", action="file.read").blocked
+    result = inspect_and_transform(configured, payload, channel="output", action="file.read")
+    assert result.outcome == "allow"
+    assert result.value == payload
+
