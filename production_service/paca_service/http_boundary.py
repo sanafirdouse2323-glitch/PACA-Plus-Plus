@@ -30,12 +30,18 @@ class _RequestBodyTooLarge(Exception):
     pass
 
 
+class _RequestBodyLengthMismatch(Exception):
+    pass
+
+
 class RequestBoundaryMiddleware:
     """Reject duplicate security/framing headers and cap bytes read from each request.
 
     The check runs before FastAPI's authentication and body parsing so different
     layers cannot select different Authorization/Idempotency-Key values. The
     receive wrapper also covers chunked requests without Content-Length.
+    Length checks apply only to consumed chunks. They do not buffer streams
+    or undo effects performed before the application finishes reading.
     """
 
     def __init__(self, app: ASGIApp, max_body_bytes: int = MAX_REQUEST_BYTES) -> None:
@@ -110,6 +116,11 @@ class RequestBoundaryMiddleware:
                 received += len(message.get("body", b""))
                 if received > request_limit:
                     raise _RequestBodyTooLarge
+                if expected_length is not None and (
+                    received > expected_length
+                    or (not message.get("more_body", False) and received != expected_length)
+                ):
+                    raise _RequestBodyLengthMismatch
             return message
 
         async def tracking_send(message: Message) -> None:
@@ -120,6 +131,13 @@ class RequestBoundaryMiddleware:
 
         try:
             await self.app(scope, limited_receive, tracking_send)
+        except _RequestBodyLengthMismatch:
+            if response_started:
+                raise
+            await JSONResponse(
+                status_code=400,
+                content={"detail": {"code": "request_body_length_mismatch"}},
+            )(scope, receive, send)
         except _RequestBodyTooLarge:
             # FastAPI parses JSON bodies before calling route handlers, so no
             # response should have started. Avoid attempting a second response
