@@ -709,3 +709,39 @@ def test_verified_dpop_binding_is_not_equivalent_to_bearer(rsa_keys):
         auth.authenticate(signed_token(private), dpop=True)
     with pytest.raises(AuthenticationError):
         auth.authenticate(signed_token(private, cnf={"jkt": "a" * 43, "other": "x"}), dpop=True)
+
+
+@pytest.mark.parametrize(
+    "claims",
+    [
+        {"scope": "file:read\ttool:invoke"},
+        {"scope": "file:read\ntool:invoke"},
+        {"scope": "file:read\u00a0tool:invoke", "permissions": ["tool:invoke"]},
+        {"scope": " file:read"},
+        {"scope": "file:read "},
+        {"scope": "file:read  tool:invoke"},
+        {"scope": 'file:"read"'},
+        {"scope": "file:\\read"},
+        {"scope": ["file:read"], "scopes": ["file:read"]},
+        {"scopes": "file:read\ttool:invoke"},
+        {"permissions": None},
+        {"https://claims.example.org/permissions": None},
+    ],
+)
+def test_reject_malformed_scope_or_explicit_null_permissions(rsa_keys, claims):
+    private, public = rsa_keys
+    auth = JWTAuthenticator(
+        ISSUER, AUDIENCE, "https://identity.example.org/jwks",
+        claim_namespace="https://claims.example.org", jwks_client=FakeJWKS(public),
+    )
+    with pytest.raises(AuthenticationError, match="^invalid_(scope|permissions)_claim$"):
+        auth.authenticate(signed_token(private, **claims))
+
+
+def test_scope_tokens_preserve_case_and_deduplicate(rsa_keys):
+    private, public = rsa_keys
+    auth = JWTAuthenticator(
+        ISSUER, AUDIENCE, "https://identity.example.org/jwks", jwks_client=FakeJWKS(public),
+    )
+    token = signed_token(private, scope="read Read read", permissions=["read", "Read"])
+    assert auth.authenticate(token).scopes == ("Read", "read")
