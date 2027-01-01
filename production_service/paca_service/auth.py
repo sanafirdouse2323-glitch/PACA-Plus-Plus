@@ -14,6 +14,21 @@ class AuthenticationError(ValueError):
     """A presented bearer token is invalid or does not meet this service's claim contract."""
 
 
+# RFC 6749 section 3.3 permits ASCII space between scope tokens.
+_SCOPE_TOKEN = re.compile(r"[\x21\x23-\x5b\x5d-\x7e]+")
+
+
+def _parse_scope(value: Any) -> tuple[str, ...]:
+    if not isinstance(value, str):
+        raise AuthenticationError("invalid_scope_claim")
+    if not value:
+        return ()
+    tokens = value.split(" ")
+    if not all(_SCOPE_TOKEN.fullmatch(token) for token in tokens):
+        raise AuthenticationError("invalid_scope_claim")
+    return tuple(sorted(set(tokens)))
+
+
 class IdentityProviderUnavailable(RuntimeError):
     """The configured JWKS endpoint could not be reached to verify a token."""
 
@@ -200,20 +215,19 @@ class JWTAuthenticator:
             or (actor_claim is not None and actor_claim in claims)
         ):
             raise AuthenticationError("delegated_access_token_unsupported")
+        delegated = _parse_scope(claims.get("scope", ""))
         raw_scopes = self._claim(claims, "scopes")
         if raw_scopes is None:
-            raw_scopes = claims.get("scope", "")
-        if isinstance(raw_scopes, str):
-            scopes = tuple(sorted(set(raw_scopes.split())))
+            scopes = delegated
+        elif isinstance(raw_scopes, str):
+            scopes = _parse_scope(raw_scopes)
         else:
             scopes = self._string_list(raw_scopes, "scopes")
-        permissions = self._claim(claims, "permissions")
-        if permissions is not None:
+        missing = object()
+        permissions = self._claim(claims, "permissions", missing)
+        if permissions is not missing:
             assigned = self._string_list(permissions, "permissions")
-            delegated = claims.get("scope", "")
-            if not isinstance(delegated, str):
-                raise AuthenticationError("invalid_scope_claim")
-            scopes = tuple(sorted(set(scopes).intersection(assigned, delegated.split())))
+            scopes = tuple(sorted(set(scopes).intersection(assigned, delegated)))
         return Principal(
             subject=subject,
             tenant_id=tenant_id,
