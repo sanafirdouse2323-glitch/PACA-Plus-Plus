@@ -3,7 +3,9 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from paca_service.http_boundary import RequestBoundaryMiddleware
+import pytest
+
+from paca_service.http_boundary import RequestBoundaryMiddleware, _RequestBodyLengthMismatch
 
 MAX_TEST_BODY_BYTES = 1_048_576
 
@@ -137,3 +139,70 @@ def test_duplicate_traceparent_headers_are_rejected_before_application():
     )
     assert status == 400
     assert received == 0
+
+
+def test_rejects_short_body_before_delivering_final_chunk():
+    status, received, messages = invoke([(b"content-length", b"5")], [b"ab", b"c"])
+    assert (status, received) == (400, 2)
+    assert b"request_body_length_mismatch" in messages[-1]["body"]
+
+
+def test_rejects_excess_before_final_chunk():
+    assert invoke([(b"content-length", b"3")], [b"ab", b"cd", b"e"])[:2] == (400, 2)
+    assert invoke([(b"content-length", b"0")], [b"x"])[:2] == (400, 0)
+    assert invoke([(b"content-length", b"3")], [b"123456789"])[:2] == (413, 0)
+
+
+def test_accepts_exact_declared_length_across_chunks():
+    assert invoke([(b"content-length", b"3")], [b"ab", b"c", b""])[:2] == (200, 3)
+    assert invoke([(b"content-length", b"0")], [b""])[:2] == (200, 0)
+
+
+@pytest.mark.parametrize("read_first", [False, True])
+def test_middleware_does_not_drain_unread_or_partial_bodies(read_first):
+    messages = []
+    reads = 0
+
+    async def app(scope, receive, send):
+        if read_first:
+            assert (await receive())["body"] == b"ab"
+        await send({"type": "http.response.start", "status": 204, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+
+    async def receive():
+        nonlocal reads
+        reads += 1
+        assert reads <= int(read_first)
+        return {"type": "http.request", "body": b"ab", "more_body": True}
+
+    async def send(message):
+        messages.append(message)
+
+    scope = {"type": "http", "method": "POST", "path": "/", "headers": [(b"content-length", b"3")]}
+    asyncio.run(RequestBoundaryMiddleware(app)(scope, receive, send))
+    assert reads == int(read_first)
+    assert messages[0]["status"] == 204
+
+
+def test_streaming_mismatch_after_response_start_aborts_without_second_response():
+    messages = []
+    chunks = iter([
+        {"type": "http.request", "body": b"ab", "more_body": True},
+        {"type": "http.request", "body": b"cd", "more_body": False},
+    ])
+
+    async def app(scope, receive, send):
+        assert (await receive())["body"] == b"ab"
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await receive()
+
+    async def receive():
+        return next(chunks)
+
+    async def send(message):
+        messages.append(message)
+
+    scope = {"type": "http", "method": "POST", "path": "/", "headers": [(b"content-length", b"3")]}
+    with pytest.raises(_RequestBodyLengthMismatch):
+        asyncio.run(RequestBoundaryMiddleware(app)(scope, receive, send))
+    assert messages == [{"type": "http.response.start", "status": 200, "headers": []}]
