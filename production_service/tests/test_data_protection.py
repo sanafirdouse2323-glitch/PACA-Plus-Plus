@@ -670,3 +670,14 @@ def test_asymmetric_data_protection_channels_remain_distinct():
     assert result.outcome == "allow"
     assert result.value == payload
 
+
+@pytest.mark.parametrize("channel", ["input", "output"])
+def test_total_string_budget_counts_nested_keys_and_utf8_values(monkeypatch, channel):
+    monkeypatch.setattr("paca_service.data_protection._MAX_TOTAL_STRING_BYTES", 6)
+    options = {"channel": channel, "action": "file.read"}
+    payload = {"a": ["é", {"b": "xy"}]}
+    assert inspect_and_transform(policy(), payload, **options).value == payload
+    with pytest.raises(DataProtectionError, match="^data_protection_total_string_limit_exceeded$"):
+        inspect_and_transform(policy(), {"a": ["é", {"b": "xyz"}]}, **options)
+    # A failed inspection must not consume the next request's budget.
+    assert inspect_and_transform(policy(), payload, **options).value == payload
