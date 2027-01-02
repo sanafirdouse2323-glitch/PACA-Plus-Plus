@@ -1,12 +1,22 @@
 # PACA++ enterprise assurance review
 
-Scope is sanafirdouse2323-glitch/PACA-Plus-Plus at 35502ecf25a4c271c94def4c67e12c7652d08beb. Observations on 18 December 2026 IST refer to paca-plus-plus-prototype production. The four application services were previously pinned to ff45b71b. Check the release again before relying on the results. No live approval or independent certification is recorded here.
+The historical deployment observations cover sanafirdouse2323-glitch/PACA-Plus-Plus at 35502ecf25a4c271c94def4c67e12c7652d08beb. Observations on 18 December 2026 IST refer to paca-plus-plus-prototype production. The four application services were previously pinned to ff45b71b. Check the release again before relying on the results. No live approval or independent certification is recorded here.
 
-## Reading the register
+## Reading the current register
 
-[OWASP review](OWASP_REVIEW.csv) indexes 191 AISVS 1.0 and 345 ASVS 5.0.0 requirements. Level 2 screening includes levels 1 and 2, totaling 146 AISVS and 253 ASVS rows. Higher levels remain visible for elevated risk. Review boundaries are routing suggestions. Optional features need a documented scope decision. No row is waived automatically.
+The [OWASP review](OWASP_REVIEW.csv) follows the [AISVS 1.01 update](AISVS_1.01_CROSSWALK_CHANGELOG.md). The table separates application requirements from AI-assisted development controls. Level 2 screening includes levels 1 and 2.
 
-The source column points to the tagged OWASP source. For ASVS use the requirement ID to locate the row in the CSV if GitHub renders it as a table. Section headings and IDs are attributed to [OWASP AISVS](https://github.com/OWASP/AISVS/releases/tag/v1.0) and [OWASP ASVS](https://github.com/OWASP/ASVS/releases/tag/v5.0.0). Respect the licenses of the linked releases.
+| Register section | Active rows | Level 2 screening | Partial evidence across all levels | Scope review across all levels |
+|---|---:|---:|---:|---:|
+| AISVS 1.01 chapters | 213 | 167 | 8 | 205 |
+| AISVS 1.01 Appendix C | 69 | 53 | 0 | 69 |
+| ASVS 5.0.0 | 345 | 253 | 11 | 334 |
+
+The CSV also retains retired requirement C10.2.6 for traceability. The table excludes it. Run `python scripts/check_owasp_review.py` from the repository root to validate the register against the pinned source manifest. Recalculate the table whenever the register changes.
+
+Higher levels remain visible for elevated risk. Review boundaries are routing suggestions. Optional features need a documented scope decision. No row is waived automatically.
+
+The source column points to the tagged OWASP source. For ASVS use the requirement ID to locate the row in the CSV if GitHub renders it as a table. Section headings and IDs are attributed to [OWASP AISVS](https://github.com/OWASP/AISVS/releases/tag/v1.01) and [OWASP ASVS](https://github.com/OWASP/ASVS/releases/tag/v5.0.0). Respect the licenses of the linked releases.
 
 Partial evidence identifies a test relevant to one aspect of a requirement. Scope review means applicability and implementation remain unassessed. Neither value earns a pass. Record the exact requirement text version, applicable deployment, accountable owner, rationale, test fixture, observed result, CI run or protected evidence locator, remaining risk and independent decision before closing a row. Track adverse findings through retest. Retain independent review separately from implementation status.
 
