@@ -1756,6 +1756,20 @@ def _run_oidc_authorization_and_execution_flow(
                             "resolution_summary": "Workload suspended and outstanding permit reuse denied.",
                             "rationale": "Responder reviewed the denial evidence and confirmed containment.",
                         }
+                        for credential in (token, other_tenant_token):
+                            denied_update = enterprise_client.patch(
+                                incident_path, headers={"Authorization": f"Bearer {credential}"},
+                                json=update,
+                            )
+                            assert denied_update.status_code == 403
+                            assert incident_id not in denied_update.text
+                            assert workload_alerts[0]["alert_id"] not in denied_update.text
+                        stale = enterprise_client.patch(
+                            incident_path, headers=reviewer_headers,
+                            json={**update, "expected_version": version - 1},
+                        )
+                        assert stale.status_code == 409
+                        assert stale.json()["detail"]["code"] == "incident_version_conflict"
                         result = enterprise_client.patch(
                             incident_path, headers=reviewer_headers, json=update,
                         )

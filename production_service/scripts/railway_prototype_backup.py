@@ -1378,6 +1378,46 @@ def safe_extract_archive(bundle: tarfile.TarFile, destination: Path) -> None:
 
 
 
+def _check_restore_receipt(manifest: dict, receipt: dict) -> bool:
+    """Bind every restored database to the authenticated manifest before reporting."""
+    error = "restored database inventory differs from backup manifest"
+    rows = receipt.get("restored_databases")
+    sources = {entry["name"]: entry for entry in manifest["databases"]}
+    if (receipt.get("globals_export_present") is not True or not sources
+            or len(sources) != len(manifest["databases"])
+            or not isinstance(rows, list) or len(rows) != len(sources)):
+        raise RuntimeError(error)
+    full = manifest["format"] == "paca-postgresql-prototype-backup-v2"
+    for row in rows:
+        name = row.get("database") if isinstance(row, dict) else None
+        if not isinstance(name, str) or name not in sources:
+            raise RuntimeError(error)
+        source = sources.pop(name)
+        if (type(row.get("user_objects")) is not int
+                or row["user_objects"] != source["user_object_count"]
+                or row.get("data_integrity_verified") is not full):
+            raise RuntimeError(error)
+        if full:
+            fingerprint = source["data_fingerprint"]
+            if (row.get("verification_level") != "snapshot_consistent_logical_data"
+                    or type(row.get("row_count")) is not int
+                    or row["row_count"] != fingerprint["row_count"]
+                    or row.get("data_fingerprint_sha256") != fingerprint["sha256"]):
+                raise RuntimeError(error)
+        elif row.get("verification_level") != "object_inventory_only":
+            raise RuntimeError(error)
+    return full
+
+
+def rehearse_orphan_restore(
+    s3, bucket: str, key: bytes, object_key: str, namespace: str | None = None,
+) -> dict:
+    """Read-only storage rehearsal. Use an isolated runner with list/get access only."""
+    return _reconcile_orphan_backup(
+        s3, bucket, key, object_key, namespace, lambda _stage: None, read_only=True,
+    )
+
+
 def reconcile_orphan_backup(
     s3, bucket: str, key: bytes, object_key: str, namespace: str | None = None
 ) -> dict:
@@ -1403,7 +1443,7 @@ def reconcile_orphan_backup(
 
 def _reconcile_orphan_backup(
     s3, bucket: str, key: bytes, object_key: str, namespace: str | None,
-    advance: Callable[[str], None],
+    advance: Callable[[str], None], *, read_only: bool = False,
 ) -> dict:
     """Create an authenticated sidecar for one retained backup that lacks evidence.
 
@@ -1471,13 +1511,17 @@ def _reconcile_orphan_backup(
         restore_result = restore_test(restore_dir, manifest)
 
     advance("restore_result_validation")
-    restored_databases = restore_result.get("restored_databases", [])
-    full_integrity = bool(restored_databases) and all(
-        database.get("data_integrity_verified") is True
-        for database in restored_databases
-    )
-    if len(restored_databases) != len(databases):
-        raise RuntimeError("orphan backup restore did not verify every manifest database")
+    full_integrity = _check_restore_receipt(manifest, restore_result)
+    if read_only:
+        return {
+            "event": "PACA_ARCHIVE_REHEARSAL",
+            "encrypted_sha256": encrypted_sha,
+            "database_count": len(databases),
+            "data_integrity_verified": full_integrity,
+            "verification_level": (
+                "snapshot_consistent_logical_data" if full_integrity else "object_inventory_only"
+            ),
+        }
     evidence_event = (
         "PACA_PROTOTYPE_BACKUP_RESTORE_PASS"
         if full_integrity
@@ -1652,6 +1696,7 @@ def audit_stored_backups(s3, bucket: str, key: bytes, namespace: str | None = No
             if (len(set(expected)) != len(expected) or len(restored) != len(expected)
                     or set(restored) != set(expected)):
                 raise RuntimeError("restored database inventory differs from backup manifest")
+            _check_restore_receipt(manifest, restore_result)
             audited.append({
                 "object_key": backup_key,
                 "evidence_key": evidence_key,
@@ -2358,6 +2403,7 @@ def main() -> None:
             safe_extract_archive(bundle, restore_dir)
         verified_manifest = json.loads((restore_dir / "manifest.json").read_text(encoding="utf-8"))
         restore_result = restore_test(restore_dir, verified_manifest)
+        _check_restore_receipt(verified_manifest, restore_result)
         restored_databases = restore_result.get("restored_databases", [])
         if (
             restore_result.get("globals_export_present") is not True
