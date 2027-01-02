@@ -95,6 +95,7 @@ def _private_key_spans(text: str):
 _MAX_DEPTH = 16
 _MAX_NODES = 10_000
 _MAX_STRING_BYTES = 100_000
+_MAX_TOTAL_STRING_BYTES = 1_048_576  # UTF-8 keys and values per inspection
 _MAX_FINDINGS = 500
 _FORMAT_CONTROLS = frozenset({
     "\u00ad", "\u034f", "\u061c", "\u200b", "\u200c", "\u200d",
@@ -431,9 +432,17 @@ def _transform_string(
     text: str,
     rules: dict[str, DataProtectionRule],
     channel: Channel,
+    byte_budget: list[int],
 ) -> tuple[str, list[dict[str, Any]], int, bool]:
-    if len(text.encode("utf-8")) > _MAX_STRING_BYTES:
+    if len(text) > _MAX_STRING_BYTES:
         raise DataProtectionError("data_protection_string_limit_exceeded")
+    size = len(text.encode("utf-8"))
+    if size > _MAX_STRING_BYTES:
+        raise DataProtectionError("data_protection_string_limit_exceeded")
+
+    byte_budget[0] -= size
+    if byte_budget[0] < 0:
+        raise DataProtectionError("data_protection_total_string_limit_exceeded")
 
     matches = _matches(text)
     if len(matches) > _MAX_FINDINGS:
@@ -517,6 +526,7 @@ def _walk(
     depth: int,
     budget: list[int],
     finding_budget: list[int],
+    byte_budget: list[int],
     numeric_field_detector: str | None = None,
 ) -> tuple[Any, list[dict[str, Any]], int, bool]:
     budget[0] -= 1
@@ -524,7 +534,9 @@ def _walk(
         raise DataProtectionError("data_protection_complexity_limit_exceeded")
 
     if isinstance(value, str):
-        transformed, findings, changed, blocked = _transform_string(value, rules, channel)
+        transformed, findings, changed, blocked = _transform_string(
+            value, rules, channel, byte_budget
+        )
         _consume_findings(findings, finding_budget)
         return transformed, findings, changed, blocked
 
@@ -573,6 +585,7 @@ def _walk(
                 depth=depth + 1,
                 budget=budget,
                 finding_budget=finding_budget,
+                byte_budget=byte_budget,
                 numeric_field_detector=numeric_field_detector,
             )
             result.append(transformed)
@@ -593,7 +606,7 @@ def _walk(
             # Inspect object keys as well as values. A sensitive identifier can
             # otherwise be leaked in a JSON key even when every value is clean.
             safe_key, key_findings, key_changed, key_blocked = _transform_string(
-                key, rules, channel
+                key, rules, channel, byte_budget
             )
             _consume_findings(key_findings, finding_budget)
             all_findings.extend(key_findings)
@@ -627,6 +640,7 @@ def _walk(
                     depth=depth + 1,
                     budget=budget,
                     finding_budget=finding_budget,
+                    byte_budget=byte_budget,
                 )
                 all_findings.extend(findings)
                 blocked = blocked or item_blocked
@@ -642,6 +656,7 @@ def _walk(
                     depth=depth + 1,
                     budget=budget,
                     finding_budget=finding_budget,
+                    byte_budget=byte_budget,
                     numeric_field_detector=_numeric_detector_for_field(key),
                 )
                 all_findings.extend(findings)
@@ -670,6 +685,8 @@ def inspect_and_transform(
     redacted value must replace the original payload passed to the adapter or
     returned to the client.
     """
+    if not isinstance(channel, str) or channel not in ("input", "output"):
+        raise DataProtectionError("data_protection_channel_invalid")
     definition = validate_policy_definition(policy_definition)
     if not isinstance(action, str) or not _ACTION_RE.fullmatch(action):
         raise DataProtectionError("data_protection_action_invalid")
@@ -693,6 +710,7 @@ def inspect_and_transform(
             depth=0,
             budget=[_MAX_NODES],
             finding_budget=[_MAX_FINDINGS],
+            byte_budget=[_MAX_TOTAL_STRING_BYTES],
         )
         canonical_digest(transformed)
     except (InvalidCanonicalValue, TypeError, ValueError) as exc:
@@ -714,3 +732,4 @@ def inspect_and_transform(
         reason="sensitive_data_redacted" if changed else "no_blocking_data_detected",
         changed_values=changed,
     )
+

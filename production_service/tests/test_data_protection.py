@@ -649,3 +649,35 @@ def test_distinct_private_keys_preserve_intervening_text_and_public_keys():
         definition, key + public + key, channel="output", action="file.read"
     )
     assert result.value == "[REDACTED:PRIVATE_KEY]" + public + "[REDACTED:PRIVATE_KEY]"
+
+
+@pytest.mark.parametrize("channel", ["INPUT", "", "unknown", None, 1, [], {}])
+def test_invalid_data_protection_channel_fails_closed(channel):
+    configured = policy(email="allow")
+    configured["data_protection"][0]["input_action"] = "block"
+    with pytest.raises(DataProtectionError, match="^data_protection_channel_invalid$"):
+        inspect_and_transform(
+            configured, {"body": "user@example.test"}, channel=channel, action="file.read"
+        )
+
+
+def test_asymmetric_data_protection_channels_remain_distinct():
+    configured = policy(email="allow")
+    configured["data_protection"][0]["input_action"] = "block"
+    payload = {"body": "user@example.test"}
+    assert inspect_and_transform(configured, payload, channel="input", action="file.read").blocked
+    result = inspect_and_transform(configured, payload, channel="output", action="file.read")
+    assert result.outcome == "allow"
+    assert result.value == payload
+
+
+@pytest.mark.parametrize("channel", ["input", "output"])
+def test_total_string_budget_counts_nested_keys_and_utf8_values(monkeypatch, channel):
+    monkeypatch.setattr("paca_service.data_protection._MAX_TOTAL_STRING_BYTES", 6)
+    options = {"channel": channel, "action": "file.read"}
+    payload = {"a": ["é", {"b": "xy"}]}
+    assert inspect_and_transform(policy(), payload, **options).value == payload
+    with pytest.raises(DataProtectionError, match="^data_protection_total_string_limit_exceeded$"):
+        inspect_and_transform(policy(), {"a": ["é", {"b": "xyz"}]}, **options)
+    # A failed inspection must not consume the next request's budget.
+    assert inspect_and_transform(policy(), payload, **options).value == payload

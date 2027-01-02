@@ -115,7 +115,11 @@ class AuthorizationContextProvider:
         # Do not disclose whether a protected resource exists to an unregistered
         # or non-approved workload. Establish workload eligibility first.
         row = self.store.fetch_resource(principal.tenant_id, principal.subject, resource_id)
-        if row is None:
+        if (
+            row is None
+            or row.get("tenant_id") != principal.tenant_id
+            or row.get("resource_id") != resource_id
+        ):
             raise ResourceNotFound("resource_not_found")
         attributes = row.get("attributes") or {}
         if not isinstance(attributes, dict):
