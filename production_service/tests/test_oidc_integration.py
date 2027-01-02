@@ -1741,6 +1741,13 @@ def _run_oidc_authorization_and_execution_flow(
 
                     # Closing an incident must never restore authorization implicitly.
                     incident_path = f"/v1/incidents/{incident_id}"
+                    for credential in (token, other_tenant_token):
+                        blocked_history = enterprise_client.get(
+                            f"{incident_path}/history", headers={"Authorization": f"Bearer {credential}"},
+                        )
+                        assert blocked_history.status_code in (403, 404)
+                        assert incident_id not in blocked_history.text
+                        assert workload_alerts[0]["alert_id"] not in blocked_history.text
                     version = contained.json()["version"]
                     for state in ("resolved", "closed"):
                         update = {
@@ -1749,6 +1756,20 @@ def _run_oidc_authorization_and_execution_flow(
                             "resolution_summary": "Workload suspended and outstanding permit reuse denied.",
                             "rationale": "Responder reviewed the denial evidence and confirmed containment.",
                         }
+                        for credential in (token, other_tenant_token):
+                            denied_update = enterprise_client.patch(
+                                incident_path, headers={"Authorization": f"Bearer {credential}"},
+                                json=update,
+                            )
+                            assert denied_update.status_code == 403
+                            assert incident_id not in denied_update.text
+                            assert workload_alerts[0]["alert_id"] not in denied_update.text
+                        stale = enterprise_client.patch(
+                            incident_path, headers=reviewer_headers,
+                            json={**update, "expected_version": version - 1},
+                        )
+                        assert stale.status_code == 409
+                        assert stale.json()["detail"]["code"] == "incident_version_conflict"
                         result = enterprise_client.patch(
                             incident_path, headers=reviewer_headers, json=update,
                         )
@@ -1827,6 +1848,52 @@ def _run_oidc_authorization_and_execution_flow(
             )
 
 
+_PACED_INVOICES = 120
+
+
+def _paced_invoice_checks(client, operation, owner, foreign, definition):
+    """Exercise real isolated services at two scheduled starts per second."""
+    samples = []
+    executions = set()
+    digest = canonical_digest(definition)
+    start = time.perf_counter()
+    for index in range(1, _PACED_INVOICES + 1):
+        time.sleep(max(0, start + index / 2 - time.perf_counter()))
+        began = time.perf_counter()
+        issued = client.post("/v1/authorizations", headers=owner, json=operation)
+        assert issued.status_code == 201
+        permit = issued.json()
+        assert permit["policy_revision"] == POLICY_REVISION
+        assert permit["enterprise_policy"]["definition_digest"] == digest
+        response = client.post(
+            "/v1/executions", headers={**owner, "Idempotency-Key": uuid.uuid4().hex},
+            json=dict(operation, permit_id=permit["permit_id"]),
+        )
+        samples.append((time.perf_counter() - began) * 1000)
+        assert response.status_code == 200
+        outcome = response.json()
+        assert outcome["status"] == "succeeded"
+        assert outcome["result"] == {"kind": "synthetic_invoice_classification", "label": "review"}
+        execution = outcome["execution_id"]
+        assert execution not in executions
+        executions.add(execution)
+        hidden = client.get("/v1/executions/" + execution, headers=foreign)
+        assert hidden.status_code == 404
+        assert "label" not in hidden.text and execution not in hidden.text
+
+    duration = time.perf_counter() - start
+    samples.sort()
+    return {
+        "commit": os.getenv("GITHUB_SHA", "local"), "verified": len(executions),
+        "foreign_receipts_denied": len(executions), "elapsed_seconds": round(duration, 3),
+        "completed_per_second": round(len(executions) / duration, 3),
+        "authorize_execute_ms": {
+            "p50": round(samples[59], 3), "p95": round(samples[113], 3),
+            "p99": round(samples[118], 3), "max": round(samples[-1], 3),
+        },
+    }
+
+
 def _measure_invoice_gateway(client, tokens, store, tenant, app_id, definition):
     """Measure only completed, verified in-process API calls on isolated services."""
     operation = {"action": "invoice.classify", "resource_id": "invoice-features-v1", "arguments": {}}
@@ -1864,6 +1931,40 @@ def _measure_invoice_gateway(client, tokens, store, tenant, app_id, definition):
     replay = client.post(execute, headers={**owner, **key}, json=body)
     assert replay.status_code == 409 and replay.json()["detail"]["code"] == "fresh_document_read_required"
 
+    paced = _paced_invoice_checks(client, operation, owner, foreign, definition)
+
+    # The isolated signed inventory grants exactly one more execution.
+    # Issue distinct permits first, then synchronize their execution requests.
+    from concurrent.futures import ThreadPoolExecutor
+
+    contenders = []
+    for _ in range(4):
+        issued = client.post(path, headers=owner, json=operation)
+        assert issued.status_code == 201
+        contenders.append(issued.json()["permit_id"])
+    assert len(set(contenders)) == len(contenders)
+    gate = threading.Barrier(len(contenders), timeout=10)
+
+    def compete(permit_id):
+        gate.wait()
+        return client.post(
+            execute, headers={**owner, "Idempotency-Key": uuid.uuid4().hex},
+            json=dict(operation, permit_id=permit_id),
+        )
+
+    with ThreadPoolExecutor(max_workers=len(contenders)) as pool:
+        wave_start = time.perf_counter()
+        responses = list(pool.map(compete, contenders))
+        wave_ms = round((time.perf_counter() - wave_start) * 1000, 3)
+    assert sorted(r.status_code for r in responses) == [200, 429, 429, 429]
+    for attempt in responses:
+        if attempt.status_code == 200:
+            assert attempt.json()["status"] == "succeeded"
+            assert attempt.json()["result"] == outcome["result"]
+        else:
+            assert attempt.json()["detail"]["code"] in {"execution_budget_busy", "daily_execution_limit"}
+            assert "label" not in attempt.text and "result" not in attempt.json()
+
     fresh = client.post(path, headers=owner, json=operation)
     assert fresh.status_code == 201
     body = dict(operation, permit_id=fresh.json()["permit_id"])
@@ -1897,7 +1998,13 @@ def _measure_invoice_gateway(client, tokens, store, tenant, app_id, definition):
     destination = os.getenv("PACA_INVOICE_BENCHMARK_PATH")
     if destination:
         Path(destination).write_text(json.dumps(report, sort_keys=True) + "\n", encoding="utf-8")
-    return report
+    # Keep the established invoice evidence schema restricted to sequential calls.
+    wave = {
+        "commit": report["commit"], "requests": len(responses), "wall_ms": wave_ms,
+        "successes": sum(r.status_code == 200 for r in responses),
+        "denials": sum(r.status_code == 429 for r in responses),
+    }
+    return report, wave, paced
 
 
 @pytest.mark.skipif(
@@ -2073,7 +2180,7 @@ def test_signed_retrieval_postgres_opa(tmp_path, monkeypatch, mode, capsys):
         inventory = json.dumps({"tenant": tenant, "entries": [{
             "application_id": app_id, "provider": "synthetic", "model": model,
             "environment": environment_name, "classes": ["internal"], "expires": expiry,
-            "components": components, "daily_execution_limit": 20 if gateway else 1,
+            "components": components, "daily_execution_limit": 21 + _PACED_INVOICES if gateway else 1,
         }]})
         key = Ed25519PrivateKey.generate()
         signature = key.sign(b"PACA++/inventory/v1\0" + inventory.encode())
@@ -2137,8 +2244,10 @@ def test_signed_retrieval_postgres_opa(tmp_path, monkeypatch, mode, capsys):
                 adapter_router=AdapterRouter([adapter]),
             )
             with TestClient(service) as client:
-                report = _measure_invoice_gateway(client, tokens, store, tenant, app_id, definition)
+                report, wave, paced = _measure_invoice_gateway(client, tokens, store, tenant, app_id, definition)
             with capsys.disabled():
+                print("PACA_PACED_INVOICES", json.dumps(paced, sort_keys=True), flush=True)
+                print("PACA_LAST_SLOT_WAVE", json.dumps(wave, sort_keys=True), flush=True)
                 print("PACA_INVOICE_BENCHMARK", json.dumps(report, sort_keys=True), flush=True)
             return
         scopes = ("document:read", "invoice:classify") if inference else ("document:read",)

@@ -108,6 +108,8 @@ def release_document(
     denied = "retrieval_denied"
     if not subject.strip() or not isinstance(raw, bytes) or not 0 < len(raw) <= 65536:
         raise PermissionError(denied)
+    if action not in ("document.read", "invoice.classify"):
+        raise PermissionError(denied)
     inventory = inventory_for_tenant(tenant)
     if inventory is None or not inventory._signed:
         raise PermissionError(denied)
@@ -120,10 +122,24 @@ def release_document(
     if item is None:
         raise PermissionError(denied)
     doc = _verified_document(raw, tenant, entry, item)
+    if action == "invoice.classify":
+        # A trusted publisher cannot turn structured inference into a prompt.
+        try:
+            validate_feature_text(doc.text)
+        except ValueError:
+            raise PermissionError(denied) from None
     result = inspect_and_transform(policy, doc.text, channel="input", action=action)
     if result.blocked or not isinstance(result.value, str):
         raise PermissionError(denied)
+    if action == "document.read":
+        result = inspect_and_transform(policy, result.value, channel="output", action=action)
+        if result.blocked or not isinstance(result.value, str):
+            raise PermissionError(denied)
     if authorize(tenant, application_id, subject, ref, doc.classification, item.sha256) is not True:
+        raise PermissionError(denied)
+    # Reject a removed or replaced signed declaration across the ACL call.
+    current = inventory_for_tenant(tenant)
+    if current is None or not current._signed or current != inventory:
         raise PermissionError(denied)
     if min(entry.expires, doc.expires) <= datetime.now(UTC):
         raise PermissionError(denied)

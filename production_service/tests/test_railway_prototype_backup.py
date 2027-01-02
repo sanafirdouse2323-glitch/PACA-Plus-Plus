@@ -295,9 +295,13 @@ def test_audit_stored_backups_requires_every_backup_object_to_have_verified_evid
             }
 
     restored = {
+        "globals_export_present": True,
         "restored_databases": [{
             "database": "postgres",
             "user_objects": 3,
+            "row_count": 3,
+            "verification_level": "snapshot_consistent_logical_data",
+            "data_fingerprint_sha256": "a" * 64,
             "data_integrity_verified": True,
         }]
     }
@@ -1926,6 +1930,23 @@ def test_reconcile_orphan_backup_writes_authenticated_inventory_only_sidecar_wit
     assert set(s3.objects) == {object_key}
     assert s3.objects[object_key]["body"] == encrypted
 
+    read_only = SimpleNamespace(list_objects_v2=s3.list_objects_v2, get_object=s3.get_object)
+    rehearsal = backup.rehearse_orphan_restore(read_only, "test-bucket", key, object_key, "paca-test")
+    assert rehearsal == {
+        "event": "PACA_ARCHIVE_REHEARSAL", "database_count": 1,
+        "encrypted_sha256": hashlib.sha256(encrypted).hexdigest(),
+        "data_integrity_verified": False, "verification_level": "object_inventory_only",
+    }
+    with pytest.raises(RuntimeError, match="failed authentication"):
+        backup.rehearse_orphan_restore(read_only, "test-bucket", bytes(32), object_key, "paca-test")
+    for change in ({"database": "different"}, {"user_objects": 18}, {"data_integrity_verified": True}):
+        with monkeypatch.context() as guard:
+            guard.setitem(restored, "restored_databases", [restored["restored_databases"][0] | change])
+            with pytest.raises(RuntimeError, match="restored database inventory differs"):
+                backup.reconcile_orphan_backup(s3, "test-bucket", key, object_key, "paca-test")
+    assert set(s3.objects) == {object_key}
+    assert s3.objects[object_key]["body"] == encrypted
+
     report = backup.reconcile_orphan_backup(s3, "test-bucket", key, object_key, "paca-test")
     assert report["event"] == "PACA_PROTOTYPE_BACKUP_RESTORE_INVENTORY_ONLY"
     assert report["data_integrity_verified"] is False
@@ -2246,3 +2267,80 @@ def test_conflicting_backup_maintenance_modes_fail_before_credentials(monkeypatc
     monkeypatch.setattr(backup, "required", lambda *_args: pytest.fail("read credentials"))
     with pytest.raises(RuntimeError, match="select only one backup maintenance mode"):
         backup.main()
+
+
+@pytest.mark.parametrize("linked", ["globals.sql", "database.dump"])
+@pytest.mark.parametrize("kind", ["symlink", "hardlink"])
+def test_restore_preflight_rejects_linked_inputs(tmp_path, linked, kind):
+    root = tmp_path / "restore"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.write_bytes(b"synthetic")
+    for name in ("globals.sql", "database.dump"):
+        path = root / name
+        if name != linked:
+            path.write_bytes(b"synthetic")
+        elif kind == "symlink":
+            path.symlink_to(outside)
+        else:
+            path.hardlink_to(outside)
+    manifest = {
+        "format": "paca-postgresql-prototype-backup-v1",
+        "databases": [{"name": "db", "archive": "database.dump", "user_object_count": 0}],
+    }
+    with pytest.raises(RuntimeError, match="missing or empty"):
+        backup.validate_restore_manifest(root, manifest)
+    assert outside.read_bytes() == b"synthetic"
+
+
+@pytest.mark.parametrize("change", [
+    {"algorithm": "unknown"}, {"sha256": "g" * 64}, {"sha256": None},
+    {"row_count": True}, {"sequence_count": -1}, {"large_object_count": 0.0},
+    {"row_count": 0}, {"relation_count": 2}, {"relations": [None]},
+    {"relations": [{"schema": "public", "name": "items", "row_count": True}]},
+    {"relations": [{"schema": "public", "name": "items", "row_count": 1}] * 2,
+     "row_count": 2, "relation_count": 2},
+])
+def test_v2_preflight_rejects_inconsistent_fingerprint_before_start(tmp_path, monkeypatch, change):
+    (tmp_path / "globals.sql").write_bytes(b"roles")
+    (tmp_path / "db.dump").write_bytes(b"archive")
+    fingerprint = {
+        "algorithm": "sha256-paca-postgres-logical-dataset-v1",
+        "sha256": "a" * 64, "row_count": 1, "relation_count": 1,
+        "sequence_count": 0, "large_object_count": 0,
+        "relations": [{"schema": "public", "name": "items", "kind": "r", "row_count": 1}],
+        "scope": "synthetic",
+    }
+    entry = {"name": "db", "archive": "db.dump", "user_object_count": 1,
+             "data_fingerprint": fingerprint}
+    manifest = {"format": "paca-postgresql-prototype-backup-v2", "databases": [entry]}
+    assert backup.validate_restore_manifest(tmp_path, manifest) == [entry]
+    fingerprint.update(change)
+    monkeypatch.setattr(backup.tempfile, "mkdtemp", lambda **kw: pytest.fail("restore started"))
+    with pytest.raises(RuntimeError, match="invalid backup source data fingerprint"):
+        backup.restore_test(tmp_path, manifest)
+
+
+@pytest.mark.parametrize("change", [
+    {"database": "beta"}, {"user_objects": True}, {"row_count": True}, {"row_count": 2},
+    {"data_fingerprint_sha256": "b" * 64}, {"verification_level": "object_inventory_only"},
+    {"data_integrity_verified": False},
+])
+def test_restore_receipt_requires_exact_source_match(change):
+    entries = [
+        {"name": name, "user_object_count": 1,
+         "data_fingerprint": {"sha256": digest, "row_count": 1}}
+        for name, digest in (("alpha", "a" * 64), ("beta", "b" * 64))
+    ]
+    manifest = {"format": "paca-postgresql-prototype-backup-v2", "databases": entries}
+    rows = [
+        {"database": entry["name"], "user_objects": 1, "row_count": 1,
+         "data_integrity_verified": True, "verification_level": "snapshot_consistent_logical_data",
+         "data_fingerprint_sha256": entry["data_fingerprint"]["sha256"]}
+        for entry in reversed(entries)
+    ]
+    receipt = {"globals_export_present": True, "restored_databases": rows}
+    assert backup._check_restore_receipt(manifest, receipt) is True
+    rows[1].update(change)
+    with pytest.raises(RuntimeError, match="restored database inventory differs"):
+        backup._check_restore_receipt(manifest, receipt)

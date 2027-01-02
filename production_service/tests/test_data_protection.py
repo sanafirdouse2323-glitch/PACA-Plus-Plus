@@ -618,3 +618,66 @@ def test_nested_ai_content_release_matrix(channel):
                 assert "[REDACTED:EMAIL]" in repr(result.value)
             else:
                 assert result.value == payload
+
+
+@pytest.mark.parametrize("channel", ["input", "output"])
+@pytest.mark.parametrize("handling", ["block", "redact"])
+@pytest.mark.parametrize("tail", [
+    "",
+    "-----END RSA PRIVATE KEY-----more",
+    "-----BEGIN PRIVATE KEY-----nested-----END PRIVATE KEY-----more",
+    "X" * 65537 + "-----END PRIVATE KEY-----",
+])
+def test_private_key_protection_handles_partial_and_long_blocks(channel, handling, tail):
+    definition = policy()
+    rule = next(r for r in definition["data_protection"] if r["detector"] == "private_key")
+    rule[f"{channel}_action"] = handling
+    value = "before -----BEGIN PRIVATE KEY-----\nsynthetic_material\n" + tail
+    result = inspect_and_transform(definition, value, channel=channel, action="file.read")
+    assert result.outcome == handling
+    assert result.value == (None if handling == "block" else "before [REDACTED:PRIVATE_KEY]")
+    assert "synthetic_material" not in repr(result.audit_summary(channel=channel))
+
+
+def test_distinct_private_keys_preserve_intervening_text_and_public_keys():
+    definition = policy()
+    rule = next(r for r in definition["data_protection"] if r["detector"] == "private_key")
+    rule["output_action"] = "redact"
+    public = "-----BEGIN PUBLIC KEY-----public-----END PUBLIC KEY-----"
+    key = "-----BEGIN RSA PRIVATE KEY-----example-----END RSA PRIVATE KEY-----"
+    result = inspect_and_transform(
+        definition, key + public + key, channel="output", action="file.read"
+    )
+    assert result.value == "[REDACTED:PRIVATE_KEY]" + public + "[REDACTED:PRIVATE_KEY]"
+
+
+@pytest.mark.parametrize("channel", ["INPUT", "", "unknown", None, 1, [], {}])
+def test_invalid_data_protection_channel_fails_closed(channel):
+    configured = policy(email="allow")
+    configured["data_protection"][0]["input_action"] = "block"
+    with pytest.raises(DataProtectionError, match="^data_protection_channel_invalid$"):
+        inspect_and_transform(
+            configured, {"body": "user@example.test"}, channel=channel, action="file.read"
+        )
+
+
+def test_asymmetric_data_protection_channels_remain_distinct():
+    configured = policy(email="allow")
+    configured["data_protection"][0]["input_action"] = "block"
+    payload = {"body": "user@example.test"}
+    assert inspect_and_transform(configured, payload, channel="input", action="file.read").blocked
+    result = inspect_and_transform(configured, payload, channel="output", action="file.read")
+    assert result.outcome == "allow"
+    assert result.value == payload
+
+
+@pytest.mark.parametrize("channel", ["input", "output"])
+def test_total_string_budget_counts_nested_keys_and_utf8_values(monkeypatch, channel):
+    monkeypatch.setattr("paca_service.data_protection._MAX_TOTAL_STRING_BYTES", 6)
+    options = {"channel": channel, "action": "file.read"}
+    payload = {"a": ["é", {"b": "xy"}]}
+    assert inspect_and_transform(policy(), payload, **options).value == payload
+    with pytest.raises(DataProtectionError, match="^data_protection_total_string_limit_exceeded$"):
+        inspect_and_transform(policy(), {"a": ["é", {"b": "xyz"}]}, **options)
+    # A failed inspection must not consume the next request's budget.
+    assert inspect_and_transform(policy(), payload, **options).value == payload
