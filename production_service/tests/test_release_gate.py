@@ -44,3 +44,48 @@ def test_disabled_enforcement_stops_before_network_calls():
     with pytest.raises(RuntimeError, match="enforcement required"):
         release_gate.run(SimpleNamespace(enforce_ai_application_registry=False), opa, store)
     assert not opa.mock_calls and not store.mock_calls
+
+
+@pytest.mark.parametrize("index,wrong", [(0, True), (1, 1), (2, False), (3, None),
+                                         (4, 1), (5, True), (6, 1)])
+def test_unsafe_monitor_results_block_release(index, wrong):
+    from unittest.mock import MagicMock
+
+    store = MagicMock()
+    conn = store.pool.connection.return_value.__enter__.return_value
+    values = [False, None, True, 1, None, False, None]
+    values[index] = wrong
+    conn.execute.return_value.fetchone.side_effect = [
+        {"accepted": value, "observed": value} for value in values
+    ]
+    with pytest.raises(RuntimeError, match="receipt"):
+        release_gate.check_monitor_receipts(store)
+    assert all(call.kwargs == {"force_rollback": True} for call in conn.transaction.call_args_list)
+
+
+def test_monitor_receipts_with_restricted_postgres(monkeypatch):
+    import os
+    from uuid import uuid4
+
+    import psycopg
+
+    from paca_service.store import PostgresStore
+
+    url = os.getenv("PACA_TEST_DATABASE_URL")
+    admin = os.getenv("PACA_TEST_ADMIN_DATABASE_URL")
+    if not url or not admin:
+        pytest.skip("requires isolated PostgreSQL integration database")
+    probe = uuid4()
+    monkeypatch.setattr(release_gate, "uuid4", lambda: probe)
+    store = PostgresStore(url, bytes.fromhex(os.environ["PACA_TENANT_CONTEXT_HMAC_KEY"]),
+                          os.getenv("PACA_TENANT_CONTEXT_KEY_ID", "v1"))
+    store.open()
+    try:
+        release_gate.check_monitor_receipts(store)
+    finally:
+        store.close()
+    with psycopg.connect(admin) as conn:
+        assert conn.execute(
+            "SELECT count(*) FROM paca_private.monitor_receipts WHERE tenant_id IN (%s, %s)",
+            ("probe-" + probe.hex, "other-" + probe.hex),
+        ).fetchone() == (0,)
