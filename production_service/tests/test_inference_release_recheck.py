@@ -22,11 +22,11 @@ class InferenceReleaseRecheckTests(TestCase):
         principal = Principal(subject="alice", tenant_id="tenant-a", roles=(), scopes=(), tools=())
         digest = "a" * 64
         context = {
-            "workload": dict(application_id=str(UUID(int=1)), provider="test",
-                             model="fixture", environment="offline"),
-            "enterprise_policy": dict(definition={}, definition_digest="digest"),
-            "resource": dict(tenant_id=principal.tenant_id, id="resource-a",
-                             attributes=dict(document_sha256=digest, classification="internal")),
+            "workload": {"application_id": str(UUID(int=1)), "provider": "test",
+                             "model": "fixture", "environment": "offline"},
+            "enterprise_policy": {"definition": {}, "definition_digest": "digest"},
+            "resource": {"tenant_id": principal.tenant_id, "id": "resource-a",
+                             "attributes": {"document_sha256": digest, "classification": "internal"}},
         }
         request = EffectRequest("test", principal, "invoice.classify", "resource-a", {}, context)
         with TemporaryDirectory() as root, ExitStack() as stack:

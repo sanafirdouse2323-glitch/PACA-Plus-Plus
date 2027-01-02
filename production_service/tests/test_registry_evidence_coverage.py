@@ -24,13 +24,13 @@ class RegistryEvidenceCoverageTests(TestCase):
         for label, tasks, evidence, expected in cases:
             with self.subTest(label=label):
                 items = {
-                    "applications": [dict(application_id="a", status="approved")],
-                    "risks": [dict(application_id="a", risk_id=r, status="closed") for r in ("r", "s")],
+                    "applications": [{"application_id": "a", "status": "approved"}],
+                    "risks": [{"application_id": "a", "risk_id": r, "status": "closed"} for r in ("r", "s")],
                     "mitigations": [
-                        dict(risk_id=r, mitigation_id=m, status=status) for r, m, status in tasks
+                        {"risk_id": r, "mitigation_id": m, "status": status} for r, m, status in tasks
                     ],
                     "mitigation_evidence": [
-                        dict(risk_id=r, mitigation_id=m, evidence_id=str(i), verification_status=status)
+                        {"risk_id": r, "mitigation_id": m, "evidence_id": str(i), "verification_status": status}
                         for i, (r, m, status) in enumerate(evidence)
                     ],
                 }

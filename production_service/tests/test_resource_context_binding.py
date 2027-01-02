@@ -3,7 +3,9 @@ from unittest.mock import Mock
 
 from paca_service.auth import Principal
 from paca_service.context import (
-    AuthorizationContextProvider, ResourceNotFound, WorkloadNotApproved,
+    AuthorizationContextProvider,
+    ResourceNotFound,
+    WorkloadNotApproved,
 )
 
 
@@ -11,8 +13,8 @@ class ResourceContextBindingTests(TestCase):
     def setUp(self):
         self.store = Mock()
         self.principal = Principal(subject="alice", tenant_id="tenant-a", roles=(), scopes=(), tools=())
-        self.row = dict(tenant_id="tenant-a", resource_id="resource-a", owner_id="alice",
-                        kind="file", status="active", attributes={})
+        self.row = {"tenant_id": "tenant-a", "resource_id": "resource-a", "owner_id": "alice",
+                        "kind": "file", "status": "active", "attributes": {}}
 
     def build(self, row):
         self.store.fetch_resource.return_value = row
