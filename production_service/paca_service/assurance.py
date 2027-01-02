@@ -73,7 +73,19 @@ def registry_review(snapshot: dict[str, Any], tenant: str = "") -> dict[str, Any
             flags.append("risk_treatment_open")
         if any(t.get("status") not in ("completed", "cancelled") for t in tasks):
             flags.append("task_open")
-        if not evidence or any(e.get("verification_status") != "accepted" for e in evidence):
+        required_pairs = {
+            (str(t["risk_id"]), str(t["mitigation_id"]))
+            for t in tasks if t.get("status") != "cancelled"
+        }
+        accepted_pairs = {
+            (str(e["risk_id"]), str(e["mitigation_id"]))
+            for e in evidence if e.get("verification_status") == "accepted"
+        }
+        if (
+            not evidence
+            or not required_pairs.issubset(accepted_pairs)
+            or any(e.get("verification_status") != "accepted" for e in evidence)
+        ):
             flags.append("evidence_review_required")
         components.append({
             "registry_record": record, "registry_sha256": hashlib.sha256(encoded).hexdigest(),
